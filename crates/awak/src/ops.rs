@@ -41,6 +41,8 @@ pub struct NewWs {
     pub prompt: Option<String>,
     /// Name of the agent that asked for this workspace.
     pub from: Option<String>,
+    #[serde(default)]
+    pub oneshot: bool,
 }
 
 pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
@@ -51,7 +53,10 @@ pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
     if !std::path::Path::new(&cwd).is_dir() {
         bail!("{cwd} is not a folder");
     }
-    let kind = b.kind.unwrap_or(Kind::Chat);
+    let kind = if b.oneshot { Kind::Chat } else { b.kind.unwrap_or(Kind::Chat) };
+    if b.oneshot && b.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
+        bail!("a quick prompt needs a prompt");
+    }
     if kind == Kind::Terminal && !term::available() {
         bail!("terminal workspaces need tmux (macOS: brew install tmux)");
     }
@@ -59,7 +64,7 @@ pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
     if !MODES.iter().any(|(m, _)| *m == mode) {
         bail!("unknown permission mode {mode}");
     }
-    let base = b.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+    let base = b.name.filter(|n| !n.trim().is_empty()).or_else(|| b.oneshot.then(|| "quick".to_string())).unwrap_or_else(|| {
         std::path::Path::new(&cwd)
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
@@ -88,6 +93,7 @@ pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
         activity: String::new(),
         pending: vec![],
         cost_usd: 0.0,
+        oneshot: b.oneshot,
         created_at: now,
         updated_at: now,
     };
@@ -103,6 +109,33 @@ pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
         None => {}
     }
     Ok(app.get(&w.id).unwrap_or(w))
+}
+
+/// Runs a one-time prompt and returns the reply.
+pub async fn ask(app: &Shared, mut b: NewWs, timeout: Option<u64>) -> anyhow::Result<(Workspace, String)> {
+    b.oneshot = true;
+    let mut rx = app.tx.subscribe();
+    let w = create(app, b).await?;
+    let id = w.id.clone();
+    let done = async move {
+        loop {
+            match rx.recv().await {
+                Ok(Out::Done { id: d, text }) if d == id => return Some(text),
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    };
+    let secs = timeout.unwrap_or(1800);
+    match tokio::time::timeout(Duration::from_secs(secs), done).await {
+        Ok(Some(text)) => Ok((w, text)),
+        _ => bail!("{} did not finish within {secs}s", w.name),
+    }
+}
+
+/// Turns a quick prompt into a normal workspace.
+pub fn keep(app: &Shared, id: &str) {
+    app.update(id, |w| w.oneshot = false);
 }
 
 /// Sends a prompt to a workspace. `from` is the sending agent's name, if any.

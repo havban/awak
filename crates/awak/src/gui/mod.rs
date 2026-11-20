@@ -67,6 +67,8 @@ pub enum Msg {
     Select(String),
     Back,
     ShowNew,
+    ShowQuick,
+    Keep,
     ShowSchedules,
     Composer(text_editor::Action),
     Send,
@@ -87,6 +89,15 @@ pub enum Msg {
     Choose(String, String, String),
     Answer(String),
     ToggleTool(usize),
+    /// Right-click on a chat item: open (or close) its menu.
+    Menu(usize),
+    /// Show an item as selectable text.
+    SelectItem(usize),
+    /// Back from selectable text to the normal view.
+    EndSelect(usize),
+    /// Selection and cursor actions in a selectable item (edits are ignored).
+    SelAction(usize, text_editor::Action),
+    CopyItem(usize),
     /// The chat log was scrolled; true when it is at (or near) the bottom.
     LogScrolled(bool),
     Copy(String),
@@ -114,6 +125,12 @@ pub enum Msg {
     SchedToggle(String),
     SchedDelete(String),
     SchedReset,
+    /// Result of a check on awak.ployin.dev (None: up to date or offline).
+    UpdateChecked(Option<crate::update::Latest>),
+    CheckUpdate,
+    DoUpdate,
+    Updated(Result<String, String>),
+    Restart,
     Keyboard(keyboard::Event),
     Focus(bool),
     Tick,
@@ -145,6 +162,8 @@ pub struct NewForm {
     pub prompt: text_editor::Content,
     pub error: Option<String>,
     pub busy: bool,
+    /// The form runs a one-time prompt instead of creating a workspace.
+    pub quick: bool,
 }
 
 pub struct SchedForm {
@@ -160,6 +179,15 @@ impl SchedForm {
     fn blank(ws: Option<WsChoice>) -> Self {
         SchedForm { id: String::new(), name: String::new(), cron: "0 9 * * 1-5".into(), ws, prompt: String::new(), error: None }
     }
+}
+
+pub enum Update {
+    None,
+    Available(crate::update::Latest),
+    Installing(String),
+    /// Installed; takes effect after a restart.
+    Ready(String),
+    Failed(String),
 }
 
 pub struct TermView {
@@ -191,6 +219,7 @@ pub struct Gui {
     pub usage: Option<crate::app::Usage>,
     /// Keep the chat log scrolled to the newest message.
     pub follow: bool,
+    pub update: Update,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -234,6 +263,7 @@ impl Gui {
                 prompt: text_editor::Content::new(),
                 error: None,
                 busy: false,
+                quick: false,
             },
             sched: SchedForm::blank(None),
             toasts: vec![],
@@ -241,6 +271,7 @@ impl Gui {
             home: std::env::var("HOME").unwrap_or_default(),
             usage,
             follow: true,
+            update: Update::None,
             app,
         };
         g.browse(&last_cwd);
@@ -248,7 +279,7 @@ impl Gui {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
         };
-        (g, task)
+        (g, Task::batch([task, Task::done(Msg::CheckUpdate)]))
     }
 
     fn title(&self) -> String {
@@ -409,6 +440,11 @@ impl Gui {
         Task::none()
     }
 
+    fn current_log_mut(&mut self) -> Option<&mut ChatLog> {
+        let id = self.selected.clone()?;
+        self.logs.get_mut(&id)
+    }
+
     /// Scrolls the chat log to the newest message if the user is following it.
     fn follow_log(&self) -> Task<Msg> {
         if self.follow && self.page == Page::Workspace {
@@ -441,7 +477,17 @@ impl Gui {
             }
             Msg::ShowNew => {
                 self.page = Page::New;
+                self.new.quick = false;
                 self.new.error = None;
+            }
+            Msg::ShowQuick => {
+                self.page = Page::New;
+                self.new.quick = true;
+                self.new.error = None;
+            }
+            Msg::Keep => {
+                self.menu = false;
+                self.with_ws(ops::keep);
             }
             Msg::ShowSchedules => {
                 self.menu = false;
@@ -538,6 +584,37 @@ impl Gui {
                 }
             }
             Msg::LogScrolled(at_bottom) => self.follow = at_bottom,
+            Msg::Menu(i) => {
+                if let Some(log) = self.current_log_mut() {
+                    log.menu = if log.menu == Some(i) { None } else { Some(i) };
+                }
+            }
+            Msg::SelectItem(i) => {
+                if let Some(log) = self.current_log_mut() {
+                    log.select(i);
+                }
+            }
+            Msg::EndSelect(i) => {
+                if let Some(log) = self.current_log_mut() {
+                    log.selecting.remove(&i);
+                }
+            }
+            Msg::SelAction(i, a) => {
+                if !a.is_edit() {
+                    if let Some(c) = self.current_log_mut().and_then(|l| l.selecting.get_mut(&i)) {
+                        c.perform(a);
+                    }
+                }
+            }
+            Msg::CopyItem(i) => {
+                let text = self.selected.as_ref().and_then(|id| self.logs.get(id)).map(|l| l.plain(i));
+                if let Some(log) = self.current_log_mut() {
+                    log.menu = None;
+                }
+                if let Some(t) = text {
+                    return iced::clipboard::write(t).chain(Task::done(Msg::Toast("Copied".into())));
+                }
+            }
             Msg::ToggleTool(i) => {
                 if let Some(log) = self.selected.as_ref().and_then(|id| self.logs.get_mut(id)) {
                     if !log.expanded.remove(&i) {
@@ -545,7 +622,12 @@ impl Gui {
                     }
                 }
             }
-            Msg::Copy(s) => return iced::clipboard::write(s),
+            Msg::Copy(s) => {
+                if let Some(log) = self.current_log_mut() {
+                    log.menu = None;
+                }
+                return iced::clipboard::write(s).chain(Task::done(Msg::Toast("Copied".into())));
+            }
             Msg::Link(url) => {
                 let _ = open::that_detached(url);
             }
@@ -597,6 +679,7 @@ impl Gui {
                     permission_mode: Some(self.new.mode.0.to_string()),
                     prompt: Some(self.new.prompt.text()),
                     from: None,
+                    oneshot: self.new.quick,
                 };
                 let app = self.app.clone();
                 return Task::perform(
@@ -661,6 +744,33 @@ impl Gui {
             }
             Msg::SchedDelete(id) => ops::delete_schedule(&self.app, &id),
             Msg::SchedReset => self.sched = SchedForm::blank(self.sched.ws.clone()),
+            Msg::CheckUpdate => {
+                if matches!(self.update, Update::None | Update::Failed(_)) {
+                    return Task::perform(async { crate::update::check().await.ok().flatten() }, Msg::UpdateChecked);
+                }
+            }
+            Msg::UpdateChecked(l) => {
+                if let Some(l) = l {
+                    self.update = Update::Available(l);
+                }
+            }
+            Msg::DoUpdate => {
+                if let Update::Available(l) = &self.update {
+                    let l = l.clone();
+                    self.update = Update::Installing(l.version.clone());
+                    return Task::perform(
+                        async move { crate::update::install(&l).await.map(|_| l.version).map_err(|e| e.to_string()) },
+                        Msg::Updated,
+                    );
+                }
+            }
+            Msg::Updated(r) => {
+                self.update = match r {
+                    Ok(v) => Update::Ready(v),
+                    Err(e) => Update::Failed(e),
+                }
+            }
+            Msg::Restart => crate::update::restart(&self.app.socket),
             Msg::Keyboard(e) => return self.on_key(e),
             Msg::Focus(f) => {
                 self.focused = f;
@@ -684,6 +794,13 @@ impl Gui {
     fn on_key(&mut self, e: keyboard::Event) -> Task<Msg> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = e else { return Task::none() };
         use keyboard::key::Named;
+        if key == keyboard::Key::Named(Named::Escape) {
+            if let Some(log) = self.current_log_mut() {
+                log.menu = None;
+                log.selecting.clear();
+            }
+            return Task::none();
+        }
         if modifiers.alt() && !self.workspaces.is_empty() {
             let i = self.selected.as_ref().and_then(|s| self.workspaces.iter().position(|w| &w.id == s));
             let n = self.workspaces.len();
@@ -717,6 +834,7 @@ impl Gui {
                 _ => None,
             }),
         ];
+        subs.push(iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Msg::CheckUpdate));
         if !self.toasts.is_empty() {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick));
         }
@@ -780,6 +898,7 @@ mod tests {
             pending: vec![],
             branch: Some("main".into()),
             cost_usd: 0.42,
+            oneshot: false,
             created_at: now,
             updated_at: now,
         };
@@ -792,6 +911,7 @@ mod tests {
             ws("b2", "reviewer", Kind::Chat, Status::Idle, 2, "The diff looks good. Two small notes on error handling.", ""),
             ws("c3", "docs", Kind::Terminal, Status::Working, 0, "", "Using Edit"),
             ws("d4", "scratch", Kind::Chat, Status::Stopped, 0, "Done.", ""),
+            Workspace { oneshot: true, ..ws("e5", "quick", Kind::Chat, Status::Stopped, 1, "The failing test was a timezone bug in parse_date.", "") },
         ];
         std::fs::write(dir.join("workspaces.json"), serde_json::to_string(&list).unwrap()).unwrap();
         let events = [
@@ -814,6 +934,12 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        // The folder picker browses a made-up projects folder, not the real home.
+        let projects = dir.join("home/dev/projects");
+        for d in ["shop", "shop-api", "docs-site", "mobile-app", "infra", "notes"] {
+            std::fs::create_dir_all(projects.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("ui.json"), json!({"last_cwd": projects}).to_string()).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.to_path_buf(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now().timestamp();
         *app.usage.lock().unwrap() =
@@ -895,6 +1021,11 @@ mod tests {
         shot(&gui, &out, "empty");
         let _ = gui.select("a1".into());
         shot(&gui, &out, "chat");
+        let _ = gui.update(Msg::Menu(2));
+        shot(&gui, &out, "menu");
+        let _ = gui.update(Msg::SelectItem(2));
+        shot(&gui, &out, "select");
+        let _ = gui.update(Msg::EndSelect(2));
         let _ = gui.update(Msg::ToggleTool(3));
         let _ = gui.update(Msg::ToggleMenu);
         shot(&gui, &out, "chat-expanded");
@@ -902,6 +1033,8 @@ mod tests {
         shot(&gui, &out, "new");
         gui.page = Page::Schedules;
         shot(&gui, &out, "schedules");
+        let _ = gui.update(Msg::ShowQuick);
+        shot(&gui, &out, "quick");
         gui.page = Page::Workspace;
         gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into());
         let _ = gui.select("c3".into());

@@ -158,7 +158,7 @@ impl Gui {
             logo(26.0),
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
-            small("Schedules", "ghost", Msg::ShowSchedules),
+            small("Quick", "", Msg::ShowQuick),
             small("+ New", "primary", Msg::ShowNew),
         ]
         .spacing(8)
@@ -169,14 +169,27 @@ impl Gui {
         if self.workspaces.is_empty() {
             list = list.push(muted("No workspaces yet. Press + New.").size(13));
         }
-        for w in &self.workspaces {
+        for w in self.workspaces.iter().filter(|w| !w.oneshot) {
             list = list.push(self.ws_card(w));
         }
-        let hint = muted("Alt+↑/↓ switch · Alt+U needs you · Ctrl+N new").size(11);
+        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot).rev().collect();
+        if !quick.is_empty() {
+            list = list.push(container(muted("QUICK PROMPTS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
+            for w in quick {
+                list = list.push(self.ws_card(w));
+            }
+        }
+        let hint = row![
+            muted("Alt+↑/↓ switch · Alt+U needs you").size(11),
+            space().width(Length::Fill),
+            button(text("Schedules").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ShowSchedules),
+        ]
+        .align_y(Alignment::Center);
         container(column![
             header,
             rule::horizontal(1),
             scrollable(list).height(Length::Fill),
+            self.update_view(),
             self.usage_view(),
             container(hint).padding([6, 12])
         ])
@@ -189,6 +202,35 @@ impl Gui {
             ..container::Style::default()
         })
         .into()
+    }
+
+    /// New version available / installing / ready to restart.
+    fn update_view(&self) -> Element<'_, Msg> {
+        use super::Update;
+        let body: Element<Msg> = match &self.update {
+            Update::None => return space().height(0).into(),
+            Update::Available(l) => button(text(format!("Update to v{}", l.version)).font(BOLD).size(13))
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(btn("primary"))
+                .on_press(Msg::DoUpdate)
+                .into(),
+            Update::Installing(v) => muted(format!("Downloading v{v}…")).size(12.5).into(),
+            Update::Ready(v) => column![
+                text(format!("v{v} is installed.")).size(12.5).color(GREEN),
+                muted("Restarting stops running chats; they resume when you send again. Terminal workspaces keep running.").size(11),
+                button(text("Restart awak").font(BOLD).size(13)).width(Length::Fill).padding([6, 10]).style(btn("primary")).on_press(Msg::Restart),
+            ]
+            .spacing(4)
+            .into(),
+            Update::Failed(e) => column![
+                text(format!("Update failed: {}", crate::app::shorten(e, 120))).size(12).color(RED),
+                small("Try again", "", Msg::CheckUpdate),
+            ]
+            .spacing(4)
+            .into(),
+        };
+        container(body).padding([6, 12]).into()
     }
 
     /// Plan usage, as Claude last reported it (5-hour and weekly limits).
@@ -339,6 +381,9 @@ impl Gui {
             ]
             .spacing(6)
             .align_y(Alignment::Center);
+            if w.oneshot {
+                actions = actions.push(small("Keep as workspace", "", Msg::Keep));
+            }
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
@@ -369,7 +414,7 @@ impl Gui {
         let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
         if let Some(log) = log {
             for (i, it) in log.items.iter().enumerate() {
-                items = items.push(self.item(w, log, i, it));
+                items = items.push(self.chat_item(w, log, i, it));
             }
             if let Some(d) = &log.draft {
                 items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
@@ -414,6 +459,56 @@ impl Gui {
             ..container::Style::default()
         });
         column![self.header(w), log_view, composer].into()
+    }
+
+    /// A chat item with its right-click menu, or as selectable text.
+    fn chat_item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
+        if matches!(it, Item::Result { .. } | Item::Sys { .. }) {
+            return self.item(w, log, i, it);
+        }
+        let body: Element<Msg> = match log.selecting.get(&i) {
+            Some(content) => column![
+                text_editor(content)
+                    .on_action(move |a| Msg::SelAction(i, a))
+                    .height(Length::Shrink)
+                    .padding(10)
+                    .font(if matches!(it, Item::Tool { .. }) { MONO } else { Font::DEFAULT })
+                    .size(14)
+                    .style(|t, s| text_editor::Style { border: Border { color: ACCENT, width: 1.0, radius: Radius::new(8) }, ..editor_style(t, s) }),
+                row![
+                    muted("Drag to select, then Cmd/Ctrl+C").size(11.5),
+                    space().width(Length::Fill),
+                    small("Copy all", "ghost", Msg::CopyItem(i)),
+                    small("Done", "", Msg::EndSelect(i)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(4)
+            .into(),
+            None => {
+                let area = mouse_area(self.item(w, log, i, it)).on_right_press(Msg::Menu(i));
+                // Double-click a message to select its text (tools toggle on click).
+                if matches!(it, Item::Tool { .. }) { area.into() } else { area.on_double_click(Msg::SelectItem(i)).into() }
+            }
+        };
+        if log.menu != Some(i) {
+            return body;
+        }
+        let mut menu = row![small("Copy text", "", Msg::CopyItem(i)), small("Select text", "", Msg::SelectItem(i))]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        for url in super::log::links(&log.plain(i)).into_iter().take(6) {
+            let label = format!("Copy link  {}", crate::app::shorten(&url, 48));
+            menu = menu.push(button(text(label).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::Copy(url)));
+        }
+        menu = menu.push(small("✕", "ghost", Msg::Menu(i)));
+        column![
+            body,
+            container(menu.wrap()).padding(6).style(panel(PANEL2, ACCENT)),
+        ]
+        .spacing(4)
+        .into()
     }
 
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
@@ -594,28 +689,41 @@ impl Gui {
         ]
         .spacing(8);
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("New workspace").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            row![small("‹ Back", "ghost", Msg::Back), text(if f.quick { "Quick prompt" } else { "New workspace" }).font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
             label("Folder"),
             text_input("folder", &f.cwd).on_input(Msg::NewCwd).size(14).style(input_style),
             container(scrollable(dirs.wrap()).height(150)).padding(6).style(panel(PANEL, BORDER)),
-            row![
-                column![label("Name"), text_input("folder name", &f.name).on_input(Msg::NewName).size(14).style(input_style)].spacing(4).width(Length::Fill),
-                column![label("Model"), text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(14).style(input_style)].spacing(4).width(Length::Fill),
-            ]
-            .spacing(12),
-            label("Interface"),
-            kinds,
-            label("Permissions"),
-            pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14),
-            label("First prompt (optional)"),
-            text_editor(&f.prompt).on_action(Msg::NewPrompt).height(110).padding(8).style(editor_style),
         ]
         .spacing(10)
         .max_width(720);
+        let model = text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(14).style(input_style);
+        if f.quick {
+            col = col.push(muted("Claude answers once in this folder and exits. The result is kept under Quick prompts.").size(13));
+            col = col.push(row![
+                column![label("Model"), model].spacing(4).width(Length::Fill),
+                column![label("Permissions"), pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14)].spacing(4).width(Length::Fill),
+            ].spacing(12));
+            col = col.push(label("Prompt"));
+        } else {
+            col = col.push(row![
+                column![label("Name"), text_input("folder name", &f.name).on_input(Msg::NewName).size(14).style(input_style)].spacing(4).width(Length::Fill),
+                column![label("Model"), model].spacing(4).width(Length::Fill),
+            ].spacing(12));
+            col = col.push(label("Interface")).push(kinds);
+            col = col.push(label("Permissions")).push(pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14));
+            col = col.push(label("First prompt (optional)"));
+        }
+        col = col.push(text_editor(&f.prompt).on_action(Msg::NewPrompt).height(if f.quick { 180 } else { 110 }).padding(8).style(editor_style));
         if let Some(e) = &f.error {
             col = col.push(text(e).color(RED).size(13));
         }
-        let mut create = button(text(if f.busy { "Creating…" } else { "Create" }).font(BOLD)).padding([8, 18]).style(btn("primary"));
+        let label = match (f.busy, f.quick) {
+            (true, true) => "Starting…",
+            (true, false) => "Creating…",
+            (false, true) => "Run",
+            (false, false) => "Create",
+        };
+        let mut create = button(text(label).font(BOLD)).padding([8, 18]).style(btn("primary"));
         if !f.busy && !f.cwd.is_empty() {
             create = create.on_press(Msg::Create);
         }

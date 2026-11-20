@@ -30,6 +30,12 @@ app through its control socket.
 - **Notifications**: in-window toasts, and system notifications while the
   window is in the background, when an agent finishes or needs permission.
 - **Scheduled prompts**: cron expressions send a prompt to a workspace.
+- **Quick prompts**: a folder and a prompt; Claude answers once and exits,
+  and the result is listed under Quick prompts (`awak ask` from a terminal).
+- **Copy and select**: right-click a message for Copy text, Select text and
+  Copy link; double-click a message to select its text.
+- **Updates itself** from https://awak.ployin.dev: an Update button appears
+  when a new version is out (`awak update` from a terminal).
 - Conversations resume (`--resume`) after Claude or awak restarts.
 - Keyboard: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs you,
   Ctrl/Cmd+N new workspace, Enter sends (Shift+Enter new line).
@@ -39,6 +45,7 @@ app through its control socket.
 ```
 awak                               # open the app
 awak list                          # workspaces, status, last reply
+awak ask "why does the build fail?" # one-time prompt here, prints the reply
 awak new --cwd ~/proj --name api "fix the failing test"
 awak new --terminal --cwd ~/proj   # Claude's TUI in tmux
 awak send api "also update the changelog"
@@ -47,6 +54,7 @@ awak read api -n 3                 # last 3 replies
 awak read api --screen             # terminal workspace screen
 awak notify "deploy finished"
 awak interrupt api
+awak update [--check]              # install the latest release
 ```
 
 Inside a workspace, `awak send` marks the message as coming from that
@@ -54,6 +62,12 @@ workspace (`[from api] …`), so one agent can hand work to another and wait
 for the answer. The CLI needs the app to be running.
 
 ## Install
+
+Website and downloads: https://awak.ployin.dev
+
+```
+curl -fsSL https://awak.ployin.dev/install.sh | sh
+```
 
 Each platform gets one self-contained binary: `awak-<version>-macos`
 (universal: Apple Silicon and Intel) or `awak-<version>-linux-x86_64` /
@@ -94,7 +108,17 @@ cargo build --release
 Linux needs the usual windowing libraries at run time (Wayland or X11,
 libxkbcommon). GitHub Actions (`.github/workflows/build.yml`) builds the
 universal macOS binary (with `lipo`) and the Linux binaries; pushing a tag
-`v*` publishes them as a GitHub release.
+`v*` publishes them as a GitHub release. Then publish the website and the
+update feed (needs the `ployin` CLI, logged in):
+
+```
+deploy/site/build.sh v0.2.4
+```
+
+It lays out https://awak.ployin.dev (page, `install.sh`, `latest.json`,
+`v<version>/` binaries and `SHA256SUMS`) and deploys it as the Ployin
+project `awak`. Running apps see the new version within 6 hours, or at
+their next start.
 
 `cargo test --profile deploy` renders the main screens headlessly into
 `/tmp/awak-snapshots/*.png` (or `$AWAK_SNAPSHOTS`), handy for checking the

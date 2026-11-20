@@ -14,6 +14,7 @@ mod ipc;
 mod ops;
 mod sched;
 mod term;
+mod update;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -68,6 +69,18 @@ enum Cmd {
         mode: Option<String>,
         prompt: Vec<String>,
     },
+    /// Run a one-time prompt and print the reply (no workspace is kept open).
+    Ask {
+        #[arg(long, default_value = ".")]
+        cwd: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        #[arg(long)]
+        timeout: Option<u64>,
+        prompt: Vec<String>,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -82,6 +95,15 @@ enum Cmd {
         /// Only install the command, no app entry.
         #[arg(long)]
         no_app: bool,
+    },
+    /// Update awak to the latest release from awak.ployin.dev.
+    Update {
+        /// Only report whether an update is available.
+        #[arg(long)]
+        check: bool,
+        /// Reinstall even if this is the latest version.
+        #[arg(long)]
+        force: bool,
     },
     /// Called by Claude Code hooks (internal).
     #[command(hide = true)]
@@ -171,6 +193,7 @@ fn main() -> anyhow::Result<()> {
             res.map_err(|e| anyhow::anyhow!("{e}"))
         }
         Some(Cmd::Install { no_app }) => install::run(no_app),
+        Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
         Some(cmd) => rt.block_on(client(cmd)),
     }
 }
@@ -232,6 +255,14 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             .await?;
             println!("created {} ({})", r["name"].as_str().unwrap_or(""), r["id"].as_str().unwrap_or(""));
         }
+        Cmd::Ask { cwd, model, mode, timeout, prompt } => {
+            let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
+            let prompt = joined_or_stdin(prompt)?;
+            let r = call(json!({"op": "ask", "cwd": cwd, "model": model, "mode": mode, "prompt": prompt,
+                                "timeout": timeout, "from": me()}))
+            .await?;
+            println!("{}", r["reply"].as_str().unwrap_or(""));
+        }
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;
             call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;
@@ -252,7 +283,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open | Cmd::Install { .. } => unreachable!(),
+        Cmd::Open | Cmd::Install { .. } | Cmd::Update { .. } => unreachable!(),
     }
     Ok(())
 }

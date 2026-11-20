@@ -91,8 +91,21 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 permission_mode: s(req, "mode").map(str::to_string),
                 prompt: s(req, "prompt").map(str::to_string),
                 from: s(req, "from").and_then(|f| app.resolve(f)).map(|w| w.name),
+                oneshot: false,
             };
             Ok(serde_json::to_value(ops::create(app, b).await?)?)
+        }
+        "ask" => {
+            let b = NewWs {
+                cwd: need("cwd")?.to_string(),
+                model: s(req, "model").map(str::to_string),
+                permission_mode: s(req, "mode").map(str::to_string),
+                prompt: Some(need("prompt")?.to_string()),
+                from: s(req, "from").and_then(|f| app.resolve(f)).map(|w| w.name),
+                ..NewWs::default()
+            };
+            let (w, reply) = ops::ask(app, b, req["timeout"].as_u64()).await?;
+            Ok(json!({"workspace": w.name, "reply": reply}))
         }
         "notify" => {
             let w = s(req, "workspace").and_then(|k| app.resolve(k));
@@ -174,6 +187,23 @@ mod tests {
         assert!(app.usage.lock().unwrap().is_some(), "no plan usage reported");
         let read = call(&sock, json!({"op": "read", "target": "probe"})).await.unwrap();
         assert!(read["replies"][0].as_str().unwrap().to_lowercase().contains("pong"));
+        // One-time prompt: reply comes back, Claude's process is gone, and the
+        // workspace is listed as a quick prompt.
+        let r = call(&sock, json!({"op": "ask", "cwd": dir.join("work").display().to_string(),
+                                   "model": "haiku", "prompt": "Reply with just the word ping", "timeout": 120}))
+        .await
+        .unwrap();
+        assert!(r["reply"].as_str().unwrap().to_lowercase().contains("ping"), "ask reply was {}", r["reply"]);
+        let q = app.resolve(r["workspace"].as_str().unwrap()).unwrap();
+        assert!(q.oneshot);
+        assert!(!app.procs.lock().unwrap().contains_key(&q.id), "quick prompt process still registered");
+        for _ in 0..50 {
+            if app.get(&q.id).unwrap().status == crate::app::Status::Stopped {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(app.get(&q.id).unwrap().status, crate::app::Status::Stopped, "claude did not exit");
         let err = call(&sock, json!({"op": "send", "target": "nobody", "text": "x"})).await;
         assert!(err.is_err());
         crate::ops::stop(&app, w["id"].as_str().unwrap());

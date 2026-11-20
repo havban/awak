@@ -63,6 +63,10 @@ pub struct Workspace {
     pub branch: Option<String>,
     #[serde(default)]
     pub cost_usd: f64,
+    /// A one-time prompt: Claude exits after replying, and the sidebar lists
+    /// it under "Quick prompts" instead of with the workspaces.
+    #[serde(default)]
+    pub oneshot: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

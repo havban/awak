@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>awak · a desktop app for running Claude Code agents</title>
+<meta name="description" content="awak is a native desktop app for macOS and Linux that runs Claude Code agents in workspaces, with status, notifications, permission prompts and a CLI so agents can work together.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta property="og:title" content="awak">
+<meta property="og:description" content="Run a crew of Claude Code agents from one native window.">
+<meta property="og:image" content="https://awak.ployin.dev/img/chat.png">
+<style>
+  :root {
+    --bg: #16181d; --panel: #1c1f26; --panel2: #252933; --border: #323744;
+    --fg: #e3e6ec; --muted: #8d94a3; --accent: #e8a15c; --blue: #7fb5ff;
+    --green: #6fcf8e; --orange: #f0a04b; --purple: #b99cff;
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre { font-family: var(--mono); font-size: 0.9em; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  header { position: sticky; top: 0; z-index: 10; background: rgba(22,24,29,.85); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+  header .wrap { display: flex; align-items: center; gap: 12px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 700; font-size: 19px; }
+  .brand img { width: 30px; height: 30px; }
+  nav { margin-left: auto; display: flex; gap: 22px; font-size: 15px; }
+  nav a { color: var(--muted); }
+  nav a:hover { color: var(--fg); text-decoration: none; }
+
+  .hero { padding: 84px 0 40px; text-align: center; }
+  .hero img.logo { width: 112px; height: 112px; }
+  h1 { font-size: clamp(34px, 5.4vw, 58px); line-height: 1.1; margin: 22px 0 16px; letter-spacing: -0.02em; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { font-size: 19px; color: var(--muted); max-width: 720px; margin: 0 auto; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; margin: 34px 0 18px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--fg); font-weight: 600; font-size: 15.5px;
+  }
+  .btn:hover { text-decoration: none; border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #1a1206; }
+  .btn.primary:hover { background: #f0b274; }
+  .btn small { font-weight: 500; opacity: .75; }
+  .oneliner {
+    display: inline-flex; align-items: center; gap: 12px; max-width: 100%;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 10px 10px 16px;
+  }
+  .oneliner code { color: var(--fg); white-space: nowrap; overflow-x: auto; }
+  .oneliner code::before { content: "$ "; color: var(--muted); }
+  .copy { font: inherit; font-size: 13px; background: var(--panel2); color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  .copy:hover { border-color: var(--muted); }
+  .version { color: var(--muted); font-size: 14px; margin-top: 12px; }
+
+  .shot { margin: 46px auto 0; max-width: 1080px; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+  .shot img { display: block; width: 100%; height: auto; }
+
+  section { padding: 76px 0 10px; }
+  h2 { font-size: 32px; margin: 0 0 10px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 34px; max-width: 760px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 22px; }
+  .card h3 { margin: 0 0 8px; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .pair figure { margin: 0; }
+  .pair img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+  figcaption { color: var(--muted); font-size: 14.5px; margin-top: 10px; }
+
+  pre {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 22px; overflow-x: auto; line-height: 1.7; margin: 0;
+  }
+  pre .c { color: var(--muted); }
+  pre .p { color: var(--accent); }
+  .steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+  .steps .card h3 { font-size: 16px; }
+  .steps pre { padding: 12px 14px; font-size: 14px; margin-top: 10px; }
+  ul.req { color: var(--muted); padding-left: 20px; }
+  ul.req li { margin: 6px 0; }
+  ul.req b { color: var(--fg); }
+
+  footer { margin-top: 90px; border-top: 1px solid var(--border); padding: 28px 0 50px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; }
+  footer .grow { flex: 1; }
+
+  @media (max-width: 760px) {
+    nav { display: none; }
+    .pair { grid-template-columns: 1fr; }
+    .hero { padding-top: 56px; }
+    .oneliner code { font-size: 12.5px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="#"><img src="/icon.svg" alt="">awak</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#agents">Agents together</a>
+      <a href="#cli">CLI</a>
+      <a href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <img class="logo" src="/icon.svg" alt="awak logo">
+    <h1>Run a crew of <em>Claude Code</em> agents<br>from one native window.</h1>
+    <p class="lead">awak is a desktop app for macOS and Linux. Every agent gets its own workspace, and you see at a glance which one is working, which one is done, and which one needs you.</p>
+    <div class="cta">
+      <a class="btn primary" href="/v__VERSION__/awak-__VERSION__-macos" download>Download for macOS <small>Apple Silicon + Intel</small></a>
+      <a class="btn" href="/v__VERSION__/awak-__VERSION__-linux-x86_64" download>Linux x86_64</a>
+      <a class="btn" href="/v__VERSION__/awak-__VERSION__-linux-aarch64" download>Linux ARM64</a>
+    </div>
+    <div class="oneliner">
+      <code id="oneliner">curl -fsSL https://awak.ployin.dev/install.sh | sh</code>
+      <button class="copy" data-copy="oneliner">Copy</button>
+    </div>
+    <p class="version">Version __VERSION__ · one binary, no installer · <a href="/v__VERSION__/SHA256SUMS">SHA256SUMS</a></p>
+    <div class="shot"><img src="/img/chat.png" alt="awak window: workspaces in the sidebar, a chat with tool calls and a permission prompt" width="2560" height="1600"></div>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>Everything your agents are doing, in one place</h2>
+      <p class="sub">awak runs the Claude Code you already have, with your own login and settings. It adds the window around it.</p>
+      <div class="grid">
+        <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Workspaces at a glance</h3><p>A sidebar with every agent: idle, working or waiting for you, its folder and git branch, what it is doing right now, and its last reply. The one that needs you gets an orange ring.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Permission prompts as buttons</h3><p>Allow, Always allow or Deny right in the chat. Questions show their options; plans show up for approval.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chat workspaces render replies, diffs and tool output. Terminal workspaces run Claude Code's own interface in tmux and keep running when you quit awak.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Quick prompts</h3><p>Ask once, get the answer, done. Claude exits after replying and the result stays under Quick prompts, out of the way of your workspaces.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a workspace on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--muted)"></span>Your Claude plan, not an API bill</h3><p>awak always uses your Claude account login and shows how much of your 5-hour and weekly limits you have used. An API key in your shell is never picked up by accident.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Notifications</h3><p>When an agent finishes or needs permission, awak tells you: in the window, or with a system notification while you are elsewhere.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="agents">
+    <div class="wrap">
+      <h2>Agents that work together</h2>
+      <p class="sub">Every Claude that awak starts can use the <code>awak</code> command, so one agent can hand work to another and wait for the answer.</p>
+      <div class="pair">
+        <figure>
+<pre><span class="c"># inside the "api" workspace, Claude runs:</span>
+<span class="p">$</span> awak list
+<span class="p">$</span> awak send reviewer --wait "review the diff in src/cart.rs"
+<span class="c">The diff looks good. Two small notes on
+error handling: …</span>
+
+<span class="c"># the reviewer sees the message as</span>
+<span class="c"># "from api" in its own chat</span></pre>
+          <figcaption>An agent asks another one and gets its reply back.</figcaption>
+        </figure>
+        <figure>
+          <img src="/img/quick.png" alt="awak quick prompt form" loading="lazy" width="2560" height="1600">
+          <figcaption>Quick prompt: a folder, a prompt, Run.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="cli">
+    <div class="wrap">
+      <h2>One binary: the app and the CLI</h2>
+      <p class="sub"><code>awak</code> opens the window. Every other command talks to the running app, from your terminal or from an agent.</p>
+<pre><span class="p">$</span> awak                                   <span class="c"># open the app</span>
+<span class="p">$</span> awak ask "why does the build fail?"    <span class="c"># one-time prompt in this folder, prints the reply</span>
+<span class="p">$</span> awak new --name api --cwd ~/shop "add a discount field to the cart"
+<span class="p">$</span> awak new --terminal --cwd ~/shop       <span class="c"># Claude Code's own interface, in tmux</span>
+<span class="p">$</span> awak send api "also update the changelog"
+<span class="p">$</span> awak send reviewer --wait "review the diff"   <span class="c"># prints the reply</span>
+<span class="p">$</span> awak read api -n 3                     <span class="c"># last 3 replies</span>
+<span class="p">$</span> awak list
+<span class="p">$</span> awak notify "deploy finished"
+<span class="p">$</span> awak update                            <span class="c"># install the latest version</span></pre>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Install</h2>
+      <p class="sub">One command downloads the right binary, checks its checksum, and adds awak to Applications (macOS) or your app menu (Linux).</p>
+      <div class="steps">
+        <div class="card">
+          <h3>Install script</h3>
+          <p>macOS and Linux, x86_64 and ARM64.</p>
+          <pre>curl -fsSL https://awak.ployin.dev/install.sh | sh</pre>
+        </div>
+        <div class="card">
+          <h3>Or download the binary</h3>
+          <p>Then make it executable and let it install itself. A browser download on macOS also needs the <code>xattr</code> line.</p>
+          <pre>chmod +x awak-__VERSION__-macos
+xattr -d com.apple.quarantine awak-__VERSION__-macos
+./awak-__VERSION__-macos install</pre>
+        </div>
+      </div>
+      <h3 style="margin:36px 0 6px">Requirements</h3>
+      <ul class="req">
+        <li><b>Claude Code</b> installed and logged in with your Claude account. awak finds it on your shell's PATH.</li>
+        <li><b>tmux</b> for terminal workspaces (macOS: <code>brew install tmux</code>). Chat workspaces work without it.</li>
+        <li>macOS 11 or later, or Linux with Wayland or X11.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>awak __VERSION__</span>
+    <span class="grow"></span>
+    <span>An independent app that runs Claude Code. Not affiliated with Anthropic.</span>
+    <span>Hosted on <a href="https://ployin.dev">Ployin</a></span>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll(".copy").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const text = document.getElementById(b.dataset.copy).textContent;
+      try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+      catch { b.textContent = "Select and copy"; }
+      setTimeout(() => (b.textContent = "Copy"), 1600);
+    });
+  });
+</script>
+</body>
+</html>

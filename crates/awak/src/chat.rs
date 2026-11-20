@@ -377,6 +377,10 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 app.notify(Some(id), format!("{} finished", w.name), shorten(&text, 200));
             }
             app.emit(Out::Done { id: id.to_string(), text });
+            if app.get(id).is_some_and(|w| w.oneshot) {
+                // Dropping the stdin sender closes Claude's input; it exits.
+                app.procs.lock().unwrap().remove(id);
+            }
         }
         _ => {}
     }

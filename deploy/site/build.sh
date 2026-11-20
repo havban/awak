@@ -1,0 +1,25 @@
+#!/bin/sh
+# Builds the awak.ployin.dev site for a release and deploys it:
+#   deploy/site/build.sh v0.2.4            (needs gh and the ployin CLI)
+#   deploy/site/build.sh v0.2.4 --no-deploy
+# Layout: index.html, install.sh, latest.json, icon.svg, img/,
+#         v<version>/awak-<version>-{macos,linux-x86_64,linux-aarch64}, SHA256SUMS
+# Binaries come from the GitHub release; a deploy replaces the whole site,
+# so only the latest version is kept (the updater only needs that one).
+set -eu
+cd "$(dirname "$0")"
+TAG=$1
+VERSION=${TAG#v}
+OUT=out
+PLOYIN=${PLOYIN:-ployin}
+
+rm -rf "$OUT"
+mkdir -p "$OUT/v$VERSION" "$OUT/img"
+gh release download "$TAG" --repo havban/awak --dir "$OUT/v$VERSION" --pattern 'awak-*'
+(cd "$OUT/v$VERSION" && chmod +x awak-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
+cp install.sh icon.svg "$OUT/"
+cp img/*.png "$OUT/img/"
+sed "s/__VERSION__/$VERSION/g" index.html > "$OUT/index.html"
+printf '{"version":"%s","url":"https://awak.ployin.dev/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
+echo "built $OUT for v$VERSION"
+[ "${2:-}" = "--no-deploy" ] || "$PLOYIN" deploy "$OUT" --project awak

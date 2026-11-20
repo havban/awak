@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::markdown;
+use iced::widget::{markdown, text_editor};
 use serde_json::Value;
 
 pub enum Item {
@@ -26,6 +26,10 @@ pub struct ChatLog {
     pub expanded: HashSet<usize>,
     /// Chosen answers to AskUserQuestion prompts: request id → question → label.
     pub answers: HashMap<String, HashMap<String, String>>,
+    /// Items shown as selectable text instead of their normal view.
+    pub selecting: HashMap<usize, text_editor::Content>,
+    /// Item whose right-click menu is open.
+    pub menu: Option<usize>,
     /// Highest event sequence number seen. An event can reach the view twice:
     /// once in the log read from disk, once live from the event bus.
     last_seq: u64,
@@ -80,7 +84,65 @@ fn duration(ms: Option<u64>) -> String {
     }
 }
 
+/// Links in a message: Markdown `[text](url)` targets and bare http(s) URLs.
+pub fn links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut push = |u: &str| {
+        let u = u.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', '`']).to_string();
+        if !u.is_empty() && !out.contains(&u) {
+            out.push(u);
+        }
+    };
+    for (i, _) in text.match_indices("](") {
+        let rest = &text[i + 2..];
+        if let Some(end) = rest.find(')') {
+            let target = rest[..end].split_whitespace().next().unwrap_or("");
+            if target.contains("://") || target.starts_with("mailto:") {
+                push(target);
+            }
+        }
+    }
+    for scheme in ["https://", "http://"] {
+        for (i, _) in text.match_indices(scheme) {
+            let rest = &text[i..];
+            let end = rest.find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '<' | '"' | '`' | ']')).unwrap_or(rest.len());
+            push(&rest[..end]);
+        }
+    }
+    out
+}
+
 impl ChatLog {
+    /// The text of an item, as plain text (Markdown source for replies).
+    pub fn plain(&self, i: usize) -> String {
+        match self.items.get(i) {
+            Some(Item::User { text, .. }) => text.clone(),
+            Some(Item::Text { raw, .. }) => raw.clone(),
+            Some(Item::Thinking(t)) => t.clone(),
+            Some(Item::Tool { name, summary, input, result }) => {
+                let mut s = format!("{name} {summary}");
+                if name == "Bash" {
+                    s = input["command"].as_str().unwrap_or(summary).to_string();
+                }
+                if let Some((out, _)) = result {
+                    s.push_str("\n\n");
+                    s.push_str(out);
+                }
+                s
+            }
+            Some(Item::Perm { req, .. }) => serde_json::to_string_pretty(&req["input"]).unwrap_or_default(),
+            Some(Item::Result { label, .. }) => label.clone(),
+            Some(Item::Sys { text, .. }) => text.clone(),
+            None => String::new(),
+        }
+    }
+
+    pub fn select(&mut self, i: usize) {
+        let text = self.plain(i);
+        self.selecting.insert(i, text_editor::Content::with_text(&text));
+        self.menu = None;
+    }
+
     pub fn from_events(evs: &[Value]) -> Self {
         let mut log = ChatLog::default();
         for e in evs {
