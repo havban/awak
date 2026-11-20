@@ -7,7 +7,13 @@ set -eu
 SITE=https://awak.ployin.dev
 
 case "$(uname -s)" in
-  Darwin) platform=macos ;;
+  Darwin)
+    case "$(uname -m)" in
+      arm64) platform=macos ;;
+      *) echo "Prebuilt awak is for Apple Silicon Macs. On an Intel Mac, build it from source:" >&2
+         echo "  git clone <the awak repository> && cd awak && cargo build --release && ./target/release/awak install" >&2
+         exit 1 ;;
+    esac ;;
   Linux)
     case "$(uname -m)" in
       x86_64 | amd64) platform=linux-x86_64 ;;

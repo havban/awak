@@ -75,8 +75,8 @@ curl -fsSL https://awak.ployin.dev/install.sh | sh
 ```
 
 Each platform gets one self-contained binary: `awak-<version>-macos`
-(universal: Apple Silicon and Intel) or `awak-<version>-linux-x86_64` /
-`-linux-aarch64`.
+(Apple Silicon) or `awak-<version>-linux-x86_64` / `-linux-aarch64`. There
+is no prebuilt binary for Intel Macs; build from source (below).
 
 ```
 chmod +x awak-*-macos
@@ -103,16 +103,22 @@ Requirements:
 - tmux for terminal workspaces (macOS: `brew install tmux`). Chat
   workspaces work without it.
 
-## Build
+## Build from source
+
+Needed on Intel Macs; works anywhere with Rust (stable) installed:
 
 ```
+git clone <this repository> && cd awak
 cargo build --release
-./target/release/awak
+./target/release/awak install    # optional: ~/.local/bin and Applications
 ```
+
+The Update button cannot fetch builds for Intel Macs; pull and rebuild
+instead.
 
 Linux needs the usual windowing libraries at run time (Wayland or X11,
 libxkbcommon). GitHub Actions (`.github/workflows/build.yml`) builds the
-universal macOS binary (with `lipo`) and the Linux binaries; pushing a tag
+Apple Silicon macOS binary and the Linux binaries; pushing a tag
 `v*` publishes them as a GitHub release. Then publish the website and the
 update feed (needs the `ployin` CLI, logged in):
 

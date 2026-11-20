@@ -9,16 +9,15 @@ on:
 
 jobs:
   macos:
-    # One universal binary for Apple Silicon and Intel.
+    # Apple Silicon only. Intel Macs build from source (see README).
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --target aarch64-apple-darwin
-      - run: cargo build --release --target x86_64-apple-darwin
       - run: packaging/package.sh macos
       - uses: actions/upload-artifact@v4
         with:

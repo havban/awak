@@ -26,10 +26,11 @@ pub struct Latest {
     pub url: String,
 }
 
-/// `awak-<version>-macos` (universal) or `awak-<version>-linux-<arch>`.
+/// `awak-<version>-macos` (Apple Silicon) or `awak-<version>-linux-<arch>`.
 fn asset_name(version: &str) -> anyhow::Result<String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", _) => Ok(format!("awak-{version}-macos")),
+        ("macos", "aarch64") => Ok(format!("awak-{version}-macos")),
+        ("macos", _) => bail!("there are no prebuilt awak builds for Intel Macs; build from source (see the README)"),
         ("linux", arch @ ("x86_64" | "aarch64")) => Ok(format!("awak-{version}-linux-{arch}")),
         (os, arch) => bail!("no prebuilt awak for {os} {arch}"),
     }
@@ -73,7 +74,8 @@ pub async fn latest() -> anyhow::Result<Latest> {
 /// The newer version, if there is one.
 pub async fn check() -> anyhow::Result<Option<Latest>> {
     let l = latest().await?;
-    Ok(newer(&l.version, CURRENT).then_some(l))
+    // Nothing to offer where there is no prebuilt binary (Intel Macs).
+    Ok((newer(&l.version, CURRENT) && asset_name(&l.version).is_ok()).then_some(l))
 }
 
 /// Writes `bytes` over the executable at `exe` (atomically: write beside it,

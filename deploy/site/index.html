@@ -122,7 +122,7 @@
     <h1>Run a crew of <em>Claude Code</em> agents<br>from one native window.</h1>
     <p class="lead">awak is a desktop app for macOS and Linux. Every agent gets its own workspace, and you see at a glance which one is working, which one is done, and which one needs you.</p>
     <div class="cta">
-      <a class="btn primary" href="/v__VERSION__/awak-__VERSION__-macos" download>Download for macOS <small>Apple Silicon + Intel</small></a>
+      <a class="btn primary" href="/v__VERSION__/awak-__VERSION__-macos" download>Download for macOS <small>Apple Silicon</small></a>
       <a class="btn" href="/v__VERSION__/awak-__VERSION__-linux-x86_64" download>Linux x86_64</a>
       <a class="btn" href="/v__VERSION__/awak-__VERSION__-linux-aarch64" download>Linux ARM64</a>
     </div>
@@ -199,7 +199,7 @@ error handling: …</span>
       <div class="steps">
         <div class="card">
           <h3>Install script</h3>
-          <p>macOS and Linux, x86_64 and ARM64.</p>
+          <p>Apple Silicon Macs, and Linux on x86_64 or ARM64.</p>
           <pre>curl -fsSL https://awak.ployin.dev/install.sh | sh</pre>
         </div>
         <div class="card">
@@ -214,7 +214,7 @@ xattr -d com.apple.quarantine awak-__VERSION__-macos
       <ul class="req">
         <li><b>Claude Code</b> installed and logged in with your Claude account. awak finds it on your shell's PATH.</li>
         <li><b>tmux</b> for terminal workspaces (macOS: <code>brew install tmux</code>). Chat workspaces work without it.</li>
-        <li>macOS 11 or later, or Linux with Wayland or X11.</li>
+        <li>A Mac with Apple Silicon (macOS 11 or later), or Linux (x86_64 or ARM64) with Wayland or X11. Intel Macs can build awak from source with Rust: <code>cargo build --release</code>.</li>
       </ul>
     </div>
   </section>
