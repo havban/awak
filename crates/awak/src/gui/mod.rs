@@ -182,6 +182,7 @@ pub struct Gui {
     pub toasts: Vec<Toast>,
     pub focused: bool,
     pub home: String,
+    pub usage: Option<crate::app::Usage>,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -197,6 +198,7 @@ impl Gui {
             .unwrap_or_default();
         let last_cwd = ui["last_cwd"].as_str().unwrap_or("~").to_string();
         let schedules = app.schedules.lock().unwrap().clone();
+        let usage = app.usage.lock().unwrap().clone();
         let mut g = Gui {
             workspaces: app.list(),
             schedules,
@@ -228,6 +230,7 @@ impl Gui {
             toasts: vec![],
             focused: true,
             home: std::env::var("HOME").unwrap_or_default(),
+            usage,
             app,
         };
         g.browse(&last_cwd);
@@ -380,6 +383,7 @@ impl Gui {
             }
             Out::Notify { id, title, body } => self.notify(id, title, body),
             Out::Scheds { list } => self.schedules = list,
+            Out::Usage { usage } => self.usage = Some(usage),
             Out::Done { .. } => {}
         }
         Task::none()
@@ -782,6 +786,9 @@ mod tests {
         )
         .unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.to_path_buf(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now().timestamp();
+        *app.usage.lock().unwrap() =
+            Some(crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) });
         // Loading marks everything stopped (no live processes); restore the
         // live-looking state for the pictures.
         for w in list {

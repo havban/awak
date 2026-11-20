@@ -170,6 +170,8 @@ mod tests {
         assert!(reply.contains("pong"), "reply was {reply}");
         let list = call(&sock, json!({"op": "list"})).await.unwrap();
         assert_eq!(list[0]["status"], "idle");
+        // Logged in with a Claude plan, Claude reports how much of it is used.
+        assert!(app.usage.lock().unwrap().is_some(), "no plan usage reported");
         let read = call(&sock, json!({"op": "read", "target": "probe"})).await.unwrap();
         assert!(read["replies"][0].as_str().unwrap().to_lowercase().contains("pong"));
         let err = call(&sock, json!({"op": "send", "target": "nobody", "text": "x"})).await;

@@ -67,6 +67,24 @@ pub struct Workspace {
     pub updated_at: DateTime<Utc>,
 }
 
+/// How much of the Claude plan's limits is used, as Claude reports it after
+/// each turn. Only subscription logins (Pro/Max) report this.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    /// Share of the 5-hour window used, 0.0 to 1.0, and when it resets
+    /// (Unix seconds).
+    pub five_hour: Option<(f64, i64)>,
+    pub seven_day: Option<(f64, i64)>,
+}
+
+/// Credentials that would make Claude bill an API account instead of the
+/// user's Claude plan. awak removes them unless AWAK_USE_API_KEY=1.
+pub const API_KEY_VARS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+pub fn use_api_key() -> bool {
+    std::env::var("AWAK_USE_API_KEY").is_ok_and(|v| v == "1" || v == "true")
+}
+
 /// Messages pushed to every browser over /ws (and used internally).
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -80,6 +98,8 @@ pub enum Out {
     Delta { id: String, text: String },
     Notify { id: Option<String>, title: String, body: String },
     Scheds { list: Vec<Schedule> },
+    /// Plan usage reported by Claude (subscription logins only).
+    Usage { usage: Usage },
     /// A turn finished; `text` is the final reply.
     Done { id: String, text: String },
 }
@@ -96,6 +116,7 @@ pub struct App {
     pub workspaces: Mutex<Vec<Workspace>>,
     pub procs: Mutex<HashMap<String, ChatProc>>,
     pub schedules: Mutex<Vec<Schedule>>,
+    pub usage: Mutex<Option<Usage>>,
 }
 
 pub type Shared = Arc<App>;
@@ -124,6 +145,7 @@ impl App {
             workspaces: Mutex::new(workspaces),
             procs: Mutex::new(HashMap::new()),
             schedules: Mutex::new(schedules),
+            usage: Mutex::new(None),
         })
     }
 

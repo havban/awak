@@ -77,6 +77,14 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     }
     c.args(["-e", "TERM=xterm-256color"]);
     // More than one argument: tmux runs the command directly, no shell quoting.
+    if !crate::app::use_api_key() {
+        // `env -u` because a running tmux server keeps the environment it
+        // started with, which may contain an API key.
+        c.arg("env");
+        for k in crate::app::API_KEY_VARS {
+            c.args(["-u", k]);
+        }
+    }
     c.arg(&app.claude);
     c.args(["--settings", &hook_settings(app), "--append-system-prompt", &app.system_prompt(w)]);
     c.args(["--permission-mode", &w.permission_mode]);

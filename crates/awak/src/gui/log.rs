@@ -176,9 +176,6 @@ impl ChatLog {
                     "done".to_string()
                 };
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
-                if let Some(c) = ev["total_cost_usd"].as_f64() {
-                    label.push_str(&format!(" · ${c:.4}"));
-                }
                 self.items.push(Item::Result { label, err });
             }
             "awak_init" => {

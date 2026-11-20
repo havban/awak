@@ -59,6 +59,12 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(s) = &w.session_id {
         cmd.args(["--resume", s]);
     }
+    if !crate::app::use_api_key() {
+        // Use the Claude account login (the user's plan), never an API key.
+        for k in crate::app::API_KEY_VARS {
+            cmd.env_remove(k);
+        }
+    }
     cmd.current_dir(&w.cwd)
         .envs(app.child_env(w))
         .stdin(Stdio::piped())
@@ -313,6 +319,17 @@ fn handle(app: &Shared, id: &str, v: Value) {
             });
         }
         "user" => app.record(id, trim(v)),
+        "rate_limit_event" => {
+            let win = |k: &str| {
+                let w = &v["rate_limit_info"]["unifiedWindows"][k];
+                Some((w["utilization"].as_f64()?, w["resetsAt"].as_i64().unwrap_or(0)))
+            };
+            let usage = crate::app::Usage { five_hour: win("five_hour"), seven_day: win("seven_day") };
+            if usage.five_hour.is_some() || usage.seven_day.is_some() {
+                *app.usage.lock().unwrap() = Some(usage.clone());
+                app.emit(Out::Usage { usage });
+            }
+        }
         "control_request" => {
             let r = &v["request"];
             if r["subtype"] == "can_use_tool" {

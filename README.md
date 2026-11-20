@@ -76,6 +76,11 @@ Requirements:
 - Claude Code (`claude`) installed and logged in. awak looks for it on your
   login shell's PATH, `~/.local/bin` and Homebrew; set `AWAK_CLAUDE` to
   override.
+- awak runs Claude on your Claude plan (the login of `claude` itself). It
+  removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from Claude's
+  environment so an API key in your shell is never billed by accident; set
+  `AWAK_USE_API_KEY=1` to use an API key on purpose. The sidebar shows how
+  much of the plan's 5-hour and weekly limits is used.
 - tmux for terminal workspaces (macOS: `brew install tmux`). Chat
   workspaces work without it.
 

@@ -3,7 +3,7 @@
 use iced::border::Radius;
 use iced::font::Weight;
 use iced::widget::{
-    Column, button, column, container, markdown, mouse_area, pick_list, radio, row, rule, scrollable, space, stack,
+    Column, button, column, container, markdown, mouse_area, pick_list, progress_bar, radio, row, rule, scrollable, space, stack,
     text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, color, keyboard};
@@ -173,6 +173,7 @@ impl Gui {
             header,
             rule::horizontal(1),
             scrollable(list).height(Length::Fill),
+            self.usage_view(),
             container(hint).padding([6, 12])
         ])
         .width(300)
@@ -184,6 +185,39 @@ impl Gui {
             ..container::Style::default()
         })
         .into()
+    }
+
+    /// Plan usage, as Claude last reported it (5-hour and weekly limits).
+    fn usage_view(&self) -> Element<'_, Msg> {
+        let Some(u) = &self.usage else {
+            let text = if crate::app::use_api_key() {
+                "Using an API key (AWAK_USE_API_KEY=1)"
+            } else {
+                "Using your Claude plan"
+            };
+            return container(muted(text).size(11.5)).padding([4, 12]).into();
+        };
+        let bar = |label: &'static str, w: Option<(f64, i64)>| -> Element<'_, Msg> {
+            let Some((used, reset)) = w else { return space().into() };
+            let pct = (used * 100.0).round().clamp(0.0, 100.0);
+            let resets = chrono::DateTime::from_timestamp(reset, 0)
+                .map(|t| t.with_timezone(&chrono::Local).format("%a %H:%M").to_string())
+                .unwrap_or_default();
+            let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
+            column![
+                row![muted(label).size(11.5), space().width(Length::Fill), muted(format!("{pct:.0}% · resets {resets}")).size(11.5)],
+                progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
+                    background: PANEL2.into(),
+                    bar: color.into(),
+                    border: Border { radius: Radius::new(2), ..Border::default() },
+                }),
+            ]
+            .spacing(3)
+            .into()
+        };
+        container(column![bar("Plan · 5 hours", u.five_hour), bar("Plan · week", u.seven_day)].spacing(6))
+            .padding([6, 12])
+            .into()
     }
 
     fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
@@ -264,8 +298,10 @@ impl Gui {
         if let Some(m) = &w.model {
             sub = sub.push(muted(format!("· {m}")).size(12));
         }
-        if w.cost_usd > 0.0 {
-            sub = sub.push(muted(format!("· ${:.2}", w.cost_usd)).size(12));
+        // On a Claude plan the cost Claude reports is only what the API would
+        // have charged, so it is shown only when an API key is in use.
+        if self.usage.is_none() && crate::app::use_api_key() && w.cost_usd > 0.0 {
+            sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
         }
         let title = column![
             row![dot(w.status), text(&w.name).font(BOLD).size(15), text(status_label(w)).size(11.5).color(
