@@ -230,7 +230,7 @@ pub struct HireForm {
     pub preset: String,
     pub traits: crate::crew::Traits,
     pub model: String,
-    /// None: follow the autonomy slider.
+    /// None: the default from Settings.
     pub mode: Option<Mode>,
     pub error: Option<String>,
     pub busy: bool,
@@ -1238,14 +1238,14 @@ mod tests {
         };
         let at = |h: i64| (now - chrono::Duration::hours(h)).to_rfc3339();
         std::fs::write(dir.join("crews.json"), json!([
-            {"id": "c1", "name": "Rina", "gender": "female", "preset": "Careful reviewer",
-             "traits": {"thoroughness": 9, "autonomy": 3, "verbosity": 6, "creativity": 3, "skepticism": 9, "formality": 6},
+            {"id": "c1", "name": "Rina", "gender": "female", "preset": "Professional",
+             "traits": {"verbosity": 4, "formality": 9, "warmth": 4, "directness": 6, "humor": 0, "updates": 5},
              "cwd": "/home/dev/projects/shop", "model": null, "permission_mode": "default", "desk": "f6", "created_at": at(48)},
-            {"id": "c2", "name": "Kai", "gender": "nonbinary", "preset": "Skeptic",
-             "traits": {"thoroughness": 7, "autonomy": 2, "verbosity": 5, "creativity": 4, "skepticism": 10, "formality": 5},
+            {"id": "c2", "name": "Kai", "gender": "nonbinary", "preset": "Straight shooter",
+             "traits": {"verbosity": 2, "formality": 4, "warmth": 3, "directness": 9, "humor": 1, "updates": 3},
              "cwd": "/home/dev/projects/shop-api", "model": null, "permission_mode": "default", "desk": "h8", "created_at": at(24)},
-            {"id": "c3", "name": "Leo", "gender": "male", "preset": "Fast prototyper",
-             "traits": {"thoroughness": 3, "autonomy": 8, "verbosity": 3, "creativity": 8, "skepticism": 3, "formality": 3},
+            {"id": "c3", "name": "Leo", "gender": "male", "preset": "Cheerful",
+             "traits": {"verbosity": 5, "formality": 2, "warmth": 9, "directness": 4, "humor": 7, "updates": 6},
              "cwd": "/home/dev/projects/shop", "model": null, "permission_mode": "auto", "desk": "i9", "created_at": at(200),
              "archived_at": at(30), "brief": "Quick prototypes of checkout ideas"}
         ]).to_string()).unwrap();
@@ -1455,7 +1455,7 @@ mod tests {
         shot(&gui, &out, "settings");
         let _ = gui.update(Msg::ShowHire);
         let _ = gui.update(Msg::HireName("Maya".into()));
-        for c in "Someone careful who reviews our payment code for security issues.".chars() {
+        for c in "Pairs with our junior developers; patient, explains the why.".chars() {
             let _ = gui.update(Msg::HireBrief(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
         }
         let _ = gui.update(Msg::Suggested(crate::crew::suggest_by_keywords(&gui.hire.brief.text())));

@@ -12,17 +12,20 @@ app through its control socket.
 
 ## Features
 
-- **Crew mode**: hire crew members with a name, gender and character
-  (presets or sliders for thoroughness, autonomy, verbosity, creativity,
-  skepticism, formality). Talk to them in their chat; work you give them
+- **Crew mode**: hire crew members with a name, gender and personality.
+  The personality (presets, or sliders for verbosity, formality, warmth,
+  directness, humor and how often they update you) only changes how they
+  talk to you: every crew member and sub-agent works to the same standard
+  (thorough, verified, the best solution they can find). Talk to them in their chat; work you give them
   becomes jobs on their kanban board (`awak job add`), each run by a
   sub-agent (3 at a time by default, Settings), so they stay available.
   Finished jobs wait in Review: Approve, or Send back with feedback. Each
   has a report, and their own memory file they keep up to date and that the
   others can read. Reminders about jobs waiting for review.
   - **Hire from a description**: describe the role ("someone careful who
-    reviews our payment code") and Pick character lets Claude choose the
-    character, gender and name; the description becomes their role.
+    reviews our payment code; patient with juniors") and Pick personality
+    lets Claude choose the personality, gender and name; the description
+    becomes their role.
   - **See the work**: the sidebar lists each crew member's running
     sub-agents; their page shows Working now (job, current action, latest
     bit of the session). Open any sub-agent to talk to it directly.

@@ -353,7 +353,7 @@ review, and what is next. Use `awak job list` for your board."
         let genders = Gender::ALL.iter().fold(row![].spacing(18), |r, g| {
             r.push(radio(g.label(), *g, Some(f.gender), Msg::HireGender).size(16).text_size(14))
         });
-        let mode = f.mode.unwrap_or_else(|| mode_of(f.traits.permission_mode()));
+        let mode = f.mode.unwrap_or_else(|| mode_of(&self.app.settings().permission_mode));
         let mut dirs = row![].spacing(6);
         if let Some(p) = &self.new.parent {
             dirs = dirs.push(small("‹ ..", "", Msg::Browse(p.clone())));
@@ -362,7 +362,7 @@ review, and what is next. Use `awak job list` for your board."
             dirs = dirs.push(small(d, "", Msg::Browse(format!("{}/{d}", self.new.cwd))));
         }
         let mut pick =
-            button(text(if f.suggesting { "Thinking…" } else { "Pick character" }).size(13)).padding([5, 12]).style(btn(""));
+            button(text(if f.suggesting { "Thinking…" } else { "Pick personality" }).size(13)).padding([5, 12]).style(btn(""));
         if !f.suggesting {
             pick = pick.on_press(Msg::SuggestCharacter);
         }
@@ -380,7 +380,7 @@ review, and what is next. Use `awak job list` for your board."
                 .style(editor_style),
             row![
                 pick,
-                muted("Claude picks the character from your description; you can still adjust it below. The description also becomes their role.").size(12),
+                muted("Claude picks a personality from your description; you can still adjust it below. The description also becomes their role.").size(12),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -403,19 +403,22 @@ review, and what is next. Use `awak job list` for your board."
             .align_y(Alignment::End),
             column![label("Gender"), genders].spacing(6),
             row![
-                column![label("Character"), pick_list(presets, Some(PresetChoice(f.preset.clone())), Msg::HirePreset).text_size(14)].spacing(4),
+                column![label("Personality"), pick_list(presets, Some(PresetChoice(f.preset.clone())), Msg::HirePreset).text_size(14)].spacing(4),
                 container(muted(blurb).size(13)).padding([0, 8]).width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::End),
-            container(sliders).padding(14).style(panel(PANEL, BORDER)),
+            container(column![
+                muted("How they talk to you. Everyone works to the same standard: thorough, verified, the best solution they can find.").size(12.5),
+                sliders,
+            ].spacing(12)).padding(14).style(panel(PANEL, BORDER)),
             rule::horizontal(1),
             label("Works in folder"),
             text_input("folder", &self.new.cwd).on_input(Msg::NewCwd).size(14).style(input_style),
             container(scrollable(dirs.wrap()).height(110)).padding(6).style(panel(PANEL, BORDER)),
             row![
                 column![label("Model"), text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::HireModel).size(14).style(input_style)].spacing(4).width(Length::Fill),
-                column![label("Permissions (follows autonomy)"), pick_list(modes(), Some(mode), Msg::HireMode).text_size(14)].spacing(4).width(Length::Fill),
+                column![label("Permissions"), pick_list(modes(), Some(mode), Msg::HireMode).text_size(14)].spacing(4).width(Length::Fill),
             ]
             .spacing(12),
         ]

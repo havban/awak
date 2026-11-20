@@ -48,56 +48,58 @@ impl Gender {
     }
 }
 
-/// Character traits, each 0 to 10.
+/// The quality bar every crew member and sub-agent works to. A crew
+/// member's character never changes this; it only shapes how they talk.
+pub const WORK_STANDARD: &str = "Your personality only shapes how you talk to the user. It never changes how you \
+work: every job gets your best. Understand the task fully before changing anything, be thorough, verify your \
+work (run the tests and the build, check the result yourself), handle edge cases and errors, question \
+assumptions that look wrong, and choose the best solution, not the quickest one. If something unclear really \
+matters, ask; otherwise use good judgment and say what you assumed.";
+
+/// Personality: how a crew member communicates, each 0 to 10. It does not
+/// affect the quality of their work (see WORK_STANDARD).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
 pub struct Traits {
-    pub thoroughness: u8,
-    pub autonomy: u8,
     pub verbosity: u8,
-    pub creativity: u8,
-    pub skepticism: u8,
     pub formality: u8,
+    pub warmth: u8,
+    pub directness: u8,
+    pub humor: u8,
+    /// How often they keep the user posted.
+    pub updates: u8,
 }
 
 impl Default for Traits {
     fn default() -> Self {
-        Traits { thoroughness: 5, autonomy: 5, verbosity: 5, creativity: 5, skepticism: 5, formality: 5 }
+        Traits { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 3, updates: 5 }
     }
 }
 
 /// The sliders: (name, low end, high end).
 pub const TRAIT_LABELS: [(&str, &str, &str); 6] = [
-    ("Thoroughness", "fast, good enough", "meticulous"),
-    ("Autonomy", "asks first", "just does it"),
-    ("Verbosity", "terse", "detailed"),
-    ("Creativity", "conventional", "inventive"),
-    ("Skepticism", "trusting", "questions everything"),
+    ("Verbosity", "short and to the point", "explains in detail"),
     ("Formality", "casual", "formal"),
+    ("Warmth", "matter-of-fact", "warm and encouraging"),
+    ("Directness", "diplomatic", "blunt"),
+    ("Humor", "serious", "playful"),
+    ("Updates", "reports when done", "keeps you posted"),
 ];
 
 impl Traits {
     pub fn get(&self, i: usize) -> u8 {
-        [self.thoroughness, self.autonomy, self.verbosity, self.creativity, self.skepticism, self.formality][i]
+        [self.verbosity, self.formality, self.warmth, self.directness, self.humor, self.updates][i]
     }
 
     pub fn set(&mut self, i: usize, v: u8) {
         let v = v.min(10);
         match i {
-            0 => self.thoroughness = v,
-            1 => self.autonomy = v,
-            2 => self.verbosity = v,
-            3 => self.creativity = v,
-            4 => self.skepticism = v,
-            _ => self.formality = v,
-        }
-    }
-
-    /// Permission mode that fits the autonomy trait.
-    pub fn permission_mode(&self) -> &'static str {
-        match self.autonomy {
-            0..=3 => "default",
-            4..=7 => "acceptEdits",
-            _ => "auto",
+            0 => self.verbosity = v,
+            1 => self.formality = v,
+            2 => self.warmth = v,
+            3 => self.directness = v,
+            4 => self.humor = v,
+            _ => self.updates = v,
         }
     }
 }
@@ -108,21 +110,21 @@ pub struct Preset {
     pub traits: Traits,
 }
 
-const fn t(thoroughness: u8, autonomy: u8, verbosity: u8, creativity: u8, skepticism: u8, formality: u8) -> Traits {
-    Traits { thoroughness, autonomy, verbosity, creativity, skepticism, formality }
+const fn t(verbosity: u8, formality: u8, warmth: u8, directness: u8, humor: u8, updates: u8) -> Traits {
+    Traits { verbosity, formality, warmth, directness, humor, updates }
 }
 
 pub const PRESETS: [Preset; 7] = [
-    Preset { name: "Balanced", blurb: "A steady all-rounder.", traits: t(5, 5, 5, 5, 5, 5) },
-    Preset { name: "Careful reviewer", blurb: "Reads every line, catches what others miss.", traits: t(9, 3, 6, 3, 9, 6) },
-    Preset { name: "Fast prototyper", blurb: "Gets something working quickly.", traits: t(3, 8, 3, 8, 3, 3) },
-    Preset { name: "Test writer", blurb: "Covers the edge cases.", traits: t(8, 5, 5, 4, 7, 5) },
-    Preset { name: "Docs writer", blurb: "Explains things clearly.", traits: t(7, 5, 8, 5, 4, 6) },
-    Preset { name: "Ops engineer", blurb: "Cautious with anything that runs in production.", traits: t(8, 3, 4, 3, 8, 6) },
-    Preset { name: "Skeptic", blurb: "Questions assumptions before acting.", traits: t(7, 2, 5, 4, 10, 5) },
+    Preset { name: "Balanced", blurb: "Clear and friendly, without fuss.", traits: t(5, 5, 5, 5, 3, 5) },
+    Preset { name: "Straight shooter", blurb: "Short, blunt, no small talk.", traits: t(2, 4, 3, 9, 1, 3) },
+    Preset { name: "Mentor", blurb: "Explains the why, patient and encouraging.", traits: t(8, 5, 8, 4, 3, 6) },
+    Preset { name: "Professional", blurb: "Formal, precise and to the point.", traits: t(4, 9, 4, 6, 0, 5) },
+    Preset { name: "Cheerful", blurb: "Upbeat and warm, with a light touch of humor.", traits: t(5, 2, 9, 4, 7, 6) },
+    Preset { name: "Quiet", blurb: "Says little, reports when the work is done.", traits: t(2, 5, 4, 6, 1, 1) },
+    Preset { name: "Chatty", blurb: "Keeps you posted on every step.", traits: t(7, 3, 7, 5, 5, 10) },
 ];
 
-/// Turns traits into instructions for Claude.
+/// Turns the personality into instructions on how to talk to the user.
 pub fn character_prompt(tr: &Traits) -> String {
     let pick = |v: u8, low: &str, mid: &str, high: &str| match v {
         0..=3 => low.to_string(),
@@ -130,32 +132,17 @@ pub fn character_prompt(tr: &Traits) -> String {
         _ => high.to_string(),
     };
     [
+        pick(tr.verbosity, "Keep replies short and to the point.", "Give replies of moderate length.", "Explain things in detail, including the why."),
+        pick(tr.formality, "Use a casual tone.", "Use a plain, neutral tone.", "Use a formal, precise tone."),
+        pick(tr.warmth, "Be matter-of-fact.", "Be friendly.", "Be warm and encouraging."),
+        pick(tr.directness, "Be diplomatic when giving bad news or disagreeing.", "Be honest and clear.", "Be blunt: say plainly what is wrong or what you think."),
+        pick(tr.humor, "Stay serious.", "A little humor is fine.", "Feel free to be playful and joke."),
         pick(
-            tr.thoroughness,
-            "Favour speed: do what is needed and stop; good enough is fine.",
-            "Be reasonably thorough: check the main cases.",
-            "Be meticulous: verify your work, run the tests, check edge cases.",
+            tr.updates,
+            "Only report when work is done or you need something.",
+            "Give an update at important moments.",
+            "Keep the user posted on each step.",
         ),
-        pick(
-            tr.autonomy,
-            "Ask the user before significant decisions.",
-            "Decide routine things yourself; ask about big or risky ones.",
-            "Work independently and decide for yourself; report what you chose.",
-        ),
-        pick(tr.verbosity, "Keep replies short.", "Give replies of moderate length.", "Explain your reasoning in detail."),
-        pick(
-            tr.creativity,
-            "Prefer conventional, proven solutions.",
-            "Balance proven solutions with new ideas.",
-            "Look for inventive solutions and suggest alternatives.",
-        ),
-        pick(
-            tr.skepticism,
-            "Take instructions at face value.",
-            "Check assumptions when something looks off.",
-            "Question assumptions and double-check claims before acting on them.",
-        ),
-        pick(tr.formality, "Use a casual, friendly tone.", "Use a plain, neutral tone.", "Use a formal, precise tone."),
     ]
     .join(" ")
 }
@@ -301,7 +288,9 @@ fn others_text(app: &Shared, me: &str) -> String {
 pub fn desk_prompt(app: &Shared, c: &Crew) -> String {
     let limit = app.settings().crew_max_subagents;
     format!(
-        "You are {name} ({pronouns}), a member of the user's crew in awak.{role} Your character: {character}\n\n\
+        "You are {name} ({pronouns}), a member of the user's crew in awak.{role}\n\nHow you talk to the user: \
+{character}\n\n{standard} The same goes for the jobs you plan: give each one clear, complete instructions so \
+the sub-agent can do its best work.\n\n\
 You are the crew member, not the worker. When the user gives you work, do not do it yourself in this \
 conversation: turn it into clear, self-contained jobs with `awak job add \"<title>\" \"<full instructions>\"`. \
 Each job runs in its own sub-agent in {cwd}; at most {limit} run at once and the rest wait in your backlog. \
@@ -313,6 +302,7 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
         pronouns = c.gender.pronouns(),
         role = if c.brief.trim().is_empty() { String::new() } else { format!(" Your role, in the user's words: \"{}\".", c.brief.trim()) },
         character = character_prompt(&c.traits),
+        standard = WORK_STANDARD,
         cwd = c.cwd,
         memory = memory_path(app, &c.id).display(),
         others = others_text(app, &c.id),
@@ -322,13 +312,14 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
 /// System prompt for a sub-agent doing one job.
 pub fn worker_prompt(app: &Shared, c: &Crew, j: &Job) -> String {
     format!(
-        "You are a sub-agent doing one job for {name}, a member of the user's crew.{role} Work the way {name} would: \
-{character}\n\nThe job: \"{title}\". Do it completely, then reply with a short report: what you did, what is \
-left, and anything the user must check. {name}'s memory file is {memory}: read it for context, and append notes \
+        "You are a sub-agent doing one job for {name}, a member of the user's crew.{role}\n\n{standard}\n\nThe job: \
+\"{title}\". Do it completely, then reply with a report: what you did, how you verified it, what is left, and \
+anything the user must check. Write the report the way {name} talks: {character} {name}'s memory file is {memory}: read it for context, and append notes \
 that would help future jobs under a \"## Notes from jobs\" heading. {others}",
         name = c.name,
         character = character_prompt(&c.traits),
         title = j.title,
+        standard = WORK_STANDARD,
         role = if c.brief.trim().is_empty() { String::new() } else { format!(" {}'s role: \"{}\".", c.name, c.brief.trim()) },
         memory = memory_path(app, &c.id).display(),
         others = others_text(app, &c.id),
@@ -372,7 +363,8 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         bail!("there is already a crew member named {name}");
     }
     let id = new_id();
-    let permission_mode = h.permission_mode.filter(|m| !m.is_empty()).unwrap_or_else(|| h.traits.permission_mode().into());
+    // Personality never affects how they work, permissions included.
+    let permission_mode = h.permission_mode.filter(|m| !m.is_empty()).unwrap_or_else(|| app.settings().permission_mode);
     let desk = ops::create(
         app,
         NewWs {
@@ -495,18 +487,18 @@ pub struct Suggestion {
 pub fn suggest_by_keywords(brief: &str) -> Suggestion {
     let b = brief.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| b.contains(w));
-    let preset = if has(&["review", "audit", "security", "careful", "check"]) {
-        "Careful reviewer"
-    } else if has(&["test", "qa", "coverage", "edge case"]) {
-        "Test writer"
-    } else if has(&["doc", "readme", "write", "explain", "tutorial"]) {
-        "Docs writer"
-    } else if has(&["deploy", "infra", "ops", "server", "production", "ci", "devops"]) {
-        "Ops engineer"
-    } else if has(&["prototype", "fast", "quick", "mvp", "hack", "spike"]) {
-        "Fast prototyper"
-    } else if has(&["question", "challenge", "skeptic", "devil"]) {
-        "Skeptic"
+    let preset = if has(&["blunt", "direct", "no fluff", "no small talk", "straight", "to the point", "terse"]) {
+        "Straight shooter"
+    } else if has(&["teach", "explain", "mentor", "learn", "junior", "patient", "why"]) {
+        "Mentor"
+    } else if has(&["formal", "professional", "client", "enterprise", "precise"]) {
+        "Professional"
+    } else if has(&["cheerful", "fun", "friendly", "upbeat", "joke", "humor", "humour"]) {
+        "Cheerful"
+    } else if has(&["quiet", "silent", "only when done", "don't bother", "do not bother", "minimal"]) {
+        "Quiet"
+    } else if has(&["update", "posted", "progress", "chatty", "every step"]) {
+        "Chatty"
     } else {
         "Balanced"
     };
@@ -529,12 +521,15 @@ pub async fn suggest(app: &Shared, brief: &str) -> Suggestion {
 async fn suggest_with_claude(app: &Shared, brief: &str) -> anyhow::Result<Suggestion> {
     let presets: Vec<String> = PRESETS.iter().map(|p| format!("{} ({})", p.name, p.blurb)).collect();
     let prompt = format!(
-        "Choose a character for an AI coding agent the user wants to hire. The user's description of the role:\n\n\
+        "Choose the personality of an AI coding agent the user wants to hire. The personality is only how the agent \
+communicates with the user (tone, length, warmth, directness, humor, how often it gives updates); every agent \
+works to the same highest standard, so do not encode work quality or caution in it. If the description says \
+nothing about communication, pick what suits working with someone in that role. The user's description:\n\n\
 \"{brief}\"\n\nReply with only a JSON object, no other text: {{\"preset\": one of [{presets}] or \"Custom\", \
-\"traits\": {{\"thoroughness\": 0-10, \"autonomy\": 0-10, \"verbosity\": 0-10, \"creativity\": 0-10, \
-\"skepticism\": 0-10, \"formality\": 0-10}}, \"gender\": \"female\" | \"male\" | \"nonbinary\" (only if the \
+\"traits\": {{\"verbosity\": 0-10, \"formality\": 0-10, \"warmth\": 0-10, \"directness\": 0-10, \
+\"humor\": 0-10, \"updates\": 0-10}}, \"gender\": \"female\" | \"male\" | \"nonbinary\" (only if the \
 description implies one, else null), \"name\": a short first name (only if the description gives one, else null), \
-\"why\": one short sentence}}.",
+\"why\": one short sentence about the personality}}.",
         presets = presets.join(", ")
     );
     let mut cmd = tokio::process::Command::new(&app.claude);
@@ -743,7 +738,26 @@ pub fn summary(app: &Shared, c: &Crew) -> Value {
 
 /// Watches workers finish, resumes interrupted jobs, and reminds the human
 /// about jobs waiting for review.
+/// Crew members hired before personalities were only about communication
+/// had work-style presets ("Careful reviewer", …); they get "Balanced".
+fn migrate(app: &Shared) {
+    let mut changed = false;
+    for c in app.crews.lock().unwrap().iter_mut() {
+        if c.preset != "Custom" && !PRESETS.iter().any(|p| p.name == c.preset) {
+            c.preset = "Balanced".into();
+            c.traits = Traits::default();
+            changed = true;
+        }
+    }
+    if changed {
+        app.save_crew();
+    }
+}
+
 pub async fn run(app: Shared) {
+    migrate(&app);
+    // Desk prompts follow the current wording (work standard, personality).
+    refresh_desks(&app);
     // Jobs that were running when awak quit: continue them, or queue again.
     let interrupted: Vec<Job> = app.jobs.lock().unwrap().iter().filter(|j| j.column == Column::Doing).cloned().collect();
     for j in interrupted {
@@ -857,23 +871,46 @@ mod tests {
 
     #[test]
     fn keywords_pick_a_character() {
-        assert_eq!(suggest_by_keywords("Someone careful to review our payment code for security issues").preset, "Careful reviewer");
-        assert_eq!(suggest_by_keywords("Keep the README and API docs up to date").preset, "Docs writer");
-        assert_eq!(suggest_by_keywords("Quick prototypes of new ideas").preset, "Fast prototyper");
-        assert_eq!(suggest_by_keywords("help me").preset, "Balanced");
+        assert_eq!(suggest_by_keywords("Reviews our payment code; be blunt, no fluff").preset, "Straight shooter");
+        assert_eq!(suggest_by_keywords("Pair with our junior devs and explain the why").preset, "Mentor");
+        assert_eq!(suggest_by_keywords("Writes docs for an enterprise client").preset, "Professional");
+        assert_eq!(suggest_by_keywords("Reviews our payment code for security issues").preset, "Balanced", "the role alone says nothing about tone");
     }
 
     #[test]
-    fn traits_shape_the_character() {
-        let careful = PRESETS.iter().find(|p| p.name == "Careful reviewer").unwrap().traits;
-        assert!(character_prompt(&careful).contains("meticulous"));
-        assert_eq!(careful.permission_mode(), "default");
-        let fast = PRESETS.iter().find(|p| p.name == "Fast prototyper").unwrap().traits;
-        assert!(character_prompt(&fast).contains("Favour speed"));
-        assert_eq!(fast.permission_mode(), "auto");
+    fn personality_is_only_communication() {
+        let blunt = PRESETS.iter().find(|p| p.name == "Straight shooter").unwrap().traits;
+        assert!(character_prompt(&blunt).contains("blunt"));
+        let mentor = PRESETS.iter().find(|p| p.name == "Mentor").unwrap().traits;
+        assert!(character_prompt(&mentor).contains("in detail"));
+        // No personality says anything that lowers the quality of the work.
+        for p in &PRESETS {
+            let text = character_prompt(&p.traits).to_lowercase();
+            for word in ["speed", "good enough", "quick", "skip", "without verifying"] {
+                assert!(!text.contains(word), "{}: {word}", p.name);
+            }
+        }
         let mut t = Traits::default();
         t.set(1, 42);
-        assert_eq!(t.autonomy, 10, "sliders clamp to 10");
+        assert_eq!(t.formality, 10, "sliders clamp to 10");
+    }
+
+    /// Crew members hired with the old work-style characters still load.
+    #[test]
+    fn old_crew_files_load() {
+        let old = r#"[{"id": "c1", "name": "Rina", "gender": "female", "preset": "Careful reviewer",
+            "traits": {"thoroughness": 9, "autonomy": 3, "verbosity": 6, "creativity": 3, "skepticism": 9, "formality": 6},
+            "cwd": "/tmp", "model": null, "permission_mode": "default", "desk": "f6", "created_at": "2026-11-19T10:00:00Z"}]"#;
+        let crews: Vec<Crew> = serde_json::from_str(old).unwrap();
+        assert_eq!(crews[0].traits.verbosity, 6, "kept what still means the same");
+        assert_eq!(crews[0].traits.formality, 6);
+        let dir = std::env::temp_dir().join("awak-migrate-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("crews.json"), old).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir, "claude".into(), String::new()).unwrap());
+        migrate(&app);
+        assert_eq!(get(&app, "c1").unwrap().preset, "Balanced");
     }
 
     /// Hire, queue three jobs with a limit of two, finish, review, fire.
@@ -905,6 +942,8 @@ mod tests {
         let workers: Vec<_> = jobs.iter().map(|j| app.get(j.worker.as_ref().unwrap()).unwrap()).collect();
         assert!(workers.iter().all(|w| w.oneshot && w.job.is_some() && w.crew.as_deref() == Some(c.id.as_str())));
         assert!(workers[0].persona.contains("sub-agent doing one job for Rina"));
+        assert!(workers[0].persona.contains(WORK_STANDARD), "every sub-agent gets the full work standard");
+        assert!(desk.persona.contains(WORK_STANDARD), "so does every crew member");
 
         approve(&app, &jobs[0].id);
         send_back(&app, &jobs[1].id, "Also update the changelog").await.unwrap();
@@ -1026,9 +1065,9 @@ mod suggest_real {
         let app = std::sync::Arc::new(
             crate::app::App::load(dir, format!("{home}/.local/bin/claude"), std::env::var("PATH").unwrap()).unwrap(),
         );
-        let s = super::suggest_with_claude(&app, "A woman named Ayu who writes quick throwaway prototypes to test ideas; speed matters more than polish.").await.unwrap();
+        let s = super::suggest_with_claude(&app, "A woman named Ayu who pairs with our junior developers: patient, explains the why, never condescending.").await.unwrap();
         println!("{s:#?}");
-        assert!(s.traits.thoroughness <= 5 && s.traits.creativity >= 6, "a prototyper is fast and inventive");
+        assert!(s.traits.verbosity >= 6 && s.traits.warmth >= 6, "a patient mentor explains and is warm");
         assert_eq!(s.gender, Some(super::Gender::Female));
         assert_eq!(s.name.as_deref(), Some("Ayu"));
     }
