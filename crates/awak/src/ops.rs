@@ -45,7 +45,24 @@ pub struct NewWs {
     pub oneshot: bool,
 }
 
-pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
+pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
+    // Settings fill in what the caller left out.
+    let s = app.settings();
+    let blank = |v: &Option<String>| v.as_deref().is_none_or(|x| x.trim().is_empty());
+    let (model, mode) = if b.oneshot {
+        (s.quick_model.clone(), s.quick_permission_mode.clone())
+    } else {
+        (s.model.clone(), s.permission_mode.clone())
+    };
+    if blank(&b.model) && !model.is_empty() {
+        b.model = Some(model);
+    }
+    if blank(&b.permission_mode) {
+        b.permission_mode = Some(mode);
+    }
+    if b.kind.is_none() && !b.oneshot {
+        b.kind = Some(s.kind);
+    }
     let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
         .with_context(|| format!("folder {}", b.cwd))?
         .display()

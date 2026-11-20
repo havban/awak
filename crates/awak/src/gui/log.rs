@@ -15,6 +15,26 @@ pub enum Item {
     Sys { text: String, err: bool },
 }
 
+/// The answer to one of Claude's questions: options picked, plus anything
+/// typed in "Type your own answer".
+#[derive(Default, Clone, Debug)]
+pub struct Answer {
+    pub picked: Vec<String>,
+    pub typed: String,
+}
+
+impl Answer {
+    /// What Claude receives: the picked options and the typed text, joined
+    /// with ", " (Claude Code's format for several choices).
+    pub fn text(&self) -> String {
+        let mut parts = self.picked.clone();
+        if !self.typed.trim().is_empty() {
+            parts.push(self.typed.trim().to_string());
+        }
+        parts.join(", ")
+    }
+}
+
 #[derive(Default)]
 pub struct ChatLog {
     pub items: Vec<Item>,
@@ -24,8 +44,8 @@ pub struct ChatLog {
     pub draft: Option<markdown::Content>,
     /// Expanded tool calls (by item index).
     pub expanded: HashSet<usize>,
-    /// Chosen answers to AskUserQuestion prompts: request id → question → label.
-    pub answers: HashMap<String, HashMap<String, String>>,
+    /// Answers to AskUserQuestion prompts: request id → question → answer.
+    pub answers: HashMap<String, HashMap<String, Answer>>,
     /// Items shown as selectable text instead of their normal view.
     pub selecting: HashMap<usize, text_editor::Content>,
     /// Item whose right-click menu is open.

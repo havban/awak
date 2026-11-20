@@ -13,10 +13,11 @@ use tokio::sync::broadcast;
 use crate::chat::ChatProc;
 use crate::sched::Schedule;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// Claude in stream-json mode, rendered as a chat.
+    #[default]
     Chat,
     /// Claude's own TUI in a tmux session, rendered with xterm.js.
     Terminal,
@@ -81,6 +82,35 @@ pub struct Usage {
     pub seven_day: Option<(f64, i64)>,
 }
 
+/// Defaults for new workspaces and quick prompts (Settings page).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// Folder the "New workspace" form starts in; empty: the last one used.
+    pub folder: String,
+    /// Model; empty: Claude Code's default.
+    pub model: String,
+    pub permission_mode: String,
+    pub kind: Kind,
+    pub quick_folder: String,
+    pub quick_model: String,
+    pub quick_permission_mode: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            folder: String::new(),
+            model: String::new(),
+            permission_mode: "default".into(),
+            kind: Kind::Chat,
+            quick_folder: String::new(),
+            quick_model: String::new(),
+            quick_permission_mode: "default".into(),
+        }
+    }
+}
+
 /// Credentials that would make Claude bill an API account instead of the
 /// user's Claude plan. awak removes them unless AWAK_USE_API_KEY=1.
 pub const API_KEY_VARS: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
@@ -121,6 +151,7 @@ pub struct App {
     pub procs: Mutex<HashMap<String, ChatProc>>,
     pub schedules: Mutex<Vec<Schedule>>,
     pub usage: Mutex<Option<Usage>>,
+    pub settings: Mutex<Settings>,
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
@@ -141,6 +172,7 @@ impl App {
             w.activity.clear();
         }
         let schedules: Vec<Schedule> = read_json(&data.join("schedules.json")).unwrap_or_default();
+        let settings: Settings = read_json(&data.join("settings.json")).unwrap_or_default();
         let (tx, _) = broadcast::channel(1024);
         Ok(App {
             socket: crate::ipc::socket_path(&data),
@@ -153,6 +185,7 @@ impl App {
             procs: Mutex::new(HashMap::new()),
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
+            settings: Mutex::new(settings),
             seq: Mutex::new(0),
         })
     }
@@ -212,6 +245,15 @@ impl App {
     fn save(&self) {
         let list = self.workspaces.lock().unwrap().clone();
         write_json(&self.data.join("workspaces.json"), &list);
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    pub fn save_settings(&self, s: Settings) {
+        write_json(&self.data.join("settings.json"), &s);
+        *self.settings.lock().unwrap() = s;
     }
 
     pub fn save_schedules(&self) {

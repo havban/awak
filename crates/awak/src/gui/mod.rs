@@ -68,6 +68,11 @@ pub enum Msg {
     Back,
     ShowNew,
     ShowQuick,
+    ShowSettings,
+    /// Edit a field of the settings form.
+    SetField(SettingsField),
+    SaveSettings,
+    ResetSettings,
     Keep,
     ShowSchedules,
     Composer(text_editor::Action),
@@ -86,7 +91,10 @@ pub enum Msg {
     ModelInput(String),
     ModelSave,
     Perm(String, &'static str),
-    Choose(String, String, String),
+    /// Pick an option: request id, question, label, whether several may be picked.
+    Choose(String, String, String, bool),
+    /// Typed answer: request id, question, text.
+    TypeAnswer(String, String, String),
     Answer(String),
     ToggleTool(usize),
     /// Right-click on a chat item: open (or close) its menu.
@@ -142,6 +150,7 @@ pub enum Page {
     Workspace,
     New,
     Schedules,
+    Settings,
 }
 
 pub struct Toast {
@@ -179,6 +188,17 @@ impl SchedForm {
     fn blank(ws: Option<WsChoice>) -> Self {
         SchedForm { id: String::new(), name: String::new(), cron: "0 9 * * 1-5".into(), ws, prompt: String::new(), error: None }
     }
+}
+
+#[derive(Debug, Clone)]
+pub enum SettingsField {
+    Folder(String),
+    Model(String),
+    Mode(Mode),
+    Kind(Kind),
+    QuickFolder(String),
+    QuickModel(String),
+    QuickMode(Mode),
 }
 
 pub enum Update {
@@ -220,6 +240,9 @@ pub struct Gui {
     /// Keep the chat log scrolled to the newest message.
     pub follow: bool,
     pub update: Update,
+    /// The Settings page's form (saved with Save).
+    pub settings: crate::app::Settings,
+    pub settings_error: Option<String>,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -272,6 +295,8 @@ impl Gui {
             usage,
             follow: true,
             update: Update::None,
+            settings: app.settings(),
+            settings_error: None,
             app,
         };
         g.browse(&last_cwd);
@@ -303,6 +328,26 @@ impl Gui {
     fn save_ui(&self) {
         let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default()});
         let _ = std::fs::write(ui_state_path(&self.app), v.to_string());
+    }
+
+    /// Opens the New workspace / Quick prompt form with the defaults from
+    /// Settings.
+    fn open_form(&mut self, quick: bool) {
+        let s = self.app.settings();
+        let (folder, model, mode) = if quick {
+            (s.quick_folder, s.quick_model, s.quick_permission_mode)
+        } else {
+            (s.folder, s.model, s.permission_mode)
+        };
+        self.page = Page::New;
+        self.new.quick = quick;
+        self.new.error = None;
+        self.new.model = model;
+        self.new.mode = mode_of(&mode);
+        self.new.kind = s.kind;
+        if !folder.is_empty() {
+            self.browse(&folder);
+        }
     }
 
     fn browse(&mut self, path: &str) {
@@ -475,15 +520,49 @@ impl Gui {
                 self.selected = None;
                 self.save_ui();
             }
-            Msg::ShowNew => {
-                self.page = Page::New;
-                self.new.quick = false;
-                self.new.error = None;
+            Msg::ShowNew => self.open_form(false),
+            Msg::ShowQuick => self.open_form(true),
+            Msg::ShowSettings => {
+                self.menu = false;
+                self.settings = self.app.settings();
+                self.settings_error = None;
+                self.page = Page::Settings;
             }
-            Msg::ShowQuick => {
-                self.page = Page::New;
-                self.new.quick = true;
-                self.new.error = None;
+            Msg::SetField(f) => {
+                let s = &mut self.settings;
+                match f {
+                    SettingsField::Folder(v) => s.folder = v,
+                    SettingsField::Model(v) => s.model = v,
+                    SettingsField::Mode(m) => s.permission_mode = m.0.into(),
+                    SettingsField::Kind(k) => s.kind = k,
+                    SettingsField::QuickFolder(v) => s.quick_folder = v,
+                    SettingsField::QuickModel(v) => s.quick_model = v,
+                    SettingsField::QuickMode(m) => s.quick_permission_mode = m.0.into(),
+                }
+            }
+            Msg::SaveSettings => {
+                let mut s = self.settings.clone();
+                for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model] {
+                    *f = f.trim().to_string();
+                }
+                for f in [&s.folder, &s.quick_folder] {
+                    if !f.is_empty() && !std::path::Path::new(&ops::expand(f)).is_dir() {
+                        self.settings_error = Some(format!("{f} is not a folder"));
+                        return Task::none();
+                    }
+                }
+                if s.kind == Kind::Terminal && !term::available() {
+                    self.settings_error = Some("Terminal workspaces need tmux (macOS: brew install tmux).".into());
+                    return Task::none();
+                }
+                self.settings_error = None;
+                self.app.save_settings(s.clone());
+                self.settings = s;
+                return Task::done(Msg::Toast("Settings saved".into()));
+            }
+            Msg::ResetSettings => {
+                self.settings = crate::app::Settings::default();
+                self.settings_error = None;
             }
             Msg::Keep => {
                 self.menu = false;
@@ -565,17 +644,55 @@ impl Gui {
                     }
                 }
             }
-            Msg::Choose(req, q, label) => {
-                if let Some(log) = self.selected.as_ref().and_then(|id| self.logs.get_mut(id)) {
-                    log.answers.entry(req).or_default().insert(q, label);
+            Msg::Choose(req, q, label, multi) => {
+                if let Some(log) = self.current_log_mut() {
+                    let a = log.answers.entry(req).or_default().entry(q).or_default();
+                    if multi {
+                        if let Some(i) = a.picked.iter().position(|l| *l == label) {
+                            a.picked.remove(i);
+                        } else {
+                            a.picked.push(label);
+                        }
+                    } else {
+                        // One choice: an option replaces any typed answer.
+                        a.picked = vec![label];
+                        a.typed.clear();
+                    }
+                }
+            }
+            Msg::TypeAnswer(req, q, text) => {
+                // One-choice questions: typing replaces the picked option.
+                let multi = self
+                    .current()
+                    .and_then(|w| {
+                        w.pending.iter().find_map(|p| {
+                            p["input"]["questions"].as_array()?.iter().find(|x| x["question"] == q.as_str()).map(|x| x["multiSelect"] == true)
+                        })
+                    })
+                    .unwrap_or(false);
+                if let Some(log) = self.current_log_mut() {
+                    let a = log.answers.entry(req).or_default().entry(q).or_default();
+                    a.typed = text;
+                    if !multi && !a.typed.is_empty() {
+                        a.picked.clear();
+                    }
                 }
             }
             Msg::Answer(req) => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 let w = self.app.get(&id);
                 let input = w.as_ref().and_then(|w| w.pending.iter().find(|p| p["request_id"] == req.as_str()));
-                let answers = self.logs.get(&id).and_then(|l| l.answers.get(&req)).cloned().unwrap_or_default();
+                let answers: HashMap<String, String> = self
+                    .logs
+                    .get(&id)
+                    .and_then(|l| l.answers.get(&req))
+                    .map(|m| m.iter().map(|(q, a)| (q.clone(), a.text())).filter(|(_, t)| !t.is_empty()).collect())
+                    .unwrap_or_default();
                 if let Some(p) = input {
+                    let asked = p["input"]["questions"].as_array().map(Vec::len).unwrap_or(0);
+                    if answers.len() < asked {
+                        return Task::done(Msg::Toast("Answer every question first.".into()));
+                    }
                     let mut input = p["input"].clone();
                     input["answers"] = json!(answers);
                     if let Err(e) = chat::answer(&self.app, &id, &req, "allow", None, Some(input)) {
@@ -819,7 +936,10 @@ impl Gui {
             }
         }
         if modifiers.command() && key.as_ref() == keyboard::Key::Character("n") {
-            self.page = Page::New;
+            self.open_form(false);
+        }
+        if modifiers.command() && key.as_ref() == keyboard::Key::Character(",") {
+            return Task::done(Msg::ShowSettings);
         }
         Task::none()
     }
@@ -906,9 +1026,21 @@ mod tests {
         api.pending = vec![json!({"request_id": "r1", "tool_name": "Write", "description": "src/cart.rs",
             "input": {"file_path": "/home/dev/projects/shop/src/cart.rs", "content": "fn main() {}"},
             "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits"}]})];
+        let question = json!({"request_id": "r2", "tool_name": "AskUserQuestion", "description": "",
+            "input": {"questions": [
+                {"question": "Which database should the cart use?", "options": [
+                    {"label": "Postgres", "description": "Same as the orders service"}, {"label": "SQLite"}]},
+                {"question": "Which checks should run before merging?", "multiSelect": true, "options": [
+                    {"label": "Lint"}, {"label": "Unit tests"}, {"label": "End-to-end"}]}]},
+            "permission_suggestions": []});
+        let mut reviewer = ws("b2", "reviewer", Kind::Chat, Status::Waiting, 2, "The diff looks good. Two small notes on error handling.", "");
+        reviewer.pending = vec![question.clone()];
+        std::fs::write(dir.join("logs/b2.jsonl"), format!("{}\n{}\n",
+            json!({"type": "awak_user", "text": "Plan the cart storage and the merge checks."}),
+            json!({"type": "awak_perm", "request": question}))).unwrap();
         let list = vec![
             api,
-            ws("b2", "reviewer", Kind::Chat, Status::Idle, 2, "The diff looks good. Two small notes on error handling.", ""),
+            reviewer,
             ws("c3", "docs", Kind::Terminal, Status::Working, 0, "", "Using Edit"),
             ws("d4", "scratch", Kind::Chat, Status::Stopped, 0, "Done.", ""),
             Workspace { oneshot: true, ..ws("e5", "quick", Kind::Chat, Status::Stopped, 1, "The failing test was a timezone bug in parse_date.", "") },
@@ -975,18 +1107,75 @@ mod tests {
         let app = sample_app(&std::env::temp_dir().join("awak-dup-test"));
         let mut rx = app.tx.subscribe();
         let (mut gui, _) = Gui::new(app.clone());
-        app.record("b2", json!({"type": "awak_user", "text": "Add a discount field to the cart"}));
+        app.record("d4", json!({"type": "awak_user", "text": "Add a discount field to the cart"}));
+        let _ = gui.select("d4".into());
+        assert_eq!(user_items(&gui, "d4"), 1);
+        while let Ok(out) = rx.try_recv() {
+            let _ = gui.update(Msg::Bus(out));
+        }
+        assert_eq!(user_items(&gui, "d4"), 1, "the live copy of a loaded event was added again");
+        app.record("d4", json!({"type": "awak_user", "text": "second"}));
+        while let Ok(out) = rx.try_recv() {
+            let _ = gui.update(Msg::Bus(out));
+        }
+        assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
+    }
+
+    /// Claude's questions: options, multi-select and typed answers.
+    #[test]
+    fn question_answers() {
+        let app = sample_app(&std::env::temp_dir().join("awak-question-test"));
+        let (mut gui, _) = Gui::new(app);
         let _ = gui.select("b2".into());
-        assert_eq!(user_items(&gui, "b2"), 1);
-        while let Ok(out) = rx.try_recv() {
-            let _ = gui.update(Msg::Bus(out));
+        let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
+        let answer = |gui: &Gui, q: &str| gui.logs["b2"].answers.get("r2").and_then(|m| m.get(q)).map(|a| a.text()).unwrap_or_default();
+        let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));
+        assert_eq!(answer(&gui, q1), "Postgres");
+        let _ = gui.update(Msg::TypeAnswer("r2".into(), q1.into(), "MySQL 8".into()));
+        assert_eq!(answer(&gui, q1), "MySQL 8", "a typed answer replaces the option");
+        let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "SQLite".into(), false));
+        assert_eq!(answer(&gui, q1), "SQLite", "an option replaces the typed answer");
+        for l in ["Lint", "End-to-end", "Lint"] {
+            let _ = gui.update(Msg::Choose("r2".into(), q2.into(), l.into(), true));
         }
-        assert_eq!(user_items(&gui, "b2"), 1, "the live copy of a loaded event was added again");
-        app.record("b2", json!({"type": "awak_user", "text": "second"}));
-        while let Ok(out) = rx.try_recv() {
-            let _ = gui.update(Msg::Bus(out));
-        }
-        assert_eq!(user_items(&gui, "b2"), 2, "a new event was dropped");
+        assert_eq!(answer(&gui, q2), "End-to-end", "multi-select toggles");
+        let _ = gui.update(Msg::TypeAnswer("r2".into(), q2.into(), "security scan".into()));
+        assert_eq!(answer(&gui, q2), "End-to-end, security scan", "typed text adds to the picks");
+    }
+
+    /// Settings fill in what new workspaces leave out, and prefill the forms.
+    #[tokio::test]
+    async fn settings_are_defaults() {
+        let dir = std::env::temp_dir().join("awak-settings-test");
+        let app = sample_app(&dir);
+        app.save_settings(crate::app::Settings {
+            model: "haiku".into(),
+            permission_mode: "acceptEdits".into(),
+            quick_model: "sonnet".into(),
+            quick_permission_mode: "plan".into(),
+            ..Default::default()
+        });
+        let w = ops::create(&app, ops::NewWs { cwd: dir.join("home/dev/projects/shop").display().to_string(), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(w.model.as_deref(), Some("haiku"));
+        assert_eq!(w.permission_mode, "acceptEdits");
+        let w = ops::create(&app, ops::NewWs {
+            cwd: dir.join("home/dev/projects/shop").display().to_string(),
+            model: Some("opus".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.model.as_deref(), Some("opus"), "an explicit model wins");
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::ShowQuick);
+        assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("sonnet", "plan"));
+        let _ = gui.update(Msg::ShowNew);
+        assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("haiku", "acceptEdits"));
+        // Saved to disk and read back on the next start.
+        let again = crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap();
+        assert_eq!(again.settings().model, "haiku");
     }
 
     /// Enter sends only from a focused message box.
@@ -1035,6 +1224,16 @@ mod tests {
         shot(&gui, &out, "schedules");
         let _ = gui.update(Msg::ShowQuick);
         shot(&gui, &out, "quick");
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
+        shot(&gui, &out, "settings");
+        let _ = gui.select("b2".into());
+        let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
+        let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));
+        let _ = gui.update(Msg::Choose("r2".into(), q2.into(), "Lint".into(), true));
+        let _ = gui.update(Msg::Choose("r2".into(), q2.into(), "Unit tests".into(), true));
+        let _ = gui.update(Msg::TypeAnswer("r2".into(), q2.into(), "security scan".into()));
+        shot(&gui, &out, "question");
         gui.page = Page::Workspace;
         gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into());
         let _ = gui.select("c3".into());

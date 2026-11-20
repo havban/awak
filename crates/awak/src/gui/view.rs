@@ -136,6 +136,7 @@ impl Gui {
         let main: Element<Msg> = match self.page {
             Page::New => self.new_view(),
             Page::Schedules => self.schedules_view(),
+            Page::Settings => self.settings_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -180,9 +181,10 @@ impl Gui {
             }
         }
         let hint = row![
-            muted("Alt+↑/↓ switch · Alt+U needs you").size(11),
+            muted("Alt+↑/↓ · Alt+U").size(11),
             space().width(Length::Fill),
             button(text("Schedules").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ShowSchedules),
+            button(text("Settings").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ShowSettings),
         ]
         .align_y(Alignment::Center);
         container(column![
@@ -609,17 +611,43 @@ impl Gui {
             let chosen = log.answers.get(&rid);
             for q in qs {
                 let qt = q["question"].as_str().unwrap_or("");
+                let multi = q["multiSelect"] == true;
+                let answer = chosen.and_then(|m| m.get(qt));
                 let mut opts = row![].spacing(6);
                 for o in q["options"].as_array().into_iter().flatten() {
                     let label = o["label"].as_str().unwrap_or("");
-                    let picked = chosen.and_then(|m| m.get(qt)).is_some_and(|l| l == label);
-                    let mut b = button(text(label).size(13)).padding([4, 10]).style(btn(if picked { "primary" } else { "" }));
+                    let picked = answer.is_some_and(|a| a.picked.iter().any(|l| l == label));
+                    let shown = if multi { format!("{} {label}", if picked { "☑" } else { "☐" }) } else { label.to_string() };
+                    let mut b = button(text(shown).size(13)).padding([4, 10]).style(btn(if picked { "primary" } else { "" }));
                     if open {
-                        b = b.on_press(Msg::Choose(rid.clone(), qt.to_string(), label.to_string()));
+                        b = b.on_press(Msg::Choose(rid.clone(), qt.to_string(), label.to_string(), multi));
                     }
-                    opts = opts.push(b);
+                    let desc = o["description"].as_str().unwrap_or("");
+                    opts = opts.push(if desc.is_empty() {
+                        Element::from(b)
+                    } else {
+                        iced::widget::tooltip(b, container(text(desc).size(12.5)).padding(8).max_width(360).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
+                    });
                 }
-                c = c.push(column![text(qt).size(14), opts.wrap()].spacing(6));
+                let mut block = column![
+                    row![text(qt).size(14), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
+                    opts.wrap()
+                ]
+                .spacing(6);
+                if open {
+                    let (r, qq) = (rid.clone(), qt.to_string());
+                    let typed = answer.map(|a| a.typed.as_str()).unwrap_or("");
+                    block = block.push(
+                        text_input("Type your own answer…", typed)
+                            .on_input(move |t| Msg::TypeAnswer(r.clone(), qq.clone(), t))
+                            .on_submit(Msg::Answer(rid.clone()))
+                            .size(13.5)
+                            .style(input_style),
+                    );
+                } else if let Some(a) = answer.filter(|a| !a.typed.is_empty()) {
+                    block = block.push(muted(format!("Answered: {}", a.text())).size(12.5));
+                }
+                c = c.push(block);
             }
         } else if let Some(p) = plan {
             c = c.push(markdown::view(p.items(), &self.theme).map(Msg::Link));
@@ -633,7 +661,10 @@ impl Gui {
         if open {
             let mut actions = row![].spacing(8);
             if let Some(qs) = questions {
-                let done = log.answers.get(&rid).map(|m| m.len()).unwrap_or(0) >= qs.len();
+                let done = qs.iter().all(|q| {
+                    let qt = q["question"].as_str().unwrap_or("");
+                    log.answers.get(&rid).and_then(|m| m.get(qt)).is_some_and(|a| !a.text().is_empty())
+                });
                 let mut b = button(text("Answer").font(BOLD)).padding([6, 14]).style(btn("primary"));
                 if done {
                     b = b.on_press(Msg::Answer(rid.clone()));
@@ -788,6 +819,60 @@ impl Gui {
             actions = actions.push(small("Cancel", "", Msg::SchedReset));
         }
         col = col.push(actions);
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    fn settings_view(&self) -> Element<'_, Msg> {
+        use super::SettingsField as F;
+        let s = &self.settings;
+        let label = |t: &'static str| muted(t).size(13);
+        let field = |t: &'static str, input: Element<'static, Msg>| column![label(t), input].spacing(4).width(Length::Fill);
+        let folder = |v: &str, f: fn(String) -> Msg| -> Element<'static, Msg> {
+            text_input("the last folder you used", v).on_input(f).size(14).style(input_style).into()
+        };
+        let model = |v: &str, f: fn(String) -> Msg| -> Element<'static, Msg> {
+            text_input("Claude Code's default (opus, sonnet, haiku…)", v).on_input(f).size(14).style(input_style).into()
+        };
+        let section = |title: &'static str, note: &'static str| {
+            column![text(title).font(BOLD).size(16), muted(note).size(12.5)].spacing(2)
+        };
+        let kinds = row![
+            radio("Chat", Kind::Chat, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
+            radio("Terminal (tmux)", Kind::Terminal, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
+        ]
+        .spacing(18);
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            muted("Defaults for new sessions. The New workspace and Quick prompt forms start with these, and so do the awak new and awak ask commands when an option is left out.").size(13),
+            rule::horizontal(1),
+            section("New workspace", "+ New, Ctrl/Cmd+N and awak new"),
+            field("Folder", folder(&s.folder, |v| Msg::SetField(F::Folder(v)))),
+            row![
+                field("Model", model(&s.model, |v| Msg::SetField(F::Model(v)))),
+                field("Permissions", pick_list(modes(), Some(super::mode_of(&s.permission_mode)), |m| Msg::SetField(F::Mode(m))).text_size(14).into()),
+            ]
+            .spacing(12),
+            column![label("Interface"), kinds].spacing(6),
+            rule::horizontal(1),
+            section("Quick prompt", "Quick and awak ask"),
+            field("Folder", folder(&s.quick_folder, |v| Msg::SetField(F::QuickFolder(v)))),
+            row![
+                field("Model", model(&s.quick_model, |v| Msg::SetField(F::QuickModel(v)))),
+                field("Permissions", pick_list(modes(), Some(super::mode_of(&s.quick_permission_mode)), |m| Msg::SetField(F::QuickMode(m))).text_size(14).into()),
+            ]
+            .spacing(12),
+        ]
+        .spacing(12)
+        .max_width(720);
+        if let Some(e) = &self.settings_error {
+            col = col.push(text(e).color(RED).size(13));
+        }
+        let changed = *s != self.app.settings();
+        let mut save = button(text("Save").font(BOLD)).padding([8, 18]).style(btn("primary"));
+        if changed {
+            save = save.on_press(Msg::SaveSettings);
+        }
+        col = col.push(row![save, small("Reset to defaults", "ghost", Msg::ResetSettings)].spacing(10).align_y(Alignment::Center));
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 

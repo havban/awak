@@ -32,6 +32,11 @@ app through its control socket.
 - **Scheduled prompts**: cron expressions send a prompt to a workspace.
 - **Quick prompts**: a folder and a prompt; Claude answers once and exits,
   and the result is listed under Quick prompts (`awak ask` from a terminal).
+- **Claude's questions**: pick options (several where Claude allows it), or
+  type your own answer.
+- **Settings**: defaults for new workspaces (folder, model, permissions,
+  chat or terminal) and for quick prompts; `awak new` and `awak ask` use
+  them too. Ctrl/Cmd+, opens the page.
 - **Copy and select**: right-click a message for Copy text, Select text and
   Copy link; double-click a message to select its text.
 - **Updates itself** from https://awak.ployin.dev: an Update button appears
@@ -43,7 +48,7 @@ app through its control socket.
 ## CLI
 
 ```
-awak                               # open the app
+awak                               # open the app (returns to the terminal at once)
 awak list                          # workspaces, status, last reply
 awak ask "why does the build fail?" # one-time prompt here, prints the reply
 awak new --cwd ~/proj --name api "fix the failing test"
