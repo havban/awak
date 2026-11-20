@@ -17,6 +17,7 @@
     --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
+  img { max-width: 100%; height: auto; }
   html { scroll-behavior: smooth; }
   body {
     margin: 0; background: var(--bg); color: var(--fg);
@@ -73,7 +74,7 @@
 
   .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .pair figure { margin: 0; }
-  .pair img { width: 100%; border-radius: 10px; border: 1px solid var(--border); display: block; }
+  .pair img { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border); display: block; }
   figcaption { color: var(--muted); font-size: 14.5px; margin-top: 10px; }
 
   pre {
