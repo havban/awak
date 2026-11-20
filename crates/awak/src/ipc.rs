@@ -107,6 +107,19 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let (w, reply) = ops::ask(app, b, req["timeout"].as_u64()).await?;
             Ok(json!({"workspace": w.name, "reply": reply}))
         }
+        "crew" => {
+            let crews = app.crews.lock().unwrap().clone();
+            Ok(Value::Array(crews.iter().map(|c| crate::crew::summary(app, c)).collect()))
+        }
+        "job_add" => {
+            let crew = crew_of(app, req)?;
+            let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""))?;
+            Ok(serde_json::to_value(j)?)
+        }
+        "job_list" => {
+            let crew = crew_of(app, req)?;
+            Ok(json!({"crew": crate::crew::summary(app, &crew), "jobs": crate::crew::jobs_of(app, &crew.id)}))
+        }
         "notify" => {
             let w = s(req, "workspace").and_then(|k| app.resolve(k));
             let title = s(req, "title")
@@ -127,6 +140,17 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         }
         other => bail!("unknown op {other}"),
     }
+}
+
+/// The crew member a request is about: `crew` (name or id), or the crew
+/// member whose desk or worker sent it.
+fn crew_of(app: &Shared, req: &Value) -> anyhow::Result<crate::crew::Crew> {
+    if let Some(k) = s(req, "crew").filter(|k| !k.is_empty()) {
+        return crate::crew::resolve(app, k).ok_or_else(|| anyhow!("no crew member named {k}"));
+    }
+    s(req, "from")
+        .and_then(|w| crate::crew::of_workspace(app, w))
+        .ok_or_else(|| anyhow!("say which crew member with --crew <name>"))
 }
 
 /// Sends one request to the running app.

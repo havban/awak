@@ -59,6 +59,12 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(s) = &w.session_id {
         cmd.args(["--resume", s]);
     }
+    if w.crew.is_some() {
+        // Crew members keep their memory there and read each other's.
+        let dir = crate::crew::memory_dir(app);
+        let _ = std::fs::create_dir_all(&dir);
+        cmd.arg("--add-dir").arg(dir);
+    }
     if !crate::app::use_api_key() {
         // Use the Claude account login (the user's plan), never an API key.
         for k in crate::app::API_KEY_VARS {

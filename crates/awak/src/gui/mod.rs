@@ -1,5 +1,6 @@
 //! The app window (iced): a sidebar of workspaces and a chat or terminal view.
 
+mod crew_view;
 mod log;
 mod view;
 
@@ -69,6 +70,32 @@ pub enum Msg {
     ShowNew,
     ShowQuick,
     ShowSettings,
+    // Crew mode.
+    ShowHire,
+    HireName(String),
+    HireRandomName,
+    HireGender(crate::crew::Gender),
+    HirePreset(PresetChoice),
+    HireTrait(usize, u8),
+    HireModel(String),
+    HireMode(Mode),
+    Hire,
+    Hired(Result<String, String>),
+    OpenCrew(String),
+    CrewTab(CrewTab),
+    JobTitle(String),
+    JobPrompt(text_editor::Action),
+    AddJob,
+    ApproveJob(String),
+    Feedback(String, String),
+    SendBack(String),
+    DeleteJob(String),
+    /// Open a job's worker chat (to answer its permission prompts).
+    OpenJob(String),
+    AskReport,
+    AskFire,
+    Fire,
+    ShowMemory(String),
     /// Edit a field of the settings form.
     SetField(SettingsField),
     SaveSettings,
@@ -151,6 +178,37 @@ pub enum Page {
     New,
     Schedules,
     Settings,
+    Hire,
+    Crew,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrewTab {
+    Chat,
+    Board,
+    Report,
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetChoice(pub String);
+
+impl std::fmt::Display for PresetChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub struct HireForm {
+    pub name: String,
+    pub gender: crate::crew::Gender,
+    pub preset: String,
+    pub traits: crate::crew::Traits,
+    pub model: String,
+    /// None: follow the autonomy slider.
+    pub mode: Option<Mode>,
+    pub error: Option<String>,
+    pub busy: bool,
 }
 
 pub struct Toast {
@@ -192,6 +250,8 @@ impl SchedForm {
 
 #[derive(Debug, Clone)]
 pub enum SettingsField {
+    CrewLimit(u8),
+    CrewReminder(u32),
     Folder(String),
     Model(String),
     Mode(Mode),
@@ -243,6 +303,19 @@ pub struct Gui {
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
     pub settings_error: Option<String>,
+    pub crews: Vec<crate::crew::Crew>,
+    pub jobs: Vec<crate::crew::Job>,
+    /// Crew member whose page is open.
+    pub crew_sel: Option<String>,
+    pub crew_tab: CrewTab,
+    pub hire: HireForm,
+    pub job_title: String,
+    pub job_prompt: text_editor::Content,
+    /// Send-back feedback being typed, per job.
+    pub feedback: HashMap<String, String>,
+    /// Memory shown on the Memory tab: (crew id, text).
+    pub memory: Option<(String, String)>,
+    pub confirm_fire: bool,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -260,6 +333,8 @@ impl Gui {
         let last_cwd = ui["last_cwd"].as_str().unwrap_or("~").to_string();
         let schedules = app.schedules.lock().unwrap().clone();
         let usage = app.usage.lock().unwrap().clone();
+        let crews = app.crews.lock().unwrap().clone();
+        let jobs = app.jobs.lock().unwrap().clone();
         let mut g = Gui {
             workspaces: app.list(),
             schedules,
@@ -297,6 +372,25 @@ impl Gui {
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
+            crews,
+            jobs,
+            crew_sel: None,
+            crew_tab: CrewTab::Chat,
+            hire: HireForm {
+                name: String::new(),
+                gender: crate::crew::Gender::Female,
+                preset: "Balanced".into(),
+                traits: crate::crew::Traits::default(),
+                model: String::new(),
+                mode: None,
+                error: None,
+                busy: false,
+            },
+            job_title: String::new(),
+            job_prompt: text_editor::Content::new(),
+            feedback: HashMap::new(),
+            memory: None,
+            confirm_fire: false,
             app,
         };
         g.browse(&last_cwd);
@@ -364,6 +458,7 @@ impl Gui {
 
     fn select(&mut self, id: String) -> Task<Msg> {
         self.page = Page::Workspace;
+        self.crew_sel = None;
         self.menu = false;
         self.confirm_delete = false;
         self.selected = Some(id.clone());
@@ -421,7 +516,8 @@ impl Gui {
     }
 
     fn notify(&mut self, id: Option<String>, title: String, body: String) {
-        let looking = self.focused && self.page == Page::Workspace && id.is_some() && id == self.selected;
+        let on_ws = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        let looking = self.focused && on_ws && id.is_some() && id == self.selected;
         if looking {
             return;
         }
@@ -480,6 +576,17 @@ impl Gui {
             Out::Notify { id, title, body } => self.notify(id, title, body),
             Out::Scheds { list } => self.schedules = list,
             Out::Usage { usage } => self.usage = Some(usage),
+            Out::Crews { crews, jobs } => {
+                self.crews = crews;
+                self.jobs = jobs;
+                if self.crew_sel.as_ref().is_some_and(|id| !self.crews.iter().any(|c| &c.id == id)) {
+                    self.crew_sel = None;
+                    if self.page == Page::Crew {
+                        self.page = Page::Workspace;
+                        self.selected = None;
+                    }
+                }
+            }
             Out::Done { .. } => {}
         }
         Task::none()
@@ -492,7 +599,8 @@ impl Gui {
 
     /// Scrolls the chat log to the newest message if the user is following it.
     fn follow_log(&self) -> Task<Msg> {
-        if self.follow && self.page == Page::Workspace {
+        let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        if self.follow && chat_open {
             iced::widget::operation::snap_to_end(view::LOG_ID)
         } else {
             Task::none()
@@ -538,6 +646,8 @@ impl Gui {
                     SettingsField::QuickFolder(v) => s.quick_folder = v,
                     SettingsField::QuickModel(v) => s.quick_model = v,
                     SettingsField::QuickMode(m) => s.quick_permission_mode = m.0.into(),
+                    SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
+                    SettingsField::CrewReminder(m) => s.crew_reminder_minutes = m,
                 }
             }
             Msg::SaveSettings => {
@@ -889,6 +999,30 @@ impl Gui {
             }
             Msg::Restart => crate::update::restart(&self.app.socket),
             Msg::Keyboard(e) => return self.on_key(e),
+            m @ (Msg::ShowHire
+            | Msg::HireName(_)
+            | Msg::HireRandomName
+            | Msg::HireGender(_)
+            | Msg::HirePreset(_)
+            | Msg::HireTrait(..)
+            | Msg::HireModel(_)
+            | Msg::HireMode(_)
+            | Msg::Hire
+            | Msg::Hired(_)
+            | Msg::OpenCrew(_)
+            | Msg::CrewTab(_)
+            | Msg::JobTitle(_)
+            | Msg::JobPrompt(_)
+            | Msg::AddJob
+            | Msg::ApproveJob(_)
+            | Msg::Feedback(..)
+            | Msg::SendBack(_)
+            | Msg::DeleteJob(_)
+            | Msg::OpenJob(_)
+            | Msg::AskReport
+            | Msg::AskFire
+            | Msg::Fire
+            | Msg::ShowMemory(_)) => return self.crew_update(m),
             Msg::Focus(f) => {
                 self.focused = f;
                 if f {
@@ -1019,6 +1153,9 @@ mod tests {
             branch: Some("main".into()),
             cost_usd: 0.42,
             oneshot: false,
+            persona: String::new(),
+            crew: None,
+            job: None,
             created_at: now,
             updated_at: now,
         };
@@ -1038,7 +1175,35 @@ mod tests {
         std::fs::write(dir.join("logs/b2.jsonl"), format!("{}\n{}\n",
             json!({"type": "awak_user", "text": "Plan the cart storage and the merge checks."}),
             json!({"type": "awak_perm", "request": question}))).unwrap();
+        // Crew: Rina (jobs in every column) and Kai (none yet).
+        let desk = |id: &str, name: &str, crew: &str| Workspace { crew: Some(crew.into()), ..ws(id, name, Kind::Chat, Status::Idle, 0, "", "") };
+        let worker = Workspace {
+            crew: Some("c1".into()),
+            job: Some("j2".into()),
+            oneshot: true,
+            ..ws("g7", "rina-job", Kind::Chat, Status::Working, 0, "", "Using Edit")
+        };
+        let at = |h: i64| (now - chrono::Duration::hours(h)).to_rfc3339();
+        std::fs::write(dir.join("crews.json"), json!([
+            {"id": "c1", "name": "Rina", "gender": "female", "preset": "Careful reviewer",
+             "traits": {"thoroughness": 9, "autonomy": 3, "verbosity": 6, "creativity": 3, "skepticism": 9, "formality": 6},
+             "cwd": "/home/dev/projects/shop", "model": null, "permission_mode": "default", "desk": "f6", "created_at": at(48)},
+            {"id": "c2", "name": "Kai", "gender": "nonbinary", "preset": "Skeptic",
+             "traits": {"thoroughness": 7, "autonomy": 2, "verbosity": 5, "creativity": 4, "skepticism": 10, "formality": 5},
+             "cwd": "/home/dev/projects/shop-api", "model": null, "permission_mode": "default", "desk": "h8", "created_at": at(24)}
+        ]).to_string()).unwrap();
+        std::fs::write(dir.join("jobs.json"), json!([
+            {"id": "j1", "crew": "c1", "title": "Add rate limiting to the cart API", "prompt": "Limit each client to 60 requests a minute on /cart endpoints.", "column": "backlog", "created_at": at(2)},
+            {"id": "j2", "crew": "c1", "title": "Write tests for the discount field", "prompt": "Cover 0%, 50% and 100% discounts.", "column": "doing", "worker": "g7", "created_at": at(3), "started_at": at(1)},
+            {"id": "j3", "crew": "c1", "title": "Update the README for discounts", "prompt": "Document the discount field.", "column": "review", "result": "Added a Discounts section to the README with an example request and the 0-100 range. Please check the wording of the limits paragraph.", "created_at": at(5), "started_at": at(4), "finished_at": at(1)},
+            {"id": "j4", "crew": "c1", "title": "Fix the flaky timezone test", "prompt": "parse_date fails around midnight UTC.", "column": "done", "result": "parse_date used local time; it now uses UTC. Ran the suite 50 times, no failures.", "created_at": at(30), "started_at": at(29), "finished_at": at(28)}
+        ]).to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("crew/c1")).unwrap();
+        std::fs::write(dir.join("crew/c1/MEMORY.md"), "# Rina's memory\n\n- The user prefers small commits with tests.\n- Discounts are whole percentages, 0 to 100.\n\n## Notes from jobs\n- parse_date must use UTC (flaky test, fixed).\n").unwrap();
         let list = vec![
+            desk("f6", "rina", "c1"),
+            worker,
+            desk("h8", "kai", "c2"),
             api,
             reviewer,
             ws("c3", "docs", Kind::Terminal, Status::Working, 0, "", "Using Edit"),
@@ -1227,6 +1392,17 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
         shot(&gui, &out, "settings");
+        let _ = gui.update(Msg::ShowHire);
+        let _ = gui.update(Msg::HireName("Maya".into()));
+        let _ = gui.update(Msg::HirePreset(PresetChoice("Test writer".into())));
+        shot(&gui, &out, "hire");
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        shot(&gui, &out, "crew-board");
+        let _ = gui.update(Msg::CrewTab(CrewTab::Report));
+        shot(&gui, &out, "crew-report");
+        let _ = gui.update(Msg::CrewTab(CrewTab::Memory));
+        shot(&gui, &out, "crew-memory");
         let _ = gui.select("b2".into());
         let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
         let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));

@@ -7,6 +7,7 @@
 
 mod app;
 mod chat;
+mod crew;
 mod gui;
 mod icon;
 mod install;
@@ -86,6 +87,13 @@ enum Cmd {
         timeout: Option<u64>,
         prompt: Vec<String>,
     },
+    /// List the crew.
+    Crew,
+    /// A crew member's jobs: `awak job add "title" "instructions"`, `awak job list`.
+    Job {
+        #[command(subcommand)]
+        cmd: JobCmd,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -113,6 +121,23 @@ enum Cmd {
     /// Called by Claude Code hooks (internal).
     #[command(hide = true)]
     Hook { event: String },
+}
+
+#[derive(Subcommand)]
+enum JobCmd {
+    /// Add a job to a crew member's backlog (yours, when run by a crew member).
+    Add {
+        title: String,
+        /// Full instructions (default: the title).
+        prompt: Vec<String>,
+        #[arg(long)]
+        crew: Option<String>,
+    },
+    /// Show a crew member's board.
+    List {
+        #[arg(long)]
+        crew: Option<String>,
+    },
 }
 
 pub fn data_dir() -> PathBuf {
@@ -199,6 +224,7 @@ fn main() -> anyhow::Result<()> {
             let listener = rt.block_on(ipc::bind(&app.socket))?;
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
+            rt.spawn(crew::run(app.clone()));
             let socket = app.socket.clone();
             let res = gui::run(app);
             let _ = std::fs::remove_file(socket);
@@ -304,6 +330,40 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                                 "timeout": timeout, "from": me()}))
             .await?;
             println!("{}", r["reply"].as_str().unwrap_or(""));
+        }
+        Cmd::Crew => {
+            let list = call(json!({"op": "crew"})).await?;
+            let rows = list.as_array().cloned().unwrap_or_default();
+            if rows.is_empty() {
+                println!("No crew yet. Hire someone in the awak window.");
+            }
+            for c in rows {
+                println!(
+                    "{:<12} {:<18} doing {}, backlog {}, review {}\n    memory: {}",
+                    c["name"].as_str().unwrap_or(""),
+                    c["character"].as_str().unwrap_or(""),
+                    c["doing"],
+                    c["backlog"],
+                    c["review"],
+                    c["memory"].as_str().unwrap_or(""),
+                );
+            }
+        }
+        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew } } => {
+            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" ")})).await?;
+            println!("added job {} to the backlog", j["id"].as_str().unwrap_or(""));
+        }
+        Cmd::Job { cmd: JobCmd::List { crew } } => {
+            let r = call(json!({"op": "job_list", "crew": crew, "from": me()})).await?;
+            println!("{}'s board", r["crew"]["name"].as_str().unwrap_or(""));
+            for col in ["backlog", "doing", "review", "done"] {
+                let jobs: Vec<&Value> = r["jobs"].as_array().into_iter().flatten().filter(|j| j["column"] == col).collect();
+                println!("\n{} ({})", col.to_uppercase(), jobs.len());
+                for j in jobs {
+                    let failed = if j["failed"] == true { " [failed]" } else { "" };
+                    println!("  - {}{failed}", j["title"].as_str().unwrap_or(""));
+                }
+            }
         }
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;

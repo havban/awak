@@ -109,6 +109,7 @@
     <a class="brand" href="#"><img src="/icon.svg" alt="">awak</a>
     <nav>
       <a href="#features">Features</a>
+      <a href="#crew">Crew</a>
       <a href="#agents">Agents together</a>
       <a href="#cli">CLI</a>
       <a href="#install">Install</a>
@@ -139,6 +140,7 @@
       <h2>Everything your agents are doing, in one place</h2>
       <p class="sub">awak runs the Claude Code you already have, with your own login and settings. It adds the window around it.</p>
       <div class="grid">
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Crew mode</h3><p>Hire crew members with a name and a character: a careful reviewer, a fast prototyper, or your own mix on sliders. Each has a job board, a report and a memory of their own.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Workspaces at a glance</h3><p>A sidebar with every agent: idle, working or waiting for you, its folder and git branch, what it is doing right now, and its last reply. The one that needs you gets an orange ring.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Permission prompts as buttons</h3><p>Allow, Always allow or Deny right in the chat. Questions show their options; plans show up for approval.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chat workspaces render replies, diffs and tool output. Terminal workspaces run Claude Code's own interface in tmux and keep running when you quit awak.</p></div>
@@ -148,6 +150,14 @@
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Notifications</h3><p>When an agent finishes or needs permission, awak tells you: in the window, or with a system notification while you are elsewhere.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
       </div>
+    </div>
+  </section>
+
+  <section id="crew">
+    <div class="wrap">
+      <h2>Hire a crew, not just sessions</h2>
+      <p class="sub">Tell a crew member what you need. They put it on their board as jobs and run each one in a sub-agent, three at a time, so they are always free to talk. Finished work waits for your review: approve it, or send it back with a note.</p>
+      <div class="shot" style="margin-top:0"><img src="/img/crew.png" alt="A crew member's board: Backlog, Doing, Review and Done" loading="lazy" width="2560" height="1600"></div>
     </div>
   </section>
 

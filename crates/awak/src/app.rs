@@ -68,6 +68,15 @@ pub struct Workspace {
     /// it under "Quick prompts" instead of with the workspaces.
     #[serde(default)]
     pub oneshot: bool,
+    /// Extra system prompt (crew members and their workers).
+    #[serde(default)]
+    pub persona: String,
+    /// Crew member this workspace belongs to (their desk or a job worker).
+    #[serde(default)]
+    pub crew: Option<String>,
+    /// The job this worker runs.
+    #[serde(default)]
+    pub job: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -95,6 +104,10 @@ pub struct Settings {
     pub quick_folder: String,
     pub quick_model: String,
     pub quick_permission_mode: String,
+    /// Jobs each crew member runs at once.
+    pub crew_max_subagents: u8,
+    /// Minutes between reminders about jobs waiting for review (0: never).
+    pub crew_reminder_minutes: u32,
 }
 
 impl Default for Settings {
@@ -107,6 +120,8 @@ impl Default for Settings {
             quick_folder: String::new(),
             quick_model: String::new(),
             quick_permission_mode: "default".into(),
+            crew_max_subagents: 3,
+            crew_reminder_minutes: 30,
         }
     }
 }
@@ -134,6 +149,8 @@ pub enum Out {
     Scheds { list: Vec<Schedule> },
     /// Plan usage reported by Claude (subscription logins only).
     Usage { usage: Usage },
+    /// Crew members and their jobs changed.
+    Crews { crews: Vec<crate::crew::Crew>, jobs: Vec<crate::crew::Job> },
     /// A turn finished; `text` is the final reply.
     Done { id: String, text: String },
 }
@@ -152,6 +169,8 @@ pub struct App {
     pub schedules: Mutex<Vec<Schedule>>,
     pub usage: Mutex<Option<Usage>>,
     pub settings: Mutex<Settings>,
+    pub crews: Mutex<Vec<crate::crew::Crew>>,
+    pub jobs: Mutex<Vec<crate::crew::Job>>,
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
@@ -173,6 +192,8 @@ impl App {
         }
         let schedules: Vec<Schedule> = read_json(&data.join("schedules.json")).unwrap_or_default();
         let settings: Settings = read_json(&data.join("settings.json")).unwrap_or_default();
+        let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
+        let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
         let (tx, _) = broadcast::channel(1024);
         Ok(App {
             socket: crate::ipc::socket_path(&data),
@@ -186,6 +207,8 @@ impl App {
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
             settings: Mutex::new(settings),
+            crews: Mutex::new(crews),
+            jobs: Mutex::new(jobs),
             seq: Mutex::new(0),
         })
     }
@@ -256,6 +279,13 @@ impl App {
         *self.settings.lock().unwrap() = s;
     }
 
+    pub fn save_crew(&self) {
+        let crews = self.crews.lock().unwrap().clone();
+        let jobs = self.jobs.lock().unwrap().clone();
+        write_json(&self.data.join("crews.json"), &crews);
+        write_json(&self.data.join("jobs.json"), &jobs);
+    }
+
     pub fn save_schedules(&self) {
         let list = self.schedules.lock().unwrap().clone();
         write_json(&self.data.join("schedules.json"), &list);
@@ -310,7 +340,8 @@ impl App {
     }
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
-        format!(
+        let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
+        crew + &format!(
             "You are running inside awak, a workspace manager for Claude Code agents. \
 This workspace is named \"{name}\" (id {id}). Other agents run in other workspaces. \
 The `awak` command lets you coordinate with them:\n\

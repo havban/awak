@@ -111,6 +111,9 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         pending: vec![],
         cost_usd: 0.0,
         oneshot: b.oneshot,
+        persona: String::new(),
+        crew: None,
+        job: None,
         created_at: now,
         updated_at: now,
     };

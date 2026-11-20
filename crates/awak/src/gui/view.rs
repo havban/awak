@@ -14,21 +14,21 @@ use crate::app::{Kind, Status, Workspace};
 
 pub const LOG_ID: &str = "chat-log";
 
-const BG: Color = color!(0x16181d);
-const PANEL: Color = color!(0x1c1f26);
-const PANEL2: Color = color!(0x252933);
-const BORDER: Color = color!(0x323744);
-const FG: Color = color!(0xe3e6ec);
-const MUTED: Color = color!(0x8d94a3);
-const ACCENT: Color = color!(0xe8a15c);
-const BLUE: Color = color!(0x7fb5ff);
-const GREEN: Color = color!(0x6fcf8e);
-const ORANGE: Color = color!(0xf0a04b);
-const RED: Color = color!(0xf07272);
-const PURPLE: Color = color!(0xb99cff);
+pub(super) const BG: Color = color!(0x16181d);
+pub(super) const PANEL: Color = color!(0x1c1f26);
+pub(super) const PANEL2: Color = color!(0x252933);
+pub(super) const BORDER: Color = color!(0x323744);
+pub(super) const FG: Color = color!(0xe3e6ec);
+pub(super) const MUTED: Color = color!(0x8d94a3);
+pub(super) const ACCENT: Color = color!(0xe8a15c);
+pub(super) const BLUE: Color = color!(0x7fb5ff);
+pub(super) const GREEN: Color = color!(0x6fcf8e);
+pub(super) const ORANGE: Color = color!(0xf0a04b);
+pub(super) const RED: Color = color!(0xf07272);
+pub(super) const PURPLE: Color = color!(0xb99cff);
 
-const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
-const MONO: Font = Font::MONOSPACE;
+pub(super) const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
+pub(super) const MONO: Font = Font::MONOSPACE;
 
 pub fn theme() -> Theme {
     Theme::custom(
@@ -72,11 +72,11 @@ fn logo<'a>(size: f32) -> Element<'a, Msg> {
     svg(svg::Handle::from_memory(crate::icon::SVG)).width(size).height(size).into()
 }
 
-fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(super) fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(12.5).color(MUTED)
 }
 
-fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
+pub(super) fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(bg.into()),
         border: Border { color: border, width: 1.0, radius: Radius::new(8) },
@@ -85,7 +85,7 @@ fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, fg, border) = match kind {
@@ -104,11 +104,11 @@ fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
-fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+pub(super) fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
     button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
 }
 
-fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
+pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
         background: PANEL2.into(),
@@ -120,7 +120,7 @@ fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
-fn editor_style(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+pub(super) fn editor_style(_: &Theme, status: text_editor::Status) -> text_editor::Style {
     let focused = matches!(status, text_editor::Status::Focused { .. });
     text_editor::Style {
         background: PANEL2.into(),
@@ -137,6 +137,8 @@ impl Gui {
             Page::New => self.new_view(),
             Page::Schedules => self.schedules_view(),
             Page::Settings => self.settings_view(),
+            Page::Hire => self.hire_view(),
+            Page::Crew => self.crew_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -160,20 +162,28 @@ impl Gui {
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
             small("Quick", "", Msg::ShowQuick),
-            small("+ New", "primary", Msg::ShowNew),
+            small("+ Hire", "primary", Msg::ShowHire),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
         .padding([10, 12]);
 
         let mut list = Column::new().spacing(3).padding(6);
-        if self.workspaces.is_empty() {
-            list = list.push(muted("No workspaces yet. Press + New.").size(13));
+        if self.workspaces.is_empty() && self.crews.is_empty() {
+            list = list.push(muted("Nobody here yet. Press + Hire.").size(13));
         }
-        for w in self.workspaces.iter().filter(|w| !w.oneshot) {
+        let section = |t: &'static str| container(muted(t).size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
+        if !self.crews.is_empty() {
+            list = list.push(section("CREW")).push(self.crew_cards());
+        }
+        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none()).collect();
+        if !self.crews.is_empty() && !plain.is_empty() {
+            list = list.push(section("WORKSPACES"));
+        }
+        for w in plain {
             list = list.push(self.ws_card(w));
         }
-        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot).rev().collect();
+        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot && w.crew.is_none()).rev().collect();
         if !quick.is_empty() {
             list = list.push(container(muted("QUICK PROMPTS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
             for w in quick {
@@ -323,12 +333,12 @@ impl Gui {
             .into()
     }
 
-    fn empty_view(&self) -> Element<'_, Msg> {
+    pub(super) fn empty_view(&self) -> Element<'_, Msg> {
         container(
             column![
                 logo(72.0),
-                muted("Pick a workspace, or start a new one.").size(15),
-                small("New workspace", "primary", Msg::ShowNew),
+                muted("Pick a crew member or a workspace, or hire someone.").size(15),
+                row![small("Hire a crew member", "primary", Msg::ShowHire), small("Plain workspace", "", Msg::ShowNew)].spacing(8),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
@@ -361,12 +371,16 @@ impl Gui {
         ]
         .spacing(2)
         .width(Length::Fill);
-        let mut bar = row![
+        let mut bar = row![].spacing(8).align_y(Alignment::Center);
+        if let (Some(_), Some(c)) = (&w.job, w.crew.as_ref().and_then(|c| self.crews.iter().find(|x| &x.id == c))) {
+            bar = bar.push(button(text(format!("‹ {}'s board", c.name)).size(13)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenCrew(c.id.clone())));
+        }
+        let mut bar = bar.push(row![
             title,
             pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8])
         ]
         .spacing(8)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center));
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }
@@ -412,6 +426,11 @@ impl Gui {
     }
 
     fn chat_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        column![self.header(w), self.chat_body(w)].into()
+    }
+
+    /// Chat log and message box (without the workspace header).
+    pub(super) fn chat_body<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let log = self.logs.get(&w.id);
         let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
         if let Some(log) = log {
@@ -460,7 +479,7 @@ impl Gui {
             border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
             ..container::Style::default()
         });
-        column![self.header(w), log_view, composer].into()
+        column![log_view, composer].into()
     }
 
     /// A chat item with its right-click menu, or as selectable text.
@@ -841,6 +860,18 @@ impl Gui {
             radio("Terminal (tmux)", Kind::Terminal, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
         ]
         .spacing(18);
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Reminder(u32);
+        impl std::fmt::Display for Reminder {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self.0 {
+                    0 => f.write_str("Never"),
+                    m if m < 60 => write!(f, "Every {m} minutes"),
+                    60 => f.write_str("Every hour"),
+                    m => write!(f, "Every {} hours", m / 60),
+                }
+            }
+        }
         let mut col = column![
             row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
             muted("Defaults for new sessions. The New workspace and Quick prompt forms start with these, and so do the awak new and awak ask commands when an option is left out.").size(13),
@@ -864,6 +895,28 @@ impl Gui {
         ]
         .spacing(12)
         .max_width(720);
+        let reminders: Vec<Reminder> = [0, 15, 30, 60, 120, 240].into_iter().map(Reminder).collect();
+        col = col
+            .push(rule::horizontal(1))
+            .push(column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2))
+            .push(
+                column![
+                    row![
+                        label("Jobs each crew member runs at once (sub-agents)"),
+                        space().width(Length::Fill),
+                        text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
+                    ],
+                    iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
+                ]
+                .spacing(6),
+            )
+            .push(
+                column![
+                    label("Remind me about jobs waiting for review"),
+                    pick_list(reminders, Some(Reminder(s.crew_reminder_minutes)), |r: Reminder| Msg::SetField(F::CrewReminder(r.0))).text_size(14),
+                ]
+                .spacing(4),
+            );
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));
         }

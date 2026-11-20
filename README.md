@@ -12,6 +12,15 @@ app through its control socket.
 
 ## Features
 
+- **Crew mode**: hire crew members with a name, gender and character
+  (presets or sliders for thoroughness, autonomy, verbosity, creativity,
+  skepticism, formality). Talk to them in their chat; work you give them
+  becomes jobs on their kanban board (`awak job add`), each run by a
+  sub-agent (3 at a time by default, Settings), so they stay available.
+  Finished jobs wait in Review: Approve, or Send back with feedback. Each
+  has a report, and their own memory file they keep up to date and that the
+  others can read. Reminders about jobs waiting for review.
+
 - **Workspaces** in a sidebar: status dot (idle, working, needs you, error),
   unread count, git branch, folder, what Claude is doing now, last reply.
   A workspace that needs you gets an orange ring.
@@ -58,6 +67,9 @@ awak send reviewer --wait "review the diff in ~/proj"   # prints the reply
 awak read api -n 3                 # last 3 replies
 awak read api --screen             # terminal workspace screen
 awak notify "deploy finished"
+awak crew                          # the crew and their boards
+awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
+awak job list --crew Rina
 awak interrupt api
 awak update [--check]              # install the latest release
 ```
