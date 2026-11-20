@@ -1,0 +1,366 @@
+//! Chat workspaces: `claude -p` in stream-json mode, kept running between
+//! turns, with permission prompts answered from the browser.
+
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use crate::app::{Out, Shared, Status, Workspace, shorten};
+
+pub struct ChatProc {
+    stdin: mpsc::UnboundedSender<String>,
+    pid: Option<u32>,
+    /// Claude repeats its init message every turn; show it once per process.
+    started: bool,
+}
+
+/// Longest tool result kept in the transcript.
+const MAX_TOOL_RESULT: usize = 6000;
+
+fn write(app: &Shared, id: &str, msg: Value) -> bool {
+    let procs = app.procs.lock().unwrap();
+    match procs.get(id) {
+        Some(p) => p.stdin.send(msg.to_string()).is_ok(),
+        None => false,
+    }
+}
+
+fn running(app: &Shared, id: &str) -> bool {
+    app.procs.lock().unwrap().contains_key(id)
+}
+
+/// Starts Claude for the workspace if it is not running.
+fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
+    if running(app, &w.id) {
+        return Ok(());
+    }
+    let mut cmd = Command::new(&app.claude);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        &w.permission_mode,
+        "--append-system-prompt",
+        &app.system_prompt(w),
+    ]);
+    if let Some(m) = &w.model {
+        cmd.args(["--model", m]);
+    }
+    if let Some(s) = &w.session_id {
+        cmd.args(["--resume", s]);
+    }
+    cmd.current_dir(&w.cwd)
+        .envs(app.child_env(w))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false });
+
+    tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if stdin.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = stdin.flush().await;
+        }
+    });
+
+    let id = w.id.clone();
+    let a = app.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut buf = String::new();
+        while let Ok(Some(l)) = lines.next_line().await {
+            if buf.len() < 4000 {
+                buf.push_str(&l);
+                buf.push('\n');
+            }
+        }
+        if !buf.trim().is_empty() {
+            a.record(&id, json!({"type": "awak_stderr", "text": buf}));
+        }
+    });
+
+    let id = w.id.clone();
+    let a = app.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            match serde_json::from_str::<Value>(&l) {
+                Ok(v) => handle(&a, &id, v),
+                Err(_) => tracing::debug!("non-json from claude: {l}"),
+            }
+        }
+        let status = child.wait().await.ok();
+        a.procs.lock().unwrap().remove(&id);
+        let ok = status.map(|s| s.success()).unwrap_or(false);
+        a.update(&id, |w| {
+            w.pending.clear();
+            w.activity.clear();
+            w.status = if ok || w.status == Status::Stopped { Status::Stopped } else { Status::Error };
+        });
+        a.record(&id, json!({"type": "awak_exit", "ok": ok}));
+    });
+    Ok(())
+}
+
+/// Sends a user message, starting Claude if needed.
+pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
+    ensure(app, w)?;
+    let msg = json!({"type": "user", "message": {"role": "user", "content": text}});
+    if !write(app, &w.id, msg) {
+        anyhow::bail!("claude is not running");
+    }
+    app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from}));
+    app.update(&w.id, |w| {
+        w.status = Status::Working;
+        w.activity.clear();
+    });
+    Ok(())
+}
+
+pub fn interrupt(app: &Shared, id: &str) -> bool {
+    write(
+        app,
+        id,
+        json!({"type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(),
+               "request": {"subtype": "interrupt"}}),
+    )
+}
+
+pub fn set_mode(app: &Shared, id: &str, mode: &str) {
+    write(
+        app,
+        id,
+        json!({"type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(),
+               "request": {"subtype": "set_permission_mode", "mode": mode}}),
+    );
+}
+
+pub fn stop(app: &Shared, id: &str) {
+    let p = app.procs.lock().unwrap().remove(id);
+    app.update(id, |w| {
+        w.status = Status::Stopped;
+        w.pending.clear();
+        w.activity.clear();
+    });
+    if let Some(pid) = p.and_then(|p| p.pid) {
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    }
+}
+
+/// Answers a permission request: "allow", "always" or "deny".
+pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message: Option<String>, input: Option<Value>) -> anyhow::Result<()> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let req = w
+        .pending
+        .iter()
+        .find(|p| p["request_id"] == request_id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no such request"))?;
+    let response = match decision {
+        "deny" => json!({"behavior": "deny",
+            "message": message.unwrap_or_else(|| "The user denied this action.".into())}),
+        _ => {
+            let mut r = json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| req["input"].clone())});
+            if decision == "always" {
+                if let Some(s) = req.get("permission_suggestions").filter(|s| s.is_array()) {
+                    r["updatedPermissions"] = s.clone();
+                }
+            }
+            r
+        }
+    };
+    let ok = write(
+        app,
+        id,
+        json!({"type": "control_response",
+               "response": {"subtype": "success", "request_id": request_id, "response": response}}),
+    );
+    if !ok {
+        anyhow::bail!("claude is not running");
+    }
+    app.record(id, json!({"type": "awak_perm_answer", "request_id": request_id, "decision": decision}));
+    app.update(id, |w| {
+        w.pending.retain(|p| p["request_id"] != request_id);
+        if w.pending.is_empty() && w.status == Status::Waiting {
+            w.status = Status::Working;
+        }
+    });
+    Ok(())
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Drops signatures and cuts long tool output before storing.
+fn trim(mut v: Value) -> Value {
+    if let Some(blocks) = v.pointer_mut("/message/content").and_then(Value::as_array_mut) {
+        for b in blocks.iter_mut() {
+            if let Some(o) = b.as_object_mut() {
+                o.remove("signature");
+                o.remove("caller");
+                if let Some(Value::String(s)) = o.get_mut("content") {
+                    if s.len() > MAX_TOOL_RESULT {
+                        let cut = s.char_indices().take_while(|(i, _)| *i < MAX_TOOL_RESULT).count();
+                        *s = format!("{}\n… ({} bytes cut)", s.chars().take(cut).collect::<String>(), s.len() - MAX_TOOL_RESULT);
+                    }
+                }
+                if let Some(Value::Array(parts)) = o.get_mut("content") {
+                    for p in parts.iter_mut() {
+                        if let Some(Value::String(s)) = p.get_mut("text") {
+                            if s.len() > MAX_TOOL_RESULT {
+                                *s = shorten(s, MAX_TOOL_RESULT);
+                            }
+                        }
+                        if p["type"] == "image" {
+                            *p = json!({"type": "text", "text": "[image]"});
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        for k in ["tool_use_result", "tool_result_meta", "uuid", "session_id"] {
+            o.remove(k);
+        }
+        if let Some(m) = o.get_mut("message").and_then(Value::as_object_mut) {
+            for k in ["usage", "container", "diagnostics", "context_management", "stop_details", "input_transformations"] {
+                m.remove(k);
+            }
+        }
+    }
+    v
+}
+
+fn handle(app: &Shared, id: &str, v: Value) {
+    let ty = v["type"].as_str().unwrap_or("");
+    match ty {
+        "system" => match v["subtype"].as_str().unwrap_or("") {
+            "init" => {
+                let sid = v["session_id"].as_str().map(str::to_string);
+                app.update(id, |w| {
+                    if sid.is_some() {
+                        w.session_id = sid;
+                    }
+                });
+                let first = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| !std::mem::replace(&mut p.started, true));
+                if first {
+                    app.record(id, json!({"type": "awak_init", "model": v["model"], "cwd": v["cwd"],
+                    "permission_mode": v["permissionMode"]}));
+                }
+            }
+            "task_summary" => {
+                let d = v["detail"].as_str().unwrap_or("").to_string();
+                app.update(id, |w| w.activity = d);
+            }
+            _ => {}
+        },
+        "stream_event" => {
+            let e = &v["event"];
+            if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
+                if let Some(t) = e["delta"]["text"].as_str() {
+                    app.emit(Out::Delta { id: id.to_string(), text: t.to_string() });
+                }
+            }
+        }
+        "assistant" => {
+            let text = text_of(&v["message"]["content"]);
+            let tool = v["message"]["content"]
+                .as_array()
+                .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
+                .and_then(|b| b["name"].as_str())
+                .map(str::to_string);
+            app.record(id, trim(v));
+            app.update(id, |w| {
+                if !text.trim().is_empty() {
+                    w.preview = shorten(&text, 160);
+                }
+                if let Some(t) = tool {
+                    w.activity = format!("Using {t}");
+                }
+                if w.status != Status::Waiting {
+                    w.status = Status::Working;
+                }
+            });
+        }
+        "user" => app.record(id, trim(v)),
+        "control_request" => {
+            let r = &v["request"];
+            if r["subtype"] == "can_use_tool" {
+                let pending = json!({
+                    "request_id": v["request_id"],
+                    "tool_name": r["tool_name"],
+                    "input": r["input"],
+                    "description": r["description"],
+                    "permission_suggestions": r["permission_suggestions"],
+                });
+                app.record(id, json!({"type": "awak_perm", "request": pending.clone()}));
+                let tool = r["tool_name"].as_str().unwrap_or("a tool").to_string();
+                let desc = r["description"].as_str().unwrap_or("").to_string();
+                let w = app.update(id, |w| {
+                    w.pending.push(pending);
+                    w.status = Status::Waiting;
+                });
+                if let Some(w) = w {
+                    app.notify(Some(id), format!("{} needs permission", w.name), format!("{tool}: {desc}"));
+                }
+            }
+        }
+        "result" => {
+            let text = v["result"].as_str().unwrap_or("").to_string();
+            let is_error = v["is_error"].as_bool().unwrap_or(false);
+            app.record(
+                id,
+                json!({"type": "result", "subtype": v["subtype"], "result": text, "is_error": is_error,
+                       "total_cost_usd": v["total_cost_usd"], "duration_ms": v["duration_ms"],
+                       "num_turns": v["num_turns"]}),
+            );
+            let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+            let w = app.update(id, |w| {
+                w.status = if is_error { Status::Error } else { Status::Idle };
+                w.activity.clear();
+                w.pending.clear();
+                w.unread += 1;
+                w.cost_usd += cost;
+                if !text.trim().is_empty() {
+                    w.preview = shorten(&text, 160);
+                }
+                w.branch = crate::app::git_branch(&w.cwd);
+            });
+            if let Some(w) = w {
+                app.notify(Some(id), format!("{} finished", w.name), shorten(&text, 200));
+            }
+            app.emit(Out::Done { id: id.to_string(), text });
+        }
+        _ => {}
+    }
+}

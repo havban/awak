@@ -1,0 +1,179 @@
+//! Control socket: the `awak` CLI and Claude Code hooks talk to the running
+//! app through a Unix socket in the data folder. One JSON request per line,
+//! one JSON reply per line.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, bail};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::app::{Kind, Shared};
+use crate::ops::{self, NewWs};
+
+pub fn socket_path(data: &Path) -> PathBuf {
+    data.join("awak.sock")
+}
+
+/// Binds the socket, refusing to start a second copy of the app.
+pub async fn bind(path: &Path) -> anyhow::Result<UnixListener> {
+    if path.exists() {
+        if UnixStream::connect(path).await.is_ok() {
+            bail!("awak is already running (socket {})", path.display());
+        }
+        std::fs::remove_file(path)?;
+    }
+    let l = UnixListener::bind(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(l)
+}
+
+pub async fn serve(app: Shared, listener: UnixListener) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else { continue };
+        let app = app.clone();
+        tokio::spawn(async move {
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply = match serde_json::from_str::<Value>(&line) {
+                    Ok(req) => match handle(&app, &req).await {
+                        Ok(v) => json!({"ok": true, "data": v}),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
+                    Err(e) => json!({"ok": false, "error": format!("bad request: {e}")}),
+                };
+                if w.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+fn s<'a>(req: &'a Value, k: &str) -> Option<&'a str> {
+    req[k].as_str()
+}
+
+async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
+    let need = |k: &str| s(req, k).ok_or_else(|| anyhow!("missing {k}"));
+    match need("op")? {
+        "list" => Ok(serde_json::to_value(app.list())?),
+        "send" => {
+            let (w, reply) = ops::send(
+                app,
+                need("target")?,
+                need("text")?,
+                s(req, "from"),
+                req["wait"].as_bool().unwrap_or(false),
+                req["timeout"].as_u64(),
+            )
+            .await?;
+            Ok(json!({"workspace": w.name, "reply": reply}))
+        }
+        "read" => ops::read(
+            app,
+            need("target")?,
+            req["n"].as_u64().unwrap_or(1) as usize,
+            req["screen"].as_bool().unwrap_or(false),
+        ),
+        "new" => {
+            let b = NewWs {
+                name: s(req, "name").map(str::to_string),
+                cwd: need("cwd")?.to_string(),
+                kind: Some(if req["terminal"].as_bool().unwrap_or(false) { Kind::Terminal } else { Kind::Chat }),
+                model: s(req, "model").map(str::to_string),
+                permission_mode: s(req, "mode").map(str::to_string),
+                prompt: s(req, "prompt").map(str::to_string),
+                from: s(req, "from").and_then(|f| app.resolve(f)).map(|w| w.name),
+            };
+            Ok(serde_json::to_value(ops::create(app, b).await?)?)
+        }
+        "notify" => {
+            let w = s(req, "workspace").and_then(|k| app.resolve(k));
+            let title = s(req, "title")
+                .map(str::to_string)
+                .or_else(|| w.as_ref().map(|w| w.name.clone()))
+                .unwrap_or_else(|| "awak".into());
+            app.notify(w.as_ref().map(|w| w.id.as_str()), title, need("text")?.to_string());
+            Ok(Value::Null)
+        }
+        "interrupt" => {
+            let w = app.resolve(need("target")?).ok_or_else(|| anyhow!("no such workspace"))?;
+            ops::interrupt(app, &w.id);
+            Ok(Value::Null)
+        }
+        "hook" => {
+            ops::hook(app, need("workspace")?, need("event")?, &req["payload"])?;
+            Ok(Value::Null)
+        }
+        other => bail!("unknown op {other}"),
+    }
+}
+
+/// Sends one request to the running app.
+pub async fn call(path: &Path, req: Value) -> anyhow::Result<Value> {
+    let stream = UnixStream::connect(path)
+        .await
+        .map_err(|e| anyhow!("cannot reach awak at {} ({e}). Is the app running?", path.display()))?;
+    let (r, mut w) = stream.into_split();
+    w.write_all(format!("{req}\n").as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(r).read_line(&mut line).await?;
+    let v: Value = serde_json::from_str(&line)?;
+    if v["ok"] == true {
+        Ok(v["data"].clone())
+    } else {
+        bail!("{}", v["error"].as_str().unwrap_or("error"))
+    }
+}
+
+/// Exercises the control socket against a real `claude` (costs a few cents
+/// with haiku): `cargo test --profile deploy -- --ignored ipc_roundtrip`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn ipc_roundtrip() {
+        let dir = std::env::temp_dir().join("awak-ipc-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let claude = std::env::var("AWAK_CLAUDE").unwrap_or_else(|_| {
+            format!("{}/.local/bin/claude", std::env::var("HOME").unwrap())
+        });
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, path).unwrap());
+        let listener = bind(&app.socket).await.unwrap();
+        tokio::spawn(serve(app.clone(), listener));
+        let sock = app.socket.clone();
+
+        // A second copy must refuse to start.
+        assert!(bind(&sock).await.is_err());
+
+        let w = call(&sock, json!({"op": "new", "cwd": dir.join("work").display().to_string(),
+                                   "name": "probe", "model": "haiku"}))
+        .await
+        .unwrap();
+        assert_eq!(w["name"], "probe");
+        let r = call(&sock, json!({"op": "send", "target": "probe", "text": "Reply with just the word pong",
+                                   "wait": true, "timeout": 120}))
+        .await
+        .unwrap();
+        let reply = r["reply"].as_str().unwrap().to_lowercase();
+        assert!(reply.contains("pong"), "reply was {reply}");
+        let list = call(&sock, json!({"op": "list"})).await.unwrap();
+        assert_eq!(list[0]["status"], "idle");
+        let read = call(&sock, json!({"op": "read", "target": "probe"})).await.unwrap();
+        assert!(read["replies"][0].as_str().unwrap().to_lowercase().contains("pong"));
+        let err = call(&sock, json!({"op": "send", "target": "nobody", "text": "x"})).await;
+        assert!(err.is_err());
+        crate::ops::stop(&app, w["id"].as_str().unwrap());
+    }
+}

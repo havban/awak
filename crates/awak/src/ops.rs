@@ -1,0 +1,363 @@
+//! Operations on workspaces, shared by the GUI and the CLI socket.
+
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::app::{Kind, Out, Shared, Status, Workspace, git_branch, shorten};
+use crate::sched::{self, Schedule};
+use crate::{chat, term};
+
+pub const MODES: [(&str, &str); 5] = [
+    ("default", "Ask before acting"),
+    ("acceptEdits", "Accept edits"),
+    ("plan", "Plan only"),
+    ("auto", "Auto"),
+    ("bypassPermissions", "Bypass all checks"),
+];
+
+pub fn expand(p: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    if p == "~" {
+        home
+    } else if let Some(rest) = p.strip_prefix("~/") {
+        format!("{home}/{rest}")
+    } else {
+        p.to_string()
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct NewWs {
+    pub name: Option<String>,
+    pub cwd: String,
+    pub kind: Option<Kind>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub prompt: Option<String>,
+    /// Name of the agent that asked for this workspace.
+    pub from: Option<String>,
+}
+
+pub async fn create(app: &Shared, b: NewWs) -> anyhow::Result<Workspace> {
+    let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
+        .with_context(|| format!("folder {}", b.cwd))?
+        .display()
+        .to_string();
+    if !std::path::Path::new(&cwd).is_dir() {
+        bail!("{cwd} is not a folder");
+    }
+    let kind = b.kind.unwrap_or(Kind::Chat);
+    if kind == Kind::Terminal && !term::available() {
+        bail!("terminal workspaces need tmux (macOS: brew install tmux)");
+    }
+    let mode = b.permission_mode.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into());
+    if !MODES.iter().any(|(m, _)| *m == mode) {
+        bail!("unknown permission mode {mode}");
+    }
+    let base = b.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+        std::path::Path::new(&cwd)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or("home".into())
+    });
+    let base = base.trim().replace(char::is_whitespace, "-");
+    let mut name = base.clone();
+    let mut n = 2;
+    while app.resolve(&name).is_some_and(|w| w.name.eq_ignore_ascii_case(&name)) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    let now = Utc::now();
+    let w = Workspace {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        name,
+        branch: git_branch(&cwd),
+        cwd,
+        kind,
+        model: b.model.filter(|m| !m.trim().is_empty()),
+        permission_mode: mode,
+        session_id: None,
+        status: Status::Stopped,
+        unread: 0,
+        preview: String::new(),
+        activity: String::new(),
+        pending: vec![],
+        cost_usd: 0.0,
+        created_at: now,
+        updated_at: now,
+    };
+    app.insert(w.clone());
+    match b.prompt.filter(|p| !p.trim().is_empty()) {
+        Some(p) => {
+            deliver(app, &w.id, &p, b.from.as_deref()).await?;
+        }
+        None if kind == Kind::Terminal => {
+            let (a, w2) = (app.clone(), w.clone());
+            tokio::task::spawn_blocking(move || term::start(&a, &w2)).await??;
+        }
+        None => {}
+    }
+    Ok(app.get(&w.id).unwrap_or(w))
+}
+
+/// Sends a prompt to a workspace. `from` is the sending agent's name, if any.
+pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) -> anyhow::Result<Workspace> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    let body = match from {
+        Some(f) => format!("[from {f}] {text}"),
+        None => text.to_string(),
+    };
+    match w.kind {
+        Kind::Chat => chat::send(app, &w, &body, from)?,
+        Kind::Terminal => {
+            let (a, w2, b) = (app.clone(), w.clone(), body.clone());
+            tokio::task::spawn_blocking(move || term::send(&a, &w2, &b)).await??;
+            app.record(&w.id, json!({"type": "awak_user", "text": body, "from": from}));
+            app.update(&w.id, |w| w.status = Status::Working);
+        }
+    }
+    Ok(w)
+}
+
+/// Sends a prompt and, with `wait`, returns the reply when the turn ends.
+pub async fn send(
+    app: &Shared,
+    key: &str,
+    text: &str,
+    from: Option<&str>,
+    wait: bool,
+    timeout: Option<u64>,
+) -> anyhow::Result<(Workspace, Option<String>)> {
+    if text.trim().is_empty() {
+        bail!("empty message");
+    }
+    let from = from.map(|f| app.resolve(f).map(|w| w.name).unwrap_or_else(|| f.to_string()));
+    let mut rx = app.tx.subscribe();
+    let w = deliver(app, key, text, from.as_deref()).await?;
+    if !wait {
+        return Ok((w, None));
+    }
+    let id = w.id.clone();
+    let done = async move {
+        loop {
+            match rx.recv().await {
+                Ok(Out::Done { id: d, text }) if d == id => return Some(text),
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    };
+    let secs = timeout.unwrap_or(1800);
+    match tokio::time::timeout(Duration::from_secs(secs), done).await {
+        Ok(Some(text)) => Ok((w, Some(text))),
+        _ => bail!("{} did not finish within {secs}s", w.name),
+    }
+}
+
+/// The last `n` replies, or the terminal screen.
+pub fn read(app: &Shared, key: &str, n: usize, screen: bool) -> anyhow::Result<Value> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    if screen && w.kind == Kind::Terminal {
+        return Ok(json!({"workspace": w.name, "screen": term::capture(&w.id, 200)}));
+    }
+    let mut replies: Vec<String> = app
+        .events(&w.id, 2000)
+        .into_iter()
+        .rev()
+        .filter(|e| e["type"] == "result")
+        .filter_map(|e| e["result"].as_str().map(str::to_string))
+        .take(n)
+        .collect();
+    replies.reverse();
+    Ok(json!({"workspace": w.name, "status": w.status, "replies": replies}))
+}
+
+pub fn set_mode(app: &Shared, id: &str, mode: &str) {
+    if let Some(w) = app.get(id) {
+        if w.kind == Kind::Chat {
+            chat::set_mode(app, id, mode);
+        }
+        app.update(id, |w| w.permission_mode = mode.to_string());
+    }
+}
+
+pub fn rename(app: &Shared, id: &str, name: &str) {
+    let name = name.trim().replace(char::is_whitespace, "-");
+    if !name.is_empty() {
+        app.update(id, |w| w.name = name);
+    }
+}
+
+pub fn set_model(app: &Shared, id: &str, model: &str) {
+    let m = model.trim().to_string();
+    app.update(id, |w| w.model = Some(m).filter(|m| !m.is_empty()));
+}
+
+pub fn seen(app: &Shared, id: &str) {
+    if app.get(id).is_some_and(|w| w.unread > 0) {
+        app.update(id, |w| w.unread = 0);
+    }
+}
+
+pub fn interrupt(app: &Shared, id: &str) {
+    match app.get(id).map(|w| w.kind) {
+        Some(Kind::Chat) => {
+            chat::interrupt(app, id);
+        }
+        Some(Kind::Terminal) => term::interrupt(id),
+        None => {}
+    }
+}
+
+pub fn stop(app: &Shared, id: &str) {
+    match app.get(id).map(|w| w.kind) {
+        Some(Kind::Chat) => chat::stop(app, id),
+        Some(Kind::Terminal) => term::stop(app, id),
+        None => {}
+    }
+}
+
+/// Starts a new conversation: forgets the Claude session.
+pub fn clear(app: &Shared, id: &str) {
+    stop(app, id);
+    app.update(id, |w| {
+        w.session_id = None;
+        w.preview.clear();
+    });
+    app.record(id, json!({"type": "awak_clear"}));
+}
+
+pub fn delete(app: &Shared, id: &str) {
+    stop(app, id);
+    app.remove(id);
+}
+
+/// Last assistant text in a Claude Code transcript file.
+fn last_reply(transcript: &str) -> Option<String> {
+    let text = std::fs::read_to_string(transcript).ok()?;
+    text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|v| {
+        if v["type"] != "assistant" {
+            return None;
+        }
+        let t: Vec<&str> = v["message"]["content"]
+            .as_array()?
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        (!t.is_empty()).then(|| t.join("\n"))
+    })
+}
+
+/// Status reports from Claude Code hooks in terminal workspaces.
+pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()> {
+    let w = app.get(ws).ok_or_else(|| anyhow!("no such workspace"))?;
+    if let Some(sid) = p["session_id"].as_str() {
+        if w.session_id.as_deref() != Some(sid) {
+            let sid = sid.to_string();
+            app.update(&w.id, |w| w.session_id = Some(sid));
+        }
+    }
+    match event {
+        "start" => {
+            app.update(&w.id, |w| w.status = Status::Idle);
+        }
+        "prompt" => {
+            if let Some(t) = p["prompt"].as_str() {
+                // Prompts sent through awak are already recorded.
+                let known = app.events(&w.id, 3).iter().any(|e| e["type"] == "awak_user" && e["text"] == t);
+                if !known {
+                    app.record(&w.id, json!({"type": "awak_user", "text": t}));
+                }
+            }
+            app.update(&w.id, |w| {
+                w.status = Status::Working;
+                w.activity.clear();
+            });
+        }
+        "tool" => {
+            let tool = p["tool_name"].as_str().unwrap_or("a tool").to_string();
+            app.update(&w.id, |w| {
+                w.status = Status::Working;
+                w.activity = format!("Using {tool}");
+            });
+        }
+        "notification" => {
+            let msg = p["message"].as_str().unwrap_or("Claude needs your attention").to_string();
+            let needs = msg.contains("permission") || msg.contains("approv") || msg.contains("question");
+            if needs {
+                app.update(&w.id, |w| {
+                    w.status = Status::Waiting;
+                    w.activity = msg.clone();
+                });
+            }
+            app.notify(Some(&w.id), w.name.clone(), msg);
+        }
+        "stop" => {
+            let text = p["last_assistant_message"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| p["transcript_path"].as_str().and_then(last_reply))
+                .unwrap_or_default();
+            app.record(&w.id, json!({"type": "result", "result": text}));
+            app.update(&w.id, |w| {
+                w.status = Status::Idle;
+                w.activity.clear();
+                w.unread += 1;
+                if !text.trim().is_empty() {
+                    w.preview = shorten(&text, 160);
+                }
+                w.branch = git_branch(&w.cwd);
+            });
+            app.notify(Some(&w.id), format!("{} finished", w.name), shorten(&text, 200));
+            app.emit(Out::Done { id: w.id.clone(), text });
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn save_schedule(app: &Shared, mut s: Schedule) -> anyhow::Result<Schedule> {
+    sched::parse(&s.cron)?;
+    let w = app.resolve(&s.workspace).ok_or_else(|| anyhow!("no workspace named {}", s.workspace))?;
+    s.workspace = w.id;
+    if s.id.is_empty() {
+        s.id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    }
+    s.next_run = sched::next_after(&s.cron, Utc::now());
+    {
+        let mut list = app.schedules.lock().unwrap();
+        match list.iter_mut().find(|x| x.id == s.id) {
+            Some(x) => {
+                s.last_run = x.last_run;
+                *x = s.clone();
+            }
+            None => list.push(s.clone()),
+        }
+    }
+    app.save_schedules();
+    Ok(s)
+}
+
+pub fn delete_schedule(app: &Shared, id: &str) {
+    app.schedules.lock().unwrap().retain(|s| s.id != id);
+    app.save_schedules();
+}
+
+/// Subfolders for the folder picker.
+pub fn list_dirs(path: &str) -> anyhow::Result<(String, Option<String>, Vec<String>)> {
+    let p = std::fs::canonicalize(expand(path))?;
+    let mut dirs: Vec<String> = std::fs::read_dir(&p)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    dirs.sort_by_key(|d| d.to_lowercase());
+    Ok((p.display().to_string(), p.parent().map(|x| x.display().to_string()), dirs))
+}

@@ -1,0 +1,24 @@
+[package]
+name = "awak"
+version = "0.2.0"
+edition = "2024"
+description = "Native desktop app for running Claude Code agents in workspaces"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+croner = "2"
+iced = { version = "0.14", features = ["tokio", "advanced", "canvas", "markdown", "svg"] }
+iced_term = "0.8"
+notify-rust = "4"
+open = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+iced_test = "0.14"

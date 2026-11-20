@@ -1,0 +1,19 @@
+[workspace]
+members = ["crates/awak"]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Quick optimised builds without debug info (keeps target/ small on the
+# build board).
+[profile.deploy]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.dev]
+debug = false

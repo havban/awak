@@ -1,0 +1,666 @@
+//! Drawing: sidebar, chat, terminal, forms, toasts.
+
+use iced::border::Radius;
+use iced::font::Weight;
+use iced::widget::{
+    Column, button, column, container, markdown, mouse_area, pick_list, radio, row, rule, scrollable, space, stack,
+    text, text_editor, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, color, keyboard};
+
+use super::log::{ChatLog, Item, tool_summary};
+use super::{Gui, Msg, Page, WsChoice, modes};
+use crate::app::{Kind, Status, Workspace};
+
+pub const LOG_ID: &str = "chat-log";
+
+const BG: Color = color!(0x16181d);
+const PANEL: Color = color!(0x1c1f26);
+const PANEL2: Color = color!(0x252933);
+const BORDER: Color = color!(0x323744);
+const FG: Color = color!(0xe3e6ec);
+const MUTED: Color = color!(0x8d94a3);
+const ACCENT: Color = color!(0xe8a15c);
+const BLUE: Color = color!(0x7fb5ff);
+const GREEN: Color = color!(0x6fcf8e);
+const ORANGE: Color = color!(0xf0a04b);
+const RED: Color = color!(0xf07272);
+const PURPLE: Color = color!(0xb99cff);
+
+const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
+const MONO: Font = Font::MONOSPACE;
+
+pub fn theme() -> Theme {
+    Theme::custom(
+        "awak",
+        iced::theme::Palette { background: BG, text: FG, primary: ACCENT, success: GREEN, warning: ORANGE, danger: RED },
+    )
+}
+
+fn status_color(s: Status) -> Color {
+    match s {
+        Status::Idle => GREEN,
+        Status::Working => BLUE,
+        Status::Waiting => ORANGE,
+        Status::Error => RED,
+        Status::Stopped => color!(0x4b5160),
+    }
+}
+
+fn status_label(w: &Workspace) -> &'static str {
+    match w.status {
+        Status::Waiting if !w.pending.is_empty() => "needs permission",
+        Status::Waiting => "needs you",
+        Status::Idle => "idle",
+        Status::Working => "working",
+        Status::Error => "error",
+        Status::Stopped => "stopped",
+    }
+}
+
+fn dot<'a>(s: Status) -> Element<'a, Msg> {
+    container(space().width(9).height(9))
+        .style(move |_| container::Style {
+            background: Some(status_color(s).into()),
+            border: Border { radius: Radius::new(5), ..Border::default() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(12.5).color(MUTED)
+}
+
+fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        border: Border { color: border, width: 1.0, radius: Radius::new(8) },
+        text_color: Some(FG),
+        ..container::Style::default()
+    }
+}
+
+fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, fg, border) = match kind {
+            "primary" => (if hover { color!(0xf0b274) } else { ACCENT }, color!(0x1a1206), ACCENT),
+            "danger" => (if hover { color!(0x3a1d1d) } else { PANEL2 }, RED, color!(0x6b2b2b)),
+            "ghost" => (if hover { PANEL2 } else { Color::TRANSPARENT }, FG, Color::TRANSPARENT),
+            _ => (if hover { color!(0x2e3340) } else { PANEL2 }, FG, BORDER),
+        };
+        let disabled = matches!(status, button::Status::Disabled);
+        button::Style {
+            background: Some(Background::Color(if disabled { Color { a: 0.5, ..bg } } else { bg })),
+            text_color: if disabled { MUTED } else { fg },
+            border: Border { color: border, width: 1.0, radius: Radius::new(7) },
+            ..button::Style::default()
+        }
+    }
+}
+
+fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+    button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
+}
+
+fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: PANEL2.into(),
+        border: Border { color: if focused { ACCENT } else { BORDER }, width: 1.0, radius: Radius::new(7) },
+        icon: MUTED,
+        placeholder: MUTED,
+        value: FG,
+        selection: color!(0x4a5268),
+    }
+}
+
+fn editor_style(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let focused = matches!(status, text_editor::Status::Focused { .. });
+    text_editor::Style {
+        background: PANEL2.into(),
+        border: Border { color: if focused { ACCENT } else { BORDER }, width: 1.0, radius: Radius::new(8) },
+        placeholder: MUTED,
+        value: FG,
+        selection: color!(0x4a5268),
+    }
+}
+
+impl Gui {
+    pub fn view(&self) -> Element<'_, Msg> {
+        let main: Element<Msg> = match self.page {
+            Page::New => self.new_view(),
+            Page::Schedules => self.schedules_view(),
+            Page::Workspace => match self.current() {
+                Some(w) if w.kind == Kind::Chat => self.chat_view(w),
+                Some(w) => self.term_view(w),
+                None => self.empty_view(),
+            },
+        };
+        let body = row![
+            self.sidebar(),
+            container(main).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+                background: Some(BG.into()),
+                text_color: Some(FG),
+                ..container::Style::default()
+            }),
+        ];
+        stack![body, self.toasts_view()].into()
+    }
+
+    fn sidebar(&self) -> Element<'_, Msg> {
+        let header = row![
+            text("›_").font(MONO).color(ACCENT).size(18),
+            text("awak").font(BOLD).size(17),
+            space().width(Length::Fill),
+            small("Schedules", "ghost", Msg::ShowSchedules),
+            small("+ New", "primary", Msg::ShowNew),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding([10, 12]);
+
+        let mut list = Column::new().spacing(3).padding(6);
+        if self.workspaces.is_empty() {
+            list = list.push(muted("No workspaces yet. Press + New.").size(13));
+        }
+        for w in &self.workspaces {
+            list = list.push(self.ws_card(w));
+        }
+        let hint = muted("Alt+↑/↓ switch · Alt+U needs you · Ctrl+N new").size(11);
+        container(column![
+            header,
+            rule::horizontal(1),
+            scrollable(list).height(Length::Fill),
+            container(hint).padding([6, 12])
+        ])
+        .width(300)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL.into()),
+            border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let active = self.page == Page::Workspace && self.selected.as_deref() == Some(&w.id);
+        let ring = w.status == Status::Waiting;
+        let mut top = row![dot(w.status), text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
+        if w.kind == Kind::Terminal {
+            top = top.push(muted("tty").size(10.5));
+        }
+        top = top.push(space().width(Length::Fill));
+        if w.unread > 0 {
+            top = top.push(
+                container(text(w.unread.to_string()).size(11).font(BOLD).color(color!(0x111111)))
+                    .padding([0, 6])
+                    .style(|_| container::Style {
+                        background: Some(ACCENT.into()),
+                        border: Border { radius: Radius::new(9), ..Border::default() },
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        let mut meta = row![].spacing(8);
+        if let Some(b) = &w.branch {
+            meta = meta.push(text(format!("⎇ {b}")).size(11.5).color(PURPLE));
+        }
+        meta = meta.push(muted(self.short_path(&w.cwd)).size(11.5));
+        let detail = match w.status {
+            Status::Working | Status::Waiting => {
+                let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
+                text(t).size(12.5).color(status_color(w.status))
+            }
+            _ => muted(crate::app::shorten(&w.preview, 110)),
+        };
+        let mut content = column![top, container(meta).padding(Padding::ZERO.left(17))].spacing(3);
+        if matches!(w.status, Status::Working | Status::Waiting) || !w.preview.trim().is_empty() {
+            content = content.push(container(detail).padding(Padding::ZERO.left(17)));
+        }
+        button(content)
+            .width(Length::Fill)
+            .padding([8, 10])
+            .on_press(Msg::Select(w.id.clone()))
+            .style(move |_, status| {
+                let hover = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(if active || hover { PANEL2 } else { Color::TRANSPARENT }.into()),
+                    text_color: FG,
+                    border: Border {
+                        color: if ring { ORANGE } else if active { BORDER } else { Color::TRANSPARENT },
+                        width: if ring { 1.5 } else { 1.0 },
+                        radius: Radius::new(8),
+                    },
+                    ..button::Style::default()
+                }
+            })
+            .into()
+    }
+
+    fn empty_view(&self) -> Element<'_, Msg> {
+        container(
+            column![
+                text("›_").font(MONO).color(ACCENT).size(40),
+                muted("Pick a workspace, or start a new one.").size(15),
+                small("New workspace", "primary", Msg::ShowNew),
+            ]
+            .spacing(14)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
+    }
+
+    fn header<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let mut sub = row![].spacing(6);
+        if let Some(b) = &w.branch {
+            sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE));
+        }
+        sub = sub.push(muted(self.short_path(&w.cwd)).size(12));
+        if let Some(m) = &w.model {
+            sub = sub.push(muted(format!("· {m}")).size(12));
+        }
+        if w.cost_usd > 0.0 {
+            sub = sub.push(muted(format!("· ${:.2}", w.cost_usd)).size(12));
+        }
+        let title = column![
+            row![dot(w.status), text(&w.name).font(BOLD).size(15), text(status_label(w)).size(11.5).color(
+                if matches!(w.status, Status::Idle | Status::Stopped) { MUTED } else { status_color(w.status) }
+            )]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            sub
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        let mut bar = row![
+            title,
+            pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8])
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if matches!(w.status, Status::Working | Status::Waiting) {
+            bar = bar.push(small("Stop", "danger", Msg::Interrupt));
+        }
+        bar = bar.push(small("⋯", "ghost", Msg::ToggleMenu));
+        let mut col = column![bar].spacing(8);
+        if self.menu {
+            let mut actions = row![
+                text_input("name", &self.rename).on_input(Msg::RenameInput).on_submit(Msg::RenameSave).size(13).width(150).style(input_style),
+                small("Rename", "", Msg::RenameSave),
+                text_input("model (opus, sonnet…)", &self.model).on_input(Msg::ModelInput).on_submit(Msg::ModelSave).size(13).width(170).style(input_style),
+                small("Set model", "", Msg::ModelSave),
+                small("Schedule…", "", Msg::ShowSchedules),
+                small("New conversation", "", Msg::Clear),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
+                actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
+            }
+            if w.status != Status::Stopped {
+                actions = actions.push(small("Stop process", "", Msg::StopProcess));
+            }
+            actions = actions.push(if self.confirm_delete {
+                small("Really delete?", "danger", Msg::Delete)
+            } else {
+                small("Delete", "danger", Msg::AskDelete)
+            });
+            col = col.push(scrollable(actions).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))));
+        }
+        container(col)
+            .padding([8, 14])
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                text_color: Some(FG),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    fn chat_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let log = self.logs.get(&w.id);
+        let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
+        if let Some(log) = log {
+            for (i, it) in log.items.iter().enumerate() {
+                items = items.push(self.item(w, log, i, it));
+            }
+            if let Some(d) = &log.draft {
+                items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
+            }
+            if log.items.is_empty() && log.draft.is_none() {
+                items = items.push(muted(format!("Send a message to start Claude in {}.", w.cwd)));
+            }
+        }
+        if w.status == Status::Working {
+            let a = if w.activity.is_empty() { "Working…".to_string() } else { w.activity.clone() };
+            items = items.push(text(a).size(13).color(BLUE));
+        }
+        let log_view = scrollable(container(items).center_x(Length::Fill))
+            .id(LOG_ID)
+            .anchor_bottom()
+            .height(Length::Fill);
+
+        let editor = text_editor(&self.composer)
+            .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line)" })
+            .on_action(Msg::Composer)
+            .height(Length::Shrink)
+            .min_height(44)
+            .max_height(260)
+            .padding(10)
+            .style(editor_style)
+            .key_binding(|kp| {
+                if kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
+                    Some(text_editor::Binding::Custom(Msg::Send))
+                } else {
+                    text_editor::Binding::from_key_press(kp)
+                }
+            });
+        let send = button(text("Send").font(BOLD)).padding([10, 18]).style(btn("primary")).on_press(Msg::Send);
+        let composer = container(
+            container(container(row![editor, send].spacing(8).align_y(Alignment::End)).max_width(900)).center_x(Length::Fill),
+        )
+        .padding([10, 16])
+        .style(|_| container::Style {
+            background: Some(PANEL.into()),
+            border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+            ..container::Style::default()
+        });
+        column![self.header(w), log_view, composer].into()
+    }
+
+    fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
+        match it {
+            Item::User { text: t, from } => {
+                let mut c = column![].spacing(2).align_x(Alignment::End);
+                if let Some(f) = from {
+                    c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
+                }
+                c = c.push(container(text(t).size(14)).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
+                container(c).align_right(Length::Fill).into()
+            }
+            Item::Text { raw, md } => column![
+                markdown::view(md.items(), &self.theme).map(Msg::Link),
+                button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
+            ]
+            .spacing(2)
+            .into(),
+            Item::Thinking(t) => {
+                let open = log.expanded.contains(&i);
+                let mut c = column![button(text("thinking").size(12).color(MUTED).font(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })).style(btn("ghost")).padding([2, 6]).on_press(Msg::ToggleTool(i))];
+                if open {
+                    c = c.push(text(t).size(12.5).color(MUTED));
+                }
+                c.into()
+            }
+            Item::Tool { name, summary, input, result } => {
+                let open = log.expanded.contains(&i);
+                let mut head = row![text(name).font(BOLD).size(13).color(ACCENT), text(summary).font(MONO).size(12).color(MUTED).width(Length::Fill)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                match result {
+                    None => head = head.push(text("running…").size(11).color(BLUE)),
+                    Some((_, true)) => head = head.push(text("error").size(11).color(RED)),
+                    _ => {}
+                }
+                let mut c = column![button(head).width(Length::Fill).padding([6, 10]).style(btn("ghost")).on_press(Msg::ToggleTool(i))];
+                if open {
+                    let mut body = column![].spacing(6).padding([6, 10]);
+                    if name == "Edit" && input.get("old_string").is_some() {
+                        body = body.push(
+                            container(text(input["old_string"].as_str().unwrap_or("")).font(MONO).size(12).color(color!(0xf2b8b8)))
+                                .width(Length::Fill).padding(6).style(panel(color!(0x3a1d1d), color!(0x3a1d1d))),
+                        );
+                        body = body.push(
+                            container(text(input["new_string"].as_str().unwrap_or("")).font(MONO).size(12).color(color!(0xb8f2c6)))
+                                .width(Length::Fill).padding(6).style(panel(color!(0x1b3322), color!(0x1b3322))),
+                        );
+                    } else if name == "Write" {
+                        body = body.push(text(input["content"].as_str().unwrap_or("").chars().take(4000).collect::<String>()).font(MONO).size(12));
+                    } else if name != "Bash" && name != "Read" {
+                        body = body.push(text(serde_json::to_string_pretty(input).unwrap_or_default()).font(MONO).size(12));
+                    } else if name == "Bash" {
+                        body = body.push(text(input["command"].as_str().unwrap_or("")).font(MONO).size(12));
+                    }
+                    if let Some((out, err)) = result {
+                        body = body.push(text(out).font(MONO).size(12).color(if *err { RED } else { MUTED }));
+                    }
+                    c = c.push(rule::horizontal(1)).push(body);
+                }
+                container(c).width(Length::Fill).style(panel(PANEL, if matches!(result, Some((_, true))) { color!(0x6b2b2b) } else { BORDER })).into()
+            }
+            Item::Perm { req, plan, decision } => self.perm(w, log, req, plan.as_ref(), decision.as_deref()),
+            Item::Result { label, err } => {
+                container(text(label).size(12).color(if *err { RED } else { MUTED })).center_x(Length::Fill).into()
+            }
+            Item::Sys { text: t, err } => container(text(t).size(12).color(if *err { RED } else { MUTED })).center_x(Length::Fill).into(),
+        }
+    }
+
+    fn perm<'a>(
+        &'a self,
+        w: &'a Workspace,
+        log: &'a ChatLog,
+        req: &'a serde_json::Value,
+        plan: Option<&'a markdown::Content>,
+        decision: Option<&'a str>,
+    ) -> Element<'a, Msg> {
+        let rid = req["request_id"].as_str().unwrap_or("").to_string();
+        let open = w.pending.iter().any(|p| p["request_id"] == rid.as_str());
+        let tool = req["tool_name"].as_str().unwrap_or("tool");
+        let mut head = row![].spacing(8).align_y(Alignment::Center);
+        head = head.push(match tool {
+            "AskUserQuestion" => text("Claude has a question").font(BOLD),
+            "ExitPlanMode" => text("Claude's plan").font(BOLD),
+            _ => text(format!("Allow {tool}?")).font(BOLD),
+        });
+        if !matches!(tool, "AskUserQuestion" | "ExitPlanMode") {
+            head = head.push(muted(req["description"].as_str().unwrap_or("")).size(13));
+        }
+        head = head.push(space().width(Length::Fill));
+        if let Some(d) = decision {
+            head = head.push(text(if d == "deny" { "denied" } else { "allowed" }).size(12).color(if d == "deny" { RED } else { GREEN }));
+        }
+        let mut c = column![head].spacing(8);
+        let questions = req["input"]["questions"].as_array().filter(|_| tool == "AskUserQuestion");
+        if let Some(qs) = questions {
+            let chosen = log.answers.get(&rid);
+            for q in qs {
+                let qt = q["question"].as_str().unwrap_or("");
+                let mut opts = row![].spacing(6);
+                for o in q["options"].as_array().into_iter().flatten() {
+                    let label = o["label"].as_str().unwrap_or("");
+                    let picked = chosen.and_then(|m| m.get(qt)).is_some_and(|l| l == label);
+                    let mut b = button(text(label).size(13)).padding([4, 10]).style(btn(if picked { "primary" } else { "" }));
+                    if open {
+                        b = b.on_press(Msg::Choose(rid.clone(), qt.to_string(), label.to_string()));
+                    }
+                    opts = opts.push(b);
+                }
+                c = c.push(column![text(qt).size(14), opts.wrap()].spacing(6));
+            }
+        } else if let Some(p) = plan {
+            c = c.push(markdown::view(p.items(), &self.theme).map(Msg::Link));
+        } else {
+            let detail = match tool {
+                "Bash" | "Write" | "Edit" | "Read" => tool_summary(tool, &req["input"]),
+                _ => serde_json::to_string_pretty(&req["input"]).unwrap_or_default(),
+            };
+            c = c.push(text(detail).font(MONO).size(12.5));
+        }
+        if open {
+            let mut actions = row![].spacing(8);
+            if let Some(qs) = questions {
+                let done = log.answers.get(&rid).map(|m| m.len()).unwrap_or(0) >= qs.len();
+                let mut b = button(text("Answer").font(BOLD)).padding([6, 14]).style(btn("primary"));
+                if done {
+                    b = b.on_press(Msg::Answer(rid.clone()));
+                }
+                actions = actions.push(b);
+            } else {
+                let label = if tool == "ExitPlanMode" { "Approve plan" } else { "Allow" };
+                actions = actions.push(button(text(label).font(BOLD)).padding([6, 14]).style(btn("primary")).on_press(Msg::Perm(rid.clone(), "allow")));
+                if req["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty()) {
+                    actions = actions.push(button(text("Always allow")).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")));
+                }
+            }
+            actions = actions.push(button(text("Deny")).padding([6, 14]).style(btn("danger")).on_press(Msg::Perm(rid.clone(), "deny")));
+            c = c.push(actions);
+        }
+        container(c).padding([10, 12]).width(Length::Fill).style(panel(PANEL, if open { ORANGE } else { BORDER })).into()
+    }
+
+    fn term_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let body: Element<Msg> = match self.terms.get(&w.id) {
+            Some(t) => iced_term::TerminalView::show(&t.term).map(Msg::Term),
+            None if !crate::term::available() => container(muted("Terminal workspaces need tmux. On macOS: brew install tmux").size(14)).center(Length::Fill).into(),
+            None => container(column![muted("Claude is not running here.").size(14), small("Start Claude", "primary", Msg::StartTerminal)].spacing(10).align_x(Alignment::Center))
+                .center(Length::Fill)
+                .into(),
+        };
+        let quick = container(
+            row![
+                text_input("Send a prompt to this terminal…", &self.quick).on_input(Msg::QuickInput).on_submit(Msg::QuickSend).size(13).style(input_style),
+                small("Send", "", Msg::QuickSend),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(|_| container::Style { background: Some(PANEL.into()), ..container::Style::default() });
+        column![self.header(w), container(body).padding([6, 4]).height(Length::Fill), quick].into()
+    }
+
+    fn new_view(&self) -> Element<'_, Msg> {
+        let f = &self.new;
+        let mut dirs = row![].spacing(6);
+        if let Some(p) = &f.parent {
+            dirs = dirs.push(small("‹ ..", "", Msg::Browse(p.clone())));
+        }
+        for d in &f.dirs {
+            dirs = dirs.push(small(d, "", Msg::Browse(format!("{}/{d}", f.cwd))));
+        }
+        let label = |s: &'static str| muted(s).size(13);
+        let kinds = column![
+            radio("Chat: rendered messages, permission buttons, tool output", Kind::Chat, Some(f.kind), Msg::NewKind).size(16).text_size(14),
+            radio("Terminal: Claude Code's own interface (runs in tmux, keeps running when awak quits)", Kind::Terminal, Some(f.kind), Msg::NewKind).size(16).text_size(14),
+        ]
+        .spacing(8);
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("New workspace").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            label("Folder"),
+            text_input("folder", &f.cwd).on_input(Msg::NewCwd).size(14).style(input_style),
+            container(scrollable(dirs.wrap()).height(150)).padding(6).style(panel(PANEL, BORDER)),
+            row![
+                column![label("Name"), text_input("folder name", &f.name).on_input(Msg::NewName).size(14).style(input_style)].spacing(4).width(Length::Fill),
+                column![label("Model"), text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(14).style(input_style)].spacing(4).width(Length::Fill),
+            ]
+            .spacing(12),
+            label("Interface"),
+            kinds,
+            label("Permissions"),
+            pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14),
+            label("First prompt (optional)"),
+            text_editor(&f.prompt).on_action(Msg::NewPrompt).height(110).padding(8).style(editor_style),
+        ]
+        .spacing(10)
+        .max_width(720);
+        if let Some(e) = &f.error {
+            col = col.push(text(e).color(RED).size(13));
+        }
+        let mut create = button(text(if f.busy { "Creating…" } else { "Create" }).font(BOLD)).padding([8, 18]).style(btn("primary"));
+        if !f.busy && !f.cwd.is_empty() {
+            create = create.on_press(Msg::Create);
+        }
+        col = col.push(create);
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    fn schedules_view(&self) -> Element<'_, Msg> {
+        let name_of = |id: &str| self.workspaces.iter().find(|w| w.id == id).map(|w| w.name.clone()).unwrap_or(id.to_string());
+        let when = |t: &Option<chrono::DateTime<chrono::Utc>>| {
+            t.map(|t| t.with_timezone(&chrono::Local).format("%a %d %b %H:%M").to_string()).unwrap_or("—".into())
+        };
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("Scheduled prompts").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            muted("Send a prompt to a workspace on a schedule (cron, local time).").size(13),
+        ]
+        .spacing(10)
+        .max_width(760);
+        if self.schedules.is_empty() {
+            col = col.push(muted("No schedules yet."));
+        }
+        for s in &self.schedules {
+            let mut info = format!("next {} · last {}", when(&s.next_run), when(&s.last_run));
+            if let Some(e) = &s.last_error {
+                info.push_str(&format!(" · {e}"));
+            }
+            let card = column![
+                row![
+                    text(&s.name).font(BOLD),
+                    text(&s.cron).font(MONO).size(13).color(ACCENT),
+                    muted(format!("→ {}", name_of(&s.workspace))),
+                    space().width(Length::Fill),
+                    small(if s.enabled { "Pause" } else { "Resume" }, "", Msg::SchedToggle(s.id.clone())),
+                    small("Edit", "", Msg::SchedEdit(s.id.clone())),
+                    small("Delete", "danger", Msg::SchedDelete(s.id.clone())),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(&s.prompt).size(14),
+                muted(info).size(12),
+            ]
+            .spacing(6);
+            col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(if s.enabled { PANEL } else { BG }, BORDER)));
+        }
+        let f = &self.sched;
+        let choices: Vec<WsChoice> = self.workspaces.iter().map(|w| WsChoice { id: w.id.clone(), name: w.name.clone() }).collect();
+        col = col.push(rule::horizontal(1)).push(text(if f.id.is_empty() { "New schedule" } else { "Edit schedule" }).font(BOLD).size(16)).push(
+            row![
+                text_input("name", &f.name).on_input(Msg::SchedName).size(14).style(input_style),
+                text_input("cron, e.g. 0 9 * * 1-5", &f.cron).on_input(Msg::SchedCron).size(14).font(MONO).style(input_style),
+                pick_list(choices, f.ws.clone(), Msg::SchedWs).placeholder("workspace").text_size(14),
+            ]
+            .spacing(8),
+        );
+        col = col.push(text_input("prompt", &f.prompt).on_input(Msg::SchedPrompt).on_submit(Msg::SchedSave).size(14).style(input_style));
+        col = col.push(muted("0 9 * * 1-5 weekdays 09:00 · */30 * * * * every 30 minutes · 0 2 * * * daily 02:00").size(12));
+        if let Some(e) = &f.error {
+            col = col.push(text(e).color(RED).size(13));
+        }
+        let mut actions = row![small(if f.id.is_empty() { "Add schedule" } else { "Save" }, "primary", Msg::SchedSave)].spacing(8);
+        if !f.id.is_empty() {
+            actions = actions.push(small("Cancel", "", Msg::SchedReset));
+        }
+        col = col.push(actions);
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    fn toasts_view(&self) -> Element<'_, Msg> {
+        let mut col = column![].spacing(8).width(340);
+        for t in &self.toasts {
+            let card = container(column![text(&t.title).font(BOLD).size(14), muted(&t.body).size(13)].spacing(2))
+                .padding([10, 12])
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(PANEL2.into()),
+                    border: Border { color: ACCENT, width: 1.0, radius: Radius::new(8) },
+                    text_color: Some(FG),
+                    shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
+                    ..container::Style::default()
+                });
+            col = col.push(match &t.ws {
+                Some(id) => mouse_area(card).on_press(Msg::Select(id.clone())).into(),
+                None => Element::from(card),
+            });
+        }
+        // Above the composer, so the Send button stays reachable.
+        container(col).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 14.0, right: 14.0, bottom: 84.0, left: 14.0 }).into()
+    }
+}

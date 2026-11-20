@@ -1,0 +1,200 @@
+//! Turns a workspace transcript into display items.
+
+use std::collections::{HashMap, HashSet};
+
+use iced::widget::markdown;
+use serde_json::Value;
+
+pub enum Item {
+    User { text: String, from: Option<String> },
+    Text { raw: String, md: markdown::Content },
+    Thinking(String),
+    Tool { name: String, summary: String, input: Value, result: Option<(String, bool)> },
+    Perm { req: Value, plan: Option<markdown::Content>, decision: Option<String> },
+    Result { label: String, err: bool },
+    Sys { text: String, err: bool },
+}
+
+#[derive(Default)]
+pub struct ChatLog {
+    pub items: Vec<Item>,
+    tools: HashMap<String, usize>,
+    perms: HashMap<String, usize>,
+    /// Streaming text of the reply being written.
+    pub draft: Option<markdown::Content>,
+    /// Expanded tool calls (by item index).
+    pub expanded: HashSet<usize>,
+    /// Chosen answers to AskUserQuestion prompts: request id → question → label.
+    pub answers: HashMap<String, HashMap<String, String>>,
+}
+
+/// Longest tool output shown, to keep layout fast.
+const MAX_SHOWN: usize = 4000;
+
+fn clip(s: &str) -> String {
+    if s.len() <= MAX_SHOWN {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(MAX_SHOWN).collect();
+    format!("{cut}\n…")
+}
+
+pub fn tool_summary(name: &str, i: &Value) -> String {
+    let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+    match name {
+        "Bash" => s("command"),
+        "Read" | "Write" | "Edit" | "NotebookEdit" => {
+            let p = s("file_path");
+            if p.is_empty() { s("notebook_path") } else { p }
+        }
+        "Grep" | "Glob" => {
+            let path = s("path");
+            if path.is_empty() { s("pattern") } else { format!("{}  in {path}", s("pattern")) }
+        }
+        "WebFetch" => s("url"),
+        "WebSearch" => s("query"),
+        "Task" | "Agent" => s("description"),
+        "TodoWrite" => format!("{} todos", i["todos"].as_array().map(Vec::len).unwrap_or(0)),
+        _ => i
+            .as_object()
+            .and_then(|o| o.values().find_map(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string(),
+    }
+    .lines()
+    .next()
+    .unwrap_or("")
+    .to_string()
+}
+
+fn duration(ms: Option<u64>) -> String {
+    match ms {
+        Some(ms) => {
+            let s = ms / 1000;
+            if s < 60 { format!(" · {s}s") } else { format!(" · {}m {}s", s / 60, s % 60) }
+        }
+        None => String::new(),
+    }
+}
+
+impl ChatLog {
+    pub fn from_events(evs: &[Value]) -> Self {
+        let mut log = ChatLog::default();
+        for e in evs {
+            log.push(e);
+        }
+        log
+    }
+
+    pub fn delta(&mut self, text: &str) {
+        self.draft.get_or_insert_with(markdown::Content::new).push_str(text);
+    }
+
+    pub fn push(&mut self, ev: &Value) {
+        match ev["type"].as_str().unwrap_or("") {
+            "awak_user" => {
+                let from = ev["from"].as_str().map(str::to_string);
+                let mut text = ev["text"].as_str().unwrap_or("").to_string();
+                if let Some(f) = &from {
+                    if let Some(rest) = text.strip_prefix(&format!("[from {f}] ")) {
+                        text = rest.to_string();
+                    }
+                }
+                self.items.push(Item::User { text, from });
+            }
+            "assistant" => {
+                self.draft = None;
+                for b in ev["message"]["content"].as_array().into_iter().flatten() {
+                    match b["type"].as_str().unwrap_or("") {
+                        "text" => {
+                            let t = b["text"].as_str().unwrap_or("");
+                            if !t.trim().is_empty() {
+                                self.items.push(Item::Text { raw: t.to_string(), md: markdown::Content::parse(t) });
+                            }
+                        }
+                        "thinking" => {
+                            let t = b["thinking"].as_str().unwrap_or("");
+                            if !t.trim().is_empty() {
+                                self.items.push(Item::Thinking(t.to_string()));
+                            }
+                        }
+                        "tool_use" => {
+                            let name = b["name"].as_str().unwrap_or("tool").to_string();
+                            if let Some(id) = b["id"].as_str() {
+                                self.tools.insert(id.to_string(), self.items.len());
+                            }
+                            self.items.push(Item::Tool {
+                                summary: tool_summary(&name, &b["input"]),
+                                name,
+                                input: b["input"].clone(),
+                                result: None,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "user" => {
+                for b in ev["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] != "tool_result" {
+                        continue;
+                    }
+                    let Some(&i) = b["tool_use_id"].as_str().and_then(|id| self.tools.get(id)) else { continue };
+                    let out = match &b["content"] {
+                        Value::String(s) => s.clone(),
+                        Value::Array(parts) => {
+                            parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n")
+                        }
+                        _ => String::new(),
+                    };
+                    if let Some(Item::Tool { result, .. }) = self.items.get_mut(i) {
+                        *result = Some((clip(&out), b["is_error"].as_bool().unwrap_or(false)));
+                    }
+                }
+            }
+            "awak_perm" => {
+                let req = ev["request"].clone();
+                if let Some(id) = req["request_id"].as_str() {
+                    self.perms.insert(id.to_string(), self.items.len());
+                }
+                let plan = (req["tool_name"] == "ExitPlanMode")
+                    .then(|| markdown::Content::parse(req["input"]["plan"].as_str().unwrap_or("")));
+                self.items.push(Item::Perm { req, plan, decision: None });
+            }
+            "awak_perm_answer" => {
+                let i = ev["request_id"].as_str().and_then(|id| self.perms.get(id)).copied();
+                if let Some(Item::Perm { decision, .. }) = i.and_then(|i| self.items.get_mut(i)) {
+                    *decision = ev["decision"].as_str().map(str::to_string);
+                }
+            }
+            "result" => {
+                self.draft = None;
+                let err = ev["is_error"].as_bool().unwrap_or(false);
+                let mut label = if err {
+                    format!("stopped ({})", ev["subtype"].as_str().unwrap_or("error"))
+                } else {
+                    "done".to_string()
+                };
+                label.push_str(&duration(ev["duration_ms"].as_u64()));
+                if let Some(c) = ev["total_cost_usd"].as_f64() {
+                    label.push_str(&format!(" · ${c:.4}"));
+                }
+                self.items.push(Item::Result { label, err });
+            }
+            "awak_init" => {
+                let model = ev["model"].as_str().map(|m| format!(" · {m}")).unwrap_or_default();
+                self.items.push(Item::Sys { text: format!("Claude started{model}"), err: false });
+            }
+            "awak_exit" => {
+                let ok = ev["ok"].as_bool().unwrap_or(false);
+                let text = if ok { "Claude stopped" } else { "Claude exited with an error" };
+                self.items.push(Item::Sys { text: text.into(), err: !ok });
+            }
+            "awak_stderr" => {
+                self.items.push(Item::Sys { text: clip(ev["text"].as_str().unwrap_or("")), err: true });
+            }
+            "awak_clear" => self.items.push(Item::Sys { text: "— new conversation —".into(), err: false }),
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,104 @@
+# awak
+
+A native desktop app (macOS and Linux, pure Rust with
+[iced](https://iced.rs)) for running Claude Code agents in workspaces.
+Ideas taken from cmux (sidebar with status, notification rings, a CLI that
+every agent can use to drive the others) and Hermes Agent (scheduled
+prompts).
+
+One binary: `awak` opens the window; `awak install` adds it to
+Applications or the app menu; `awak <command>` talks to the running
+app through its control socket.
+
+## Features
+
+- **Workspaces** in a sidebar: status dot (idle, working, needs you, error),
+  unread count, git branch, folder, what Claude is doing now, last reply.
+  A workspace that needs you gets an orange ring.
+- **Chat workspaces** run `claude -p` in stream-json mode and stay running
+  between turns: streaming text (Markdown), tool calls with diffs and output,
+  cost per turn, queued messages, Stop, permission mode per workspace.
+  Permission prompts are **Allow / Always allow / Deny** buttons;
+  `AskUserQuestion` shows its options and `ExitPlanMode` shows the plan.
+- **Terminal workspaces** run Claude Code's own interface in tmux (private
+  socket `tmux -L awak`) inside a native terminal widget (alacritty's
+  terminal core). They keep running when awak quits. Claude Code hooks
+  report status back, so the sidebar and notifications work there too.
+- **Agents talk to each other.** Every Claude started by awak gets `awak` on
+  its PATH, `AWAK_WORKSPACE` and `AWAK_SOCKET` in its environment and a
+  short system prompt that explains the commands below.
+- **Notifications**: in-window toasts, and system notifications while the
+  window is in the background, when an agent finishes or needs permission.
+- **Scheduled prompts**: cron expressions send a prompt to a workspace.
+- Conversations resume (`--resume`) after Claude or awak restarts.
+- Keyboard: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs you,
+  Ctrl/Cmd+N new workspace, Enter sends (Shift+Enter new line).
+
+## CLI
+
+```
+awak                               # open the app
+awak list                          # workspaces, status, last reply
+awak new --cwd ~/proj --name api "fix the failing test"
+awak new --terminal --cwd ~/proj   # Claude's TUI in tmux
+awak send api "also update the changelog"
+awak send reviewer --wait "review the diff in ~/proj"   # prints the reply
+awak read api -n 3                 # last 3 replies
+awak read api --screen             # terminal workspace screen
+awak notify "deploy finished"
+awak interrupt api
+```
+
+Inside a workspace, `awak send` marks the message as coming from that
+workspace (`[from api] …`), so one agent can hand work to another and wait
+for the answer. The CLI needs the app to be running.
+
+## Install
+
+Each platform gets one self-contained binary: `awak-<version>-macos`
+(universal: Apple Silicon and Intel) or `awak-<version>-linux-x86_64` /
+`-linux-aarch64`.
+
+```
+chmod +x awak-*-macos
+xattr -d com.apple.quarantine awak-*-macos   # macOS, if it came from a browser
+./awak-*-macos install    # copies itself to ~/.local/bin/awak and adds awak.app to ~/Applications
+awak                      # or open awak from Launchpad / Spotlight
+```
+
+`awak install` is optional: the binary runs from anywhere. On Linux it adds
+a menu entry instead of the app. The macOS binary is ad-hoc signed, not
+notarized, so a copy downloaded with a browser needs the `xattr` line above
+(or right-click → Open on the app) the first time.
+
+Requirements:
+
+- Claude Code (`claude`) installed and logged in. awak looks for it on your
+  login shell's PATH, `~/.local/bin` and Homebrew; set `AWAK_CLAUDE` to
+  override.
+- tmux for terminal workspaces (macOS: `brew install tmux`). Chat
+  workspaces work without it.
+
+## Build
+
+```
+cargo build --release
+./target/release/awak
+```
+
+Linux needs the usual windowing libraries at run time (Wayland or X11,
+libxkbcommon). GitHub Actions (`.github/workflows/build.yml`) builds the
+universal macOS binary (with `lipo`) and the Linux binaries; pushing a tag
+`v*` publishes them as a GitHub release.
+
+`cargo test --profile deploy` renders the main screens headlessly into
+`/tmp/awak-snapshots/*.png` (or `$AWAK_SNAPSHOTS`), handy for checking the
+layout without a display. `cargo test --profile deploy -- --ignored` also
+runs a round trip through the control socket with a real `claude` (haiku).
+
+## Data
+
+`~/Library/Application Support/awak` on macOS, `~/.local/share/awak` on
+Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
+`logs/<id>.jsonl` transcripts, `ui.json`, and the control socket
+`awak.sock` (mode 600).

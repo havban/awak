@@ -1,0 +1,267 @@
+//! awak: a desktop app that runs Claude Code agents in workspaces, shows
+//! what each one is doing, and lets them message each other.
+//!
+//! `awak` with no arguments opens the window. The other subcommands talk to
+//! the running app through its control socket; Claude processes started by
+//! awak use them to coordinate.
+
+mod app;
+mod chat;
+mod gui;
+mod install;
+mod ipc;
+mod ops;
+mod sched;
+mod term;
+
+use std::io::Read;
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+#[derive(Parser)]
+#[command(name = "awak", version, about = "Workspaces for Claude Code agents")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Open the app window (the default).
+    Open,
+    /// List workspaces.
+    List,
+    /// Send a message to a workspace.
+    Send {
+        target: String,
+        text: Vec<String>,
+        /// Wait for the agent to finish and print its reply.
+        #[arg(long)]
+        wait: bool,
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Print a workspace's latest replies.
+    Read {
+        target: String,
+        #[arg(short, default_value_t = 1)]
+        n: usize,
+        /// Print the terminal screen instead (terminal workspaces).
+        #[arg(long)]
+        screen: bool,
+    },
+    /// Create a workspace, optionally with a first prompt.
+    New {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = ".")]
+        cwd: String,
+        /// Run Claude's terminal interface instead of chat mode.
+        #[arg(long)]
+        terminal: bool,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        mode: Option<String>,
+        prompt: Vec<String>,
+    },
+    /// Show a desktop notification.
+    Notify {
+        #[arg(long)]
+        title: Option<String>,
+        text: Vec<String>,
+    },
+    /// Interrupt a workspace's current turn.
+    Interrupt { target: String },
+    /// Copy this binary to ~/.local/bin and add awak to Applications (macOS)
+    /// or the app menu (Linux).
+    Install {
+        /// Only install the command, no app entry.
+        #[arg(long)]
+        no_app: bool,
+    },
+    /// Called by Claude Code hooks (internal).
+    #[command(hide = true)]
+    Hook { event: String },
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("AWAK_DATA") {
+        return PathBuf::from(d);
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/awak")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("awak")
+    }
+}
+
+fn socket() -> PathBuf {
+    std::env::var_os("AWAK_SOCKET").map(PathBuf::from).unwrap_or_else(|| ipc::socket_path(&data_dir()))
+}
+
+/// PATH of the user's login shell. Apps started from Finder or a desktop
+/// launcher get a bare PATH without ~/.local/bin or Homebrew.
+fn login_path() -> String {
+    let current = std::env::var("PATH").unwrap_or_default();
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let out = std::process::Command::new(shell)
+        .args(["-lc", "printf %s \"$PATH\""])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let login = out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut parts: Vec<String> = vec![];
+    for p in login.split(':').chain(current.split(':')).map(str::to_string).chain([
+        format!("{home}/.local/bin"),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+        "/bin".into(),
+    ]) {
+        if !p.is_empty() && !parts.contains(&p) {
+            parts.push(p);
+        }
+    }
+    parts.join(":")
+}
+
+fn find_claude(path: &str) -> String {
+    if let Ok(c) = std::env::var("AWAK_CLAUDE") {
+        return c;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    path.split(':')
+        .map(|d| PathBuf::from(d).join("claude"))
+        .chain([PathBuf::from(format!("{home}/.claude/local/claude"))])
+        .find(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "claude".into())
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let rt = tokio::runtime::Runtime::new()?;
+    match cli.cmd {
+        None | Some(Cmd::Open) => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "awak=info".into()),
+                )
+                .init();
+            // Let code called from the GUI thread spawn tokio tasks.
+            let _guard = rt.enter();
+            let path = login_path();
+            term::init(&path);
+            let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&path), path)?);
+            let listener = rt.block_on(ipc::bind(&app.socket))?;
+            rt.spawn(ipc::serve(app.clone(), listener));
+            rt.spawn(sched::run(app.clone()));
+            let socket = app.socket.clone();
+            let res = gui::run(app);
+            let _ = std::fs::remove_file(socket);
+            res.map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        Some(Cmd::Install { no_app }) => install::run(no_app),
+        Some(cmd) => rt.block_on(client(cmd)),
+    }
+}
+
+fn me() -> Option<String> {
+    std::env::var("AWAK_WORKSPACE").ok()
+}
+
+async fn call(req: Value) -> anyhow::Result<Value> {
+    ipc::call(&socket(), req).await
+}
+
+async fn client(cmd: Cmd) -> anyhow::Result<()> {
+    match cmd {
+        Cmd::List => {
+            let list = call(json!({"op": "list"})).await?;
+            let mine = me();
+            for w in list.as_array().into_iter().flatten() {
+                let you = if mine.as_deref() == w["id"].as_str() { " (you)" } else { "" };
+                let activity = w["activity"].as_str().unwrap_or("");
+                let preview = w["preview"].as_str().unwrap_or("").replace('\n', " ");
+                println!(
+                    "{:<20} {:<8} {:<8} {}{}\n    {}",
+                    w["name"].as_str().unwrap_or(""),
+                    w["status"].as_str().unwrap_or(""),
+                    w["kind"].as_str().unwrap_or(""),
+                    w["cwd"].as_str().unwrap_or(""),
+                    you,
+                    if activity.is_empty() { preview } else { activity.to_string() },
+                );
+            }
+        }
+        Cmd::Send { target, text, wait, timeout } => {
+            let text = joined_or_stdin(text)?;
+            let r = call(json!({"op": "send", "target": target, "text": text, "from": me(),
+                                "wait": wait, "timeout": timeout}))
+            .await?;
+            match r["reply"].as_str() {
+                Some(reply) => println!("{reply}"),
+                None => println!("sent to {}", r["workspace"].as_str().unwrap_or(&target)),
+            }
+        }
+        Cmd::Read { target, n, screen } => {
+            let r = call(json!({"op": "read", "target": target, "n": n, "screen": screen})).await?;
+            if let Some(s) = r["screen"].as_str() {
+                println!("{s}");
+            } else {
+                for t in r["replies"].as_array().into_iter().flatten() {
+                    println!("{}\n", t.as_str().unwrap_or(""));
+                }
+                eprintln!("({} is {})", r["workspace"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""));
+            }
+        }
+        Cmd::New { name, cwd, terminal, model, mode, prompt } => {
+            let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
+            let prompt = prompt.join(" ");
+            let r = call(json!({"op": "new", "name": name, "cwd": cwd, "terminal": terminal, "model": model,
+                                "mode": mode, "prompt": (!prompt.is_empty()).then_some(prompt), "from": me()}))
+            .await?;
+            println!("created {} ({})", r["name"].as_str().unwrap_or(""), r["id"].as_str().unwrap_or(""));
+        }
+        Cmd::Notify { title, text } => {
+            let text = joined_or_stdin(text)?;
+            call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;
+        }
+        Cmd::Interrupt { target } => {
+            call(json!({"op": "interrupt", "target": target})).await?;
+        }
+        Cmd::Hook { event } => {
+            // Never fail or block Claude Code: report and exit 0.
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            if let Some(ws) = me() {
+                let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    call(json!({"op": "hook", "workspace": ws, "event": event, "payload": payload})),
+                )
+                .await;
+            }
+        }
+        Cmd::Open | Cmd::Install { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+fn joined_or_stdin(words: Vec<String>) -> anyhow::Result<String> {
+    if words.is_empty() || words == ["-"] {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        Ok(s)
+    } else {
+        Ok(words.join(" "))
+    }
+}
