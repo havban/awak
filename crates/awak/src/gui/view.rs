@@ -3,7 +3,7 @@
 use iced::border::Radius;
 use iced::font::Weight;
 use iced::widget::{
-    Column, button, column, container, markdown, mouse_area, pick_list, progress_bar, radio, row, rule, scrollable, space, stack,
+    Column, button, column, container, markdown, mouse_area, pick_list, progress_bar, radio, row, rule, scrollable, space, stack, svg,
     text, text_editor, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, color, keyboard};
@@ -66,6 +66,10 @@ fn dot<'a>(s: Status) -> Element<'a, Msg> {
             ..container::Style::default()
         })
         .into()
+}
+
+fn logo<'a>(size: f32) -> Element<'a, Msg> {
+    svg(svg::Handle::from_memory(crate::icon::SVG)).width(size).height(size).into()
 }
 
 fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
@@ -151,7 +155,7 @@ impl Gui {
 
     fn sidebar(&self) -> Element<'_, Msg> {
         let header = row![
-            text("›_").font(MONO).color(ACCENT).size(18),
+            logo(26.0),
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
             small("Schedules", "ghost", Msg::ShowSchedules),
@@ -278,7 +282,7 @@ impl Gui {
     fn empty_view(&self) -> Element<'_, Msg> {
         container(
             column![
-                text("›_").font(MONO).color(ACCENT).size(40),
+                logo(72.0),
                 muted("Pick a workspace, or start a new one.").size(15),
                 small("New workspace", "primary", Msg::ShowNew),
             ]

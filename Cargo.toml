@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/awak"]
+exclude = ["tools"]
 resolver = "3"
 
 [profile.release]

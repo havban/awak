@@ -1,0 +1,12 @@
+# Renders assets/icon.svg into the icon files the app embeds:
+#   cargo run --release --manifest-path tools/mkicon/Cargo.toml
+[package]
+name = "mkicon"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+resvg = "0.45"
+
+[workspace]

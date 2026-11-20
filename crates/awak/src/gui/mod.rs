@@ -23,7 +23,11 @@ pub fn run(app: Shared) -> iced::Result {
         .title(Gui::title)
         .theme(Gui::theme)
         .subscription(Gui::subscription)
-        .window_size((1280.0, 820.0))
+        .window(window::Settings {
+            size: iced::Size::new(1280.0, 820.0),
+            icon: crate::icon::window(),
+            ..window::Settings::default()
+        })
         .run()
 }
 
@@ -196,6 +200,7 @@ fn ui_state_path(app: &Shared) -> std::path::PathBuf {
 
 impl Gui {
     pub fn new(app: Shared) -> (Self, Task<Msg>) {
+        crate::icon::set_dock_icon();
         let ui: serde_json::Value = std::fs::read_to_string(ui_state_path(&app))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())

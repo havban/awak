@@ -8,6 +8,7 @@
 mod app;
 mod chat;
 mod gui;
+mod icon;
 mod install;
 mod ipc;
 mod ops;

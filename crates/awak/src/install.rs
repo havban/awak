@@ -39,6 +39,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleDisplayName</key><string>awak</string>
   <key>CFBundleIdentifier</key><string>dev.awak.app</string>
   <key>CFBundleExecutable</key><string>awak</string>
+  <key>CFBundleIconFile</key><string>awak</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>@VERSION@</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
@@ -53,7 +54,7 @@ Type=Application
 Name=awak
 Comment=Workspaces for Claude Code agents
 Exec=@EXEC@
-Icon=utilities-terminal
+Icon=awak
 Terminal=false
 Categories=Development;
 ";
@@ -69,10 +70,15 @@ pub fn run(no_app: bool) -> anyhow::Result<()> {
             let app = home().join("Applications/awak.app/Contents");
             copy_exe(&exe, &app.join("MacOS/awak"))?;
             std::fs::write(app.join("Info.plist"), INFO_PLIST.replace("@VERSION@", env!("CARGO_PKG_VERSION")))?;
+            std::fs::create_dir_all(app.join("Resources"))?;
+            std::fs::write(app.join("Resources/awak.icns"), crate::icon::ICNS)?;
             // Tell Launch Services about the new app (harmless if it fails).
             let _ = std::process::Command::new("/usr/bin/touch").arg(app.parent().unwrap()).status();
             println!("Installed {}", app.parent().unwrap().display());
         } else {
+            let icon = home().join(".local/share/icons/hicolor/512x512/apps/awak.png");
+            std::fs::create_dir_all(icon.parent().unwrap())?;
+            std::fs::write(&icon, crate::icon::PNG_512)?;
             let desktop = home().join(".local/share/applications/awak.desktop");
             std::fs::create_dir_all(desktop.parent().unwrap())?;
             std::fs::write(&desktop, DESKTOP.replace("@EXEC@", &bin.display().to_string()))?;
