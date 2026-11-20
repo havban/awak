@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the awak.ployin.dev site for a release and deploys it:
-#   deploy/site/build.sh v0.2.4            (needs gh and the ployin CLI)
+#   deploy/site/build.sh v0.2.4            (needs gh and the ployin CLI;
+#                                          run inside the repository)
 #   deploy/site/build.sh v0.2.4 --no-deploy
 # Layout: index.html, install.sh, latest.json, icon.svg, img/,
 #         v<version>/awak-<version>-{macos,linux-x86_64,linux-aarch64}, SHA256SUMS
@@ -15,7 +16,7 @@ PLOYIN=${PLOYIN:-ployin}
 
 rm -rf "$OUT"
 mkdir -p "$OUT/v$VERSION" "$OUT/img"
-gh release download "$TAG" --repo havban/awak --dir "$OUT/v$VERSION" --pattern 'awak-*'
+gh release download "$TAG" --dir "$OUT/v$VERSION" --pattern 'awak-*'
 (cd "$OUT/v$VERSION" && chmod +x awak-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
 cp install.sh icon.svg "$OUT/"
 cp img/*.png "$OUT/img/"

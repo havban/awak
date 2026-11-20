@@ -8,8 +8,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Quick optimised builds without debug info (keeps target/ small on the
-# build board).
+# Quick optimised builds without debug info (smaller target/, faster
+# rebuilds).
 [profile.deploy]
 inherits = "release"
 lto = false

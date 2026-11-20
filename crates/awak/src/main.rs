@@ -16,7 +16,7 @@ mod sched;
 mod term;
 mod update;
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -31,8 +31,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Open the app window (the default).
-    Open,
+    /// Open the app window (the default). From a terminal, the window
+    /// starts in the background and the command returns at once.
+    Open {
+        /// Stay attached to the terminal until the window closes.
+        #[arg(long)]
+        foreground: bool,
+    },
     /// List workspaces.
     List,
     /// Send a message to a workspace.
@@ -172,8 +177,15 @@ fn find_claude(path: &str) -> String {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let rt = tokio::runtime::Runtime::new()?;
+    // Typed in a terminal: start the window as its own process and give the
+    // terminal back. Launches from the Dock, Finder or an app menu have no
+    // terminal and run directly.
+    let foreground = matches!(cli.cmd, Some(Cmd::Open { foreground: true }));
+    if matches!(cli.cmd, None | Some(Cmd::Open { .. })) && !foreground && std::io::stdin().is_terminal() {
+        return detach();
+    }
     match cli.cmd {
-        None | Some(Cmd::Open) => {
+        None | Some(Cmd::Open { .. }) => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "awak=info".into()),
@@ -196,6 +208,36 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
         Some(cmd) => rt.block_on(client(cmd)),
     }
+}
+
+/// Starts `awak open --foreground` in a new session (so closing the terminal
+/// does not end it), with its output in awak.log, and returns.
+fn detach() -> anyhow::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let socket = socket();
+    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        println!("awak is already running.");
+        return Ok(());
+    }
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("awak.log"))?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args(["open", "--foreground"])
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe; it only detaches the child from
+    // this terminal's session.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    println!("awak started (pid {}). Log: {}", child.id(), dir.join("awak.log").display());
+    Ok(())
 }
 
 fn me() -> Option<String> {
@@ -283,7 +325,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open | Cmd::Install { .. } | Cmd::Update { .. } => unreachable!(),
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } => unreachable!(),
     }
     Ok(())
 }
