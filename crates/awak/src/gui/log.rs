@@ -132,6 +132,24 @@ pub fn links(text: &str) -> Vec<String> {
     out
 }
 
+/// A one-line "what is it doing" from a transcript event: the latest reply
+/// text or tool call.
+pub fn snippet(ev: &Value) -> Option<String> {
+    match ev["type"].as_str()? {
+        "assistant" => ev["message"]["content"].as_array()?.iter().rev().find_map(|b| match b["type"].as_str()? {
+            "text" => b["text"].as_str().filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string()),
+            "tool_use" => {
+                let name = b["name"].as_str().unwrap_or("tool");
+                Some(format!("{name}: {}", tool_summary(name, &b["input"])))
+            }
+            _ => None,
+        }),
+        "result" => ev["result"].as_str().filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string()),
+        "awak_user" => ev["text"].as_str().map(|t| format!("You: {t}")),
+        _ => None,
+    }
+}
+
 impl ChatLog {
     /// The text of an item, as plain text (Markdown source for replies).
     pub fn plain(&self, i: usize) -> String {

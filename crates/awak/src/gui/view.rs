@@ -139,6 +139,7 @@ impl Gui {
             Page::Settings => self.settings_view(),
             Page::Hire => self.hire_view(),
             Page::Crew => self.crew_view(),
+            Page::Team => self.team_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -174,7 +175,17 @@ impl Gui {
         }
         let section = |t: &'static str| container(muted(t).size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
         if !self.crews.is_empty() {
-            list = list.push(section("CREW")).push(self.crew_cards());
+            let team_on = self.page == Page::Team;
+            list = list
+                .push(
+                    row![
+                        section("CREW"),
+                        space().width(Length::Fill),
+                        button(text("Team board").size(12)).padding([2, 8]).style(btn(if team_on { "" } else { "ghost" })).on_press(Msg::ShowTeam),
+                    ]
+                    .align_y(Alignment::End),
+                )
+                .push(self.crew_cards());
         }
         let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none()).collect();
         if !self.crews.is_empty() && !plain.is_empty() {
@@ -426,11 +437,11 @@ impl Gui {
     }
 
     fn chat_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
-        column![self.header(w), self.chat_body(w)].into()
+        column![self.header(w), self.chat_body(w, true)].into()
     }
 
-    /// Chat log and message box (without the workspace header).
-    pub(super) fn chat_body<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+    /// Chat log and, unless read-only, the message box (no header).
+    pub(super) fn chat_body<'a>(&'a self, w: &'a Workspace, writable: bool) -> Element<'a, Msg> {
         let log = self.logs.get(&w.id);
         let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
         if let Some(log) = log {
@@ -479,7 +490,11 @@ impl Gui {
             border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
             ..container::Style::default()
         });
-        column![log_view, composer].into()
+        if writable {
+            column![log_view, composer].into()
+        } else {
+            column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
+        }
     }
 
     /// A chat item with its right-click menu, or as selectable text.

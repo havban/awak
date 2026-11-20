@@ -20,6 +20,16 @@ app through its control socket.
   Finished jobs wait in Review: Approve, or Send back with feedback. Each
   has a report, and their own memory file they keep up to date and that the
   others can read. Reminders about jobs waiting for review.
+  - **Hire from a description**: describe the role ("someone careful who
+    reviews our payment code") and Pick character lets Claude choose the
+    character, gender and name; the description becomes their role.
+  - **See the work**: the sidebar lists each crew member's running
+    sub-agents; their page shows Working now (job, current action, latest
+    bit of the session). Open any sub-agent to talk to it directly.
+  - **Team board**: every crew member's jobs on one board, filterable.
+  - **Letting go**: unfinished jobs are handed over to another crew member or
+    stopped; the crew member is archived with their past jobs, chats and
+    memory, read-only.
 
 - **Workspaces** in a sidebar: status dot (idle, working, needs you, error),
   unread count, git branch, folder, what Claude is doing now, last reply.

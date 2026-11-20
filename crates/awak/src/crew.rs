@@ -173,6 +173,18 @@ pub struct Crew {
     /// The crew member's own chat workspace.
     pub desk: String,
     pub created_at: DateTime<Utc>,
+    /// What the user said they need this crew member for (their role).
+    #[serde(default)]
+    pub brief: String,
+    /// Let go: kept read-only with their past jobs, chats and memory.
+    #[serde(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+impl Crew {
+    pub fn active(&self) -> bool {
+        self.archived_at.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -215,6 +227,9 @@ pub struct Job {
     /// Feedback sent back from Review.
     #[serde(default)]
     pub feedback: Vec<String>,
+    /// History notes (hand-overs, stops).
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
@@ -225,6 +240,7 @@ pub struct Job {
 /// What the hire form sends.
 #[derive(Clone, Debug, Default)]
 pub struct Hire {
+    pub brief: String,
     pub name: String,
     pub gender: Gender,
     pub preset: String,
@@ -253,7 +269,8 @@ pub fn get(app: &Shared, id: &str) -> Option<Crew> {
 /// Finds a crew member by id or (case-insensitive) name.
 pub fn resolve(app: &Shared, key: &str) -> Option<Crew> {
     let list = app.crews.lock().unwrap();
-    list.iter().find(|c| c.id == key || c.name.eq_ignore_ascii_case(key)).cloned()
+    let hit = |c: &&Crew| c.id == key || c.name.eq_ignore_ascii_case(key);
+    list.iter().filter(|c| c.active()).find(hit).or_else(|| list.iter().find(hit)).cloned()
 }
 
 /// The crew member a workspace belongs to (their desk or one of their workers).
@@ -270,7 +287,7 @@ fn others_text(app: &Shared, me: &str) -> String {
     let list = app.crews.lock().unwrap().clone();
     let others: Vec<String> = list
         .iter()
-        .filter(|c| c.id != me)
+        .filter(|c| c.id != me && c.active())
         .map(|c| format!("- {} ({}): {}", c.name, c.preset, memory_path(app, &c.id).display()))
         .collect();
     if others.is_empty() {
@@ -284,7 +301,7 @@ fn others_text(app: &Shared, me: &str) -> String {
 pub fn desk_prompt(app: &Shared, c: &Crew) -> String {
     let limit = app.settings().crew_max_subagents;
     format!(
-        "You are {name} ({pronouns}), a member of the user's crew in awak. Your character: {character}\n\n\
+        "You are {name} ({pronouns}), a member of the user's crew in awak.{role} Your character: {character}\n\n\
 You are the crew member, not the worker. When the user gives you work, do not do it yourself in this \
 conversation: turn it into clear, self-contained jobs with `awak job add \"<title>\" \"<full instructions>\"`. \
 Each job runs in its own sub-agent in {cwd}; at most {limit} run at once and the rest wait in your backlog. \
@@ -294,6 +311,7 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
 (decisions, the user's preferences, facts about the project). {others} `awak crew` lists the crew.",
         name = c.name,
         pronouns = c.gender.pronouns(),
+        role = if c.brief.trim().is_empty() { String::new() } else { format!(" Your role, in the user's words: \"{}\".", c.brief.trim()) },
         character = character_prompt(&c.traits),
         cwd = c.cwd,
         memory = memory_path(app, &c.id).display(),
@@ -304,13 +322,14 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
 /// System prompt for a sub-agent doing one job.
 pub fn worker_prompt(app: &Shared, c: &Crew, j: &Job) -> String {
     format!(
-        "You are a sub-agent doing one job for {name}, a member of the user's crew. Work the way {name} would: \
+        "You are a sub-agent doing one job for {name}, a member of the user's crew.{role} Work the way {name} would: \
 {character}\n\nThe job: \"{title}\". Do it completely, then reply with a short report: what you did, what is \
 left, and anything the user must check. {name}'s memory file is {memory}: read it for context, and append notes \
 that would help future jobs under a \"## Notes from jobs\" heading. {others}",
         name = c.name,
         character = character_prompt(&c.traits),
         title = j.title,
+        role = if c.brief.trim().is_empty() { String::new() } else { format!(" {}'s role: \"{}\".", c.name, c.brief.trim()) },
         memory = memory_path(app, &c.id).display(),
         others = others_text(app, &c.id),
     )
@@ -338,7 +357,7 @@ fn update_job(app: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
 /// effect the next time that crew member's Claude starts.
 fn refresh_desks(app: &Shared) {
     let crews = app.crews.lock().unwrap().clone();
-    for c in &crews {
+    for c in crews.iter().filter(|c| c.active()) {
         let p = desk_prompt(app, c);
         app.update(&c.desk, |w| w.persona = p);
     }
@@ -349,7 +368,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
     if name.is_empty() {
         bail!("the crew member needs a name");
     }
-    if resolve(app, &name).is_some() {
+    if resolve(app, &name).is_some_and(|c| c.active()) {
         bail!("there is already a crew member named {name}");
     }
     let id = new_id();
@@ -377,6 +396,8 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         permission_mode,
         desk: desk.id.clone(),
         created_at: Utc::now(),
+        brief: h.brief.trim().to_string(),
+        archived_at: None,
     };
     let mem = memory_path(app, &id);
     std::fs::create_dir_all(mem.parent().unwrap())?;
@@ -390,23 +411,159 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
     Ok(c)
 }
 
-/// Lets a crew member go: stops their work and removes their desk, workers,
-/// jobs and memory.
-pub fn fire(app: &Shared, id: &str) {
-    let Some(c) = get(app, id) else { return };
-    let wss: Vec<String> = app.list().into_iter().filter(|w| w.crew.as_deref() == Some(id)).map(|w| w.id).collect();
-    for w in wss {
-        ops::delete(app, &w);
+/// What happens to a crew member's unfinished jobs when they are let go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handover {
+    /// Move them to this crew member (queued and running ones restart there).
+    To(String),
+    /// Stop them.
+    Stop,
+}
+
+/// Lets a crew member go. Every unfinished job is handed over or stopped;
+/// nothing keeps running. The crew member is archived: their past jobs,
+/// chats and memory stay, read-only.
+pub fn let_go(app: &Shared, id: &str, handover: Handover) -> anyhow::Result<()> {
+    let c = get(app, id).ok_or_else(|| anyhow!("no such crew member"))?;
+    let target = match &handover {
+        Handover::To(t) => {
+            let t = get(app, t).filter(|t| t.active() && t.id != c.id).ok_or_else(|| anyhow!("hand over to someone still on the crew"))?;
+            Some(t)
+        }
+        Handover::Stop => None,
+    };
+    // Stop running sub-agents first (their chats are kept).
+    let running: Vec<String> =
+        jobs_of(app, id).iter().filter(|j| j.column == Column::Doing).filter_map(|j| j.worker.clone()).collect();
+    for w in running {
+        ops::stop(app, &w);
     }
-    app.jobs.lock().unwrap().retain(|j| j.crew != id);
-    app.crews.lock().unwrap().retain(|x| x.id != id);
-    let _ = std::fs::remove_dir_all(memory_dir(app).join(&c.id));
+    {
+        let mut jobs = app.jobs.lock().unwrap();
+        for j in jobs.iter_mut().filter(|j| j.crew == id && j.column != Column::Done) {
+            match &target {
+                Some(t) => {
+                    j.notes.push(format!("Handed over from {} to {}.", c.name, t.name));
+                    j.crew = t.id.clone();
+                    if j.column == Column::Doing {
+                        j.column = Column::Backlog;
+                        j.worker = None;
+                        j.prompt = format!("{}\n\n(Taken over from {}: an earlier attempt was stopped part-way; check the current state first.)", j.prompt, c.name);
+                    }
+                }
+                None => {
+                    let what = match j.column {
+                        Column::Backlog => "Not started",
+                        Column::Doing => "Stopped part-way",
+                        _ => "Closed without review",
+                    };
+                    j.notes.push(format!("{what}: {} was let go.", c.name));
+                    if j.result.is_empty() {
+                        j.result = format!("{what}: {} was let go.", c.name);
+                    }
+                    j.failed = j.column != Column::Review || j.failed;
+                    j.column = Column::Done;
+                    j.finished_at.get_or_insert_with(Utc::now);
+                }
+            }
+        }
+    }
+    ops::stop(app, &c.desk);
+    if let Some(x) = app.crews.lock().unwrap().iter_mut().find(|x| x.id == id) {
+        x.archived_at = Some(Utc::now());
+    }
     refresh_desks(app);
     broadcast(app);
+    dispatch(app);
+    Ok(())
+}
+
+/// What awak suggests for a hire, from a description of the role.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub preset: String,
+    pub traits: Traits,
+    #[serde(default)]
+    pub gender: Option<Gender>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// Picks a character from keywords (used when Claude cannot be asked).
+pub fn suggest_by_keywords(brief: &str) -> Suggestion {
+    let b = brief.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| b.contains(w));
+    let preset = if has(&["review", "audit", "security", "careful", "check"]) {
+        "Careful reviewer"
+    } else if has(&["test", "qa", "coverage", "edge case"]) {
+        "Test writer"
+    } else if has(&["doc", "readme", "write", "explain", "tutorial"]) {
+        "Docs writer"
+    } else if has(&["deploy", "infra", "ops", "server", "production", "ci", "devops"]) {
+        "Ops engineer"
+    } else if has(&["prototype", "fast", "quick", "mvp", "hack", "spike"]) {
+        "Fast prototyper"
+    } else if has(&["question", "challenge", "skeptic", "devil"]) {
+        "Skeptic"
+    } else {
+        "Balanced"
+    };
+    let p = PRESETS.iter().find(|p| p.name == preset).unwrap();
+    Suggestion { preset: preset.into(), traits: p.traits, gender: None, name: None, why: format!("Picked from keywords: {}", p.blurb) }
+}
+
+/// Asks Claude to pick a character for a role description; falls back to
+/// keywords if that does not work.
+pub async fn suggest(app: &Shared, brief: &str) -> Suggestion {
+    match suggest_with_claude(app, brief).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("character suggestion: {e}");
+            suggest_by_keywords(brief)
+        }
+    }
+}
+
+async fn suggest_with_claude(app: &Shared, brief: &str) -> anyhow::Result<Suggestion> {
+    let presets: Vec<String> = PRESETS.iter().map(|p| format!("{} ({})", p.name, p.blurb)).collect();
+    let prompt = format!(
+        "Choose a character for an AI coding agent the user wants to hire. The user's description of the role:\n\n\
+\"{brief}\"\n\nReply with only a JSON object, no other text: {{\"preset\": one of [{presets}] or \"Custom\", \
+\"traits\": {{\"thoroughness\": 0-10, \"autonomy\": 0-10, \"verbosity\": 0-10, \"creativity\": 0-10, \
+\"skepticism\": 0-10, \"formality\": 0-10}}, \"gender\": \"female\" | \"male\" | \"nonbinary\" (only if the \
+description implies one, else null), \"name\": a short first name (only if the description gives one, else null), \
+\"why\": one short sentence}}.",
+        presets = presets.join(", ")
+    );
+    let mut cmd = tokio::process::Command::new(&app.claude);
+    cmd.args(["-p", &prompt, "--output-format", "json", "--model", "haiku"])
+        .env("PATH", &app.path)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if !crate::app::use_api_key() {
+        for k in crate::app::API_KEY_VARS {
+            cmd.env_remove(k);
+        }
+    }
+    let out = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await??;
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    let text = v["result"].as_str().ok_or_else(|| anyhow!("no result"))?;
+    let json = &text[text.find('{').ok_or_else(|| anyhow!("no JSON"))?..=text.rfind('}').ok_or_else(|| anyhow!("no JSON"))?];
+    let mut s: Suggestion = serde_json::from_str(json)?;
+    for i in 0..6 {
+        let v = s.traits.get(i);
+        s.traits.set(i, v);
+    }
+    if !PRESETS.iter().any(|p| p.name == s.preset && p.traits == s.traits) {
+        s.preset = PRESETS.iter().find(|p| p.traits == s.traits).map(|p| p.name.to_string()).unwrap_or_else(|| "Custom".into());
+    }
+    Ok(s)
 }
 
 pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str) -> anyhow::Result<Job> {
-    let c = resolve(app, crew).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
+    let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
         bail!("a job needs a title");
@@ -422,6 +579,7 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str) -> anyhow::R
         worker: None,
         result: String::new(),
         feedback: vec![],
+        notes: vec![],
         created_at: Utc::now(),
         started_at: None,
         finished_at: None,
@@ -437,7 +595,7 @@ pub fn dispatch(app: &Shared) {
     let limit = app.settings().crew_max_subagents.max(1) as usize;
     let starts: Vec<Job> = {
         let mut jobs = app.jobs.lock().unwrap();
-        let crews: Vec<String> = app.crews.lock().unwrap().iter().map(|c| c.id.clone()).collect();
+        let crews: Vec<String> = app.crews.lock().unwrap().iter().filter(|c| c.active()).map(|c| c.id.clone()).collect();
         let mut starts = vec![];
         for c in crews {
             let doing = jobs.iter().filter(|j| j.crew == c && j.column == Column::Doing).count();
@@ -489,12 +647,24 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         x.oneshot = true;
         x.persona = persona;
     });
-    // The job (or the whole crew member) may have been removed while the
-    // workspace was being created: then nobody wants this worker.
-    if update_job(app, &j.id, |x| x.worker = Some(w.id.clone())).is_none() {
+    // Attach to the job only if it is still running for this crew member
+    // and nobody else took it: it may have been stopped, handed over or
+    // removed (with the crew member) while the workspace was being created.
+    let attached = {
+        let mut jobs = app.jobs.lock().unwrap();
+        match jobs.iter_mut().find(|x| x.id == j.id && x.crew == c.id && x.column == Column::Doing && x.worker.is_none()) {
+            Some(x) => {
+                x.worker = Some(w.id.clone());
+                true
+            }
+            None => false,
+        }
+    };
+    if !attached {
         ops::delete(app, &w.id);
         return Ok(());
     }
+    broadcast(app);
     ops::deliver(app, &w.id, &j.prompt, None).await?;
     Ok(())
 }
@@ -619,7 +789,7 @@ pub async fn run(app: Shared) {
                 let every = app.settings().crew_reminder_minutes;
                 if every == 0 { continue; }
                 let crews = app.crews.lock().unwrap().clone();
-                for c in crews {
+                for c in crews.into_iter().filter(|c| c.active()) {
                     let waiting = jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Review).count();
                     if waiting == 0 { last_reminder.remove(&c.id); continue; }
                     let due = last_reminder.get(&c.id).is_none_or(|t| Utc::now() - *t >= chrono::Duration::minutes(every as i64));
@@ -686,6 +856,14 @@ mod tests {
     }
 
     #[test]
+    fn keywords_pick_a_character() {
+        assert_eq!(suggest_by_keywords("Someone careful to review our payment code for security issues").preset, "Careful reviewer");
+        assert_eq!(suggest_by_keywords("Keep the README and API docs up to date").preset, "Docs writer");
+        assert_eq!(suggest_by_keywords("Quick prototypes of new ideas").preset, "Fast prototyper");
+        assert_eq!(suggest_by_keywords("help me").preset, "Balanced");
+    }
+
+    #[test]
     fn traits_shape_the_character() {
         let careful = PRESETS.iter().find(|p| p.name == "Careful reviewer").unwrap().traits;
         assert!(character_prompt(&careful).contains("meticulous"));
@@ -744,13 +922,45 @@ mod tests {
         let list = crate::ipc::call(&app.socket, json!({"op": "job_list", "crew": "Rina"})).await.unwrap();
         assert_eq!(list["jobs"].as_array().unwrap().len(), 4);
 
-        // Fired while the job just added is still starting its worker.
-        fire(&app, &c.id);
-        assert!(app.crews.lock().unwrap().is_empty() && app.jobs.lock().unwrap().is_empty());
+        // Let go while the job just added is starting: hand everything
+        // unfinished over to Kai.
+        let kai = hire(&app, Hire { name: "Kai".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let unfinished: Vec<String> = jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).map(|j| j.id.clone()).collect();
+        let_go(&app, &c.id, Handover::To(kai.id.clone())).unwrap();
+        let rina = get(&app, &c.id).unwrap();
+        assert!(!rina.active(), "archived, not deleted");
+        assert!(memory_path(&app, &c.id).exists(), "memory kept");
+        assert!(app.get(&c.desk).is_some(), "desk chat kept");
+        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).count(), 0, "nothing unfinished left with Rina");
+        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 1, "past jobs stay with Rina");
+        for id in &unfinished {
+            let j = app.jobs.lock().unwrap().iter().find(|j| &j.id == id).cloned().unwrap();
+            assert_eq!(j.crew, kai.id, "handed over");
+            assert!(j.notes.iter().any(|n| n.contains("Handed over from Rina to Kai")));
+        }
+        assert!(add_job(&app, "Rina", "late", "").is_err(), "no new jobs for an archived crew member");
+        wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Review)).await;
+        assert!(hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.is_ok(), "the name is free again");
+
+        // Each job ran once: one worker per job (the hand-over restarted the
+        // one that was starting, it did not run twice).
+        for id in &unfinished {
+            let workers = app.list().iter().filter(|w| w.job.as_deref() == Some(id.as_str())).count();
+            assert!(workers <= 2, "job {id} has {workers} workers");
+        }
+
+        // Let go without hand-over: everything unfinished is stopped.
+        let_go(&app, &kai.id, Handover::Stop).unwrap();
+        assert!(jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Done), "all closed");
+        let gone = [c.id.clone(), kai.id.clone()];
+        wait_for("no Claude running for anyone let go", || {
+            let running: Vec<String> = app.procs.lock().unwrap().keys().cloned().collect();
+            app.list().iter().filter(|w| w.crew.as_ref().is_some_and(|x| gone.contains(x))).all(|w| !running.contains(&w.id))
+        })
+        .await;
+        // Nobody's worker picks up a job afterwards.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(app.list().iter().all(|w| w.crew.is_none()), "desk and workers removed");
-        assert!(app.procs.lock().unwrap().is_empty(), "no Claude left running");
-        assert!(!memory_dir(&app).join(&c.id).exists(), "memory removed");
+        assert!(app.jobs.lock().unwrap().iter().filter(|j| gone.contains(&j.crew)).all(|j| j.column != Column::Doing));
     }
 }
 
@@ -800,5 +1010,26 @@ mod real {
         for w in app.list() {
             crate::ops::stop(&app, &w.id);
         }
+    }
+}
+
+/// `cargo test --profile deploy -- --ignored suggest_real --nocapture`
+#[cfg(test)]
+mod suggest_real {
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn suggest_real() {
+        let dir = std::env::temp_dir().join("awak-suggest-real");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = std::env::var("HOME").unwrap();
+        let app = std::sync::Arc::new(
+            crate::app::App::load(dir, format!("{home}/.local/bin/claude"), std::env::var("PATH").unwrap()).unwrap(),
+        );
+        let s = super::suggest_with_claude(&app, "A woman named Ayu who writes quick throwaway prototypes to test ideas; speed matters more than polish.").await.unwrap();
+        println!("{s:#?}");
+        assert!(s.traits.thoroughness <= 5 && s.traits.creativity >= 6, "a prototyper is fast and inventive");
+        assert_eq!(s.gender, Some(super::Gender::Female));
+        assert_eq!(s.name.as_deref(), Some("Ayu"));
     }
 }

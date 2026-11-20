@@ -1,21 +1,25 @@
-//! Crew mode screens: hiring, a crew member's page (chat, board, report,
-//! memory) and their update logic.
+//! Crew mode screens: hiring, a crew member's page (who is working on what,
+//! chat, board, report, memory), the team board, and their update logic.
 
 use iced::border::Radius;
 use iced::widget::{
-    Column, button, column, container, pick_list, radio, row, rule, scrollable, slider, space, text, text_editor,
+    Column, Row, button, column, container, pick_list, radio, row, rule, scrollable, slider, space, text, text_editor,
     text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Task, color};
 
-use super::view::{ACCENT, BLUE, BOLD, BORDER, GREEN, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted, panel, small};
-use super::{CrewTab, Gui, Msg, Page, PresetChoice, mode_of, modes};
+use super::view::{
+    ACCENT, BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted,
+    panel, small,
+};
+use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
 use crate::app::{Status, shorten};
-use crate::crew::{self, Column as Col, Crew, Gender, Job, PRESETS, TRAIT_LABELS};
+use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
 
 /// A colored circle with the crew member's initial.
 pub fn avatar<'a>(name: &str, size: f32) -> Element<'a, Msg> {
-    const COLORS: [Color; 6] = [color!(0xe8a15c), color!(0x7fb5ff), color!(0x6fcf8e), color!(0xb99cff), color!(0xf07272), color!(0x5fd1c9)];
+    const COLORS: [Color; 6] =
+        [color!(0xe8a15c), color!(0x7fb5ff), color!(0x6fcf8e), color!(0xb99cff), color!(0xf07272), color!(0x5fd1c9)];
     let h = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     let bg = COLORS[(h as usize) % COLORS.len()];
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
@@ -42,8 +46,36 @@ impl Gui {
         self.crews.iter().find(|c| &c.id == id)
     }
 
+    fn crew_name(&self, id: &str) -> &str {
+        self.crews.iter().find(|c| c.id == id).map(|c| c.name.as_str()).unwrap_or("?")
+    }
+
+    /// Jobs running right now, oldest first.
+    fn running<'a>(&'a self, crew: &'a str) -> Vec<&'a Job> {
+        let mut v: Vec<&Job> = self.crew_jobs(crew).filter(|j| j.column == Col::Doing).collect();
+        v.sort_by_key(|j| j.started_at);
+        v
+    }
+
+    /// Fills in the latest snippet of every running sub-agent not seen yet.
+    pub fn load_snippets(&mut self) {
+        let workers: Vec<String> =
+            self.jobs.iter().filter(|j| j.column == Col::Doing).filter_map(|j| j.worker.clone()).collect();
+        for w in workers {
+            if !self.snippets.contains_key(&w) {
+                let s = self.app.events(&w, 40).iter().rev().find_map(super::log::snippet);
+                if let Some(s) = s {
+                    self.snippets.insert(w, s);
+                }
+            }
+        }
+    }
+
     /// One line about what a crew member is doing.
     pub fn crew_status(&self, c: &Crew) -> (String, Color) {
+        if !c.active() {
+            return ("let go".into(), MUTED);
+        }
         let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();
         let n = |col| jobs.iter().filter(|j| j.column == col).count();
         let waiting_perm = jobs
@@ -80,6 +112,7 @@ impl Gui {
         self.crew_sel = Some(id);
         self.crew_tab = tab;
         self.confirm_fire = false;
+        self.load_snippets();
         if tab == CrewTab::Memory {
             self.load_memory(c.id.clone());
         }
@@ -87,8 +120,20 @@ impl Gui {
     }
 
     fn load_memory(&mut self, crew: String) {
-        let text = std::fs::read_to_string(crew::memory_path(&self.app, &crew)).unwrap_or_else(|_| "(no memory yet)".into());
+        let text =
+            std::fs::read_to_string(crew::memory_path(&self.app, &crew)).unwrap_or_else(|_| "(no memory yet)".into());
         self.memory = Some((crew, text));
+    }
+
+    fn handover_choices(&self, leaving: &str) -> Vec<HandoverChoice> {
+        let mut v: Vec<HandoverChoice> = self
+            .crews
+            .iter()
+            .filter(|c| c.active() && c.id != leaving)
+            .map(|c| HandoverChoice(Some(c.id.clone()), format!("Hand them over to {}", c.name)))
+            .collect();
+        v.push(HandoverChoice(None, "Stop them".into()));
+        v
     }
 
     pub fn crew_update(&mut self, msg: Msg) -> Task<Msg> {
@@ -99,13 +144,36 @@ impl Gui {
                 self.crew_sel = None;
                 self.hire.error = None;
                 if self.hire.name.is_empty() {
-                    let taken: Vec<String> = self.crews.iter().map(|c| c.name.clone()).collect();
+                    let taken: Vec<String> = self.crews.iter().filter(|c| c.active()).map(|c| c.name.clone()).collect();
                     self.hire.name = crew::random_name(self.hire.gender, &taken);
+                }
+            }
+            Msg::HireBrief(a) => self.hire.brief.perform(a),
+            Msg::SuggestCharacter => {
+                let brief = self.hire.brief.text();
+                if brief.trim().is_empty() {
+                    return Task::done(Msg::Toast("Describe what you need this crew member for first.".into()));
+                }
+                self.hire.suggesting = true;
+                let app = self.app.clone();
+                return Task::perform(async move { crew::suggest(&app, &brief).await }, Msg::Suggested);
+            }
+            Msg::Suggested(s) => {
+                self.hire.suggesting = false;
+                self.hire.traits = s.traits;
+                self.hire.preset = s.preset;
+                self.hire.why = s.why;
+                self.hire.mode = None;
+                if let Some(g) = s.gender {
+                    self.hire.gender = g;
+                }
+                if let Some(n) = s.name.filter(|n| !n.trim().is_empty()) {
+                    self.hire.name = n.trim().to_string();
                 }
             }
             Msg::HireName(s) => self.hire.name = s,
             Msg::HireRandomName => {
-                let taken: Vec<String> = self.crews.iter().map(|c| c.name.clone()).collect();
+                let taken: Vec<String> = self.crews.iter().filter(|c| c.active()).map(|c| c.name.clone()).collect();
                 self.hire.name = crew::random_name(self.hire.gender, &taken);
             }
             Msg::HireGender(g) => self.hire.gender = g,
@@ -114,11 +182,12 @@ impl Gui {
                     self.hire.traits = pr.traits;
                 }
                 self.hire.preset = p.0;
+                self.hire.why.clear();
             }
             Msg::HireTrait(i, v) => {
                 self.hire.traits.set(i, v);
-                // Moved off the preset's values: it is now a custom character.
-                let matches = PRESETS.iter().find(|x| x.name == self.hire.preset).is_some_and(|x| x.traits == self.hire.traits);
+                let matches =
+                    PRESETS.iter().find(|x| x.name == self.hire.preset).is_some_and(|x| x.traits == self.hire.traits);
                 if !matches {
                     self.hire.preset = "Custom".into();
                 }
@@ -129,6 +198,7 @@ impl Gui {
                 self.hire.busy = true;
                 self.hire.error = None;
                 let h = crew::Hire {
+                    brief: self.hire.brief.text(),
                     name: self.hire.name.clone(),
                     gender: self.hire.gender,
                     preset: self.hire.preset.clone(),
@@ -149,6 +219,8 @@ impl Gui {
                     Ok(id) => {
                         self.hire.name.clear();
                         self.hire.mode = None;
+                        self.hire.why.clear();
+                        self.hire.brief = text_editor::Content::new();
                         self.crews = self.app.crews.lock().unwrap().clone();
                         self.workspaces = self.app.list();
                         return self.open_crew(id, CrewTab::Chat);
@@ -170,7 +242,6 @@ impl Gui {
             }
             Msg::CrewTab(t) => {
                 self.crew_tab = t;
-                self.confirm_fire = false;
                 if t == CrewTab::Memory {
                     if let Some(id) = self.crew_sel.clone() {
                         self.load_memory(id);
@@ -200,7 +271,10 @@ impl Gui {
             Msg::SendBack(id) => {
                 let fb = self.feedback.remove(&id).unwrap_or_default();
                 let app = self.app.clone();
-                return Task::perform(async move { crew::send_back(&app, &id, &fb).await.map_err(|e| e.to_string()) }, Msg::Done);
+                return Task::perform(
+                    async move { crew::send_back(&app, &id, &fb).await.map_err(|e| e.to_string()) },
+                    Msg::Done,
+                );
             }
             Msg::DeleteJob(id) => crew::delete_job(&self.app, &id),
             Msg::OpenJob(ws) => return self.select(ws),
@@ -212,33 +286,58 @@ impl Gui {
 review, and what is next. Use `awak job list` for your board."
                     .to_string();
                 return Task::perform(
-                    async move { crate::ops::deliver(&app, &c.desk, &prompt, None).await.map(|_| ()).map_err(|e| e.to_string()) },
+                    async move {
+                        crate::ops::deliver(&app, &c.desk, &prompt, None).await.map(|_| ()).map_err(|e| e.to_string())
+                    },
                     Msg::Done,
                 );
             }
-            Msg::AskFire => self.confirm_fire = true,
-            Msg::Fire => {
-                if let Some(id) = self.crew_sel.take() {
-                    crew::fire(&self.app, &id);
-                }
-                self.confirm_fire = false;
-                self.page = Page::Workspace;
-                self.selected = None;
+            Msg::AskFire => {
+                self.confirm_fire = true;
+                let leaving = self.crew_sel.clone().unwrap_or_default();
+                self.handover = self.handover_choices(&leaving).first().and_then(|c| c.0.clone());
             }
+            Msg::CancelFire => self.confirm_fire = false,
+            Msg::Handover(c) => self.handover = c.0,
+            Msg::LetGo => {
+                let Some(id) = self.crew_sel.clone() else { return Task::none() };
+                let h = match self.handover.clone() {
+                    Some(t) => Handover::To(t),
+                    None => Handover::Stop,
+                };
+                self.confirm_fire = false;
+                if let Err(e) = crew::let_go(&self.app, &id, h) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+                self.crews = self.app.crews.lock().unwrap().clone();
+                self.jobs = self.app.jobs.lock().unwrap().clone();
+                self.crew_tab = CrewTab::Report;
+            }
+            Msg::ShowTeam => {
+                self.page = Page::Team;
+                self.crew_sel = None;
+                self.load_snippets();
+            }
+            Msg::TeamFilter(f) => self.team_filter = f,
+            Msg::ToggleArchived => self.show_archived = !self.show_archived,
             Msg::ShowMemory(id) => self.load_memory(id),
             _ => {}
         }
         Task::none()
     }
 
-    // ---------- views ----------
+    // ---------- hiring ----------
 
     pub fn hire_view(&self) -> Element<'_, Msg> {
         let f = &self.hire;
         let label = |s: &'static str| muted(s).size(13);
         let presets: Vec<PresetChoice> =
             PRESETS.iter().map(|p| PresetChoice(p.name.to_string())).chain([PresetChoice("Custom".into())]).collect();
-        let blurb = PRESETS.iter().find(|p| p.name == f.preset).map(|p| p.blurb).unwrap_or("Your own mix.");
+        let blurb = if !f.why.is_empty() {
+            f.why.as_str()
+        } else {
+            PRESETS.iter().find(|p| p.name == f.preset).map(|p| p.blurb).unwrap_or("Your own mix.")
+        };
         let mut sliders = Column::new().spacing(10);
         for (i, (name, low, high)) in TRAIT_LABELS.iter().enumerate() {
             let v = f.traits.get(i);
@@ -262,9 +361,30 @@ review, and what is next. Use `awak job list` for your board."
         for d in &self.new.dirs {
             dirs = dirs.push(small(d, "", Msg::Browse(format!("{}/{d}", self.new.cwd))));
         }
+        let mut pick =
+            button(text(if f.suggesting { "Thinking…" } else { "Pick character" }).size(13)).padding([5, 12]).style(btn(""));
+        if !f.suggesting {
+            pick = pick.on_press(Msg::SuggestCharacter);
+        }
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Hire a crew member").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            row![small("‹ Back", "ghost", Msg::Back), text("Hire a crew member").font(BOLD).size(20)]
+                .spacing(8)
+                .align_y(Alignment::Center),
             muted("A crew member is someone you talk to and hand work to. They put each job on their board and run it in a sub-agent, so they stay available.").size(13),
+            label("What do you need them for? (optional)"),
+            text_editor(&f.brief)
+                .placeholder("e.g. Someone careful who reviews our payment code for security issues before we merge.")
+                .on_action(Msg::HireBrief)
+                .height(84)
+                .padding(8)
+                .style(editor_style),
+            row![
+                pick,
+                muted("Claude picks the character from your description; you can still adjust it below. The description also becomes their role.").size(12),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            rule::horizontal(1),
             row![
                 avatar(&f.name, 44.0),
                 column![
@@ -282,10 +402,9 @@ review, and what is next. Use `awak job list` for your board."
             .spacing(14)
             .align_y(Alignment::End),
             column![label("Gender"), genders].spacing(6),
-            rule::horizontal(1),
             row![
                 column![label("Character"), pick_list(presets, Some(PresetChoice(f.preset.clone())), Msg::HirePreset).text_size(14)].spacing(4),
-                container(muted(blurb).size(13)).padding(Padding8),
+                container(muted(blurb).size(13)).padding([0, 8]).width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::End),
@@ -305,13 +424,16 @@ review, and what is next. Use `awak job list` for your board."
         if let Some(e) = &f.error {
             col = col.push(text(e).color(RED).size(13));
         }
-        let mut hire = button(text(if f.busy { "Hiring…" } else { "Hire" }).font(BOLD)).padding([8, 18]).style(btn("primary"));
+        let mut hire =
+            button(text(if f.busy { "Hiring…" } else { "Hire" }).font(BOLD)).padding([8, 18]).style(btn("primary"));
         if !f.busy && !f.name.trim().is_empty() && !self.new.cwd.is_empty() {
             hire = hire.on_press(Msg::Hire);
         }
         col = col.push(row![hire, small("Plain workspace instead", "ghost", Msg::ShowNew)].spacing(10).align_y(Alignment::Center));
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
+
+    // ---------- crew page ----------
 
     pub fn crew_view(&self) -> Element<'_, Msg> {
         let Some(c) = self.crew() else { return self.empty_view() };
@@ -330,11 +452,32 @@ review, and what is next. Use `awak job list` for your board."
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        header = header.push(if self.confirm_fire {
-            small("Really let go? (deletes board and memory)", "danger", Msg::Fire)
-        } else {
-            small("Let go", "ghost", Msg::AskFire)
-        });
+        if c.active() && !self.confirm_fire {
+            header = header.push(small("Let go…", "ghost", Msg::AskFire));
+        }
+        let mut top = column![header].spacing(10);
+        if !c.brief.is_empty() {
+            top = top.push(muted(format!("Role: {}", c.brief)).size(12.5));
+        }
+        if let Some(at) = c.archived_at {
+            top = top.push(
+                container(
+                    muted(format!(
+                        "Let go on {}. Their past jobs, chats and memory are kept here, read-only.",
+                        at.with_timezone(&chrono::Local).format("%a %d %b %H:%M")
+                    ))
+                    .size(12.5),
+                )
+                .padding([6, 10])
+                .style(panel(PANEL2, BORDER)),
+            );
+        }
+        if self.confirm_fire && c.active() {
+            top = top.push(self.let_go_panel(c));
+        }
+        if let Some(w) = self.working_now(c) {
+            top = top.push(w);
+        }
         let tab = |t: CrewTab, label: String| {
             let active = self.crew_tab == t;
             button(text(label).size(13.5).font(if active { BOLD } else { iced::Font::DEFAULT }))
@@ -343,28 +486,113 @@ review, and what is next. Use `awak job list` for your board."
                 .on_press(Msg::CrewTab(t))
         };
         let review = count(Col::Review);
-        let tabs = row![
-            tab(CrewTab::Chat, "Chat".into()),
-            tab(CrewTab::Board, format!("Board ({})", self.crew_jobs(&c.id).filter(|j| j.column != Col::Done).count())),
-            tab(CrewTab::Report, if review > 0 { format!("Report · {review} to review") } else { "Report".into() }),
-            tab(CrewTab::Memory, "Memory".into()),
-        ]
-        .spacing(4);
-        let top = container(column![header, tabs].spacing(10)).padding([10, 14]).width(Length::Fill).style(|_| container::Style {
+        top = top.push(
+            row![
+                tab(CrewTab::Chat, "Chat".into()),
+                tab(CrewTab::Board, format!("Board ({})", self.crew_jobs(&c.id).filter(|j| j.column != Col::Done).count())),
+                tab(CrewTab::Report, if review > 0 { format!("Report · {review} to review") } else { "Report".into() }),
+                tab(CrewTab::Memory, "Memory".into()),
+            ]
+            .spacing(4),
+        );
+        let top = container(top).padding([10, 14]).width(Length::Fill).style(|_| container::Style {
             background: Some(PANEL.into()),
             border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
             ..container::Style::default()
         });
         let body: Element<Msg> = match self.crew_tab {
             CrewTab::Chat => match self.workspaces.iter().find(|w| w.id == c.desk) {
-                Some(w) => self.chat_body(w),
+                Some(w) => self.chat_body(w, c.active()),
                 None => self.empty_view(),
             },
-            CrewTab::Board => self.board_view(c),
+            CrewTab::Board => {
+                let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();
+                let mut col = column![];
+                if c.active() {
+                    col = col.push(self.add_job_box(c));
+                } else {
+                    col = col.push(space().height(12));
+                }
+                col.push(self.columns(jobs, false, c.active())).into()
+            }
             CrewTab::Report => self.report_view(c),
             CrewTab::Memory => self.memory_view(c),
         };
         column![top, body].into()
+    }
+
+    fn let_go_panel<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
+        let open: Vec<&Job> = self.crew_jobs(&c.id).filter(|j| j.column != Col::Done).collect();
+        let n = |col| open.iter().filter(|j| j.column == col).count();
+        let mut col = column![text(format!("Let {} go", c.name)).font(BOLD).size(15)].spacing(8);
+        if open.is_empty() {
+            col = col.push(muted("No unfinished jobs. Their past jobs, chats and memory stay, read-only.").size(13));
+        } else {
+            col = col.push(
+                muted(format!(
+                    "Unfinished: {} queued, {} running, {} waiting for review. Running sub-agents are stopped either way.",
+                    n(Col::Backlog),
+                    n(Col::Doing),
+                    n(Col::Review)
+                ))
+                .size(13),
+            );
+            let choices = self.handover_choices(&c.id);
+            let sel = choices.iter().find(|x| x.0 == self.handover).cloned();
+            col = col.push(pick_list(choices, sel, Msg::Handover).text_size(14));
+            col = col.push(
+                muted(if self.handover.is_some() {
+                    "Queued and running jobs restart with the new owner; jobs in review move to their review column."
+                } else {
+                    "Every unfinished job is closed and marked as stopped."
+                })
+                .size(12),
+            );
+        }
+        col = col.push(
+            row![
+                button(text(format!("Let {} go", c.name)).size(13)).padding([4, 10]).style(btn("danger")).on_press(Msg::LetGo),
+                small("Cancel", "ghost", Msg::CancelFire)
+            ]
+            .spacing(8),
+        );
+        container(col).padding(12).width(Length::Fill).style(panel(PANEL2, RED)).into()
+    }
+
+    /// Each running sub-agent: its job, what it is doing, the latest bit of
+    /// its session, and a way in.
+    fn working_now<'a>(&'a self, c: &'a Crew) -> Option<Element<'a, Msg>> {
+        let running = self.running(&c.id);
+        if running.is_empty() {
+            return None;
+        }
+        let total = running.len();
+        let mut cards = Row::new().spacing(8);
+        for j in running {
+            let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w));
+            let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
+            let snippet = j.worker.as_ref().and_then(|w| self.snippets.get(w)).map(String::as_str).unwrap_or("");
+            let mut card =
+                column![text(shorten(&j.title, 60)).font(BOLD).size(13), text(shorten(&s, 60)).size(12).color(color)].spacing(4);
+            if !snippet.is_empty() {
+                card = card.push(text(shorten(snippet, 160)).size(12).font(MONO).color(MUTED));
+            }
+            if let Some(w) = w {
+                card = card.push(small("Open session", "", Msg::OpenJob(w.id.clone())));
+            }
+            cards = cards.push(
+                container(card).padding(10).width(300).style(panel(PANEL2, if color == ORANGE { ORANGE } else { BORDER })),
+            );
+        }
+        Some(
+            column![
+                muted(format!("WORKING NOW · {total}/{} sub-agents", self.app.settings().crew_max_subagents)).size(11),
+                scrollable(cards)
+                    .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))),
+            ]
+            .spacing(6)
+            .into(),
+        )
     }
 
     fn job_status(&self, j: &Job) -> Option<(String, Color)> {
@@ -377,10 +605,15 @@ review, and what is next. Use `awak job list` for your board."
         })
     }
 
-    fn job_card<'a>(&'a self, j: &'a Job) -> Element<'a, Msg> {
-        let mut c = column![text(&j.title).font(BOLD).size(14)].spacing(6);
+    fn job_card<'a>(&'a self, j: &'a Job, show_crew: bool, editable: bool) -> Element<'a, Msg> {
+        let mut c = column![].spacing(6);
+        if show_crew {
+            let name = self.crew_name(&j.crew);
+            c = c.push(row![avatar(name, 18.0), muted(name).size(12)].spacing(6).align_y(Alignment::Center));
+        }
+        c = c.push(text(&j.title).font(BOLD).size(14));
         if j.failed {
-            c = c.push(text("could not finish").size(12).color(RED));
+            c = c.push(text("did not finish").size(12).color(RED));
         }
         match j.column {
             Col::Backlog | Col::Doing => {
@@ -397,17 +630,28 @@ review, and what is next. Use `awak job list` for your board."
         if let Some((s, color)) = self.job_status(j) {
             c = c.push(text(s).size(12).color(color));
         }
+        if j.column == Col::Doing {
+            if let Some(s) = j.worker.as_ref().and_then(|w| self.snippets.get(w)) {
+                c = c.push(text(shorten(s, 120)).size(11.5).font(MONO).color(MUTED));
+            }
+        }
+        for n in &j.notes {
+            c = c.push(muted(n).size(11.5));
+        }
         if !j.feedback.is_empty() {
             c = c.push(muted(format!("sent back {}×", j.feedback.len())).size(11.5));
         }
-        let with_open = |r: iced::widget::Row<'a, Msg>| match j.worker.clone() {
+        let with_open = |r: Row<'a, Msg>| match j.worker.clone() {
             Some(w) => r.push(small("Open", "ghost", Msg::OpenJob(w))),
             None => r,
         };
-        let actions: Element<Msg> = match j.column {
-            Col::Backlog => row![small("Remove", "ghost", Msg::DeleteJob(j.id.clone()))].into(),
-            Col::Doing => with_open(row![].spacing(4)).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into(),
-            Col::Review => {
+        let actions: Element<Msg> = match (j.column, editable) {
+            (_, false) => with_open(row![]).into(),
+            (Col::Backlog, true) => row![small("Remove", "ghost", Msg::DeleteJob(j.id.clone()))].into(),
+            (Col::Doing, true) => {
+                with_open(row![].spacing(4)).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into()
+            }
+            (Col::Review, true) => {
                 let fb = self.feedback.get(&j.id).map(String::as_str).unwrap_or("");
                 let id = j.id.clone();
                 column![
@@ -422,7 +666,7 @@ review, and what is next. Use `awak job list` for your board."
                 .spacing(6)
                 .into()
             }
-            Col::Done => with_open(row![]).into(),
+            (Col::Done, true) => with_open(row![]).into(),
         };
         c = c.push(actions);
         let border = match j.column {
@@ -433,11 +677,15 @@ review, and what is next. Use `awak job list` for your board."
         container(c).padding(10).width(Length::Fill).style(panel(PANEL2, border)).into()
     }
 
-    fn board_view<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
-        let add = container(
+    fn add_job_box<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
+        container(
             column![
                 row![
-                    text_input("New job: a short title", &self.job_title).on_input(Msg::JobTitle).on_submit(Msg::AddJob).size(14).style(input_style),
+                    text_input("New job: a short title", &self.job_title)
+                        .on_input(Msg::JobTitle)
+                        .on_submit(Msg::AddJob)
+                        .size(14)
+                        .style(input_style),
                     small("Add to backlog", "primary", Msg::AddJob),
                 ]
                 .spacing(8)
@@ -451,51 +699,71 @@ review, and what is next. Use `awak job list` for your board."
             ]
             .spacing(6),
         )
-        .padding([10, 14]);
+        .padding([10, 14])
+        .into()
+    }
+
+    /// Backlog / Doing / Review / Done columns for the given jobs.
+    fn columns<'a>(&'a self, jobs: Vec<&'a Job>, show_crew: bool, editable: bool) -> Element<'a, Msg> {
         let limit = self.app.settings().crew_max_subagents;
         let mut cols = row![].spacing(10).height(Length::Fill);
         for col in Col::ALL {
-            let mut jobs: Vec<&Job> = self.crew_jobs(&c.id).filter(|j| j.column == col).collect();
-            jobs.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
+            let mut list: Vec<&Job> = jobs.iter().copied().filter(|j| j.column == col).collect();
+            list.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
             if col == Col::Backlog {
-                jobs.reverse();
+                list.reverse();
             }
             let title = match col {
-                Col::Doing => format!("{} ({}/{limit})", col.label(), jobs.len()),
-                _ => format!("{} ({})", col.label(), jobs.len()),
+                Col::Doing if !show_crew => format!("{} ({}/{limit})", col.label(), list.len()),
+                _ => format!("{} ({})", col.label(), list.len()),
             };
-            let mut list = Column::new().spacing(8);
-            for j in jobs {
-                list = list.push(self.job_card(j));
+            let mut items = Column::new().spacing(8);
+            for j in list {
+                let can_edit = editable && self.crews.iter().any(|c| c.id == j.crew && c.active());
+                items = items.push(self.job_card(j, show_crew, can_edit));
             }
             cols = cols.push(
-                container(column![text(title).font(BOLD).size(13.5).color(if col == Col::Review { ORANGE } else { MUTED }), scrollable(list).height(Length::Fill)].spacing(8))
-                    .padding(8)
-                    .width(Length::FillPortion(1))
-                    .height(Length::Fill)
-                    .style(panel(PANEL, BORDER)),
+                container(
+                    column![
+                        text(title).font(BOLD).size(13.5).color(if col == Col::Review { ORANGE } else { MUTED }),
+                        scrollable(items).height(Length::Fill)
+                    ]
+                    .spacing(8),
+                )
+                .padding(8)
+                .width(Length::FillPortion(1))
+                .height(Length::Fill)
+                .style(panel(PANEL, BORDER)),
             );
         }
-        column![add, container(cols).padding([0, 14]).height(Length::Fill), space().height(10)].into()
+        column![container(cols).padding([0, 14]).height(Length::Fill), space().height(10)].into()
     }
 
     fn report_view<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
-        let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();
+        let jobs: Vec<&'a Job> = self.crew_jobs(&c.id).collect();
         let n = |col| jobs.iter().filter(|j| j.column == col).count();
         let stat = |label: &'static str, v: usize, color: Color| {
             container(column![text(v.to_string()).font(BOLD).size(24).color(color), muted(label).size(12.5)].spacing(2))
                 .padding([10, 16])
                 .style(panel(PANEL, BORDER))
         };
-        let week = chrono::Utc::now() - chrono::Duration::days(7);
         let section = |title: String, items: Vec<&'a Job>, results: bool| -> Element<'a, Msg> {
             let mut col = column![text(title).font(BOLD).size(15)].spacing(6);
             if items.is_empty() {
                 col = col.push(muted("Nothing.").size(13));
             }
             for j in items {
-                let when = j.finished_at.or(j.started_at).unwrap_or(j.created_at).with_timezone(&chrono::Local).format("%a %H:%M");
-                let mut line = column![row![text(&j.title).size(14), muted(when.to_string()).size(12)].spacing(8).align_y(Alignment::Center)].spacing(2);
+                let when =
+                    j.finished_at.or(j.started_at).unwrap_or(j.created_at).with_timezone(&chrono::Local).format("%a %d %b %H:%M");
+                let mut head =
+                    row![text(&j.title).size(14), muted(when.to_string()).size(12)].spacing(8).align_y(Alignment::Center);
+                if j.failed {
+                    head = head.push(text("did not finish").size(12).color(RED));
+                }
+                if let Some(w) = j.worker.clone() {
+                    head = head.push(small("Open", "ghost", Msg::OpenJob(w)));
+                }
+                let mut line = column![head].spacing(2);
                 if results && !j.result.is_empty() {
                     line = line.push(muted(shorten(&j.result, 240)).size(12.5));
                 }
@@ -504,23 +772,31 @@ review, and what is next. Use `awak job list` for your board."
             col.into()
         };
         let pick = |col: Col| -> Vec<&'a Job> { jobs.iter().copied().filter(|j| j.column == col).collect() };
-        let done: Vec<&Job> = jobs.iter().copied().filter(|j| j.column == Col::Done && j.finished_at.is_some_and(|t| t > week)).collect();
-        let body = column![
-            row![
-                stat("working", n(Col::Doing), BLUE),
-                stat("to review", n(Col::Review), ORANGE),
-                stat("queued", n(Col::Backlog), MUTED),
-                stat("done", n(Col::Done), GREEN),
-                space().width(Length::Fill),
-                small(&"Ask for a written report", "", Msg::AskReport),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            section("Waiting for your review".into(), pick(Col::Review), true),
-            section("Working on".into(), pick(Col::Doing), false),
-            section("Done in the last 7 days".into(), done, true),
-            section("Up next".into(), pick(Col::Backlog), false),
+        let mut stats = row![
+            stat("working", n(Col::Doing), BLUE),
+            stat("to review", n(Col::Review), ORANGE),
+            stat("queued", n(Col::Backlog), MUTED),
+            stat("done", n(Col::Done), GREEN),
+            space().width(Length::Fill),
         ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if c.active() {
+            stats = stats.push(small("Ask for a written report", "", Msg::AskReport));
+        }
+        let mut done = pick(Col::Done);
+        done.sort_by_key(|j| std::cmp::Reverse(j.finished_at));
+        let body = if c.active() {
+            column![
+                stats,
+                section("Waiting for your review".into(), pick(Col::Review), true),
+                section("Working on".into(), pick(Col::Doing), false),
+                section("Done".into(), done, true),
+                section("Up next".into(), pick(Col::Backlog), false),
+            ]
+        } else {
+            column![stats, section("Past jobs".into(), done, true)]
+        }
         .spacing(18)
         .max_width(900);
         scrollable(container(body).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
@@ -531,11 +807,12 @@ review, and what is next. Use `awak job list` for your board."
             Some((id, t)) => (id.as_str(), t.as_str()),
             None => (c.id.as_str(), ""),
         };
-        let whose = self.crews.iter().find(|x| x.id == shown).map(|x| x.name.as_str()).unwrap_or("");
+        let whose = self.crew_name(shown);
         let mut others = row![muted("Show:").size(12.5)].spacing(6).align_y(Alignment::Center);
         for x in &self.crews {
             let style = if x.id == shown { "" } else { "ghost" };
-            others = others.push(button(text(&x.name).size(12.5)).padding([3, 9]).style(btn(style)).on_press(Msg::ShowMemory(x.id.clone())));
+            others = others
+                .push(button(text(&x.name).size(12.5)).padding([3, 9]).style(btn(style)).on_press(Msg::ShowMemory(x.id.clone())));
         }
         let note = if shown == c.id {
             format!("{} keeps this file up to date; you can edit it too.", c.name)
@@ -546,7 +823,7 @@ review, and what is next. Use `awak job list` for your board."
         let body = column![
             others.wrap(),
             muted(note).size(12.5),
-            container(text(text_).font(super::view::MONO).size(13)).padding(14).width(Length::Fill).style(panel(PANEL, BORDER)),
+            container(text(text_).font(MONO).size(13)).padding(14).width(Length::Fill).style(panel(PANEL, BORDER)),
             row![
                 small("Reload", "", Msg::ShowMemory(shown.to_string())),
                 small("Open in editor", "ghost", Msg::Link(path.display().to_string())),
@@ -560,48 +837,112 @@ review, and what is next. Use `awak job list` for your board."
         scrollable(container(body).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 
-    /// Crew members in the sidebar.
-    pub fn crew_cards(&self) -> Column<'_, Msg> {
-        let mut list = Column::new().spacing(3);
+    // ---------- team board ----------
+
+    pub fn team_view(&self) -> Element<'_, Msg> {
+        let chip = |label: String, f: Option<String>| {
+            let on = self.team_filter == f;
+            button(text(label).size(12.5)).padding([4, 10]).style(btn(if on { "primary" } else { "" })).on_press(Msg::TeamFilter(f))
+        };
+        let mut chips = row![chip("Everyone".into(), None)].spacing(6).align_y(Alignment::Center);
         for c in &self.crews {
-            let active = self.page == Page::Crew && self.crew_sel.as_ref() == Some(&c.id);
-            let (status, scolor) = self.crew_status(c);
-            let review = self.crew_jobs(&c.id).filter(|j| j.column == Col::Review).count();
-            let ring = scolor == ORANGE;
-            let mut top = row![avatar(&c.name, 22.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
-                .spacing(8)
-                .align_y(Alignment::Center);
-            top = top.push(space().width(Length::Fill));
-            if review > 0 {
-                top = top.push(
-                    container(text(review.to_string()).size(11).font(BOLD).color(color!(0x111111))).padding([0, 6]).style(|_| container::Style {
+            if c.active() || self.jobs.iter().any(|j| j.crew == c.id) {
+                let label = if c.active() { c.name.clone() } else { format!("{} (let go)", c.name) };
+                chips = chips.push(chip(label, Some(c.id.clone())));
+            }
+        }
+        let jobs: Vec<&Job> = self.jobs.iter().filter(|j| self.team_filter.as_ref().is_none_or(|f| &j.crew == f)).collect();
+        let head = container(
+            column![
+                row![small("‹ Back", "ghost", Msg::Back), text("Team board").font(BOLD).size(20)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                chips.wrap(),
+            ]
+            .spacing(10),
+        )
+        .padding([12, 14]);
+        column![head, self.columns(jobs, true, true)].into()
+    }
+
+    // ---------- sidebar ----------
+
+    fn crew_card<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
+        let active = self.page == Page::Crew && self.crew_sel.as_ref() == Some(&c.id);
+        let (status, scolor) = self.crew_status(c);
+        let review = self.crew_jobs(&c.id).filter(|j| j.column == Col::Review).count();
+        let ring = c.active() && scolor == ORANGE;
+        let mut top = row![avatar(&c.name, 22.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        top = top.push(space().width(Length::Fill));
+        if review > 0 && c.active() {
+            top = top.push(
+                container(text(review.to_string()).size(11).font(BOLD).color(color!(0x111111))).padding([0, 6]).style(
+                    |_| container::Style {
                         background: Some(ACCENT.into()),
                         border: Border { radius: Radius::new(9), ..Border::default() },
                         ..container::Style::default()
-                    }),
-                );
-            }
-            let content = column![top, container(text(status).size(12.5).color(scolor)).padding(iced::Padding::ZERO.left(30))].spacing(3);
-            list = list.push(
-                button(content).width(Length::Fill).padding([8, 10]).on_press(Msg::OpenCrew(c.id.clone())).style(move |_, st| {
-                    let hover = matches!(st, button::Status::Hovered);
-                    button::Style {
-                        background: Some(if active || hover { PANEL2 } else { Color::TRANSPARENT }.into()),
-                        text_color: super::view::FG,
-                        border: Border {
-                            color: if ring { ORANGE } else if active { BORDER } else { Color::TRANSPARENT },
-                            width: if ring { 1.5 } else { 1.0 },
-                            radius: Radius::new(8),
-                        },
-                        ..button::Style::default()
-                    }
-                }),
+                    },
+                ),
             );
+        }
+        let content =
+            column![top, container(text(status).size(12.5).color(scolor)).padding(iced::Padding::ZERO.left(30))].spacing(3);
+        let card = button(content).width(Length::Fill).padding([8, 10]).on_press(Msg::OpenCrew(c.id.clone())).style(
+            move |_, st| {
+                let hover = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(if active || hover { PANEL2 } else { Color::TRANSPARENT }.into()),
+                    text_color: FG,
+                    border: Border {
+                        color: if ring { ORANGE } else if active { BORDER } else { Color::TRANSPARENT },
+                        width: if ring { 1.5 } else { 1.0 },
+                        radius: Radius::new(8),
+                    },
+                    ..button::Style::default()
+                }
+            },
+        );
+        // Running sub-agents, each a way into its session.
+        let mut col = column![card].spacing(2);
+        for j in self.running(&c.id) {
+            let Some(w) = j.worker.clone() else { continue };
+            let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&s, 38)).size(11.5).color(color)].spacing(1);
+            col = col.push(
+                button(row![text("↳").size(12).color(MUTED), line].spacing(6))
+                    .width(Length::Fill)
+                    .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
+                    .style(btn("ghost"))
+                    .on_press(Msg::OpenJob(w)),
+            );
+        }
+        col.into()
+    }
+
+    /// Crew members in the sidebar: the active ones, then (folded) the ones
+    /// let go.
+    pub fn crew_cards(&self) -> Column<'_, Msg> {
+        let mut list = Column::new().spacing(3);
+        for c in self.crews.iter().filter(|c| c.active()) {
+            list = list.push(self.crew_card(c));
+        }
+        let archived: Vec<&Crew> = self.crews.iter().filter(|c| !c.active()).collect();
+        if !archived.is_empty() {
+            let arrow = if self.show_archived { "▾" } else { "▸" };
+            list = list.push(
+                button(muted(format!("{arrow} Let go ({})", archived.len())).size(11.5))
+                    .padding([2, 10])
+                    .style(btn("ghost"))
+                    .on_press(Msg::ToggleArchived),
+            );
+            if self.show_archived {
+                for c in archived {
+                    list = list.push(self.crew_card(c));
+                }
+            }
         }
         list
     }
 }
-
-/// Padding constant used next to the preset picker.
-#[allow(non_upper_case_globals)]
-const Padding8: [u16; 2] = [0, 8];

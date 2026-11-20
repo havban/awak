@@ -94,7 +94,15 @@ pub enum Msg {
     OpenJob(String),
     AskReport,
     AskFire,
-    Fire,
+    CancelFire,
+    Handover(HandoverChoice),
+    LetGo,
+    ShowTeam,
+    TeamFilter(Option<String>),
+    ToggleArchived,
+    HireBrief(text_editor::Action),
+    SuggestCharacter,
+    Suggested(crate::crew::Suggestion),
     ShowMemory(String),
     /// Edit a field of the settings form.
     SetField(SettingsField),
@@ -180,6 +188,18 @@ pub enum Page {
     Settings,
     Hire,
     Crew,
+    /// All crew members' jobs on one board.
+    Team,
+}
+
+/// Who gets a leaving crew member's unfinished jobs (None: stop them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoverChoice(pub Option<String>, pub String);
+
+impl std::fmt::Display for HandoverChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +220,11 @@ impl std::fmt::Display for PresetChoice {
 }
 
 pub struct HireForm {
+    /// What the user needs this crew member for.
+    pub brief: text_editor::Content,
+    pub suggesting: bool,
+    /// Why the suggested character fits.
+    pub why: String,
     pub name: String,
     pub gender: crate::crew::Gender,
     pub preset: String,
@@ -316,6 +341,12 @@ pub struct Gui {
     /// Memory shown on the Memory tab: (crew id, text).
     pub memory: Option<(String, String)>,
     pub confirm_fire: bool,
+    /// Where a leaving crew member's unfinished jobs go.
+    pub handover: Option<String>,
+    pub team_filter: Option<String>,
+    pub show_archived: bool,
+    /// Latest bit of each running sub-agent's session, by workspace id.
+    pub snippets: HashMap<String, String>,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -377,6 +408,9 @@ impl Gui {
             crew_sel: None,
             crew_tab: CrewTab::Chat,
             hire: HireForm {
+                brief: text_editor::Content::new(),
+                suggesting: false,
+                why: String::new(),
                 name: String::new(),
                 gender: crate::crew::Gender::Female,
                 preset: "Balanced".into(),
@@ -391,9 +425,14 @@ impl Gui {
             feedback: HashMap::new(),
             memory: None,
             confirm_fire: false,
+            handover: None,
+            team_filter: None,
+            show_archived: false,
+            snippets: HashMap::new(),
             app,
         };
         g.browse(&last_cwd);
+        g.load_snippets();
         let task = match ui["selected"].as_str().filter(|id| g.workspaces.iter().any(|w| w.id == *id)) {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
@@ -558,6 +597,11 @@ impl Gui {
                 if let Some(log) = self.logs.get_mut(&id) {
                     log.push(&ev);
                 }
+                if self.workspaces.iter().any(|w| w.id == id && w.job.is_some()) {
+                    if let Some(s) = log::snippet(&ev) {
+                        self.snippets.insert(id.clone(), s);
+                    }
+                }
                 if self.selected.as_deref() == Some(&id) {
                     if ev["type"] == "awak_user" {
                         self.follow = true;
@@ -579,6 +623,7 @@ impl Gui {
             Out::Crews { crews, jobs } => {
                 self.crews = crews;
                 self.jobs = jobs;
+                self.load_snippets();
                 if self.crew_sel.as_ref().is_some_and(|id| !self.crews.iter().any(|c| &c.id == id)) {
                     self.crew_sel = None;
                     if self.page == Page::Crew {
@@ -1021,7 +1066,15 @@ impl Gui {
             | Msg::OpenJob(_)
             | Msg::AskReport
             | Msg::AskFire
-            | Msg::Fire
+            | Msg::CancelFire
+            | Msg::Handover(_)
+            | Msg::LetGo
+            | Msg::ShowTeam
+            | Msg::TeamFilter(_)
+            | Msg::ToggleArchived
+            | Msg::HireBrief(_)
+            | Msg::SuggestCharacter
+            | Msg::Suggested(_)
             | Msg::ShowMemory(_)) => return self.crew_update(m),
             Msg::Focus(f) => {
                 self.focused = f;
@@ -1190,12 +1243,19 @@ mod tests {
              "cwd": "/home/dev/projects/shop", "model": null, "permission_mode": "default", "desk": "f6", "created_at": at(48)},
             {"id": "c2", "name": "Kai", "gender": "nonbinary", "preset": "Skeptic",
              "traits": {"thoroughness": 7, "autonomy": 2, "verbosity": 5, "creativity": 4, "skepticism": 10, "formality": 5},
-             "cwd": "/home/dev/projects/shop-api", "model": null, "permission_mode": "default", "desk": "h8", "created_at": at(24)}
+             "cwd": "/home/dev/projects/shop-api", "model": null, "permission_mode": "default", "desk": "h8", "created_at": at(24)},
+            {"id": "c3", "name": "Leo", "gender": "male", "preset": "Fast prototyper",
+             "traits": {"thoroughness": 3, "autonomy": 8, "verbosity": 3, "creativity": 8, "skepticism": 3, "formality": 3},
+             "cwd": "/home/dev/projects/shop", "model": null, "permission_mode": "auto", "desk": "i9", "created_at": at(200),
+             "archived_at": at(30), "brief": "Quick prototypes of checkout ideas"}
         ]).to_string()).unwrap();
+        std::fs::write(dir.join("logs/g7.jsonl"), format!("{}\n", json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "x1", "name": "Edit", "input": {"file_path": "/home/dev/projects/shop/tests/cart.rs", "old_string": "a", "new_string": "b"}}]}}))).unwrap();
         std::fs::write(dir.join("jobs.json"), json!([
             {"id": "j1", "crew": "c1", "title": "Add rate limiting to the cart API", "prompt": "Limit each client to 60 requests a minute on /cart endpoints.", "column": "backlog", "created_at": at(2)},
             {"id": "j2", "crew": "c1", "title": "Write tests for the discount field", "prompt": "Cover 0%, 50% and 100% discounts.", "column": "doing", "worker": "g7", "created_at": at(3), "started_at": at(1)},
             {"id": "j3", "crew": "c1", "title": "Update the README for discounts", "prompt": "Document the discount field.", "column": "review", "result": "Added a Discounts section to the README with an example request and the 0-100 range. Please check the wording of the limits paragraph.", "created_at": at(5), "started_at": at(4), "finished_at": at(1)},
+            {"id": "j5", "crew": "c3", "title": "Prototype one-click checkout", "prompt": "A rough version behind a flag.", "column": "done", "result": "Added a one-click checkout behind ONE_CLICK=1. Rough: no tests yet.", "notes": [], "created_at": at(60), "started_at": at(59), "finished_at": at(58)},
             {"id": "j4", "crew": "c1", "title": "Fix the flaky timezone test", "prompt": "parse_date fails around midnight UTC.", "column": "done", "result": "parse_date used local time; it now uses UTC. Ran the suite 50 times, no failures.", "created_at": at(30), "started_at": at(29), "finished_at": at(28)}
         ]).to_string()).unwrap();
         std::fs::create_dir_all(dir.join("crew/c1")).unwrap();
@@ -1204,6 +1264,7 @@ mod tests {
             desk("f6", "rina", "c1"),
             worker,
             desk("h8", "kai", "c2"),
+            desk("i9", "leo", "c3"),
             api,
             reviewer,
             ws("c3", "docs", Kind::Terminal, Status::Working, 0, "", "Using Edit"),
@@ -1394,11 +1455,26 @@ mod tests {
         shot(&gui, &out, "settings");
         let _ = gui.update(Msg::ShowHire);
         let _ = gui.update(Msg::HireName("Maya".into()));
-        let _ = gui.update(Msg::HirePreset(PresetChoice("Test writer".into())));
+        for c in "Someone careful who reviews our payment code for security issues.".chars() {
+            let _ = gui.update(Msg::HireBrief(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+        let _ = gui.update(Msg::Suggested(crate::crew::suggest_by_keywords(&gui.hire.brief.text())));
         shot(&gui, &out, "hire");
         let _ = gui.update(Msg::OpenCrew("c1".into()));
+        shot(&gui, &out, "crew-chat");
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         shot(&gui, &out, "crew-board");
+        let _ = gui.update(Msg::AskFire);
+        shot(&gui, &out, "crew-letgo");
+        let _ = gui.update(Msg::CancelFire);
+        let _ = gui.update(Msg::ShowTeam);
+        shot(&gui, &out, "team-board");
+        let _ = gui.update(Msg::ToggleArchived);
+        let _ = gui.update(Msg::OpenCrew("c3".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Report));
+        shot(&gui, &out, "crew-archived");
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         let _ = gui.update(Msg::CrewTab(CrewTab::Report));
         shot(&gui, &out, "crew-report");
         let _ = gui.update(Msg::CrewTab(CrewTab::Memory));
