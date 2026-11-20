@@ -26,6 +26,9 @@ pub struct ChatLog {
     pub expanded: HashSet<usize>,
     /// Chosen answers to AskUserQuestion prompts: request id → question → label.
     pub answers: HashMap<String, HashMap<String, String>>,
+    /// Highest event sequence number seen. An event can reach the view twice:
+    /// once in the log read from disk, once live from the event bus.
+    last_seq: u64,
 }
 
 /// Longest tool output shown, to keep layout fast.
@@ -91,6 +94,12 @@ impl ChatLog {
     }
 
     pub fn push(&mut self, ev: &Value) {
+        if let Some(seq) = ev["seq"].as_u64() {
+            if seq <= self.last_seq {
+                return;
+            }
+            self.last_seq = seq;
+        }
         match ev["type"].as_str().unwrap_or("") {
             "awak_user" => {
                 let from = ev["from"].as_str().map(str::to_string);

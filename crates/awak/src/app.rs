@@ -117,6 +117,9 @@ pub struct App {
     pub procs: Mutex<HashMap<String, ChatProc>>,
     pub schedules: Mutex<Vec<Schedule>>,
     pub usage: Mutex<Option<Usage>>,
+    /// Last event sequence number (microseconds, kept increasing), so a view
+    /// that loaded the log from disk can skip events it already has.
+    seq: Mutex<u64>,
 }
 
 pub type Shared = Arc<App>;
@@ -146,6 +149,7 @@ impl App {
             procs: Mutex::new(HashMap::new()),
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
+            seq: Mutex::new(0),
         })
     }
 
@@ -218,8 +222,14 @@ impl App {
 
     /// Appends an event to the workspace transcript and broadcasts it.
     pub fn record(&self, id: &str, mut ev: Value) {
+        let seq = {
+            let mut last = self.seq.lock().unwrap();
+            *last = (Utc::now().timestamp_micros().max(0) as u64).max(*last + 1);
+            *last
+        };
         if let Some(o) = ev.as_object_mut() {
             o.insert("ts".into(), json!(Utc::now().to_rfc3339()));
+            o.insert("seq".into(), json!(seq));
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.log_path(id)) {
             let _ = writeln!(f, "{ev}");

@@ -380,7 +380,7 @@ impl Gui {
         }
         let log_view = scrollable(container(items).center_x(Length::Fill))
             .id(LOG_ID)
-            .anchor_bottom()
+            .on_scroll(|v| Msg::LogScrolled(v.absolute_offset_reversed().y < 48.0))
             .height(Length::Fill);
 
         let editor = text_editor(&self.composer)
@@ -392,7 +392,8 @@ impl Gui {
             .padding(10)
             .style(editor_style)
             .key_binding(|kp| {
-                if kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
+                let focused = matches!(kp.status, text_editor::Status::Focused { .. });
+                if focused && kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
                     Some(text_editor::Binding::Custom(Msg::Send))
                 } else {
                     text_editor::Binding::from_key_press(kp)

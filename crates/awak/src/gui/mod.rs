@@ -83,6 +83,8 @@ pub enum Msg {
     Choose(String, String, String),
     Answer(String),
     ToggleTool(usize),
+    /// The chat log was scrolled; true when it is at (or near) the bottom.
+    LogScrolled(bool),
     Copy(String),
     Link(markdown::Uri),
     Term(iced_term::Event),
@@ -183,6 +185,8 @@ pub struct Gui {
     pub focused: bool,
     pub home: String,
     pub usage: Option<crate::app::Usage>,
+    /// Keep the chat log scrolled to the newest message.
+    pub follow: bool,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -231,6 +235,7 @@ impl Gui {
             focused: true,
             home: std::env::var("HOME").unwrap_or_default(),
             usage,
+            follow: true,
             app,
         };
         g.browse(&last_cwd);
@@ -291,6 +296,7 @@ impl Gui {
             Kind::Chat => {
                 let log = ChatLog::from_events(&self.app.events(&id, 600));
                 self.logs.insert(id, log);
+                self.follow = true;
                 iced::widget::operation::snap_to_end(view::LOG_ID)
             }
             Kind::Terminal => self.attach(&w),
@@ -375,10 +381,19 @@ impl Gui {
                 if let Some(log) = self.logs.get_mut(&id) {
                     log.push(&ev);
                 }
+                if self.selected.as_deref() == Some(&id) {
+                    if ev["type"] == "awak_user" {
+                        self.follow = true;
+                    }
+                    return self.follow_log();
+                }
             }
             Out::Delta { id, text } => {
                 if let Some(log) = self.logs.get_mut(&id) {
                     log.delta(&text);
+                }
+                if self.selected.as_deref() == Some(&id) {
+                    return self.follow_log();
                 }
             }
             Out::Notify { id, title, body } => self.notify(id, title, body),
@@ -387,6 +402,15 @@ impl Gui {
             Out::Done { .. } => {}
         }
         Task::none()
+    }
+
+    /// Scrolls the chat log to the newest message if the user is following it.
+    fn follow_log(&self) -> Task<Msg> {
+        if self.follow && self.page == Page::Workspace {
+            iced::widget::operation::snap_to_end(view::LOG_ID)
+        } else {
+            Task::none()
+        }
     }
 
     fn with_ws(&self, f: impl FnOnce(&Shared, &str)) {
@@ -426,13 +450,12 @@ impl Gui {
                     return Task::none();
                 }
                 self.composer = text_editor::Content::new();
+                self.follow = true;
                 let app = self.app.clone();
-                let snap = iced::widget::operation::snap_to_end(view::LOG_ID);
                 return Task::perform(
                     async move { ops::deliver(&app, &id, &text, None).await.map(|_| ()).map_err(|e| e.to_string()) },
                     Msg::Done,
-                )
-                .chain(snap);
+                );
             }
             Msg::Done(Err(e)) => return Task::done(Msg::Toast(e)),
             Msg::Done(Ok(())) => {}
@@ -509,6 +532,7 @@ impl Gui {
                     }
                 }
             }
+            Msg::LogScrolled(at_bottom) => self.follow = at_bottom,
             Msg::ToggleTool(i) => {
                 if let Some(log) = self.selected.as_ref().and_then(|id| self.logs.get_mut(id)) {
                     if !log.expanded.remove(&i) {
@@ -807,6 +831,53 @@ mod tests {
         // iced adds the renderer name to the file name and only writes the
         // file when it does not exist yet (the folder is emptied first).
         snap.matches_image(out.join(format!("{name}.png"))).unwrap();
+    }
+
+    fn user_items(gui: &Gui, id: &str) -> usize {
+        gui.logs[id].items.iter().filter(|i| matches!(i, log::Item::User { .. })).count()
+    }
+
+    /// A prompt recorded before the view loads the log from disk, then
+    /// delivered again live, shows once (the double prompt seen on macOS).
+    #[test]
+    fn prompt_shown_once() {
+        let app = sample_app(&std::env::temp_dir().join("awak-dup-test"));
+        let mut rx = app.tx.subscribe();
+        let (mut gui, _) = Gui::new(app.clone());
+        app.record("b2", json!({"type": "awak_user", "text": "Add a discount field to the cart"}));
+        let _ = gui.select("b2".into());
+        assert_eq!(user_items(&gui, "b2"), 1);
+        while let Ok(out) = rx.try_recv() {
+            let _ = gui.update(Msg::Bus(out));
+        }
+        assert_eq!(user_items(&gui, "b2"), 1, "the live copy of a loaded event was added again");
+        app.record("b2", json!({"type": "awak_user", "text": "second"}));
+        while let Ok(out) = rx.try_recv() {
+            let _ = gui.update(Msg::Bus(out));
+        }
+        assert_eq!(user_items(&gui, "b2"), 2, "a new event was dropped");
+    }
+
+    /// Enter sends only from a focused message box.
+    #[test]
+    fn enter_sends_only_when_focused() {
+        use iced_test::simulator;
+        let app = sample_app(&std::env::temp_dir().join("awak-enter-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.select("b2".into());
+        let sends = |focus: bool| {
+            let mut sim = simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+            if focus {
+                // The message box sits at the bottom of the chat view.
+                sim.point_at((800.0, 770.0));
+                let _ = sim.simulate(simulator::click());
+            }
+            sim.typewrite("hi");
+            sim.tap_key(keyboard::key::Named::Enter);
+            sim.into_messages().filter(|m| matches!(m, Msg::Send)).count()
+        };
+        assert_eq!(sends(false), 0, "Enter outside the message box sent a message");
+        assert_eq!(sends(true), 1, "Enter in the message box should send exactly once");
     }
 
     #[test]
