@@ -489,7 +489,12 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         x.oneshot = true;
         x.persona = persona;
     });
-    update_job(app, &j.id, |x| x.worker = Some(w.id.clone()));
+    // The job (or the whole crew member) may have been removed while the
+    // workspace was being created: then nobody wants this worker.
+    if update_job(app, &j.id, |x| x.worker = Some(w.id.clone())).is_none() {
+        ops::delete(app, &w.id);
+        return Ok(());
+    }
     ops::deliver(app, &w.id, &j.prompt, None).await?;
     Ok(())
 }
@@ -739,9 +744,12 @@ mod tests {
         let list = crate::ipc::call(&app.socket, json!({"op": "job_list", "crew": "Rina"})).await.unwrap();
         assert_eq!(list["jobs"].as_array().unwrap().len(), 4);
 
+        // Fired while the job just added is still starting its worker.
         fire(&app, &c.id);
         assert!(app.crews.lock().unwrap().is_empty() && app.jobs.lock().unwrap().is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(app.list().iter().all(|w| w.crew.is_none()), "desk and workers removed");
+        assert!(app.procs.lock().unwrap().is_empty(), "no Claude left running");
         assert!(!memory_dir(&app).join(&c.id).exists(), "memory removed");
     }
 }
