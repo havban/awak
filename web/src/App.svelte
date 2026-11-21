@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, connect, crewById, go, loadState, openWs, s, wsById } from './lib/store.svelte'
+  import { api, connect, crewById, go, loadState, openWs, pathView, s, viewExists, wsById, type View } from './lib/store.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import Chat from './lib/Chat.svelte'
   import Terminal from './lib/Terminal.svelte'
@@ -20,15 +20,19 @@
 
   async function start() {
     try {
+      // What to open: the URL (a reload, a shared link), a notification
+      // (/?ws=<id>), or where the app was left last time.
+      const fromUrl = pathView(location.pathname)
+      const fromNotification = new URLSearchParams(location.search).get('ws')
+      const last: View = s.view
       await loadState()
       connect()
-      go(s.view)
-      // Opened from a notification: /?ws=<id>
-      const ws = new URLSearchParams(location.search).get('ws')
-      if (ws) {
-        history.replaceState(null, '', '/')
-        openWs(ws)
-      }
+      // Home is always the first entry, so Back from anything returns to it
+      // instead of closing the tab or leaving the app.
+      go({ k: 'home' }, 'replace')
+      const target = fromUrl && fromUrl.k !== 'home' ? fromUrl : last
+      if (fromNotification && wsById(fromNotification)) openWs(fromNotification)
+      else if (target.k !== 'home' && viewExists(target)) go(target)
       // Narrow screens start on the list unless something is open.
       s.nav = s.view.k === 'home'
     } catch {

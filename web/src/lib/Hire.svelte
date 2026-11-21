@@ -49,7 +49,7 @@
       api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode, account: account || null }),
     )
     busy = false
-    if (c) go({ k: 'crew', id: c.id, tab: 'chat' })
+    if (c) go({ k: 'crew', id: c.id, tab: 'chat' }, 'replace')
   }
 </script>
 

@@ -19,7 +19,7 @@
   let letting = $state(false)
 
   function setTab(t: typeof tab) {
-    go({ k: 'crew', id: crew.id, tab: t })
+    go({ k: 'crew', id: crew.id, tab: t }, 'replace')
   }
 
   $effect(() => {

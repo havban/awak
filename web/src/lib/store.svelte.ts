@@ -203,7 +203,48 @@ export async function run<T>(p: Promise<T>): Promise<T | undefined> {
   }
 }
 
-export function go(v: View) {
+/** Each view has its own URL, so Back/Forward (and the iPad's swipe) move
+ * between views instead of leaving the app. `/w/` because `/ws` is the
+ * live socket. */
+export function viewPath(v: View): string {
+  switch (v.k) {
+    case 'home':
+      return '/'
+    case 'ws':
+      return `/w/${encodeURIComponent(v.id)}`
+    case 'crew':
+      return `/crew/${encodeURIComponent(v.id)}${v.tab === 'chat' ? '' : '/' + v.tab}`
+    default:
+      return `/${v.k}`
+  }
+}
+
+export function pathView(path: string): View | null {
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent)
+  if (parts.length === 0) return { k: 'home' }
+  const [a, b, c] = parts
+  if (a === 'w' && b) return { k: 'ws', id: b }
+  if (a === 'crew' && b) {
+    const tab = (['chat', 'board', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
+    return { k: 'crew', id: b, tab }
+  }
+  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge'].includes(a) && !b) return { k: a } as View
+  return null
+}
+
+/** Whether a view's workspace or crew member still exists. */
+export function viewExists(v: View): boolean {
+  if (v.k === 'ws') return !!wsById(v.id)
+  if (v.k === 'crew') return !!crewById(v.id)
+  return true
+}
+
+/** Shows a view. `push` adds a history entry (the default), `replace`
+ * swaps the current one (tabs, a deleted workspace), `none` is for Back. */
+export function go(v: View, mode: 'push' | 'replace' | 'none' = 'push') {
+  const path = viewPath(v)
+  if (mode === 'replace' || (mode === 'push' && path === location.pathname)) history.replaceState({ awak: 1 }, '', path)
+  else if (mode === 'push') history.pushState({ awak: 1 }, '', path)
   s.view = v
   s.nav = false
   localStorage.setItem('awak-view', JSON.stringify(v))
@@ -292,7 +333,7 @@ function onMessage(m: any) {
     }
     case 'del':
       s.workspaces = s.workspaces.filter((w) => w.id !== m.id)
-      if (s.view.k === 'ws' && s.view.id === m.id) go({ k: 'home' })
+      if (s.view.k === 'ws' && s.view.id === m.id) go({ k: 'home' }, 'replace')
       break
     case 'ev':
       {
@@ -352,6 +393,12 @@ export function connect() {
     retry = Math.min(retry * 2, 10000)
   }
 }
+
+window.addEventListener('popstate', () => {
+  if (!s.authed) return
+  const v = pathView(location.pathname) ?? { k: 'home' }
+  go(viewExists(v) ? v : { k: 'home' }, viewExists(v) ? 'none' : 'replace')
+})
 
 // iPadOS suspends home screen apps in the background and the socket dies
 // quietly; reconnect and catch up as soon as the app is visible again.

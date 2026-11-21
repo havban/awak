@@ -41,7 +41,7 @@
         account: account || null,
       })
       localStorage.setItem('awak-last-cwd', browse?.parent ?? cwd)
-      go({ k: 'ws', id: w.id })
+      go({ k: 'ws', id: w.id }, 'replace')
     } catch (e: any) {
       error = e.message
     } finally {

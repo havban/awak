@@ -16,7 +16,7 @@
     busy = true
     const w = await run(api('POST', '/api/ask', { cwd, model: model || null, permission_mode: mode, prompt: text, account: account || null }))
     busy = false
-    if (w) go({ k: 'ws', id: w.id })
+    if (w) go({ k: 'ws', id: w.id }, 'replace')
   }
 </script>
 
