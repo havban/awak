@@ -160,6 +160,13 @@ Requirements:
 - tmux for terminal workspaces (macOS: `brew install tmux`). Chat
   workspaces work without it.
 
+## Download statistics
+
+`awak install` (which the install script runs) and `awak update` (also the
+app's Update button) each send one event: the versions, the OS and
+architecture and a random install id; the server records the address and
+country. Nothing else is ever sent. `AWAK_NO_TRACKING=1` turns it off.
+
 ## Build from source
 
 Needed on Intel Macs; works anywhere with Rust (stable) installed:

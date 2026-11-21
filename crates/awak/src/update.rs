@@ -130,6 +130,7 @@ pub async fn install(latest: &Latest) -> anyhow::Result<Vec<PathBuf>> {
     for p in &paths {
         replace_exe(p, &binary)?;
     }
+    crate::stats::report("update", &latest.version, Some(CURRENT)).await;
     Ok(paths)
 }
 

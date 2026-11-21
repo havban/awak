@@ -113,7 +113,14 @@
    * an input method (Japanese, Chinese…) is composing: its Enter picks a word. */
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) send(e)
+    // Tab goes to Send. Safari (iPad, Mac) leaves buttons out of the Tab
+    // order unless a setting is on, so move the focus explicitly.
+    else if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault()
+      sendBtn?.focus()
+    }
   }
+  let sendBtn: HTMLButtonElement | undefined = $state()
 
   let copied = $state(-1)
   /** Copies a reply as Markdown (the clipboard API needs HTTPS; fall back). */
@@ -207,7 +214,9 @@
     rows="2"
     placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${ws.name}…`}
   ></textarea>
-  <button class="primary" disabled={!text.trim() || sending}>Send</button>
+  <!-- Not `disabled`: a disabled button cannot take focus, so Tab could not
+       reach it; an empty message is ignored instead. -->
+  <button class="primary" bind:this={sendBtn} aria-disabled={!text.trim() || sending} class:dim={!text.trim() || sending}>Send</button>
 </form>
 {/if}
 
@@ -356,6 +365,13 @@
     padding-bottom: max(10px, env(safe-area-inset-bottom));
     border-top: 1px solid var(--border);
     background: var(--panel);
+  }
+  .dim {
+    opacity: 0.5;
+  }
+  .composer button:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
   }
   textarea {
     flex: 1;

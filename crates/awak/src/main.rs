@@ -22,6 +22,7 @@ mod ops;
 mod push;
 mod rag;
 mod sched;
+mod stats;
 mod term;
 mod update;
 mod web;
@@ -267,7 +268,11 @@ fn main() -> anyhow::Result<()> {
             let _ = std::fs::remove_file(socket);
             res.map_err(|e| anyhow::anyhow!("{e}"))
         }
-        Some(Cmd::Install { no_app }) => install::run(no_app),
+        Some(Cmd::Install { no_app }) => {
+            install::run(no_app)?;
+            rt.block_on(stats::report("install", update::CURRENT, None));
+            Ok(())
+        }
         Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
         Some(cmd) => rt.block_on(client(cmd)),
     }

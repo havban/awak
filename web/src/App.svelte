@@ -224,10 +224,12 @@
   .login h1 img {
     width: 36px;
   }
+  /* At the top, under the title bar: at the bottom they covered the message
+     box and Send (and the iPad's keyboard bar sits there). */
   .toasts {
     position: fixed;
     right: 12px;
-    bottom: max(12px, env(safe-area-inset-bottom));
+    top: calc(env(safe-area-inset-top) + 60px);
     display: flex;
     flex-direction: column;
     gap: 8px;
