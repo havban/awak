@@ -7,6 +7,15 @@
   const isCrew = (id: string) => s.view.k === 'crew' && s.view.id === id
 
   const crews = $derived(s.crews.filter((c) => !c.archived_at))
+  const gone = $derived(s.crews.filter((c) => c.archived_at))
+  let showGone = $state(false)
+  function summary(id: string): string {
+    const js = jobsOf(id)
+    const n = (c: string) => js.filter((j) => j.column === c).length
+    return [n('doing') && `${n('doing')} working`, n('review') && `${n('review')} to review`, n('backlog') && `${n('backlog')} queued`]
+      .filter(Boolean)
+      .join(' · ')
+  }
   const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew))
   const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
   const review = $derived(s.jobs.filter((j) => j.column === 'review').length)
@@ -51,6 +60,7 @@
           {#if rev}<span class="badge review" title="waiting for your review">{rev}</span>{/if}
           {#if desk && desk.unread > 0}<span class="badge">{desk.unread}</span>{/if}
         </div>
+        {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
           <div class="sub {w?.status ?? ''}">↳ {j.title}{w?.activity ? ' · ' + w.activity : ''}</div>
@@ -65,6 +75,16 @@
     {:else}
       <p class="none">Hire a crew member to hand out work.</p>
     {/each}
+    {#if gone.length}
+      <button class="ghost small gone" onclick={() => (showGone = !showGone)}>{showGone ? '▾' : '▸'} Let go ({gone.length})</button>
+      {#if showGone}
+        {#each gone as c (c.id)}
+          <button class="item" class:active={isCrew(c.id)} onclick={() => go({ k: 'crew', id: c.id, tab: 'report' })}>
+            <div class="line"><span class="face faded"><Avatar crew={c} size={26} /></span><span class="name muted">{c.name}</span><span class="chip">let go</span></div>
+          </button>
+        {/each}
+      {/if}
+    {/if}
     {#if crews.length}
       <button class="item small-item" class:active={active({ k: 'board' })} onclick={() => go({ k: 'board' })}>
         <div class="line"><span class="icon">▦</span> Team board {#if review}<span class="grow"></span><span class="badge review">{review}</span>{/if}</div>
@@ -232,6 +252,16 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+  .summary {
+    color: var(--orange);
+  }
+  .gone {
+    color: var(--muted);
+    margin: 2px 4px;
+  }
+  .faded {
+    opacity: 0.55;
   }
   .face {
     position: relative;

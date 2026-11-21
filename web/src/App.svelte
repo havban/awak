@@ -72,9 +72,35 @@
     ;(navigator as any).setAppBadge?.(attention).catch?.(() => {})
   })
 
+  /** The sidebar's order: crew members (their chats), then workspaces. */
+  function order(): View[] {
+    const crews = s.crews.filter((c) => !c.archived_at).map((c) => ({ k: 'crew', id: c.id, tab: 'chat' }) as View)
+    const ws = s.workspaces.filter((w) => !w.oneshot && !w.crew).map((w) => ({ k: 'ws', id: w.id }) as View)
+    return [...crews, ...ws]
+  }
+
   function onKey(e: KeyboardEvent) {
-    // iPad hardware keyboards: Alt+N new, Alt+U jump to what needs you.
+    // Hardware keyboards (iPad, desktop browsers), as in the desktop app.
+    if (e.key === 'Escape' && s.nav && !s.view.k.startsWith('home')) {
+      s.nav = false
+      return
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      e.preventDefault()
+      go({ k: 'settings' })
+      return
+    }
     if (!e.altKey) return
+    if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+      const list = order()
+      if (!list.length) return
+      e.preventDefault()
+      const cur = list.findIndex((v) => v.k === s.view.k && 'id' in v && 'id' in s.view && v.id === (s.view as any).id)
+      const n = list.length
+      const next = e.code === 'ArrowDown' ? (cur + 1 + n) % n : cur < 0 ? n - 1 : (cur - 1 + n) % n
+      go(list[next])
+      return
+    }
     if (e.code === 'KeyN') {
       e.preventDefault()
       go({ k: 'new' })

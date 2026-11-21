@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { api, crewStatus, deskOf, go, jobsOf, pronouns, run, s, shortPath, statusLabel, type Crew } from './store.svelte'
+  import { ago, api, crewById, crewStatus, deskOf, go, jobsOf, latestSnippet, loadEvents, pronouns, run, s, shortPath, statusLabel, wsById, type Crew, type CrewTab, type Job } from './store.svelte'
   import { md } from './format'
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
   import Board from './Board.svelte'
   import Avatar from './Avatar.svelte'
 
-  let { crew, tab }: { crew: Crew; tab: 'chat' | 'board' | 'memory' | 'about' } = $props()
+  let { crew, tab }: { crew: Crew; tab: CrewTab } = $props()
 
   const desk = $derived(deskOf(crew))
   const archived = $derived(!!crew.archived_at)
@@ -23,9 +23,35 @@
     go({ k: 'crew', id: crew.id, tab: t }, 'replace')
   }
 
+  // Memory tab: this crew member's file, or another's (read-only to them).
+  // svelte-ignore state_referenced_locally (the page is rebuilt per crew member)
+  let memWho = $state(crew.id)
   $effect(() => {
-    if (tab === 'memory') api('POST', `/api/crew/${crew.id}/memory`).then((r) => (memory = r.text)).catch(() => (memory = ''))
+    if (tab !== 'memory') return
+    const who = memWho
+    memory = null
+    api('POST', `/api/crew/${who}/memory`).then((r) => (memory = r.text)).catch(() => (memory = ''))
   })
+
+  // Working now: each running sub-agent, with the latest bit of its session.
+  const running = $derived(jobsOf(crew.id).filter((j) => j.column === 'doing'))
+  $effect(() => {
+    for (const j of running) if (j.worker && !s.events[j.worker]) loadEvents(j.worker).catch(() => {})
+  })
+
+  // Report tab.
+  const all = $derived(jobsOf(crew.id))
+  const count = (c: string) => all.filter((j) => j.column === c).length
+  const inCol = (c: string): Job[] => all.filter((j) => j.column === c)
+  const doneJobs = $derived(
+    all.filter((j) => j.column === 'done').sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
+  )
+  async function askReport() {
+    if (!desk) return
+    const prompt =
+      'Write a short report of your work: what is done, what is in progress, what waits for my review, and what is next. Use `awak job list` for your board.'
+    if ((await run(api('POST', `/api/workspaces/${desk.id}/send`, { text: prompt }))) !== undefined) setTab('chat')
+  }
 
   async function addJob(e: Event) {
     e.preventDefault()
@@ -65,10 +91,29 @@
 <nav class="tabs">
   <span class="me"><Avatar {crew} size={34} /></span>
   <button class:on={tab === 'chat'} onclick={() => setTab('chat')}>Chat</button>
-  <button class:on={tab === 'board'} onclick={() => setTab('board')}>Board {#if review}<span class="badge">{review}</span>{/if}</button>
+  <button class:on={tab === 'board'} onclick={() => setTab('board')}>Board</button>
+  <button class:on={tab === 'report'} onclick={() => setTab('report')}>Report {#if review}<span class="badge">{review} to review</span>{/if}</button>
   <button class:on={tab === 'memory'} onclick={() => setTab('memory')}>Memory</button>
   <button class:on={tab === 'about'} onclick={() => setTab('about')}>About</button>
 </nav>
+
+{#if running.length && tab !== 'chat'}
+  <div class="now">
+    <div class="label">WORKING NOW · {running.length}/{s.settings?.crew_max_subagents ?? 3} sub-agents</div>
+    <div class="cards">
+      {#each running as j (j.id)}
+        {@const w = wsById(j.worker)}
+        {@const snip = latestSnippet(j.worker)}
+        <div class="nowcard" class:waiting={w?.status === 'waiting'}>
+          <b>{j.title}</b>
+          <span class="act {w?.status ?? ''}">{w ? (w.status === 'waiting' ? 'needs you' : w.activity || 'working…') : 'starting…'}</span>
+          {#if snip}<code>{snip.length > 160 ? snip.slice(0, 160) + '…' : snip}</code>{/if}
+          {#if w}<button class="small" onclick={() => go({ k: 'ws', id: w.id })}>Open session</button>{/if}
+        </div>
+      {/each}
+    </div>
+  </div>
+{/if}
 
 {#if tab === 'chat'}
   {#if desk}
@@ -89,10 +134,59 @@
       <Board crew={crew.id} />
     </div>
   </div>
+{:else if tab === 'report'}
+  <div class="page">
+    <div class="page-body">
+      <div class="row stats">
+        <div class="stat"><b class="blue">{count('doing')}</b><span>working</span></div>
+        <div class="stat"><b class="orange">{count('review')}</b><span>to review</span></div>
+        <div class="stat"><b>{count('backlog')}</b><span>queued</span></div>
+        <div class="stat"><b class="green">{count('done')}</b><span>done</span></div>
+        <span class="grow"></span>
+        {#if !archived && desk}<button class="small" onclick={askReport}>Ask for a written report</button>{/if}
+      </div>
+      {#snippet section(title: string, jobs: Job[], results: boolean)}
+        <div class="sec">
+          <h3>{title}</h3>
+          {#each jobs as j (j.id)}
+            <div class="rline">
+              <div class="row">
+                <span>{j.title}</span>
+                <span class="muted small">{ago(j.finished_at ?? j.started_at ?? j.created_at)}</span>
+                {#if j.failed}<span class="small red">did not finish</span>{/if}
+                {#if j.worker && wsById(j.worker)}<button class="small ghost" onclick={() => go({ k: 'ws', id: j.worker! })}>Open</button>{/if}
+              </div>
+              {#if results && j.result}<div class="muted small">{j.result.length > 240 ? j.result.slice(0, 240) + '…' : j.result}</div>{/if}
+            </div>
+          {:else}
+            <p class="muted small">Nothing.</p>
+          {/each}
+        </div>
+      {/snippet}
+      {#if archived}
+        {@render section('Past jobs', doneJobs, true)}
+      {:else}
+        {@render section('Waiting for your review', inCol('review'), true)}
+        {@render section('Working on', inCol('doing'), false)}
+        {@render section('Done', doneJobs, true)}
+        {@render section('Up next', inCol('backlog'), false)}
+      {/if}
+    </div>
+  </div>
 {:else if tab === 'memory'}
   <div class="page">
     <div class="page-body">
-      <p class="muted">{crew.name} keeps this file up to date; other crew members can read it.</p>
+      <div class="row">
+        <span class="muted small">Show:</span>
+        {#each s.crews as x (x.id)}
+          <button class="small" class:on={memWho === x.id} onclick={() => (memWho = x.id)}>{x.name}</button>
+        {/each}
+      </div>
+      <p class="muted">
+        {memWho === crew.id
+          ? `${crew.name} keeps this file up to date; other crew members can read it.`
+          : `${crewById(memWho)?.name ?? 'Their'}'s memory. ${crew.name} can read it but never edits it.`}
+      </p>
       {#if memory === null}<p class="muted">Loading…</p>{:else}<div class="card md">{@html md(memory || '_Empty._')}</div>{/if}
     </div>
   </div>
@@ -180,6 +274,98 @@
     font-weight: 700;
     border-radius: 9px;
     padding: 0 6px;
+  }
+  .now {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .now .label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .cards {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .nowcard {
+    flex: none;
+    width: 280px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+  }
+  .nowcard.waiting {
+    border-color: var(--orange);
+  }
+  .nowcard code {
+    font-size: 11.5px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .nowcard button {
+    align-self: flex-start;
+  }
+  .act {
+    font-size: 12px;
+    color: var(--blue);
+  }
+  .act.waiting {
+    color: var(--orange);
+  }
+  .stats {
+    gap: 10px;
+  }
+  .stat {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 14px;
+    display: flex;
+    flex-direction: column;
+  }
+  .stat b {
+    font-size: 22px;
+  }
+  .stat span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .blue {
+    color: var(--blue);
+  }
+  .orange {
+    color: var(--orange);
+  }
+  .green {
+    color: var(--green);
+  }
+  .red {
+    color: var(--red);
+  }
+  .sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rline {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+  }
+  .row .on {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .me {
     display: flex;

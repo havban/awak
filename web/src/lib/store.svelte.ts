@@ -1,5 +1,7 @@
 // App state, API calls and the live event socket.
 
+import { toolSummary } from './format'
+
 export type Status = 'stopped' | 'idle' | 'working' | 'waiting' | 'error'
 
 export interface Ws {
@@ -66,6 +68,7 @@ export interface Crew {
 }
 
 export type Column = 'backlog' | 'doing' | 'review' | 'done'
+export type CrewTab = 'chat' | 'board' | 'report' | 'memory' | 'about'
 
 export interface Job {
   id: string
@@ -129,7 +132,7 @@ export type View =
   | { k: 'schedules' }
   | { k: 'settings' }
   | { k: 'hire' }
-  | { k: 'crew'; id: string; tab: 'chat' | 'board' | 'memory' | 'about' }
+  | { k: 'crew'; id: string; tab: CrewTab }
   | { k: 'board' }
   | { k: 'knowledge' }
 
@@ -154,6 +157,7 @@ export const s = $state({
   crews: [] as Crew[],
   jobs: [] as Job[],
   settings: null as Settings | null,
+  defaults: null as Settings | null,
   usage: null as Usage | null,
   accounts: [] as Account[],
   usages: {} as Record<string, Usage>,
@@ -226,7 +230,7 @@ export function pathView(path: string): View | null {
   const [a, b, c] = parts
   if (a === 'w' && b) return { k: 'ws', id: b }
   if (a === 'crew' && b) {
-    const tab = (['chat', 'board', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
+    const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
   }
   if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge'].includes(a) && !b) return { k: a } as View
@@ -273,6 +277,7 @@ export async function loadState() {
   s.crews = st.crews
   s.jobs = st.jobs
   s.settings = st.settings
+  s.defaults = st.defaults
   s.usage = st.usage
   s.accounts = st.accounts
   s.usages = st.usages ?? {}
@@ -460,4 +465,34 @@ export const accountName = (id: string | null | undefined) =>
 /** "45k" */
 export function kTokens(n: number): string {
   return n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
+}
+
+/** One line about an event: the reply, the tool being used, or the prompt
+ * (the same as the desktop app's). */
+export function snippet(ev: any): string | null {
+  switch (ev?.type) {
+    case 'assistant': {
+      const blocks: any[] = ev.message?.content ?? []
+      for (const b of [...blocks].reverse()) {
+        if (b.type === 'text' && b.text?.trim()) return b.text.trim()
+        if (b.type === 'tool_use') return `${b.name}: ${toolSummary(b)}`
+      }
+      return null
+    }
+    case 'result':
+      return ev.result?.trim() || null
+    case 'awak_user':
+      return ev.text ? `You: ${ev.text}` : null
+  }
+  return null
+}
+
+/** The latest bit of a workspace's session (its events must be loaded). */
+export function latestSnippet(id: string | null | undefined): string {
+  const evs = (id && s.events[id]) || []
+  for (let i = evs.length - 1; i >= 0; i--) {
+    const t = snippet(evs[i])
+    if (t) return t
+  }
+  return ''
 }

@@ -742,7 +742,19 @@ impl Gui {
                     actions = actions.push(button(text("Always allow")).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")));
                 }
             }
-            actions = actions.push(button(text("Deny")).padding([6, 14]).style(btn("danger")).on_press(Msg::Perm(rid.clone(), "deny")));
+            // Like the web app: optionally tell Claude why, or what to do instead.
+            let why = self.deny_reason.get(&rid).map(String::as_str).unwrap_or("");
+            let r2 = rid.clone();
+            actions = actions
+                .push(
+                    text_input("Why, or what to do instead (optional)", why)
+                        .on_input(move |v| Msg::DenyReason(r2.clone(), v))
+                        .on_submit(Msg::Perm(rid.clone(), "deny"))
+                        .size(13)
+                        .width(Length::Fill)
+                        .style(input_style),
+                )
+                .push(button(text("Deny")).padding([6, 14]).style(btn("danger")).on_press(Msg::Perm(rid.clone(), "deny")));
             c = c.push(actions);
         }
         container(c).padding([10, 12]).width(Length::Fill).style(panel(PANEL, if open { ORANGE } else { BORDER })).into()

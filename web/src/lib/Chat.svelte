@@ -114,6 +114,23 @@
     if (e.key === 'Enter' && !e.shiftKey && !touch && !e.isComposing) send(e)
   }
 
+  let copied = $state(-1)
+  /** Copies a reply as Markdown (the clipboard API needs HTTPS; fall back). */
+  async function copy(text: string, i: number) {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    copied = i
+    setTimeout(() => (copied = copied === i ? -1 : copied), 1500)
+  }
+
   function ago(ms: number | null | undefined) {
     if (!ms) return ''
     const s = Math.round(ms / 1000)
@@ -131,7 +148,10 @@
         <div class="bubble">{it.text}</div>
       </div>
     {:else if it.k === 'text'}
-      <div class="md">{@html md(it.text)}</div>
+      <div class="reply">
+        <div class="md">{@html md(it.text)}</div>
+        <button class="copy small ghost" onclick={() => copy(it.text, i)}>{copied === i ? 'Copied' : 'Copy'}</button>
+      </div>
     {:else if it.k === 'thinking'}
       <details class="thinking"><summary>thinking</summary><pre>{it.text}</pre></details>
     {:else if it.k === 'tool'}
@@ -236,6 +256,17 @@
   .md :global(th) {
     border: 1px solid var(--border);
     padding: 3px 8px;
+  }
+  .reply {
+    position: relative;
+  }
+  .copy {
+    float: right;
+    margin: -4px 0 0 8px;
+    color: var(--muted);
+    min-height: 0;
+    padding: 2px 8px;
+    font-size: 12px;
   }
   .streaming {
     opacity: 0.85;

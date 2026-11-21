@@ -249,7 +249,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
         "workspaces": app.list(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
-        "settings": app.settings(), "home": std::env::var("HOME").unwrap_or_default(),
+        "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),

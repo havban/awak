@@ -70,6 +70,12 @@
     }
   }
 
+  /** Back to the defaults; accounts and knowledge folders are kept. */
+  function reset() {
+    if (!s.defaults) return
+    f = { ...s.defaults, accounts: f.accounts, knowledge: f.knowledge }
+  }
+
   async function signOut() {
     await push.disable().catch(() => {})
     await api('POST', '/api/logout').catch(() => {})
@@ -193,6 +199,7 @@
 
     <div class="row">
       <button class="primary">Save</button>
+      <button type="button" class="ghost" onclick={reset}>Reset to defaults</button>
       {#if saved}<span class="muted">Saved.</span>{/if}
     </div>
   </form>

@@ -468,6 +468,19 @@ review, and what is next. Use `awak job list` for your board."
         if !c.brief.is_empty() {
             top = top.push(muted(format!("Role: {}", c.brief)).size(12.5));
         }
+        // How they talk (the web app's About tab shows the same).
+        let talk: Vec<String> = TRAIT_LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, low, high))| {
+                let v = c.traits.get(i);
+                if v <= 3 { low.to_string() } else if v >= 7 { high.to_string() } else { String::new() }
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !talk.is_empty() {
+            top = top.push(muted(format!("Talks: {}", talk.join(" · "))).size(12.5));
+        }
         if let Some(at) = c.archived_at {
             top = top.push(
                 container(

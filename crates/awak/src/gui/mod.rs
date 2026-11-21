@@ -147,6 +147,8 @@ pub enum Msg {
     ModelInput(String),
     ModelSave,
     Perm(String, &'static str),
+    /// Why a permission is denied (optional), per request.
+    DenyReason(String, String),
     /// Pick an option: request id, question, label, whether several may be picked.
     Choose(String, String, String, bool),
     /// Typed answer: request id, question, text.
@@ -383,6 +385,8 @@ pub struct Gui {
     /// Sign-in state per account; None while it is being checked.
     pub account_status: HashMap<String, Option<ops::AccountStatus>>,
     pub knowledge: KnowledgeForm,
+    /// Reasons typed for denying permission requests, by request id.
+    pub deny_reason: HashMap<String, String>,
     /// Keep the chat log scrolled to the newest message.
     pub follow: bool,
     pub update: Update,
@@ -465,6 +469,7 @@ impl Gui {
             usages,
             account_status: HashMap::new(),
             knowledge: KnowledgeForm::default(),
+            deny_reason: HashMap::new(),
             follow: true,
             update: Update::None,
             settings: app.settings(),
@@ -946,7 +951,9 @@ impl Gui {
                 return Task::batch([checks, Task::done(Msg::Toast("Settings saved".into()))]);
             }
             Msg::ResetSettings => {
-                self.settings = crate::app::Settings::default();
+                // Accounts and knowledge folders are not "defaults": keep them.
+                let keep = self.settings.clone();
+                self.settings = crate::app::Settings { accounts: keep.accounts, knowledge: keep.knowledge, ..crate::app::Settings::default() };
                 self.settings_error = None;
             }
             Msg::Keep => {
@@ -1022,9 +1029,13 @@ impl Gui {
                 self.with_ws(|app, id| ops::set_model(app, id, &m));
                 return Task::done(Msg::Toast("Model saved. It applies the next time Claude starts.".into()));
             }
+            Msg::DenyReason(req, why) => {
+                self.deny_reason.insert(req, why);
+            }
             Msg::Perm(req, decision) => {
                 if let Some(id) = self.selected.clone() {
-                    if let Err(e) = chat::answer(&self.app, &id, &req, decision, None, None) {
+                    let why = self.deny_reason.remove(&req).filter(|w| !w.trim().is_empty() && decision == "deny");
+                    if let Err(e) = chat::answer(&self.app, &id, &req, decision, why, None) {
                         return Task::done(Msg::Toast(e.to_string()));
                     }
                 }

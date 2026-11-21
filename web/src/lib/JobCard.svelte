@@ -28,7 +28,8 @@
     }
   }
   async function remove() {
-    if (confirm(`Delete the job “${job.title}”?`)) await run(api('DELETE', `/api/jobs/${job.id}`))
+    const q = job.column === 'doing' ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
+    if (confirm(q)) await run(api('DELETE', `/api/jobs/${job.id}`))
   }
 </script>
 
@@ -69,8 +70,8 @@
       {/if}
     {/if}
     {#if worker && !sendingBack}<button class="small ghost" onclick={() => go({ k: 'ws', id: worker.id })}>Open sub-agent</button>{/if}
-    {#if (job.column === 'backlog' || job.column === 'done') && !sendingBack}
-      <button class="small ghost danger" onclick={remove}>Delete</button>
+    {#if job.column !== 'review' && !sendingBack && !crewById(job.crew)?.archived_at}
+      <button class="small ghost danger" onclick={remove}>{job.column === 'doing' ? 'Stop' : 'Remove'}</button>
     {/if}
   </div>
 </div>
