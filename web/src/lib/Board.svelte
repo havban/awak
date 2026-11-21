@@ -87,9 +87,16 @@
     font-size: 12.5px;
     margin: 4px;
   }
-  @media (max-width: 700px) {
+  /* iPad mini portrait and phones: one swipeable column at a time. */
+  @media (max-width: 1000px) {
     .board {
-      grid-template-columns: repeat(4, 78vw);
+      grid-template-columns: none;
+      grid-auto-flow: column;
+      grid-auto-columns: min(320px, 82%);
+      scroll-snap-type: x mandatory;
+    }
+    .col {
+      scroll-snap-align: start;
     }
   }
 </style>

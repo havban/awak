@@ -228,7 +228,11 @@ export async function loadState() {
 }
 
 export async function loadEvents(id: string) {
-  s.events[id] = await api('GET', `/api/events/${id}?limit=800`)
+  // Live events that arrive while this loads are kept and merged by seq.
+  if (!s.events[id]) s.events[id] = []
+  const fresh: any[] = await api('GET', `/api/events/${id}?limit=800`)
+  const last = fresh.length ? fresh[fresh.length - 1].seq : 0
+  s.events[id] = fresh.concat((s.events[id] ?? []).filter((e) => e.seq > last))
 }
 
 export function markSeen(id: string) {
@@ -270,7 +274,10 @@ function onMessage(m: any) {
       if (s.view.k === 'ws' && s.view.id === m.id) go({ k: 'home' })
       break
     case 'ev':
-      if (s.events[m.id]) s.events[m.id].push(m.ev)
+      {
+        const list = s.events[m.id]
+        if (list && !list.slice(-50).some((e) => e.seq === m.ev.seq)) list.push(m.ev)
+      }
       if (m.ev.type === 'assistant' || m.ev.type === 'result') s.drafts[m.id] = ''
       break
     case 'delta':

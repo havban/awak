@@ -38,7 +38,7 @@
 </script>
 
 <header>
-  <button class="ghost back" onclick={() => (s.nav = true)} title="Show the list">☰</button>
+  <button class="ghost back" onclick={() => (s.nav = true)} title="Show the list" aria-label="Show the list">☰</button>
   <div class="title">
     <div class="name">
       <span class="dot {ws.status}"></span>
@@ -163,7 +163,7 @@
       display: block;
     }
     select {
-      max-width: 110px;
+      max-width: 175px;
     }
   }
 </style>

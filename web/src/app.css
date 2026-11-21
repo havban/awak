@@ -243,6 +243,14 @@ h3 {
 .md p {
   margin: 0.4em 0;
 }
+html {
+  height: var(--vh, 100%);
+  overflow: hidden;
+}
+body {
+  overflow: hidden;
+  box-sizing: border-box;
+}
 #app {
   height: 100%;
 }
