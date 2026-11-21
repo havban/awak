@@ -206,18 +206,27 @@
 </div>
 
 {#if !readonly}
-<form class="composer" onsubmit={send}>
+<!-- Not a <form>, and marked as no-autofill: Chrome on iPad shows its
+     AutoFill bar (passwords, cards, addresses) over form fields, covering
+     the message box. -->
+<div class="composer" role="group" aria-label="Message">
   <textarea
     bind:value={text}
     onkeydown={onKey}
     enterkeyhint="send"
+    name="awak-message"
+    autocomplete="off"
+    aria-autocomplete="none"
+    data-form-type="other"
+    data-lpignore="true"
+    data-1p-ignore
     rows="2"
     placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${ws.name}…`}
   ></textarea>
   <!-- Not `disabled`: a disabled button cannot take focus, so Tab could not
        reach it; an empty message is ignored instead. -->
-  <button class="primary" bind:this={sendBtn} aria-disabled={!text.trim() || sending} class:dim={!text.trim() || sending}>Send</button>
-</form>
+  <button type="button" class="primary" bind:this={sendBtn} onclick={send} aria-disabled={!text.trim() || sending} class:dim={!text.trim() || sending}>Send</button>
+</div>
 {/if}
 
 <style>
