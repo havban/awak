@@ -206,7 +206,7 @@ export const wsById = (id: string | null | undefined) => (id ? (s.workspaces.fin
 export const crewById = (id: string | null | undefined) => (id ? (s.crews.find((c) => c.id === id) ?? null) : null)
 
 export async function loadState() {
-  const st = await api('GET', '/api/state')
+  const st = await api('POST', '/api/state')
   s.workspaces = st.workspaces
   s.schedules = st.schedules
   s.crews = st.crews
@@ -230,7 +230,7 @@ export async function loadState() {
 export async function loadEvents(id: string) {
   // Live events that arrive while this loads are kept and merged by seq.
   if (!s.events[id]) s.events[id] = []
-  const fresh: any[] = await api('GET', `/api/events/${id}?limit=800`)
+  const fresh: any[] = await api('POST', `/api/events/${id}?limit=800`)
   const last = fresh.length ? fresh[fresh.length - 1].seq : 0
   s.events[id] = fresh.concat((s.events[id] ?? []).filter((e) => e.seq > last))
 }

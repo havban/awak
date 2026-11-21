@@ -23,7 +23,7 @@
   }
 
   $effect(() => {
-    if (tab === 'memory') api('GET', `/api/crew/${crew.id}/memory`).then((r) => (memory = r.text)).catch(() => (memory = ''))
+    if (tab === 'memory') api('POST', `/api/crew/${crew.id}/memory`).then((r) => (memory = r.text)).catch(() => (memory = ''))
   })
 
   async function addJob(e: Event) {

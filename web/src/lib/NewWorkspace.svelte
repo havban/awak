@@ -15,7 +15,7 @@
 
   async function browseTo(path: string) {
     try {
-      browse = await api('GET', `/api/dirs?path=${encodeURIComponent(path)}`)
+      browse = await api('POST', `/api/dirs?path=${encodeURIComponent(path)}`)
       cwd = browse!.path
     } catch (e: any) {
       error = e.message

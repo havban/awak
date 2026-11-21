@@ -81,10 +81,13 @@ pub fn token(data: &FsPath) -> anyhow::Result<String> {
     Ok(t)
 }
 
+/// Every API read is a POST: the server may sit behind a CDN whose cache
+/// rule ignores Cache-Control (ployin.dev's caches any 200 GET), and no CDN
+/// caches POST. Signed-in data must never land in a shared cache.
 pub fn router(web: Web) -> Router {
     let api = Router::new()
-        .route("/api/state", get(state))
-        .route("/api/events/{id}", get(events))
+        .route("/api/state", post(state))
+        .route("/api/events/{id}", post(events))
         .route("/api/workspaces", post(create))
         .route("/api/ask", post(ask))
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
@@ -94,10 +97,10 @@ pub fn router(web: Web) -> Router {
         .route("/api/schedules", post(sched_save))
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
-        .route("/api/dirs", get(dirs))
+        .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
-        .route("/api/crew/{id}/memory", get(memory))
+        .route("/api/crew/{id}/memory", post(memory))
         .route("/api/crew/{id}/jobs", post(job_add))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/approve", post(job_approve))
