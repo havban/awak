@@ -109,9 +109,10 @@
     }
   }
 
+  /** Enter sends (also on the iPad); Shift+Enter starts a new line. Not while
+   * an input method (Japanese, Chinese…) is composing: its Enter picks a word. */
   function onKey(e: KeyboardEvent) {
-    const touch = matchMedia('(pointer: coarse)').matches
-    if (e.key === 'Enter' && !e.shiftKey && !touch && !e.isComposing) send(e)
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) send(e)
   }
 
   let copied = $state(-1)
@@ -202,6 +203,7 @@
   <textarea
     bind:value={text}
     onkeydown={onKey}
+    enterkeyhint="send"
     rows="2"
     placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${ws.name}…`}
   ></textarea>
