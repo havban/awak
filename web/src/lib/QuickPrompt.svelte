@@ -1,0 +1,38 @@
+<script lang="ts">
+  import { api, go, run, s } from './store.svelte'
+  import TopBar from './TopBar.svelte'
+
+  let cwd = $state(s.settings?.quick_folder || '~')
+  let model = $state(s.settings?.quick_model ?? '')
+  let mode = $state(s.settings?.quick_permission_mode ?? 'default')
+  let text = $state('')
+  let busy = $state(false)
+
+  async function ask(e: Event) {
+    e.preventDefault()
+    if (!text.trim()) return
+    busy = true
+    const w = await run(api('POST', '/api/ask', { cwd, model: model || null, permission_mode: mode, prompt: text }))
+    busy = false
+    if (w) go({ k: 'ws', id: w.id })
+  }
+</script>
+
+<TopBar title="Quick prompt" sub="Claude answers once in this folder and exits" />
+<div class="page">
+  <form class="page-body" onsubmit={ask}>
+    <label class="field">Ask
+      <textarea bind:value={text} rows="5" placeholder="Why does the build fail?"></textarea>
+    </label>
+    <div class="fields">
+      <label class="field">Folder <input bind:value={cwd} /></label>
+      <label class="field">Model <input bind:value={model} placeholder="default" list="qmodels" /></label>
+      <label class="field">Permissions
+        <select bind:value={mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
+      </label>
+    </div>
+    <datalist id="qmodels"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
+    <p class="muted">The answer is kept under Quick prompts. Open it to reply, or keep it as a workspace.</p>
+    <div><button class="primary" disabled={busy || !text.trim()}>Ask</button></div>
+  </form>
+</div>

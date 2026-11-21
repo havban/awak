@@ -1,0 +1,331 @@
+<script lang="ts">
+  import { crewStatus, go, jobsOf, s, shortPath, statusLabel, wsById, type View } from './store.svelte'
+
+  const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
+  const isWs = (id: string) => s.view.k === 'ws' && s.view.id === id
+  const isCrew = (id: string) => s.view.k === 'crew' && s.view.id === id
+
+  const crews = $derived(s.crews.filter((c) => !c.archived_at))
+  const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew))
+  const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
+  const review = $derived(s.jobs.filter((j) => j.column === 'review').length)
+
+  function pct(v: [number, number] | null | undefined) {
+    return v ? Math.round(v[0] * 100) : null
+  }
+  function resets(v: [number, number] | null | undefined) {
+    if (!v) return ''
+    const d = new Date(v[1] * 1000)
+    return `resets ${d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+  }
+</script>
+
+<aside>
+  <header>
+    <span class="brand"><img src="/icon.svg" alt="" /> awak</span>
+    <span class="conn" class:on={s.connected} title={s.connected ? `connected to ${s.host}` : 'reconnecting…'}></span>
+    <span class="host">{s.host}</span>
+    <span class="grow"></span>
+    <button class="primary small" onclick={() => go({ k: 'new' })}>+ New</button>
+  </header>
+
+  <nav>
+    <div class="section">
+      <span>Crew</span>
+      <span class="grow"></span>
+      <button class="ghost small" onclick={() => go({ k: 'hire' })}>+ Hire</button>
+    </div>
+    {#each crews as c (c.id)}
+      {@const st = crewStatus(c)}
+      {@const jobs = jobsOf(c.id)}
+      {@const doing = jobs.filter((j) => j.column === 'doing')}
+      {@const rev = jobs.filter((j) => j.column === 'review').length}
+      {@const desk = wsById(c.desk)}
+      <button class="item" class:active={isCrew(c.id)} class:ring={st === 'waiting'} onclick={() => go({ k: 'crew', id: c.id, tab: 'chat' })}>
+        <div class="line">
+          <span class="dot {st}"></span>
+          <span class="name">{c.name}</span>
+          <span class="chip">{c.preset}</span>
+          <span class="grow"></span>
+          {#if rev}<span class="badge review" title="waiting for your review">{rev}</span>{/if}
+          {#if desk && desk.unread > 0}<span class="badge">{desk.unread}</span>{/if}
+        </div>
+        {#each doing as j (j.id)}
+          {@const w = wsById(j.worker)}
+          <div class="sub {w?.status ?? ''}">↳ {j.title}{w?.activity ? ' · ' + w.activity : ''}</div>
+        {:else}
+          {#if desk?.status === 'working' || desk?.status === 'waiting'}
+            <div class="sub {desk.status}">{desk.activity || statusLabel(desk)}</div>
+          {:else if desk?.preview}
+            <div class="preview">{desk.preview}</div>
+          {/if}
+        {/each}
+      </button>
+    {:else}
+      <p class="none">Hire a crew member to hand out work.</p>
+    {/each}
+    {#if crews.length}
+      <button class="item small-item" class:active={active({ k: 'board' })} onclick={() => go({ k: 'board' })}>
+        <div class="line"><span class="icon">▦</span> Team board {#if review}<span class="grow"></span><span class="badge review">{review}</span>{/if}</div>
+      </button>
+    {/if}
+
+    <div class="section"><span>Workspaces</span></div>
+    {#each plain as w (w.id)}
+      <button class="item" class:active={isWs(w.id)} class:ring={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>
+        <div class="line">
+          <span class="dot {w.status}" title={statusLabel(w)}></span>
+          <span class="name">{w.name}</span>
+          {#if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
+          <span class="grow"></span>
+          {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
+        </div>
+        <div class="meta">
+          {#if w.branch}<span class="branch">⎇ {w.branch}</span>{/if}
+          <span class="path">{shortPath(w.cwd)}</span>
+        </div>
+        {#if w.status === 'waiting' || w.status === 'working'}
+          <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
+        {:else if w.preview}
+          <div class="preview">{w.preview}</div>
+        {/if}
+      </button>
+    {:else}
+      <p class="none">No workspaces yet.</p>
+    {/each}
+
+    <div class="section">
+      <span>Quick prompts</span>
+      <span class="grow"></span>
+      <button class="ghost small" onclick={() => go({ k: 'quick' })}>+ Ask</button>
+    </div>
+    {#each quick.slice(0, 12) as w (w.id)}
+      <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
+        <div class="line">
+          <span class="dot {w.status}"></span>
+          <span class="name">{w.preview || w.name}</span>
+          <span class="grow"></span>
+          {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
+        </div>
+      </button>
+    {/each}
+  </nav>
+
+  <footer>
+    {#if s.usage?.five_hour || s.usage?.seven_day}
+      <div class="usage" title="How much of your Claude plan is used">
+        {#if s.usage?.five_hour}
+          <div class="meter" title={resets(s.usage.five_hour)}>
+            <span>5 h</span><div class="bar"><i style="width: {pct(s.usage.five_hour)}%"></i></div><span>{pct(s.usage.five_hour)}%</span>
+          </div>
+        {/if}
+        {#if s.usage?.seven_day}
+          <div class="meter" title={resets(s.usage.seven_day)}>
+            <span>week</span><div class="bar"><i style="width: {pct(s.usage.seven_day)}%"></i></div><span>{pct(s.usage.seven_day)}%</span>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    <div class="links">
+      <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
+      <button class="ghost small" class:on={active({ k: 'settings' })} onclick={() => go({ k: 'settings' })}>⚙ Settings</button>
+    </div>
+  </footer>
+</aside>
+
+<style>
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    min-height: 52px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+  .brand img {
+    width: 24px;
+  }
+  .host {
+    font-size: 11.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conn {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+    flex: none;
+  }
+  .conn.on {
+    background: var(--green);
+  }
+  nav {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    flex: 1;
+    padding: 4px 6px 12px;
+  }
+  .section {
+    display: flex;
+    align-items: center;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    padding: 12px 8px 4px;
+  }
+  .section button {
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--accent);
+  }
+  .item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 2px;
+    min-height: 0;
+  }
+  .item.active {
+    background: var(--panel2);
+    border-color: var(--border);
+  }
+  .item.ring {
+    border-color: var(--orange);
+    box-shadow: 0 0 0 1px var(--orange) inset;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .icon {
+    width: 9px;
+    text-align: center;
+    color: var(--muted);
+  }
+  .name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .badge {
+    background: var(--accent);
+    color: #111;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 9px;
+    padding: 0 6px;
+    min-width: 18px;
+    text-align: center;
+  }
+  .badge.review {
+    background: var(--purple);
+  }
+  .meta {
+    display: flex;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin: 3px 0 0 17px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .branch {
+    color: var(--purple);
+  }
+  .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .preview,
+  .sub {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: 3px 0 0 17px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .sub {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+  .sub.working {
+    color: var(--blue);
+  }
+  .sub.waiting {
+    color: var(--orange);
+  }
+  .none {
+    color: var(--muted);
+    padding: 4px 10px;
+    margin: 0;
+    font-size: 13px;
+  }
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 8px 10px max(8px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .links {
+    display: flex;
+    gap: 4px;
+  }
+  .links .on {
+    color: var(--accent);
+  }
+  .usage {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .meter {
+    display: grid;
+    grid-template-columns: 34px 1fr 34px;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .bar {
+    height: 5px;
+    background: var(--panel2);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+</style>

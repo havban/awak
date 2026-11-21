@@ -1,18 +1,22 @@
 //! The app icon (assets/icon.svg, rendered by tools/mkicon).
 
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const SVG: &[u8] = include_bytes!("../../../assets/icon.svg");
 pub const PNG_512: &[u8] = include_bytes!("../../../assets/icon-512.png");
 pub const ICNS: &[u8] = include_bytes!("../../../assets/awak.icns");
+
+#[cfg(feature = "gui")]
 const RGBA_64: &[u8] = include_bytes!("../../../assets/icon-64.rgba");
 
 /// Window icon (Linux title bars and task switchers; macOS ignores it).
+#[cfg(feature = "gui")]
 pub fn window() -> Option<iced::window::Icon> {
     iced::window::icon::from_rgba(RGBA_64.to_vec(), 64, 64).ok()
 }
 
 /// Shows the icon in the Dock. A binary started outside an app bundle
 /// otherwise gets the generic "exec" icon.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "gui", target_os = "macos"))]
 pub fn set_dock_icon() {
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
@@ -26,5 +30,5 @@ pub fn set_dock_icon() {
     unsafe { app.setApplicationIconImage(Some(&image)) };
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "gui", not(target_os = "macos")))]
 pub fn set_dock_icon() {}

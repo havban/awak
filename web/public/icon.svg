@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- awak: a prompt and a crew of agents, each row a workspace with its
+       status dot (idle, working, needs you). macOS icon grid: 824 px tile. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2f39"/>
+      <stop offset="1" stop-color="#121419"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#shine)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="#3d4352" stroke-width="4"/>
+  <path d="M236 372 L380 512 L236 652" fill="none" stroke="#e8a15c" stroke-width="68"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="500" cy="392" r="32" fill="#6fcf8e"/>
+  <rect x="560" y="374" width="236" height="36" rx="18" fill="#e3e6ec" fill-opacity="0.85"/>
+  <circle cx="500" cy="512" r="32" fill="#7fb5ff"/>
+  <rect x="560" y="494" width="178" height="36" rx="18" fill="#e3e6ec" fill-opacity="0.85"/>
+  <circle cx="500" cy="632" r="32" fill="#f0a04b"/>
+  <rect x="560" y="614" width="212" height="36" rx="18" fill="#e3e6ec" fill-opacity="0.85"/>
+</svg>

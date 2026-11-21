@@ -1,0 +1,152 @@
+<script lang="ts">
+  import { api, go, run, s, type Traits } from './store.svelte'
+  import TopBar from './TopBar.svelte'
+
+  const keys: (keyof Traits)[] = ['verbosity', 'formality', 'warmth', 'directness', 'humor', 'updates']
+
+  let brief = $state('')
+  let name = $state('')
+  let gender = $state<'female' | 'male' | 'nonbinary'>('female')
+  let preset = $state('Balanced')
+  let traits: Traits = $state({ ...(s.presets.find((p) => p.name === 'Balanced')?.traits ?? { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 3, updates: 5 }) })
+  let cwd = $state(s.settings?.folder || '~')
+  let model = $state(s.settings?.model ?? '')
+  let mode = $state(s.settings?.permission_mode ?? 'default')
+  let why = $state('')
+  let suggesting = $state(false)
+  let busy = $state(false)
+
+  function usePreset(n: string) {
+    preset = n
+    const p = s.presets.find((p) => p.name === n)
+    if (p) traits = { ...p.traits }
+  }
+
+  function slide(k: keyof Traits, v: number) {
+    traits[k] = v
+    const p = s.presets.find((p) => p.name === preset)
+    if (p && keys.some((x) => p.traits[x] !== traits[x])) preset = 'Custom'
+  }
+
+  async function suggest() {
+    suggesting = true
+    const r = await run(api('POST', '/api/crew/suggest', { brief }))
+    suggesting = false
+    if (!r) return
+    preset = r.preset
+    traits = { ...r.traits }
+    if (r.gender) gender = r.gender
+    if (r.name && !name.trim()) name = r.name
+    why = r.why ?? ''
+  }
+
+  async function hire(e: Event) {
+    e.preventDefault()
+    busy = true
+    const c = await run(
+      api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode }),
+    )
+    busy = false
+    if (c) go({ k: 'crew', id: c.id, tab: 'chat' })
+  }
+</script>
+
+<TopBar title="Hire a crew member" sub="Talk to them in their chat; work you give them becomes jobs on their board" />
+<div class="page">
+  <form class="page-body" onsubmit={hire}>
+    <label class="field">What do you need them for? (their role)
+      <textarea bind:value={brief} rows="3" placeholder="Someone careful who reviews our payment code; patient with juniors"></textarea>
+    </label>
+    <div>
+      <button type="button" disabled={!brief.trim() || suggesting} onclick={suggest}>{suggesting ? 'Thinking…' : 'Pick personality'}</button>
+      {#if why}<span class="muted why">{why}</span>{/if}
+    </div>
+
+    <div class="fields">
+      <label class="field">Name <input bind:value={name} placeholder="a random name" /></label>
+      <label class="field">Gender
+        <select bind:value={gender}>{#each s.genders as g}<option value={g.id}>{g.label} ({g.pronouns})</option>{/each}</select>
+      </label>
+    </div>
+
+    <div class="card">
+      <h3>Personality</h3>
+      <p class="muted small">Only how they talk to you. Every crew member works to the same standard.</p>
+      <div class="presets">
+        {#each s.presets as p}
+          <button type="button" class="preset" class:on={preset === p.name} onclick={() => usePreset(p.name)}>
+            <b>{p.name}</b><span>{p.blurb}</span>
+          </button>
+        {/each}
+      </div>
+      <div class="sliders">
+        {#each s.traits as t, i}
+          {@const k = keys[i]}
+          <div class="slider">
+            <div class="row"><b>{t.name}</b><span class="grow"></span><span class="muted small">{traits[k]}</span></div>
+            <input type="range" min="0" max="10" value={traits[k]} oninput={(e) => slide(k, Number((e.target as HTMLInputElement).value))} />
+            <div class="ends muted small"><span>{t.low}</span><span>{t.high}</span></div>
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <div class="fields">
+      <label class="field">Folder <input bind:value={cwd} required /></label>
+      <label class="field">Model <input bind:value={model} placeholder="default" list="hmodels" /></label>
+      <label class="field">Permissions
+        <select bind:value={mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
+      </label>
+    </div>
+    <datalist id="hmodels"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
+    <div><button class="primary" disabled={busy || !cwd.trim()}>Hire</button></div>
+  </form>
+</div>
+
+<style>
+  .why {
+    margin-left: 8px;
+    font-size: 13px;
+  }
+  .small {
+    font-size: 12.5px;
+    margin: 2px 0 10px;
+  }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 8px;
+  }
+  .preset {
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .preset span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .preset.on {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent) inset;
+  }
+  .sliders {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px 20px;
+    margin-top: 14px;
+  }
+  .slider input {
+    width: 100%;
+    padding: 0;
+    background: none;
+    border: none;
+    accent-color: var(--accent);
+  }
+  .ends {
+    display: flex;
+    justify-content: space-between;
+    margin: 0;
+  }
+</style>

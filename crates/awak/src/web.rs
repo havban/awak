@@ -1,0 +1,611 @@
+//! `awak serve`: runs awak without a window and serves the web app (for the
+//! iPad, phones and other browsers) with an HTTP API and live updates over
+//! a websocket.
+
+use std::io::{Read as _, Write as _};
+use std::path::Path as FsPath;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use futures::{SinkExt as _, StreamExt as _};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::app::{Kind, Out, Settings, Shared};
+use crate::crew::{self, Gender, Handover, Hire, Traits};
+use crate::ops::{self, NewWs};
+use crate::push::{Push, Sub};
+use crate::sched::Schedule;
+use crate::{chat, term};
+
+#[derive(rust_embed::Embed)]
+#[folder = "$CARGO_MANIFEST_DIR/../../web/dist"]
+struct Assets;
+
+#[derive(Clone)]
+pub struct Web {
+    pub app: Shared,
+    pub token: Arc<String>,
+    pub push: Arc<Push>,
+}
+
+type Res<T> = Result<T, (StatusCode, String)>;
+
+fn bad(e: impl ToString) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e.to_string())
+}
+
+fn missing(what: &str) -> (StatusCode, String) {
+    (StatusCode::NOT_FOUND, format!("no such {what}"))
+}
+
+/// Writes a file only the owner can read.
+pub fn write_private(p: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = p.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    std::fs::rename(tmp, p)
+}
+
+/// The access token for the web app, made on first use.
+pub fn token(data: &FsPath) -> anyhow::Result<String> {
+    let p = data.join("web-token");
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        if t.trim().len() >= 20 {
+            return Ok(t.trim().to_string());
+        }
+    }
+    let mut bytes = [0u8; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    use base64::Engine as _;
+    let t = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    std::fs::create_dir_all(data)?;
+    write_private(&p, t.as_bytes())?;
+    Ok(t)
+}
+
+pub fn router(web: Web) -> Router {
+    let api = Router::new()
+        .route("/api/state", get(state))
+        .route("/api/events/{id}", get(events))
+        .route("/api/workspaces", post(create))
+        .route("/api/ask", post(ask))
+        .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
+        .route("/api/workspaces/{id}/send", post(send))
+        .route("/api/workspaces/{id}/perm", post(perm))
+        .route("/api/workspaces/{id}/do/{action}", post(action))
+        .route("/api/schedules", post(sched_save))
+        .route("/api/schedules/{id}", delete(sched_delete))
+        .route("/api/settings", axum::routing::put(settings))
+        .route("/api/dirs", get(dirs))
+        .route("/api/crew", post(hire))
+        .route("/api/crew/suggest", post(suggest))
+        .route("/api/crew/{id}/memory", get(memory))
+        .route("/api/crew/{id}/jobs", post(job_add))
+        .route("/api/crew/{id}/let-go", post(let_go))
+        .route("/api/jobs/{id}/approve", post(job_approve))
+        .route("/api/jobs/{id}/send-back", post(job_send_back))
+        .route("/api/jobs/{id}", delete(job_delete))
+        .route("/api/push", post(push_sub).delete(push_unsub))
+        .route("/api/push/test", post(push_test))
+        .route("/ws", get(bus))
+        .route("/ws/term/{id}", get(ws_term))
+        .layer(middleware::from_fn_with_state(web.clone(), auth));
+    Router::new()
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .merge(api)
+        .fallback(assets)
+        .with_state(web)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| kv.trim().strip_prefix("awak=").map(str::to_string))
+}
+
+async fn auth(State(web): State<Web>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let given = bearer.or_else(|| cookie_token(&headers)).unwrap_or_default();
+    if same(&given, &web.token) {
+        next.run(req).await
+    } else {
+        (StatusCode::UNAUTHORIZED, "sign in first").into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    token: String,
+}
+
+fn cookie(value: &str, max_age: u64, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("awak={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")
+}
+
+fn is_https(headers: &HeaderMap) -> bool {
+    headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https")
+}
+
+async fn login(State(web): State<Web>, headers: HeaderMap, Json(b): Json<LoginBody>) -> Response {
+    if !same(b.token.trim(), &web.token) {
+        // Slows down guessing.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        return (StatusCode::UNAUTHORIZED, "That token was not accepted.").into_response();
+    }
+    let c = cookie(&web.token, 400 * 24 * 3600, is_https(&headers));
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, c)]).into_response()
+}
+
+async fn logout(headers: HeaderMap) -> Response {
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie("", 0, is_https(&headers)))]).into_response()
+}
+
+async fn assets(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    let (file, path) = match Assets::get(path) {
+        Some(f) => (f, path),
+        // Paths without a file are app routes.
+        None if !path.starts_with("api/") && !path.contains('.') => match Assets::get("index.html") {
+            Some(f) => (f, "index.html"),
+            None => return (StatusCode::NOT_FOUND, "the web app was not built into this binary").into_response(),
+        },
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], file.data)
+        .into_response()
+}
+
+async fn state(State(web): State<Web>) -> Json<Value> {
+    let app = &web.app;
+    let scheds = app.schedules.lock().unwrap().clone();
+    let crews = app.crews.lock().unwrap().clone();
+    let jobs = app.jobs.lock().unwrap().clone();
+    let usage = app.usage.lock().unwrap().clone();
+    let presets: Vec<Value> =
+        crew::PRESETS.iter().map(|p| json!({"name": p.name, "blurb": p.blurb, "traits": p.traits})).collect();
+    let traits: Vec<Value> =
+        crew::TRAIT_LABELS.iter().map(|(n, lo, hi)| json!({"name": n, "low": lo, "high": hi})).collect();
+    let modes: Vec<Value> = ops::MODES.iter().map(|(m, l)| json!({"id": m, "label": l})).collect();
+    let genders: Vec<Value> =
+        Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
+    Json(json!({
+        "workspaces": app.list(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "settings": app.settings(), "home": std::env::var("HOME").unwrap_or_default(),
+        "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
+        "presets": presets, "traits": traits, "modes": modes, "genders": genders,
+        "push_key": web.push.public, "push_subs": web.push.count(),
+    }))
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct Limit {
+    limit: Option<usize>,
+}
+
+async fn events(State(web): State<Web>, Path(id): Path<String>, Query(q): Query<Limit>) -> Res<Json<Vec<Value>>> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    Ok(Json(web.app.events(&w.id, q.limit.unwrap_or(800).min(5000))))
+}
+
+async fn create(State(web): State<Web>, Json(b): Json<NewWs>) -> Res<Json<Value>> {
+    let w = ops::create(&web.app, NewWs { oneshot: false, from: None, ..b }).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+/// Starts a quick prompt; the reply arrives over the websocket.
+async fn ask(State(web): State<Web>, Json(b): Json<NewWs>) -> Res<Json<Value>> {
+    let b = NewWs { oneshot: true, kind: Some(Kind::Chat), from: None, ..b };
+    let w = ops::create(&web.app, b).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct Patch {
+    name: Option<String>,
+    model: Option<String>,
+    permission_mode: Option<String>,
+}
+
+async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Patch>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    if let Some(n) = p.name {
+        ops::rename(&web.app, &w.id, &n);
+    }
+    if let Some(m) = p.model {
+        ops::set_model(&web.app, &w.id, &m);
+    }
+    if let Some(m) = p.permission_mode {
+        if !ops::MODES.iter().any(|(x, _)| *x == m) {
+            return Err(bad(format!("unknown permission mode {m}")));
+        }
+        ops::set_mode(&web.app, &w.id, &m);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    if w.crew.is_some() && w.job.is_none() {
+        return Err(bad("this is a crew member's chat; let them go from their page instead"));
+    }
+    ops::delete(&web.app, &w.id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SendBody {
+    text: String,
+}
+
+async fn send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<SendBody>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    ops::send(&web.app, &w.id, &b.text, None, false, None).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PermBody {
+    request_id: String,
+    decision: String,
+    message: Option<String>,
+    input: Option<Value>,
+}
+
+async fn perm(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<PermBody>) -> Res<StatusCode> {
+    if !matches!(b.decision.as_str(), "allow" | "always" | "deny") {
+        return Err(bad("decision must be allow, always or deny"));
+    }
+    chat::answer(&web.app, &id, &b.request_id, &b.decision, b.message.filter(|m| !m.trim().is_empty()), b.input)
+        .map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn action(State(web): State<Web>, Path((id, action)): Path<(String, String)>) -> Res<StatusCode> {
+    let app = &web.app;
+    let w = app.get(&id).ok_or_else(|| missing("workspace"))?;
+    match action.as_str() {
+        "interrupt" => ops::interrupt(app, &w.id),
+        "stop" => ops::stop(app, &w.id),
+        "clear" => ops::clear(app, &w.id),
+        "seen" => ops::seen(app, &w.id),
+        "keep" => ops::keep(app, &w.id),
+        "start" if w.kind == Kind::Terminal => {
+            let (a, w2) = (app.clone(), w.clone());
+            tokio::task::spawn_blocking(move || term::start(&a, &w2)).await.map_err(bad)?.map_err(bad)?;
+        }
+        _ => return Err(bad(format!("unknown action {action}"))),
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn sched_save(State(web): State<Web>, Json(s): Json<Schedule>) -> Res<Json<Schedule>> {
+    Ok(Json(ops::save_schedule(&web.app, s).map_err(bad)?))
+}
+
+async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusCode {
+    ops::delete_schedule(&web.app, &id);
+    StatusCode::NO_CONTENT
+}
+
+async fn settings(State(web): State<Web>, Json(s): Json<Settings>) -> Res<Json<Settings>> {
+    for m in [&s.permission_mode, &s.quick_permission_mode] {
+        if !ops::MODES.iter().any(|(x, _)| x == m) {
+            return Err(bad(format!("unknown permission mode {m}")));
+        }
+    }
+    let s = Settings { crew_max_subagents: s.crew_max_subagents.clamp(1, 10), ..s };
+    web.app.save_settings(s.clone());
+    // More room may let queued jobs start.
+    crew::dispatch(&web.app);
+    Ok(Json(s))
+}
+
+#[derive(Deserialize)]
+struct DirQ {
+    path: Option<String>,
+}
+
+async fn dirs(Query(q): Query<DirQ>) -> Res<Json<Value>> {
+    let (path, parent, dirs) = ops::list_dirs(q.path.as_deref().unwrap_or("~")).map_err(bad)?;
+    let git = FsPath::new(&path).join(".git").exists();
+    Ok(Json(json!({"path": path, "parent": parent, "dirs": dirs, "git": git})))
+}
+
+#[derive(Deserialize)]
+struct HireBody {
+    #[serde(default)]
+    brief: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    gender: Gender,
+    #[serde(default)]
+    preset: String,
+    #[serde(default)]
+    traits: Traits,
+    cwd: String,
+    model: Option<String>,
+    permission_mode: Option<String>,
+}
+
+async fn hire(State(web): State<Web>, Json(b): Json<HireBody>) -> Res<Json<Value>> {
+    let name = if b.name.trim().is_empty() {
+        let taken: Vec<String> = web.app.crews.lock().unwrap().iter().map(|c| c.name.clone()).collect();
+        crew::random_name(b.gender, &taken)
+    } else {
+        b.name
+    };
+    let h = Hire {
+        brief: b.brief,
+        name,
+        gender: b.gender,
+        preset: if b.preset.is_empty() { "Balanced".into() } else { b.preset },
+        traits: b.traits,
+        cwd: b.cwd,
+        model: b.model.filter(|m| !m.trim().is_empty()),
+        permission_mode: b.permission_mode.filter(|m| !m.is_empty()),
+    };
+    let c = crew::hire(&web.app, h).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct Brief {
+    brief: String,
+}
+
+async fn suggest(State(web): State<Web>, Json(b): Json<Brief>) -> Json<Value> {
+    let s = crew::suggest(&web.app, &b.brief).await;
+    Json(serde_json::to_value(s).unwrap_or_default())
+}
+
+async fn memory(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let c = crew::get(&web.app, &id).ok_or_else(|| missing("crew member"))?;
+    let text = std::fs::read_to_string(crew::memory_path(&web.app, &c.id)).unwrap_or_default();
+    Ok(Json(json!({"text": text})))
+}
+
+#[derive(Deserialize)]
+struct JobBody {
+    title: String,
+    #[serde(default)]
+    prompt: String,
+}
+
+async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
+    if b.title.trim().is_empty() {
+        return Err(bad("a job needs a title"));
+    }
+    let j = crew::add_job(&web.app, &id, &b.title, &b.prompt).map_err(bad)?;
+    Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct LetGo {
+    /// Crew member who takes over the unfinished jobs; none: stop them.
+    to: Option<String>,
+}
+
+async fn let_go(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<LetGo>) -> Res<StatusCode> {
+    let h = match b.to.filter(|t| !t.is_empty()) {
+        Some(t) => Handover::To(t),
+        None => Handover::Stop,
+    };
+    crew::let_go(&web.app, &id, h).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn has_job(web: &Web, id: &str) -> bool {
+    web.app.jobs.lock().unwrap().iter().any(|j| j.id == id)
+}
+
+async fn job_approve(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
+    if !has_job(&web, &id) {
+        return Err(missing("job"));
+    }
+    crew::approve(&web.app, &id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Feedback {
+    feedback: String,
+}
+
+async fn job_send_back(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<Feedback>) -> Res<StatusCode> {
+    if b.feedback.trim().is_empty() {
+        return Err(bad("say what to change"));
+    }
+    crew::send_back(&web.app, &id, &b.feedback).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn job_delete(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
+    if !has_job(&web, &id) {
+        return Err(missing("job"));
+    }
+    crew::delete_job(&web.app, &id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn push_sub(State(web): State<Web>, Json(s): Json<Sub>) -> Res<StatusCode> {
+    if !s.endpoint.starts_with("https://") {
+        return Err(bad("bad push endpoint"));
+    }
+    web.push.subscribe(s);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+async fn push_unsub(State(web): State<Web>, Json(e): Json<Endpoint>) -> StatusCode {
+    web.push.unsubscribe(&e.endpoint);
+    StatusCode::NO_CONTENT
+}
+
+async fn push_test(State(web): State<Web>) -> StatusCode {
+    web.push.send("awak", "Notifications work on this device.", None).await;
+    StatusCode::NO_CONTENT
+}
+
+async fn bus(State(web): State<Web>, up: WebSocketUpgrade) -> Response {
+    up.on_upgrade(move |s| bus_loop(web.app, s))
+}
+
+async fn bus_loop(app: Shared, mut socket: WebSocket) {
+    let mut rx = app.tx.subscribe();
+    let mut ping = tokio::time::interval(Duration::from_secs(25));
+    loop {
+        tokio::select! {
+            m = rx.recv() => match m {
+                Ok(out) => {
+                    if matches!(out, Out::Done { .. }) { continue; }
+                    let Ok(t) = serde_json::to_string(&out) else { continue };
+                    if socket.send(Message::Text(t.into())).await.is_err() { break; }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    if socket.send(Message::Text(r#"{"t":"resync"}"#.into())).await.is_err() { break; }
+                }
+                Err(RecvError::Closed) => break,
+            },
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+            }
+            m = socket.recv() => match m {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+        }
+    }
+}
+
+async fn ws_term(State(web): State<Web>, Path(id): Path<String>, up: WebSocketUpgrade) -> Res<Response> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    if w.kind != Kind::Terminal {
+        return Err(bad("not a terminal workspace"));
+    }
+    Ok(up.on_upgrade(move |s| term_loop(web.app, w.id, s)))
+}
+
+/// Attaches a browser terminal (xterm.js) to the workspace's tmux session.
+/// Messages from the browser: {"i": "keys"} and {"r": [cols, rows]}.
+async fn term_loop(app: Shared, id: String, socket: WebSocket) {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    let Some(w) = app.get(&id) else { return };
+    if !term::alive(&id) {
+        let (a, w2) = (app.clone(), w.clone());
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || term::start(&a, &w2)).await {
+            tracing::warn!("start terminal: {e}");
+            return;
+        }
+    }
+    let pty = match native_pty_system().openpty(PtySize { rows: 40, cols: 100, pixel_width: 0, pixel_height: 0 }) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("openpty: {e}");
+            return;
+        }
+    };
+    let (prog, args) = term::attach_command(&id);
+    let mut cmd = CommandBuilder::new(prog);
+    cmd.args(args);
+    cmd.env("TERM", "xterm-256color");
+    let mut child = match pty.slave.spawn_command(cmd) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("attach tmux: {e}");
+            return;
+        }
+    };
+    drop(pty.slave);
+    let master = pty.master;
+    let (Ok(mut reader), Ok(mut writer)) = (master.try_clone_reader(), master.take_writer()) else {
+        let _ = child.kill();
+        return;
+    };
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16384];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let (mut sink, mut stream) = socket.split();
+    let send_task = tokio::spawn(async move {
+        while let Some(chunk) = out_rx.recv().await {
+            if sink.send(Message::Binary(chunk.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    while let Some(Ok(msg)) = stream.next().await {
+        let Message::Text(t) = msg else {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+        if let Some(s) = v["i"].as_str() {
+            if writer.write_all(s.as_bytes()).is_err() {
+                break;
+            }
+        } else if let Some(r) = v["r"].as_array() {
+            let cols = r.first().and_then(Value::as_u64).unwrap_or(100).clamp(20, 500) as u16;
+            let rows = r.get(1).and_then(Value::as_u64).unwrap_or(40).clamp(5, 200) as u16;
+            let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
+    }
+    // Detaching leaves Claude running in tmux.
+    let _ = child.kill();
+    send_task.abort();
+}

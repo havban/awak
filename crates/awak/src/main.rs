@@ -1,21 +1,28 @@
 //! awak: a desktop app that runs Claude Code agents in workspaces, shows
 //! what each one is doing, and lets them message each other.
 //!
-//! `awak` with no arguments opens the window. The other subcommands talk to
-//! the running app through its control socket; Claude processes started by
-//! awak use them to coordinate.
+//! `awak` with no arguments opens the window. `awak serve` runs the same
+//! app without a window and serves it as a web app (for the iPad, phones and
+//! other computers). The other subcommands talk to the running app through
+//! its control socket; Claude processes started by awak use them to
+//! coordinate.
+
+#![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
 mod app;
 mod chat;
 mod crew;
+#[cfg(feature = "gui")]
 mod gui;
 mod icon;
 mod install;
 mod ipc;
 mod ops;
+mod push;
 mod sched;
 mod term;
 mod update;
+mod web;
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -39,6 +46,20 @@ enum Cmd {
         #[arg(long)]
         foreground: bool,
     },
+    /// Run awak without a window and serve it as a web app, for the iPad,
+    /// phones and other computers. Agents run on this machine.
+    Serve {
+        /// Address to listen on. Keep it private: 127.0.0.1 behind
+        /// `tailscale serve`, or this machine's Tailscale address.
+        /// Repeat or separate with commas to listen on several addresses.
+        #[arg(long, env = "AWAK_BIND", default_value = "127.0.0.1:3200", value_delimiter = ',')]
+        bind: Vec<String>,
+        /// Also send notifications to this ntfy topic URL.
+        #[arg(long, env = "AWAK_NTFY")]
+        ntfy: Option<String>,
+    },
+    /// Print the web app's access token (made by `awak serve`).
+    Token,
     /// List workspaces.
     List,
     /// Send a message to a workspace.
@@ -206,16 +227,25 @@ fn main() -> anyhow::Result<()> {
     // terminal back. Launches from the Dock, Finder or an app menu have no
     // terminal and run directly.
     let foreground = matches!(cli.cmd, Some(Cmd::Open { foreground: true }));
-    if matches!(cli.cmd, None | Some(Cmd::Open { .. })) && !foreground && std::io::stdin().is_terminal() {
+    if cfg!(feature = "gui") && matches!(cli.cmd, None | Some(Cmd::Open { .. })) && !foreground && std::io::stdin().is_terminal() {
         return detach();
     }
     match cli.cmd {
+        Some(Cmd::Serve { bind, ntfy }) => {
+            init_tracing();
+            rt.block_on(serve(bind, ntfy))
+        }
+        Some(Cmd::Token) => {
+            println!("{}", web::token(&data_dir())?);
+            Ok(())
+        }
+        #[cfg(not(feature = "gui"))]
         None | Some(Cmd::Open { .. }) => {
-            tracing_subscriber::fmt()
-                .with_env_filter(
-                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "awak=info".into()),
-                )
-                .init();
+            anyhow::bail!("this awak was built without the window; run `awak serve` and open it in a browser")
+        }
+        #[cfg(feature = "gui")]
+        None | Some(Cmd::Open { .. }) => {
+            init_tracing();
             // Let code called from the GUI thread spawn tokio tasks.
             let _guard = rt.enter();
             let path = login_path();
@@ -236,6 +266,68 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+fn init_tracing() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "awak=info".into()))
+        .init();
+}
+
+/// `awak serve`: the app without a window, served over HTTP.
+async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
+    let path = login_path();
+    term::init(&path);
+    let data = data_dir();
+    let app = std::sync::Arc::new(app::App::load(data.clone(), find_claude(&path), path)?);
+    let listener = ipc::bind(&app.socket).await?;
+    tokio::spawn(ipc::serve(app.clone(), listener));
+    tokio::spawn(sched::run(app.clone()));
+    tokio::spawn(crew::run(app.clone()));
+    let push = std::sync::Arc::new(push::Push::load(&data, ntfy)?);
+    tokio::spawn(push::run(app.clone(), push.clone()));
+    let token = web::token(&data)?;
+    let router = web::router(web::Web { app: app.clone(), token: std::sync::Arc::new(token), push });
+    let mut listeners = vec![];
+    for addr in &bind {
+        let tcp = tokio::net::TcpListener::bind(addr).await.map_err(|e| anyhow::anyhow!("listen on {addr}: {e}"))?;
+        tracing::info!("awak {} serving http://{addr} (claude: {})", update::CURRENT, app.claude);
+        listeners.push(tcp);
+    }
+    tracing::info!("sign in with the token from `awak token`");
+    let socket = app.socket.clone();
+    let stop = async {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
+        }
+    };
+    let (tx, _) = tokio::sync::broadcast::channel::<()>(1);
+    let mut servers = tokio::task::JoinSet::new();
+    for tcp in listeners {
+        let (router, mut rx) = (router.clone(), tx.subscribe());
+        servers.spawn(async move {
+            axum::serve(tcp, router)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.recv().await;
+                })
+                .await
+        });
+    }
+    let res = tokio::select! {
+        _ = stop => Ok(()),
+        r = servers.join_next() => match r {
+            Some(Ok(r)) => r,
+            Some(Err(e)) => Err(std::io::Error::other(e)),
+            None => Ok(()),
+        },
+    };
+    let _ = tx.send(());
+    while servers.join_next().await.is_some() {}
+    let _ = std::fs::remove_file(socket);
+    res.map_err(Into::into)
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 /// Starts `awak open --foreground` in a new session (so closing the terminal
 /// does not end it), with its output in awak.log, and returns.
 fn detach() -> anyhow::Result<()> {
@@ -385,7 +477,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } => unreachable!(),
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token => {
+            unreachable!()
+        }
     }
     Ok(())
 }

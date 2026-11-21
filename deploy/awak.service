@@ -1,0 +1,15 @@
+[Unit]
+Description=awak server (Claude Code agents, web app for iPad and phones)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/awak serve
+Environment=AWAK_BIND=127.0.0.1:3200,100.x.y.z:3200
+Environment=PATH=%h/.local/bin:%h/.bun/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# The Tailscale address may not exist yet right after boot.
+Restart=always
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=default.target

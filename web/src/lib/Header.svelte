@@ -1,0 +1,169 @@
+<script lang="ts">
+  import { api, go, run, s, shortPath, statusLabel, type Ws } from './store.svelte'
+
+  let { ws }: { ws: Ws } = $props()
+  let menu = $state(false)
+
+
+  function setMode(e: Event) {
+    api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value })
+  }
+
+  async function act(a: string) {
+    menu = false
+    await run(api('POST', `/api/workspaces/${ws.id}/do/${a}`))
+  }
+
+  async function rename() {
+    menu = false
+    const name = prompt('New name', ws.name)
+    if (name) await api('PATCH', `/api/workspaces/${ws.id}`, { name })
+  }
+
+  async function setModel() {
+    menu = false
+    const model = prompt('Model (e.g. opus, sonnet, haiku; empty for default). Applies the next time Claude starts.', ws.model ?? '')
+    if (model !== null) await api('PATCH', `/api/workspaces/${ws.id}`, { model })
+  }
+
+  async function remove() {
+    menu = false
+    if (confirm(`Delete workspace ${ws.name}? Claude is stopped and the transcript is deleted.`))
+      await api('DELETE', `/api/workspaces/${ws.id}`)
+  }
+
+  async function clear() {
+    if (confirm('Start a new conversation? Claude forgets this one.')) await act('clear')
+  }
+</script>
+
+<header>
+  <button class="ghost back" onclick={() => (s.nav = true)} title="Show the list">☰</button>
+  <div class="title">
+    <div class="name">
+      <span class="dot {ws.status}"></span>
+      {ws.name}
+      <span class="status {ws.status}">{statusLabel(ws)}</span>
+    </div>
+    <div class="sub">
+      {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
+      <span>{shortPath(ws.cwd)}</span>
+      {#if ws.model}<span>· {ws.model}</span>{/if}
+    </div>
+  </div>
+  <select value={ws.permission_mode} onchange={setMode} title="Permission mode">
+    {#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}
+  </select>
+  {#if ws.status === 'working' || ws.status === 'waiting'}
+    <button class="danger small" onclick={() => act('interrupt')}>Stop</button>
+  {/if}
+  <div class="menuwrap">
+    <button class="ghost" onclick={() => (menu = !menu)} title="More">⋯</button>
+    {#if menu}
+      <div class="menu">
+        <button onclick={rename}>Rename</button>
+        <button onclick={setModel}>Model…</button>
+        <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
+        <button onclick={clear}>New conversation</button>
+        {#if ws.kind === 'terminal' && ws.status === 'stopped'}
+          <button onclick={() => act('start')}>Start Claude</button>
+        {/if}
+        {#if ws.status !== 'stopped'}<button onclick={() => act('stop')}>Stop Claude process</button>{/if}
+        {#if ws.oneshot}<button onclick={() => act('keep')}>Keep as a workspace</button>{/if}
+        {#if !ws.crew || ws.job}<button class="red" onclick={remove}>Delete {ws.oneshot ? 'quick prompt' : 'workspace'}</button>{/if}
+      </div>
+    {/if}
+  </div>
+</header>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .back {
+    display: none;
+    font-size: 22px;
+    padding: 0 8px;
+  }
+  .title {
+    flex: 1;
+    min-width: 0;
+  }
+  .name {
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .status {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .status.working {
+    color: var(--blue);
+  }
+  .status.waiting {
+    color: var(--orange);
+  }
+  .status.error {
+    color: var(--red);
+  }
+  .sub {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .branch {
+    color: var(--purple);
+  }
+  select {
+    max-width: 200px;
+  }
+  .menuwrap {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    right: 0;
+    top: 110%;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    min-width: 200px;
+    z-index: 20;
+    box-shadow: 0 8px 24px #0008;
+  }
+  .menu button {
+    background: transparent;
+    border: none;
+    text-align: left;
+    padding: 8px 10px;
+  }
+  .menu button:hover {
+    background: var(--panel);
+  }
+  .red {
+    color: var(--red);
+  }
+  @media (max-width: 900px) {
+    .back {
+      display: block;
+    }
+    select {
+      max-width: 110px;
+    }
+  }
+</style>

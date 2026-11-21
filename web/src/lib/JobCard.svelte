@@ -1,0 +1,160 @@
+<script lang="ts">
+  import { ago, api, go, run, wsById, type Job } from './store.svelte'
+  import { md } from './format'
+
+  let { job, showCrew = '' }: { job: Job; showCrew?: string } = $props()
+  let open = $state(false)
+  let sendingBack = $state(false)
+  let feedback = $state('')
+  let busy = $state(false)
+
+  const worker = $derived(wsById(job.worker))
+
+  async function approve() {
+    busy = true
+    await run(api('POST', `/api/jobs/${job.id}/approve`))
+    busy = false
+  }
+  async function sendBack() {
+    if (!feedback.trim()) return
+    busy = true
+    const ok = await run(api('POST', `/api/jobs/${job.id}/send-back`, { feedback }))
+    busy = false
+    if (ok !== undefined) {
+      feedback = ''
+      sendingBack = false
+    }
+  }
+  async function remove() {
+    if (confirm(`Delete the job “${job.title}”?`)) await run(api('DELETE', `/api/jobs/${job.id}`))
+  }
+</script>
+
+<div class="job" class:failed={job.failed} class:review={job.column === 'review'}>
+  <button class="title" onclick={() => (open = !open)}>
+    <span class="t">{job.title}</span>
+    <span class="meta">
+      {#if showCrew}<span class="chip">{showCrew}</span>{/if}
+      {#if job.failed}<span class="chip bad">failed</span>{/if}
+      {#if job.feedback.length}<span class="chip">sent back ×{job.feedback.length}</span>{/if}
+      <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
+    </span>
+    {#if job.column === 'doing' && worker}
+      <span class="now {worker.status}">{worker.status === 'waiting' ? 'needs you' : worker.activity || 'working…'}</span>
+    {/if}
+  </button>
+
+  {#if open}
+    <div class="body">
+      {#if job.prompt && job.prompt !== job.title}<div class="prompt">{job.prompt}</div>{/if}
+      {#if job.result}<div class="md result">{@html md(job.result)}</div>{/if}
+      {#each job.feedback as f}<div class="fb">↩ {f}</div>{/each}
+      {#each job.notes as n}<div class="note muted">{n}</div>{/each}
+    </div>
+  {/if}
+
+  <div class="actions">
+    {#if job.column === 'review'}
+      {#if sendingBack}
+        <textarea bind:value={feedback} rows="3" placeholder="What should change?"></textarea>
+        <div class="row">
+          <button class="small primary" disabled={busy || !feedback.trim()} onclick={sendBack}>Send back</button>
+          <button class="small" onclick={() => (sendingBack = false)}>Cancel</button>
+        </div>
+      {:else}
+        <button class="small primary" disabled={busy} onclick={approve}>Approve</button>
+        <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Send back…</button>
+      {/if}
+    {/if}
+    {#if worker && !sendingBack}<button class="small ghost" onclick={() => go({ k: 'ws', id: worker.id })}>Open sub-agent</button>{/if}
+    {#if (job.column === 'backlog' || job.column === 'done') && !sendingBack}
+      <button class="small ghost danger" onclick={remove}>Delete</button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .job {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .job.review {
+    border-color: #6e5aa8;
+  }
+  .job.failed {
+    border-color: #6b2b2b;
+  }
+  .title {
+    all: unset;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .t {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    font-size: 11.5px;
+  }
+  .bad {
+    color: var(--red);
+    border-color: #6b2b2b;
+  }
+  .now {
+    font-size: 12px;
+    color: var(--blue);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .now.waiting {
+    color: var(--orange);
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .prompt {
+    white-space: pre-wrap;
+    color: var(--muted);
+    max-height: 200px;
+    overflow: auto;
+  }
+  .result {
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+    max-height: 420px;
+    overflow: auto;
+  }
+  .fb {
+    color: var(--purple);
+    white-space: pre-wrap;
+  }
+  .note {
+    font-size: 12px;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .actions:empty {
+    display: none;
+  }
+  textarea {
+    width: 100%;
+  }
+</style>

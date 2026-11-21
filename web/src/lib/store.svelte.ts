@@ -1,0 +1,376 @@
+// App state, API calls and the live event socket.
+
+export type Status = 'stopped' | 'idle' | 'working' | 'waiting' | 'error'
+
+export interface Ws {
+  id: string
+  name: string
+  cwd: string
+  kind: 'chat' | 'terminal'
+  model: string | null
+  permission_mode: string
+  session_id: string | null
+  status: Status
+  unread: number
+  preview: string
+  activity: string
+  pending: any[]
+  branch: string | null
+  cost_usd: number
+  oneshot: boolean
+  persona: string
+  crew: string | null
+  job: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Schedule {
+  id: string
+  name: string
+  cron: string
+  workspace: string
+  prompt: string
+  enabled: boolean
+  last_run: string | null
+  next_run: string | null
+  last_error: string | null
+}
+
+export interface Traits {
+  verbosity: number
+  formality: number
+  warmth: number
+  directness: number
+  humor: number
+  updates: number
+}
+
+export interface Crew {
+  id: string
+  name: string
+  gender: 'female' | 'male' | 'nonbinary'
+  preset: string
+  traits: Traits
+  cwd: string
+  model: string | null
+  permission_mode: string
+  desk: string
+  created_at: string
+  brief: string
+  archived_at: string | null
+}
+
+export type Column = 'backlog' | 'doing' | 'review' | 'done'
+
+export interface Job {
+  id: string
+  crew: string
+  title: string
+  prompt: string
+  column: Column
+  failed: boolean
+  worker: string | null
+  result: string
+  feedback: string[]
+  notes: string[]
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface Settings {
+  folder: string
+  model: string
+  permission_mode: string
+  kind: 'chat' | 'terminal'
+  quick_folder: string
+  quick_model: string
+  quick_permission_mode: string
+  crew_max_subagents: number
+  crew_reminder_minutes: number
+}
+
+export interface Usage {
+  five_hour: [number, number] | null
+  seven_day: [number, number] | null
+}
+
+export interface Toast {
+  id: number
+  ws: string | null
+  title: string
+  body: string
+}
+
+/** What the main pane shows. */
+export type View =
+  | { k: 'home' }
+  | { k: 'ws'; id: string }
+  | { k: 'new' }
+  | { k: 'quick' }
+  | { k: 'schedules' }
+  | { k: 'settings' }
+  | { k: 'hire' }
+  | { k: 'crew'; id: string; tab: 'chat' | 'board' | 'memory' | 'about' }
+  | { k: 'board' }
+
+function savedView(): View {
+  try {
+    const v = JSON.parse(localStorage.getItem('awak-view') ?? 'null')
+    if (v && typeof v.k === 'string') return v
+  } catch {}
+  return { k: 'home' }
+}
+
+export const s = $state({
+  authed: false,
+  checked: false,
+  connected: false,
+  home: '',
+  host: '',
+  version: '',
+  terminal: false,
+  workspaces: [] as Ws[],
+  schedules: [] as Schedule[],
+  crews: [] as Crew[],
+  jobs: [] as Job[],
+  settings: null as Settings | null,
+  usage: null as Usage | null,
+  presets: [] as { name: string; blurb: string; traits: Traits }[],
+  traits: [] as { name: string; low: string; high: string }[],
+  modes: [] as { id: string; label: string }[],
+  genders: [] as { id: string; label: string; pronouns: string }[],
+  pushKey: '',
+  view: savedView(),
+  events: {} as Record<string, any[]>,
+  drafts: {} as Record<string, string>,
+  toasts: [] as Toast[],
+  /** Sidebar shown on narrow screens (iPad portrait, phones). */
+  nav: true,
+})
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, msg: string) {
+    super(msg)
+    this.status = status
+  }
+}
+
+export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  if (r.status === 401 && path !== '/api/login') {
+    s.authed = false
+    throw new ApiError(401, 'Sign in first')
+  }
+  if (!r.ok) throw new ApiError(r.status, (await r.text()) || r.statusText)
+  const t = await r.text()
+  return (t ? JSON.parse(t) : null) as T
+}
+
+/** Runs an API call and shows its error, if any, as a toast. */
+export async function run<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p
+  } catch (e: any) {
+    toast({ ws: null, title: 'Something went wrong', body: e?.message ?? String(e) })
+    return undefined
+  }
+}
+
+export function go(v: View) {
+  s.view = v
+  s.nav = false
+  localStorage.setItem('awak-view', JSON.stringify(v))
+  const id = viewWs(v)
+  if (id) {
+    loadEvents(id)
+    markSeen(id)
+  }
+}
+
+/** The workspace whose chat a view shows. */
+export function viewWs(v: View): string | null {
+  if (v.k === 'ws') return v.id
+  if (v.k === 'crew' && v.tab === 'chat') return s.crews.find((c) => c.id === v.id)?.desk ?? null
+  return null
+}
+
+export const wsById = (id: string | null | undefined) => (id ? (s.workspaces.find((w) => w.id === id) ?? null) : null)
+export const crewById = (id: string | null | undefined) => (id ? (s.crews.find((c) => c.id === id) ?? null) : null)
+
+export async function loadState() {
+  const st = await api('GET', '/api/state')
+  s.workspaces = st.workspaces
+  s.schedules = st.schedules
+  s.crews = st.crews
+  s.jobs = st.jobs
+  s.settings = st.settings
+  s.usage = st.usage
+  s.home = st.home
+  s.host = st.host
+  s.version = st.version
+  s.terminal = st.terminal
+  s.presets = st.presets
+  s.traits = st.traits
+  s.modes = st.modes
+  s.genders = st.genders
+  s.pushKey = st.push_key
+  s.authed = true
+  const v = s.view
+  if ((v.k === 'ws' && !wsById(v.id)) || (v.k === 'crew' && !crewById(v.id))) s.view = { k: 'home' }
+}
+
+export async function loadEvents(id: string) {
+  s.events[id] = await api('GET', `/api/events/${id}?limit=800`)
+}
+
+export function markSeen(id: string) {
+  const w = wsById(id)
+  if (w && w.unread > 0) api('POST', `/api/workspaces/${id}/do/seen`).catch(() => {})
+}
+
+let toastId = 0
+export function toast(t: Omit<Toast, 'id'>) {
+  const id = ++toastId
+  s.toasts.push({ id, ...t })
+  setTimeout(() => (s.toasts = s.toasts.filter((x) => x.id !== id)), 7000)
+}
+
+/** Opens what a notification is about. */
+export function openWs(id: string | null) {
+  const w = wsById(id)
+  if (!w) return
+  if (w.crew && !w.job) go({ k: 'crew', id: w.crew, tab: 'chat' })
+  else go({ k: 'ws', id: w.id })
+}
+
+function onNotify(m: { id: string | null; title: string; body: string }) {
+  if (!document.hidden && m.id && viewWs(s.view) === m.id) return
+  toast({ ws: m.id, title: m.title, body: m.body })
+}
+
+function onMessage(m: any) {
+  switch (m.t) {
+    case 'ws': {
+      const i = s.workspaces.findIndex((w) => w.id === m.ws.id)
+      if (i >= 0) s.workspaces[i] = m.ws
+      else s.workspaces.push(m.ws)
+      if (viewWs(s.view) === m.ws.id && m.ws.unread > 0 && !document.hidden) markSeen(m.ws.id)
+      break
+    }
+    case 'del':
+      s.workspaces = s.workspaces.filter((w) => w.id !== m.id)
+      if (s.view.k === 'ws' && s.view.id === m.id) go({ k: 'home' })
+      break
+    case 'ev':
+      if (s.events[m.id]) s.events[m.id].push(m.ev)
+      if (m.ev.type === 'assistant' || m.ev.type === 'result') s.drafts[m.id] = ''
+      break
+    case 'delta':
+      s.drafts[m.id] = (s.drafts[m.id] ?? '') + m.text
+      break
+    case 'notify':
+      onNotify(m)
+      break
+    case 'scheds':
+      s.schedules = m.list
+      break
+    case 'usage':
+      s.usage = m.usage
+      break
+    case 'crews':
+      s.crews = m.crews
+      s.jobs = m.jobs
+      break
+    case 'resync':
+      loadState()
+      for (const id of Object.keys(s.events)) loadEvents(id)
+      break
+  }
+}
+
+let socket: WebSocket | null = null
+let retry = 1000
+
+export function connect() {
+  if (socket) return
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  const ws = new WebSocket(`${proto}://${location.host}/ws`)
+  socket = ws
+  ws.onopen = async () => {
+    s.connected = true
+    retry = 1000
+    // Catch up on anything missed while disconnected.
+    await loadState().catch(() => {})
+    const id = viewWs(s.view)
+    if (id) loadEvents(id).catch(() => {})
+  }
+  ws.onmessage = (e) => onMessage(JSON.parse(e.data))
+  ws.onclose = () => {
+    s.connected = false
+    socket = null
+    if (!s.authed) return
+    setTimeout(connect, retry)
+    retry = Math.min(retry * 2, 10000)
+  }
+}
+
+// iPadOS suspends home screen apps in the background and the socket dies
+// quietly; reconnect and catch up as soon as the app is visible again.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !s.authed) return
+  if (!socket || socket.readyState > 1) {
+    socket = null
+    connect()
+  } else {
+    loadState().catch(() => {})
+  }
+  const id = viewWs(s.view)
+  if (id) markSeen(id)
+})
+
+export function statusLabel(w: Ws): string {
+  if (w.status === 'waiting') return w.pending.length ? 'needs permission' : 'needs you'
+  return w.status
+}
+
+export function shortPath(p: string): string {
+  return s.home && p.startsWith(s.home) ? '~' + p.slice(s.home.length) : p
+}
+
+export const jobsOf = (crew: string) => s.jobs.filter((j) => j.crew === crew)
+
+export function pronouns(c: Crew): string {
+  return s.genders.find((g) => g.id === c.gender)?.pronouns ?? ''
+}
+
+/** A crew member's desk workspace. */
+export const deskOf = (c: Crew) => wsById(c.desk)
+
+/** Status of a crew member: their desk, or working while a job runs. */
+export function crewStatus(c: Crew): Status {
+  const desk = deskOf(c)
+  if (desk?.status === 'waiting') return 'waiting'
+  const workers = jobsOf(c.id)
+    .filter((j) => j.column === 'doing')
+    .map((j) => wsById(j.worker))
+  if (workers.some((w) => w?.status === 'waiting')) return 'waiting'
+  if (desk?.status === 'working' || workers.length) return 'working'
+  return desk?.status === 'error' ? 'error' : 'idle'
+}
+
+export function ago(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000))
+  if (sec < 60) return 'just now'
+  if (sec < 3600) return `${Math.floor(sec / 60)} min ago`
+  if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`
+  return new Date(iso).toLocaleDateString()
+}

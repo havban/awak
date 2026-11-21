@@ -67,6 +67,38 @@ app through its control socket.
 - Keyboard: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs you,
   Ctrl/Cmd+N new workspace, Enter sends (Shift+Enter new line).
 
+## iPad, iPhone and other browsers (`awak serve`)
+
+`awak serve` runs awak without a window and serves it as a web app. The
+agents run on that machine (an always-on Linux box, a Mac mini, …); the
+iPad is a remote control with the same features: workspaces, chat with
+permission buttons and Claude's questions, crew members, their boards and
+review, quick prompts, schedules, settings and terminal workspaces.
+
+```
+awak serve --bind 127.0.0.1:3200,100.x.y.z:3200   # localhost and the Tailscale address
+awak token                                         # the access token to sign in with
+```
+
+Keep it private: it can run anything on that machine. Listen only on
+localhost and a Tailscale address, never on a public one. A systemd user
+service (`systemctl --user enable --now awak`) keeps it running; see the
+example in `deploy/awak.service`.
+
+On the iPad, open `http://<machine>:3200` in Safari, sign in with the token,
+then Share → **Add to Home Screen**. It opens full screen with its own icon.
+
+**Notifications** (an agent finished, needs permission or asks something)
+need HTTPS. With Tailscale: turn on HTTPS certificates and Serve for the
+tailnet, run `tailscale serve --bg --https=443 http://127.0.0.1:3200`, and
+open `https://<machine>.<tailnet>.ts.net` instead. Add that to the Home
+Screen and turn on notifications in Settings. `--ntfy <topic URL>` also
+sends them to an ntfy topic.
+
+A server-only binary (no window, no GUI libraries) builds with
+`cargo build --release --no-default-features`. Build the web app first
+(`cd web && bun install && bun run build`); it is embedded in the binary.
+
 ## CLI
 
 ```
