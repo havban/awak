@@ -285,7 +285,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     let push = std::sync::Arc::new(push::Push::load(&data, ntfy)?);
     tokio::spawn(push::run(app.clone(), push.clone()));
     let token = web::token(&data)?;
-    let router = web::router(web::Web { app: app.clone(), token: std::sync::Arc::new(token), push });
+    let router = web::router(web::Web { app: app.clone(), token: std::sync::Arc::new(token), push, failures: Default::default() });
     let mut listeners = vec![];
     for addr in &bind {
         let tcp = tokio::net::TcpListener::bind(addr).await.map_err(|e| anyhow::anyhow!("listen on {addr}: {e}"))?;

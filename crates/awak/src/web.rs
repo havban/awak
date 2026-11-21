@@ -35,7 +35,15 @@ pub struct Web {
     pub app: Shared,
     pub token: Arc<String>,
     pub push: Arc<Push>,
+    /// Recent failed sign-ins, from anywhere.
+    pub failures: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
 }
+
+/// Failed sign-ins allowed in `LOCK_WINDOW` before sign-in is refused for
+/// everyone until the window has passed. The token is 192 random bits, so
+/// this only stops noise; it never locks out a session that is signed in.
+const MAX_FAILURES: usize = 10;
+const LOCK_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 type Res<T> = Result<T, (StatusCode, String)>;
 
@@ -105,7 +113,23 @@ pub fn router(web: Web) -> Router {
         .route("/api/logout", post(logout))
         .merge(api)
         .fallback(assets)
+        .layer(middleware::from_fn(security_headers))
         .with_state(web)
+}
+
+/// awak can be reached from the internet (behind a proxy), so: no framing by
+/// other sites, no MIME sniffing, no referrer, and API answers never cached.
+async fn security_headers(req: Request, next: Next) -> Response {
+    let api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    if api {
+        h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store, private"));
+    }
+    res
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -150,13 +174,31 @@ fn is_https(headers: &HeaderMap) -> bool {
 }
 
 async fn login(State(web): State<Web>, headers: HeaderMap, Json(b): Json<LoginBody>) -> Response {
+    let locked = {
+        let mut f = web.failures.lock().unwrap();
+        f.retain(|t| t.elapsed() < LOCK_WINDOW);
+        f.len() >= MAX_FAILURES
+    };
+    if locked {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many wrong tokens. Sign-in is paused for 15 minutes.").into_response();
+    }
     if !same(b.token.trim(), &web.token) {
+        web.failures.lock().unwrap().push(std::time::Instant::now());
+        tracing::warn!("failed sign-in from {}", client_ip(&headers));
         // Slows down guessing.
         tokio::time::sleep(Duration::from_millis(800)).await;
         return (StatusCode::UNAUTHORIZED, "That token was not accepted.").into_response();
     }
     let c = cookie(&web.token, 400 * 24 * 3600, is_https(&headers));
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, c)]).into_response()
+}
+
+fn client_ip(headers: &HeaderMap) -> String {
+    ["cf-connecting-ip", "x-forwarded-for"]
+        .iter()
+        .find_map(|k| headers.get(*k).and_then(|v| v.to_str().ok()))
+        .unwrap_or("a direct connection")
+        .to_string()
 }
 
 async fn logout(headers: HeaderMap) -> Response {
