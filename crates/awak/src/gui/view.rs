@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme, color, keyboard};
 
 use super::log::{ChatLog, Item, tool_summary};
-use super::{Gui, Msg, Page, WsChoice, modes};
+use super::{Choice, Gui, Msg, Page, SettingsField, WsChoice, modes};
 use crate::app::{Kind, Status, Workspace};
 
 pub const LOG_ID: &str = "chat-log";
@@ -137,6 +137,7 @@ impl Gui {
             Page::New => self.new_view(),
             Page::Schedules => self.schedules_view(),
             Page::Settings => self.settings_view(),
+            Page::Knowledge => self.knowledge_view(),
             Page::Hire => self.hire_view(),
             Page::Crew => self.crew_view(),
             Page::Team => self.team_view(),
@@ -201,12 +202,14 @@ impl Gui {
                 list = list.push(self.ws_card(w));
             }
         }
+        let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let hint = row![
-            muted("Alt+↑/↓ · Alt+U").size(11),
+            link("Schedules", self.page == Page::Schedules, Msg::ShowSchedules),
+            link("Knowledge", self.page == Page::Knowledge, Msg::ShowKnowledge),
+            link("Settings", self.page == Page::Settings, Msg::ShowSettings),
             space().width(Length::Fill),
-            button(text("Schedules").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ShowSchedules),
-            button(text("Settings").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ShowSettings),
         ]
+        .spacing(2)
         .align_y(Alignment::Center);
         container(column![
             header,
@@ -258,6 +261,25 @@ impl Gui {
 
     /// Plan usage, as Claude last reported it (5-hour and weekly limits).
     fn usage_view(&self) -> Element<'_, Msg> {
+        let accounts = self.app.accounts();
+        if accounts.len() > 1 {
+            // One 5-hour bar per account, so "Auto" choices make sense.
+            let mut col = column![].spacing(5);
+            for a in accounts {
+                let w = self.usages.get(&a.id).and_then(|u| u.five_hour);
+                let pct = w.map(|(u, _)| (u * 100.0).round().clamp(0.0, 100.0)).unwrap_or(0.0);
+                let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
+                col = col.push(column![
+                    row![muted(a.name.clone()).size(11.5), space().width(Length::Fill), muted(if w.is_some() { format!("{pct:.0}% of 5 h") } else { "–".into() }).size(11.5)],
+                    progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
+                        background: PANEL2.into(),
+                        bar: color.into(),
+                        border: Border { radius: Radius::new(2), ..Border::default() },
+                    }),
+                ].spacing(3));
+            }
+            return container(col).padding([6, 12]).into();
+        }
         let Some(u) = &self.usage else {
             let text = if crate::app::use_api_key() {
                 "Using an API key (AWAK_USE_API_KEY=1)"
@@ -366,6 +388,15 @@ impl Gui {
         sub = sub.push(muted(self.short_path(&w.cwd)).size(12));
         if let Some(m) = &w.model {
             sub = sub.push(muted(format!("· {m}")).size(12));
+        }
+        if self.app.accounts().len() > 1 {
+            sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12));
+        }
+        if w.context_tokens > 0 {
+            // Claude reads all of it on every turn; past ~120k a fresh
+            // conversation is much cheaper.
+            let k = (w.context_tokens as f64 / 1000.0).round();
+            sub = sub.push(text(format!("· {k:.0}k context")).size(12).color(if w.context_tokens > 120_000 { ORANGE } else { MUTED }));
         }
         // On a Claude plan the cost Claude reports is only what the API would
         // have charged, so it is shown only when an API key is in use.
@@ -768,6 +799,9 @@ impl Gui {
                 column![label("Model"), model].spacing(4).width(Length::Fill),
                 column![label("Permissions"), pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14)].spacing(4).width(Length::Fill),
             ].spacing(12));
+            if let Some(p) = self.account_picker(&f.account, true, Msg::NewAccount) {
+                col = col.push(p);
+            }
             col = col.push(label("Prompt"));
         } else {
             col = col.push(row![
@@ -776,6 +810,9 @@ impl Gui {
             ].spacing(12));
             col = col.push(label("Interface")).push(kinds);
             col = col.push(label("Permissions")).push(pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14));
+            if let Some(p) = self.account_picker(&f.account, true, Msg::NewAccount) {
+                col = col.push(p);
+            }
             col = col.push(label("First prompt (optional)"));
         }
         col = col.push(text_editor(&f.prompt).on_action(Msg::NewPrompt).height(if f.quick { 180 } else { 110 }).padding(8).style(editor_style));
@@ -910,6 +947,7 @@ impl Gui {
         ]
         .spacing(12)
         .max_width(720);
+        col = col.push(rule::horizontal(1)).push(self.accounts_section()).push(rule::horizontal(1)).push(self.speed_section());
         let reminders: Vec<Reminder> = [0, 15, 30, 60, 120, 240].into_iter().map(Reminder).collect();
         col = col
             .push(rule::horizontal(1))
@@ -944,6 +982,214 @@ impl Gui {
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 
+    /// An account pick list, shown only when there is a choice to make.
+    pub(super) fn account_picker(&self, current: &str, inherit: bool, on: fn(Choice) -> Msg) -> Option<Element<'_, Msg>> {
+        if self.app.accounts().len() < 2 && current != crate::app::AUTO_ACCOUNT {
+            return None;
+        }
+        let choices = self.account_choices(inherit);
+        let selected = choices.iter().find(|c| c.0 == current).cloned().or_else(|| choices.first().cloned());
+        Some(column![muted("Claude account").size(13), pick_list(choices, selected, on).text_size(14)].spacing(4).into())
+    }
+
+    fn account_state(&self, id: &str) -> Element<'_, Msg> {
+        match self.account_status.get(id) {
+            None => space().width(0).into(),
+            Some(None) => muted("checking…").size(12.5).into(),
+            Some(Some(s)) if s.logged_in => text(s.email.clone().unwrap_or_else(|| "signed in".into())).size(12.5).color(GREEN).into(),
+            Some(Some(_)) => text("not signed in").size(12.5).color(ORANGE).into(),
+        }
+    }
+
+    fn accounts_section(&self) -> Element<'_, Msg> {
+        let s = &self.settings;
+        let pct = |id: &str| {
+            self.usages.get(id).and_then(|u| u.five_hour).map(|(u, _)| format!("5 h {:.0}%", u * 100.0)).unwrap_or_else(|| "5 h –".into())
+        };
+        let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
+        let mut col = column![
+            column![
+                text("Claude accounts").font(BOLD).size(16),
+                muted("Each account signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side. Auto starts new work on the account with the most plan left.").size(12.5),
+            ]
+            .spacing(2),
+        ]
+        .spacing(10);
+        let mut default = row![text("Default").font(BOLD).size(14), muted("~/.claude").size(12.5), space().width(Length::Fill), muted(pct("default")).size(12.5), self.account_state("default")]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        if matches!(self.account_status.get("default"), Some(Some(st)) if !st.logged_in) {
+            default = default.push(small("Sign in", "primary", Msg::AccountSignIn("default".into())));
+        }
+        col = col.push(default);
+        let saved = self.app.settings().accounts;
+        for (i, a) in s.accounts.iter().enumerate() {
+            let placeholder = format!("~/.claude-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
+            let mut r = row![
+                text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(150).style(input_style),
+                text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(14).width(Length::Fill).style(input_style),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if !a.id.is_empty() && saved.iter().any(|x| x.id == a.id) {
+                r = r.push(muted(pct(&a.id)).size(12.5)).push(self.account_state(&a.id)).push(small(
+                    if signed_in(&a.id) { "Open" } else { "Sign in" },
+                    "",
+                    Msg::AccountSignIn(a.id.clone()),
+                ));
+            } else {
+                r = r.push(muted("save first").size(12.5));
+            }
+            col = col.push(r.push(small("✕", "ghost", Msg::AccountRemove(i))));
+        }
+        col = col.push(small("+ Add account", "", Msg::AccountAdd));
+        col = col.push(muted("Sign in opens Claude in a terminal workspace: follow it (type /login if asked), open the link, paste the code back.").size(12));
+        let choices = self.account_choices(false);
+        let pick = |cur: &str, f: fn(String) -> SettingsField| {
+            let sel = choices.iter().find(|c| c.0 == cur).cloned();
+            pick_list(choices.clone(), sel, move |c: Choice| Msg::SetField(f(c.0))).text_size(14)
+        };
+        col.push(
+            row![
+                column![muted("New workspaces and crew use").size(13), pick(&s.account, SettingsField::Account)].spacing(4).width(Length::Fill),
+                column![muted("Quick prompts use").size(13), pick(&s.quick_account, SettingsField::QuickAccount)].spacing(4).width(Length::Fill),
+            ]
+            .spacing(12),
+        )
+        .into()
+    }
+
+    fn speed_section(&self) -> Element<'_, Msg> {
+        let s = &self.settings;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct Idle(u32);
+        impl std::fmt::Display for Idle {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self.0 {
+                    0 => f.write_str("Never"),
+                    m if m < 60 => write!(f, "After {m} minutes"),
+                    60 => f.write_str("After an hour"),
+                    m => write!(f, "After {} hours", m / 60),
+                }
+            }
+        }
+        let mut idles: Vec<Idle> = [0, 10, 30, 60, 120].into_iter().map(Idle).collect();
+        if !idles.contains(&Idle(s.idle_stop_minutes)) {
+            idles.push(Idle(s.idle_stop_minutes));
+        }
+        column![
+            column![text("Speed and tokens").font(BOLD).size(16), muted("Applies to Claude processes started from now on").size(12.5)].spacing(2),
+            row![
+                column![
+                    muted("Model for crew sub-agents (jobs)").size(13),
+                    text_input("the crew member's model", &s.crew_worker_model)
+                        .on_input(|v| Msg::SetField(SettingsField::WorkerModel(v)))
+                        .size(14)
+                        .style(input_style),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    muted("Stop idle Claude processes").size(13),
+                    pick_list(idles, Some(Idle(s.idle_stop_minutes)), |i: Idle| Msg::SetField(SettingsField::IdleStop(i.0))).text_size(14),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            ]
+            .spacing(12),
+            iced::widget::checkbox(s.rag)
+                .label("Give agents the search tool over their folder and your knowledge folders, so they read less to find things")
+                .on_toggle(|on| Msg::SetField(SettingsField::Rag(on)))
+                .text_size(14),
+            muted("Stopped processes resume their conversation with the next message. A cheaper sub-agent model (sonnet, haiku) saves plan usage on routine jobs.").size(12),
+            small("Knowledge folders…", "", Msg::ShowKnowledge),
+        ]
+        .spacing(10)
+        .into()
+    }
+
+    fn knowledge_view(&self) -> Element<'_, Msg> {
+        let k = &self.knowledge;
+        let folders = self.app.settings().knowledge;
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("Knowledge").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            muted("What agents find with the search tool: their own workspace folder, crew memory, and these folders (docs, notes, other projects). Files ignored by git, build output and binaries are skipped.").size(13),
+        ]
+        .spacing(12)
+        .max_width(820);
+        if !self.app.settings().rag {
+            col = col.push(text("The search tool is off. Turn it on in Settings → Speed and tokens.").size(13).color(ORANGE));
+        }
+        col = col.push(rule::horizontal(1)).push(text("Knowledge folders").font(BOLD).size(16));
+        for (i, f) in folders.iter().enumerate() {
+            col = col.push(
+                row![text(self.short_path(&ops_expand(f))).font(MONO).size(13), space().width(Length::Fill), small("Remove", "ghost", Msg::KnowledgeRemove(i))]
+                    .align_y(Alignment::Center),
+            );
+        }
+        if folders.is_empty() {
+            col = col.push(muted("None yet.").size(13));
+        }
+        col = col.push(
+            row![
+                text_input("~/projects/docs", &k.add).on_input(Msg::KnowledgeAdd).on_submit(Msg::KnowledgeAddSave).size(14).style(input_style),
+                small("Add folder", "", Msg::KnowledgeAddSave),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        col = col.push(rule::horizontal(1)).push(row![text("Indexes").font(BOLD).size(16), space().width(Length::Fill), small("Refresh", "ghost", Msg::KnowledgeRefresh)].align_y(Alignment::Center));
+        match &k.indexes {
+            None => col = col.push(muted("Indexing…").size(13)),
+            Some(ix) if ix.is_empty() => col = col.push(muted("Nothing indexed yet. Folders are indexed the first time something searches them.").size(13)),
+            Some(ix) => {
+                for x in ix {
+                    let when = x.built_at.with_timezone(&chrono::Local).format("%H:%M").to_string();
+                    col = col.push(
+                        column![
+                            text(self.short_path(&x.root)).font(MONO).size(13),
+                            muted(format!("{} files · {} chunks · indexed {when}{}", x.files, x.chunks, if x.truncated { " · too big, partly indexed" } else { "" })).size(12),
+                        ]
+                        .spacing(2),
+                    );
+                }
+            }
+        }
+        let mut scopes = vec![Choice(String::new(), "Knowledge folders".into())];
+        scopes.extend(self.workspaces.iter().filter(|w| !w.oneshot && w.job.is_none()).map(|w| Choice(w.id.clone(), format!("{} + knowledge", w.name))));
+        let scope = scopes.iter().find(|c| Some(&c.0) == k.scope.as_ref()).cloned().or_else(|| scopes.first().cloned());
+        col = col.push(rule::horizontal(1)).push(text("Try a search").font(BOLD).size(16)).push(
+            row![
+                text_input("invoice tax rounding", &k.query).on_input(Msg::KnowledgeQuery).on_submit(Msg::KnowledgeSearch).size(14).style(input_style),
+                pick_list(scopes, scope, Msg::KnowledgeScope).text_size(14),
+                small(if k.searching { "Searching…" } else { "Search" }, "primary", Msg::KnowledgeSearch),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if let Some(e) = &k.error {
+            col = col.push(text(e).color(RED).size(13));
+        }
+        if let Some(hits) = &k.hits {
+            if hits.is_empty() {
+                col = col.push(muted("No matches.").size(13));
+            }
+            for h in hits {
+                col = col.push(
+                    container(column![
+                        row![text(format!("{}:{}-{}", self.short_path(&h.path), h.start, h.end)).font(MONO).size(12.5).color(BLUE), space().width(Length::Fill), muted(format!("score {:.1}", h.score)).size(12)],
+                        // Not shortened with trim: the line numbers are right-aligned.
+                        text(if h.text.chars().count() > 900 { format!("{}…", h.text.chars().take(900).collect::<String>()) } else { h.text.clone() }).font(MONO).size(12),
+                    ].spacing(6))
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(panel(PANEL, BORDER)),
+                );
+            }
+        }
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
     fn toasts_view(&self) -> Element<'_, Msg> {
         let mut col = column![].spacing(8).width(340);
         for t in &self.toasts {
@@ -965,4 +1211,8 @@ impl Gui {
         // Above the composer, so the Send button stays reachable.
         container(col).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 14.0, right: 14.0, bottom: 84.0, left: 14.0 }).into()
     }
+}
+
+fn ops_expand(p: &str) -> String {
+    crate::ops::expand(p)
 }

@@ -62,6 +62,7 @@ export interface Crew {
   brief: string
   archived_at: string | null
   account: string | null
+  look: number
 }
 
 export type Column = 'backlog' | 'doing' | 'review' | 'done'

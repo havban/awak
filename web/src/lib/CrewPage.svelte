@@ -4,6 +4,7 @@
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
   import Board from './Board.svelte'
+  import Avatar from './Avatar.svelte'
 
   let { crew, tab }: { crew: Crew; tab: 'chat' | 'board' | 'memory' | 'about' } = $props()
 
@@ -62,6 +63,7 @@
   {/if}
 </TopBar>
 <nav class="tabs">
+  <span class="me"><Avatar {crew} size={34} /></span>
   <button class:on={tab === 'chat'} onclick={() => setTab('chat')}>Chat</button>
   <button class:on={tab === 'board'} onclick={() => setTab('board')}>Board {#if review}<span class="badge">{review}</span>{/if}</button>
   <button class:on={tab === 'memory'} onclick={() => setTab('memory')}>Memory</button>
@@ -97,6 +99,14 @@
 {:else}
   <div class="page">
     <div class="page-body">
+      <div class="card portrait">
+        <Avatar {crew} size={128} />
+        <div>
+          <h3>{crew.name}</h3>
+          <p class="muted small">{pronouns(crew)} · {crew.preset}</p>
+          {#if !archived}<button class="small" onclick={() => run(api('POST', `/api/crew/${crew.id}/look`))}>New look</button>{/if}
+        </div>
+      </div>
       <div class="card">
         <h3>Role</h3>
         <p>{crew.brief || 'No role description.'}</p>
@@ -170,6 +180,19 @@
     font-weight: 700;
     border-radius: 9px;
     padding: 0 6px;
+  }
+  .me {
+    display: flex;
+    align-items: center;
+    margin-right: 4px;
+  }
+  .portrait {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .portrait p {
+    margin: 4px 0 10px;
   }
   .pad {
     padding: 16px;

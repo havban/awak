@@ -101,6 +101,10 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
         .route("/api/crew/{id}/memory", post(memory))
+        .route("/api/crew/{id}/look", post(new_look))
+        .route("/api/crew/random-name", post(random_name))
+        .route("/api/avatar/{id}", get(avatar))
+        .route("/api/avatar-preview", get(avatar_preview))
         .route("/api/crew/{id}/jobs", post(job_add))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/approve", post(job_approve))
@@ -376,44 +380,7 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
 }
 
 async fn settings(State(web): State<Web>, Json(mut s): Json<Settings>) -> Res<Json<Settings>> {
-    for m in [&s.permission_mode, &s.quick_permission_mode] {
-        if !ops::MODES.iter().any(|(x, _)| x == m) {
-            return Err(bad(format!("unknown permission mode {m}")));
-        }
-    }
-    // Accounts: a short id from the name, a config folder of their own.
-    let mut seen = std::collections::HashSet::new();
-    for a in s.accounts.iter_mut() {
-        a.name = a.name.trim().to_string();
-        if a.name.is_empty() {
-            return Err(bad("every account needs a name"));
-        }
-        if a.id.trim().is_empty() {
-            let slug: String = a.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            a.id = slug.trim_matches('-').to_string();
-        }
-        if a.id.is_empty() || a.id == crate::app::DEFAULT_ACCOUNT || a.id == crate::app::AUTO_ACCOUNT || !seen.insert(a.id.clone()) {
-            return Err(bad(format!("pick another name than {}", a.name)));
-        }
-        if a.config_dir.trim().is_empty() {
-            a.config_dir = format!("~/.claude-{}", a.id);
-        }
-        let dir = ops::expand(a.config_dir.trim());
-        if dir == ops::expand("~/.claude") {
-            return Err(bad("~/.claude is the default account; give this one its own folder"));
-        }
-        std::fs::create_dir_all(&dir).map_err(|e| bad(format!("{}: {e}", a.config_dir)))?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
-    let ids: Vec<String> = web.app.accounts().into_iter().map(|a| a.id).chain(s.accounts.iter().map(|a| a.id.clone())).collect();
-    for a in [&mut s.account, &mut s.quick_account] {
-        if a.as_str() != crate::app::AUTO_ACCOUNT && !ids.contains(a) {
-            *a = crate::app::DEFAULT_ACCOUNT.into();
-        }
-    }
-    s.knowledge = s.knowledge.iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
-    let s = Settings { crew_max_subagents: s.crew_max_subagents.clamp(1, 10), ..s };
+    ops::normalize_settings(&web.app, &mut s).map_err(bad)?;
     web.app.save_settings(s.clone());
     // More room may let queued jobs start.
     crew::dispatch(&web.app);
@@ -448,6 +415,8 @@ struct HireBody {
     permission_mode: Option<String>,
     #[serde(default)]
     account: Option<String>,
+    #[serde(default)]
+    look: u32,
 }
 
 async fn hire(State(web): State<Web>, Json(b): Json<HireBody>) -> Res<Json<Value>> {
@@ -467,6 +436,7 @@ async fn hire(State(web): State<Web>, Json(b): Json<HireBody>) -> Res<Json<Value
         model: b.model.filter(|m| !m.trim().is_empty()),
         permission_mode: b.permission_mode.filter(|m| !m.is_empty()),
         account: b.account.filter(|a| !a.is_empty()),
+        look: b.look,
     };
     let c = crew::hire(&web.app, h).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
@@ -480,6 +450,42 @@ struct Brief {
 async fn suggest(State(web): State<Web>, Json(b): Json<Brief>) -> Json<Value> {
     let s = crew::suggest(&web.app, &b.brief).await;
     Json(serde_json::to_value(s).unwrap_or_default())
+}
+
+fn svg(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "image/svg+xml")], body).into_response()
+}
+
+/// A crew member's portrait. Not secret (a drawing from their name), so a
+/// GET is fine even where a CDN caches it.
+async fn avatar(State(web): State<Web>, Path(id): Path<String>) -> Res<Response> {
+    let c = crew::get(&web.app, &id).ok_or_else(|| missing("crew member"))?;
+    Ok(svg(c.avatar()))
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    gender: Gender,
+    #[serde(default)]
+    look: u32,
+}
+
+/// The face a crew member would get, for the hire form.
+async fn avatar_preview(Query(p): Query<Preview>) -> Response {
+    svg(crate::avatar::svg(&p.name, p.gender, p.look))
+}
+
+async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let c = crew::new_look(&web.app, &id).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+async fn random_name(State(web): State<Web>, Json(p): Json<Preview>) -> Json<Value> {
+    let taken: Vec<String> = web.app.crews.lock().unwrap().iter().map(|c| c.name.clone()).collect();
+    Json(json!({"name": crew::random_name(p.gender, &taken)}))
 }
 
 async fn memory(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -574,51 +580,12 @@ async fn push_test(State(web): State<Web>) -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-/// Whether an account is signed in, from `claude auth status` (no tokens
-/// used).
-async fn account_status(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
-    if !web.app.accounts().iter().any(|a| a.id == id) {
-        return Err(missing("account"));
-    }
-    let mut cmd = tokio::process::Command::new(&web.app.claude);
-    cmd.args(["auth", "status", "--json"]).envs(web.app.account_env(Some(&id))).env("PATH", &web.app.path).kill_on_drop(true);
-    for k in crate::app::API_KEY_VARS {
-        cmd.env_remove(k);
-    }
-    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await.map_err(bad)?.map_err(bad)?;
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    Ok(Json(json!({
-        "logged_in": v["loggedIn"].as_bool().unwrap_or(false),
-        "email": v["email"], "expires": v["loginExpiresAt"], "method": v["authMethod"],
-    })))
+async fn account_status(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<ops::AccountStatus>> {
+    Ok(Json(ops::account_status(&web.app, &id).await.map_err(bad)?))
 }
 
-/// Signing in needs Claude's own interface: opens it in a terminal
-/// workspace for the account, where `/login` shows the link and takes the
-/// code.
 async fn account_login(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
-    if !web.app.accounts().iter().any(|a| a.id == id) {
-        return Err(missing("account"));
-    }
-    if !term::available() {
-        return Err(bad("signing in from here needs tmux on the server"));
-    }
-    let name = format!("login-{id}");
-    if let Some(w) = web.app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {
-        return Ok(Json(serde_json::to_value(w).unwrap_or_default()));
-    }
-    let w = ops::create(
-        &web.app,
-        NewWs {
-            name: Some(name),
-            cwd: "~".into(),
-            kind: Some(Kind::Terminal),
-            account: Some(id),
-            ..NewWs::default()
-        },
-    )
-    .await
-    .map_err(bad)?;
+    let w = ops::account_login(&web.app, &id).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 

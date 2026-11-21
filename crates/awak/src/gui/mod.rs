@@ -110,6 +110,27 @@ pub enum Msg {
     ResetSettings,
     Keep,
     ShowSchedules,
+    ShowKnowledge,
+    KnowledgeAdd(String),
+    KnowledgeAddSave,
+    KnowledgeRemove(usize),
+    KnowledgeQuery(String),
+    KnowledgeScope(Choice),
+    KnowledgeSearch,
+    KnowledgeHits(Result<Vec<crate::rag::Hit>, String>),
+    KnowledgeRefresh,
+    KnowledgeIndexes(Vec<crate::rag::Status>),
+    AccountAdd,
+    AccountName(usize, String),
+    AccountDir(usize, String),
+    AccountRemove(usize),
+    AccountCheck(String),
+    AccountChecked(String, Result<ops::AccountStatus, String>),
+    AccountSignIn(String),
+    NewAccount(Choice),
+    HireAccount(Choice),
+    HireLook,
+    NewLook(String),
     Composer(text_editor::Action),
     Send,
     Done(Result<(), String>),
@@ -188,6 +209,7 @@ pub enum Page {
     Settings,
     Hire,
     Crew,
+    Knowledge,
     /// All crew members' jobs on one board.
     Team,
 }
@@ -232,8 +254,35 @@ pub struct HireForm {
     pub model: String,
     /// None: the default from Settings.
     pub mode: Option<Mode>,
+    /// Account id, "auto", or "" for the default from Settings.
+    pub account: String,
+    /// Avatar look (bumped by New look).
+    pub look: u32,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+/// An entry in a pick list: a value and how it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice(pub String, pub String);
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+/// The Knowledge page: folders every agent can search, and a search to try.
+#[derive(Default)]
+pub struct KnowledgeForm {
+    pub add: String,
+    pub query: String,
+    /// Workspace whose folder is searched too; None: knowledge folders only.
+    pub scope: Option<String>,
+    pub hits: Option<Vec<crate::rag::Hit>>,
+    pub indexes: Option<Vec<crate::rag::Status>>,
+    pub searching: bool,
+    pub error: Option<String>,
 }
 
 pub struct Toast {
@@ -256,6 +305,8 @@ pub struct NewForm {
     pub busy: bool,
     /// The form runs a one-time prompt instead of creating a workspace.
     pub quick: bool,
+    /// Account id, "auto", or "" for the default from Settings.
+    pub account: String,
 }
 
 pub struct SchedForm {
@@ -275,6 +326,11 @@ impl SchedForm {
 
 #[derive(Debug, Clone)]
 pub enum SettingsField {
+    Account(String),
+    QuickAccount(String),
+    WorkerModel(String),
+    IdleStop(u32),
+    Rag(bool),
     CrewLimit(u8),
     CrewReminder(u32),
     Folder(String),
@@ -322,6 +378,11 @@ pub struct Gui {
     pub focused: bool,
     pub home: String,
     pub usage: Option<crate::app::Usage>,
+    /// Plan usage per account id.
+    pub usages: HashMap<String, crate::app::Usage>,
+    /// Sign-in state per account; None while it is being checked.
+    pub account_status: HashMap<String, Option<ops::AccountStatus>>,
+    pub knowledge: KnowledgeForm,
     /// Keep the chat log scrolled to the newest message.
     pub follow: bool,
     pub update: Update,
@@ -356,6 +417,7 @@ fn ui_state_path(app: &Shared) -> std::path::PathBuf {
 
 impl Gui {
     pub fn new(app: Shared) -> (Self, Task<Msg>) {
+        let usages = app.usages.lock().unwrap().clone();
         crate::icon::set_dock_icon();
         let ui: serde_json::Value = std::fs::read_to_string(ui_state_path(&app))
             .ok()
@@ -393,12 +455,16 @@ impl Gui {
                 error: None,
                 busy: false,
                 quick: false,
+                account: String::new(),
             },
             sched: SchedForm::blank(None),
             toasts: vec![],
             focused: true,
             home: std::env::var("HOME").unwrap_or_default(),
             usage,
+            usages,
+            account_status: HashMap::new(),
+            knowledge: KnowledgeForm::default(),
             follow: true,
             update: Update::None,
             settings: app.settings(),
@@ -417,6 +483,8 @@ impl Gui {
                 traits: crate::crew::Traits::default(),
                 model: String::new(),
                 mode: None,
+                account: String::new(),
+                look: 0,
                 error: None,
                 busy: false,
             },
@@ -458,6 +526,31 @@ impl Gui {
         if !self.home.is_empty() && p.starts_with(&self.home) { format!("~{}", &p[self.home.len()..]) } else { p.to_string() }
     }
 
+    /// Checks the sign-in state of every saved account.
+    fn check_accounts(&mut self) -> Task<Msg> {
+        Task::batch(self.app.accounts().into_iter().map(|a| Task::done(Msg::AccountCheck(a.id))))
+    }
+
+    /// Account choices for pick lists. With `inherit`, a first entry keeps
+    /// the default from Settings.
+    pub fn account_choices(&self, inherit: bool) -> Vec<Choice> {
+        let mut v = vec![];
+        if inherit {
+            v.push(Choice(String::new(), "From Settings".into()));
+        }
+        v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
+        for a in self.app.accounts() {
+            let used = self.usages.get(&a.id).and_then(|u| u.five_hour).map(|(u, _)| format!(" · {:.0}% of 5 h", u * 100.0)).unwrap_or_default();
+            v.push(Choice(a.id, format!("{}{used}", a.name)));
+        }
+        v
+    }
+
+    pub fn account_name(&self, id: Option<&str>) -> String {
+        let id = id.unwrap_or(crate::app::DEFAULT_ACCOUNT);
+        self.app.accounts().into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_else(|| id.to_string())
+    }
+
     fn save_ui(&self) {
         let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default()});
         let _ = std::fs::write(ui_state_path(&self.app), v.to_string());
@@ -474,6 +567,7 @@ impl Gui {
         };
         self.page = Page::New;
         self.new.quick = quick;
+        self.new.account = String::new();
         self.new.error = None;
         self.new.model = model;
         self.new.mode = mode_of(&mode);
@@ -620,7 +714,9 @@ impl Gui {
             Out::Notify { id, title, body } => self.notify(id, title, body),
             Out::Scheds { list } => self.schedules = list,
             Out::Usage { usage } => self.usage = Some(usage),
-            Out::AccountUsage { .. } => {}
+            Out::AccountUsage { account, usage } => {
+                self.usages.insert(account, usage);
+            }
             Out::Crews { crews, jobs } => {
                 self.crews = crews;
                 self.jobs = jobs;
@@ -681,7 +777,128 @@ impl Gui {
                 self.settings = self.app.settings();
                 self.settings_error = None;
                 self.page = Page::Settings;
+                return self.check_accounts();
             }
+            Msg::ShowKnowledge => {
+                self.menu = false;
+                self.page = Page::Knowledge;
+                self.knowledge.add.clear();
+                return Task::done(Msg::KnowledgeRefresh);
+            }
+            Msg::KnowledgeAdd(v) => self.knowledge.add = v,
+            Msg::KnowledgeAddSave => {
+                let folder = self.knowledge.add.trim().to_string();
+                if folder.is_empty() {
+                    return Task::none();
+                }
+                if !std::path::Path::new(&ops::expand(&folder)).is_dir() {
+                    self.knowledge.error = Some(format!("{folder} is not a folder"));
+                    return Task::none();
+                }
+                let mut s = self.app.settings();
+                if !s.knowledge.contains(&folder) {
+                    s.knowledge.push(folder);
+                }
+                self.app.save_settings(s);
+                self.settings.knowledge = self.app.settings().knowledge;
+                self.knowledge.add.clear();
+                self.knowledge.error = None;
+                return Task::done(Msg::KnowledgeRefresh);
+            }
+            Msg::KnowledgeRemove(i) => {
+                let mut s = self.app.settings();
+                if i < s.knowledge.len() {
+                    let gone = s.knowledge.remove(i);
+                    self.app.rag.forget(std::path::Path::new(&ops::expand(&gone)));
+                }
+                self.app.save_settings(s);
+                self.settings.knowledge = self.app.settings().knowledge;
+                return Task::done(Msg::KnowledgeRefresh);
+            }
+            Msg::KnowledgeQuery(q) => self.knowledge.query = q,
+            Msg::KnowledgeScope(c) => self.knowledge.scope = Some(c.0).filter(|id| !id.is_empty()),
+            Msg::KnowledgeSearch => {
+                let q = self.knowledge.query.trim().to_string();
+                if q.is_empty() || self.knowledge.searching {
+                    return Task::none();
+                }
+                self.knowledge.searching = true;
+                let (app, ws) = (self.app.clone(), self.knowledge.scope.clone());
+                return Task::perform(
+                    async move {
+                        let scope = if ws.is_some() { "all" } else { "knowledge" };
+                        ops::rag_search(&app, ws.as_deref(), &q, 10, scope).await.map_err(|e| e.to_string())
+                    },
+                    Msg::KnowledgeHits,
+                );
+            }
+            Msg::KnowledgeHits(r) => {
+                self.knowledge.searching = false;
+                match r {
+                    Ok(h) => {
+                        self.knowledge.hits = Some(h);
+                        self.knowledge.error = None;
+                    }
+                    Err(e) => self.knowledge.error = Some(e),
+                }
+            }
+            Msg::KnowledgeRefresh => {
+                let app = self.app.clone();
+                return Task::perform(
+                    async move {
+                        let roots = ops::rag_roots(&app, None, "knowledge");
+                        let a = app.clone();
+                        let _ = tokio::task::spawn_blocking(move || a.rag.refresh(&roots)).await;
+                        app.rag.status()
+                    },
+                    Msg::KnowledgeIndexes,
+                );
+            }
+            Msg::KnowledgeIndexes(ix) => self.knowledge.indexes = Some(ix),
+            Msg::AccountAdd => self.settings.accounts.push(crate::app::Account::default()),
+            Msg::AccountName(i, v) => {
+                if let Some(a) = self.settings.accounts.get_mut(i) {
+                    a.name = v;
+                }
+            }
+            Msg::AccountDir(i, v) => {
+                if let Some(a) = self.settings.accounts.get_mut(i) {
+                    a.config_dir = v;
+                }
+            }
+            Msg::AccountRemove(i) => {
+                if i < self.settings.accounts.len() {
+                    self.settings.accounts.remove(i);
+                }
+            }
+            Msg::AccountCheck(id) => {
+                self.account_status.insert(id.clone(), None);
+                let app = self.app.clone();
+                return Task::perform(
+                    async move {
+                        let r = ops::account_status(&app, &id).await.map_err(|e| e.to_string());
+                        (id, r)
+                    },
+                    |(id, r)| Msg::AccountChecked(id, r),
+                );
+            }
+            Msg::AccountChecked(id, r) => match r {
+                Ok(s) => {
+                    self.account_status.insert(id, Some(s));
+                }
+                Err(_) => {
+                    self.account_status.remove(&id);
+                }
+            },
+            Msg::AccountSignIn(id) => {
+                let app = self.app.clone();
+                return Task::perform(
+                    async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) },
+                    Msg::Created,
+                );
+            }
+            Msg::NewAccount(c) => self.new.account = c.0,
+            Msg::HireAccount(c) => self.hire.account = c.0,
             Msg::SetField(f) => {
                 let s = &mut self.settings;
                 match f {
@@ -693,6 +910,11 @@ impl Gui {
                     SettingsField::QuickModel(v) => s.quick_model = v,
                     SettingsField::QuickMode(m) => s.quick_permission_mode = m.0.into(),
                     SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
+                    SettingsField::Account(a) => s.account = a,
+                    SettingsField::QuickAccount(a) => s.quick_account = a,
+                    SettingsField::WorkerModel(m) => s.crew_worker_model = m,
+                    SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
+                    SettingsField::Rag(on) => s.rag = on,
                     SettingsField::CrewReminder(m) => s.crew_reminder_minutes = m,
                 }
             }
@@ -711,10 +933,17 @@ impl Gui {
                     self.settings_error = Some("Terminal workspaces need tmux (macOS: brew install tmux).".into());
                     return Task::none();
                 }
+                if let Err(e) = ops::normalize_settings(&self.app, &mut s) {
+                    self.settings_error = Some(e.to_string());
+                    return Task::none();
+                }
                 self.settings_error = None;
                 self.app.save_settings(s.clone());
                 self.settings = s;
-                return Task::done(Msg::Toast("Settings saved".into()));
+                crate::crew::dispatch(&self.app);
+                // New accounts got ids and folders: check their sign-in.
+                let checks = self.check_accounts();
+                return Task::batch([checks, Task::done(Msg::Toast("Settings saved".into()))]);
             }
             Msg::ResetSettings => {
                 self.settings = crate::app::Settings::default();
@@ -953,7 +1182,7 @@ impl Gui {
                     prompt: Some(self.new.prompt.text()),
                     from: None,
                     oneshot: self.new.quick,
-                    account: None,
+                    account: Some(self.new.account.clone()).filter(|a| !a.is_empty()),
                 };
                 let app = self.app.clone();
                 return Task::perform(
@@ -1050,6 +1279,8 @@ impl Gui {
             | Msg::HireName(_)
             | Msg::HireRandomName
             | Msg::HireGender(_)
+            | Msg::HireLook
+            | Msg::NewLook(_)
             | Msg::HirePreset(_)
             | Msg::HireTrait(..)
             | Msg::HireModel(_)
@@ -1319,7 +1550,12 @@ mod tests {
     }
 
     fn shot(gui: &Gui, out: &std::path::Path, name: &str) {
-        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        shot_sized(gui, out, name, 800.0);
+    }
+
+    /// A taller window, for long pages (the simulator cannot scroll).
+    fn shot_sized(gui: &Gui, out: &std::path::Path, name: &str, height: f32) {
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, height), gui.view());
         let snap = sim.snapshot(&gui.theme).unwrap();
         // iced adds the renderer name to the file name and only writes the
         // file when it does not exist yet (the folder is emptied first).
@@ -1457,6 +1693,37 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
         shot(&gui, &out, "settings");
+        // Accounts, plan usage per account, speed and tokens.
+        let mut s = gui.app.settings();
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into() }];
+        s.account = crate::app::AUTO_ACCOUNT.into();
+        s.crew_worker_model = "sonnet".into();
+        gui.app.save_settings(s);
+        let now = chrono::Utc::now().timestamp();
+        gui.usages.insert("default".into(), crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) });
+        gui.usages.insert("work".into(), crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)) });
+        let _ = gui.update(Msg::ShowSettings);
+        gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: None }));
+        gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
+        shot_sized(&gui, &out, "settings-accounts", 1500.0);
+        // Knowledge: a folder, its index and a search.
+        let docs = std::env::temp_dir().join("awak-snapshot-docs");
+        let _ = std::fs::remove_dir_all(&docs);
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("billing.md"), "# Billing\n\nInvoices round tax per line, then sum.\nSee compute_invoice_tax in src/billing.rs.\n").unwrap();
+        let mut s = gui.app.settings();
+        s.knowledge = vec![docs.display().to_string()];
+        gui.app.save_settings(s);
+        gui.page = Page::Knowledge;
+        gui.knowledge.indexes = Some(gui.app.rag.refresh(&[docs.clone()]));
+        gui.knowledge.query = "invoice tax".into();
+        gui.knowledge.hits = Some(gui.app.rag.search(&[docs.clone()], "invoice tax", 5));
+        assert!(!gui.knowledge.hits.as_ref().unwrap().is_empty(), "knowledge search found nothing");
+        shot(&gui, &out, "knowledge");
+        // The New workspace form offers the accounts.
+        let _ = gui.update(Msg::ShowNew);
+        let _ = gui.update(Msg::NewAccount(Choice("work".into(), "Work".into())));
+        shot_sized(&gui, &out, "new-account", 1000.0);
         let _ = gui.update(Msg::ShowHire);
         let _ = gui.update(Msg::HireName("Maya".into()));
         for c in "Pairs with our junior developers; patient, explains the why.".chars() {

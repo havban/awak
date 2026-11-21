@@ -16,24 +16,15 @@ use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, mode
 use crate::app::{Status, shorten};
 use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
 
-/// A colored circle with the crew member's initial.
-pub fn avatar<'a>(name: &str, size: f32) -> Element<'a, Msg> {
-    const COLORS: [Color; 6] =
-        [color!(0xe8a15c), color!(0x7fb5ff), color!(0x6fcf8e), color!(0xb99cff), color!(0xf07272), color!(0x5fd1c9)];
-    let h = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
-    let bg = COLORS[(h as usize) % COLORS.len()];
-    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-    container(text(initial).font(BOLD).size(size * 0.48).color(color!(0x16181d)))
-        .width(size)
-        .height(size)
-        .center_x(size)
-        .center_y(size)
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            border: Border { radius: Radius::new(size / 2.0), ..Border::default() },
-            ..container::Style::default()
-        })
-        .into()
+/// The crew member's anime-style portrait (see avatar.rs), round.
+pub fn avatar<'a>(name: &str, gender: Gender, look: u32, size: f32) -> Element<'a, Msg> {
+    let handle = iced::widget::svg::Handle::from_memory(crate::avatar::svg(name, gender, look).into_bytes());
+    iced::widget::svg(handle).width(size).height(size).into()
+}
+
+/// A crew member's portrait.
+pub fn crew_avatar<'a>(c: &Crew, size: f32) -> Element<'a, Msg> {
+    avatar(&c.name, c.gender, c.look, size)
 }
 
 impl Gui {
@@ -177,6 +168,12 @@ impl Gui {
                 self.hire.name = crew::random_name(self.hire.gender, &taken);
             }
             Msg::HireGender(g) => self.hire.gender = g,
+            Msg::HireLook => self.hire.look = self.hire.look.wrapping_add(1),
+            Msg::NewLook(id) => {
+                if let Err(e) = crew::new_look(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
             Msg::HirePreset(p) => {
                 if let Some(pr) = PRESETS.iter().find(|x| x.name == p.0) {
                     self.hire.traits = pr.traits;
@@ -206,7 +203,8 @@ impl Gui {
                     cwd: self.new.cwd.clone(),
                     model: Some(self.hire.model.clone()).filter(|m| !m.trim().is_empty()),
                     permission_mode: self.hire.mode.map(|m| m.0.to_string()),
-                    account: None,
+                    account: Some(self.hire.account.clone()).filter(|a| !a.is_empty()),
+                    look: self.hire.look,
                 };
                 let app = self.app.clone();
                 return Task::perform(
@@ -387,7 +385,7 @@ review, and what is next. Use `awak job list` for your board."
             .align_y(Alignment::Center),
             rule::horizontal(1),
             row![
-                avatar(&f.name, 44.0),
+                column![avatar(&f.name, f.gender, f.look, 72.0), small("New look", "ghost", Msg::HireLook)].spacing(4).align_x(Alignment::Center),
                 column![
                     label("Name"),
                     row![
@@ -425,6 +423,9 @@ review, and what is next. Use `awak job list` for your board."
         ]
         .spacing(12)
         .max_width(720);
+        if let Some(p) = self.account_picker(&f.account, true, Msg::HireAccount) {
+            col = col.push(p);
+        }
         if let Some(e) = &f.error {
             col = col.push(text(e).color(RED).size(13));
         }
@@ -444,7 +445,11 @@ review, and what is next. Use `awak job list` for your board."
         let (status, scolor) = self.crew_status(c);
         let count = |col| self.crew_jobs(&c.id).filter(|j| j.column == col).count();
         let mut header = row![
-            avatar(&c.name, 40.0),
+            if c.active() {
+                Element::from(column![crew_avatar(c, 56.0), small("New look", "ghost", Msg::NewLook(c.id.clone()))].spacing(2).align_x(Alignment::Center))
+            } else {
+                crew_avatar(c, 56.0)
+            },
             column![
                 row![text(&c.name).font(BOLD).size(17), muted(c.gender.pronouns()).size(12), text(status).size(12.5).color(scolor)]
                     .spacing(8)
@@ -613,7 +618,11 @@ review, and what is next. Use `awak job list` for your board."
         let mut c = column![].spacing(6);
         if show_crew {
             let name = self.crew_name(&j.crew);
-            c = c.push(row![avatar(name, 18.0), muted(name).size(12)].spacing(6).align_y(Alignment::Center));
+            let face: Element<Msg> = match self.crews.iter().find(|x| x.id == j.crew) {
+                Some(x) => crew_avatar(x, 18.0),
+                None => space().width(18).into(),
+            };
+            c = c.push(row![face, muted(name).size(12)].spacing(6).align_y(Alignment::Center));
         }
         c = c.push(text(&j.title).font(BOLD).size(14));
         if j.failed {
@@ -876,7 +885,7 @@ review, and what is next. Use `awak job list` for your board."
         let (status, scolor) = self.crew_status(c);
         let review = self.crew_jobs(&c.id).filter(|j| j.column == Col::Review).count();
         let ring = c.active() && scolor == ORANGE;
-        let mut top = row![avatar(&c.name, 22.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
+        let mut top = row![crew_avatar(c, 30.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
             .spacing(8)
             .align_y(Alignment::Center);
         top = top.push(space().width(Length::Fill));

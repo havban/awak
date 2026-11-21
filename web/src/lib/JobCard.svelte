@@ -1,6 +1,8 @@
 <script lang="ts">
   import { ago, api, go, run, wsById, type Job } from './store.svelte'
   import { md } from './format'
+  import Avatar from './Avatar.svelte'
+  import { crewById } from './store.svelte'
 
   let { job, showCrew = '' }: { job: Job; showCrew?: string } = $props()
   let open = $state(false)
@@ -34,7 +36,7 @@
   <button class="title" onclick={() => (open = !open)}>
     <span class="t">{job.title}</span>
     <span class="meta">
-      {#if showCrew}<span class="chip">{showCrew}</span>{/if}
+      {#if showCrew}<span class="who"><Avatar crew={crewById(job.crew)} size={18} />{showCrew}</span>{/if}
       {#if job.failed}<span class="chip bad">failed</span>{/if}
       {#if job.feedback.length}<span class="chip">sent back ×{job.feedback.length}</span>{/if}
       <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
@@ -106,6 +108,12 @@
     flex-wrap: wrap;
     align-items: center;
     font-size: 11.5px;
+  }
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--muted);
   }
   .bad {
     color: var(--red);

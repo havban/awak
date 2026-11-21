@@ -10,6 +10,7 @@
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
 mod app;
+mod avatar;
 mod chat;
 mod crew;
 #[cfg(feature = "gui")]

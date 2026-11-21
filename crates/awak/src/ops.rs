@@ -481,3 +481,93 @@ pub async fn idle_reaper(app: Shared) {
         }
     }
 }
+
+/// Checks and completes settings before they are saved (web and desktop):
+/// known permission modes, accounts with an id and a config folder of their
+/// own (created), account choices that exist, trimmed folder lists.
+pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow::Result<()> {
+    use crate::app::{AUTO_ACCOUNT, DEFAULT_ACCOUNT};
+    for m in [&s.permission_mode, &s.quick_permission_mode] {
+        if !MODES.iter().any(|(x, _)| x == m) {
+            bail!("unknown permission mode {m}");
+        }
+    }
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
+        *f = f.trim().to_string();
+    }
+    let mut seen = std::collections::HashSet::new();
+    for a in s.accounts.iter_mut() {
+        a.name = a.name.trim().to_string();
+        if a.name.is_empty() {
+            bail!("every account needs a name");
+        }
+        if a.id.trim().is_empty() {
+            let slug: String = a.name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            a.id = slug.trim_matches('-').to_string();
+        }
+        if a.id.is_empty() || a.id == DEFAULT_ACCOUNT || a.id == AUTO_ACCOUNT || !seen.insert(a.id.clone()) {
+            bail!("pick another name than {}", a.name);
+        }
+        if a.config_dir.trim().is_empty() {
+            a.config_dir = format!("~/.claude-{}", a.id);
+        }
+        let dir = expand(a.config_dir.trim());
+        if dir == expand("~/.claude") {
+            bail!("~/.claude is the default account; give {} its own folder", a.name);
+        }
+        std::fs::create_dir_all(&dir).with_context(|| a.config_dir.clone())?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let ids: Vec<String> = std::iter::once(DEFAULT_ACCOUNT.to_string()).chain(s.accounts.iter().map(|a| a.id.clone())).collect();
+    for a in [&mut s.account, &mut s.quick_account] {
+        if a.as_str() != AUTO_ACCOUNT && !ids.contains(a) {
+            *a = DEFAULT_ACCOUNT.into();
+        }
+    }
+    s.knowledge = s.knowledge.iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+    s.crew_max_subagents = s.crew_max_subagents.clamp(1, 10);
+    let _ = app;
+    Ok(())
+}
+
+/// Whether an account is signed in, from `claude auth status` (no tokens).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AccountStatus {
+    pub logged_in: bool,
+    pub email: Option<String>,
+    pub expires: Option<String>,
+    pub method: Option<String>,
+}
+
+pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
+    if !app.accounts().iter().any(|a| a.id == id) {
+        bail!("no such account");
+    }
+    let mut cmd = tokio::process::Command::new(&app.claude);
+    cmd.args(["auth", "status", "--json"]).envs(app.account_env(Some(id))).env("PATH", &app.path).kill_on_drop(true);
+    for k in crate::app::API_KEY_VARS {
+        cmd.env_remove(k);
+    }
+    let out = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await.context("claude auth status timed out")??;
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let s = |k: &str| v[k].as_str().map(str::to_string);
+    Ok(AccountStatus { logged_in: v["loggedIn"].as_bool().unwrap_or(false), email: s("email"), expires: s("loginExpiresAt"), method: s("authMethod") })
+}
+
+/// Signing in needs Claude's own interface: opens it in a terminal
+/// workspace for the account, where `/login` shows the link and takes the
+/// code. Reuses that workspace if it is still there.
+pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
+    if !app.accounts().iter().any(|a| a.id == id) {
+        bail!("no such account");
+    }
+    if !term::available() {
+        bail!("signing in from awak needs tmux (macOS: brew install tmux)");
+    }
+    let name = format!("login-{id}");
+    if let Some(w) = app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {
+        return Ok(w);
+    }
+    create(app, NewWs { name: Some(name), cwd: "~".into(), kind: Some(Kind::Terminal), account: Some(id.to_string()), ..NewWs::default() }).await
+}

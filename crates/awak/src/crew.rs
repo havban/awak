@@ -170,9 +170,17 @@ pub struct Crew {
     /// takes the account with the most plan left). None: the setting.
     #[serde(default)]
     pub account: Option<String>,
+    /// Which avatar: bumped by "New look" (see avatar.rs).
+    #[serde(default)]
+    pub look: u32,
 }
 
 impl Crew {
+    /// Their anime-style portrait, as SVG.
+    pub fn avatar(&self) -> String {
+        crate::avatar::svg(&self.name, self.gender, self.look)
+    }
+
     pub fn active(&self) -> bool {
         self.archived_at.is_none()
     }
@@ -240,6 +248,8 @@ pub struct Hire {
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub account: Option<String>,
+    /// The avatar picked on the hire form.
+    pub look: u32,
 }
 
 fn new_id() -> String {
@@ -397,6 +407,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         brief: h.brief.trim().to_string(),
         archived_at: None,
         account: h.account.clone().filter(|a| !a.trim().is_empty()),
+        look: h.look,
     };
     let mem = memory_path(app, &id);
     std::fs::create_dir_all(mem.parent().unwrap())?;
@@ -734,6 +745,18 @@ pub fn delete_job(app: &Shared, job: &str) {
     app.jobs.lock().unwrap().retain(|j| j.id != job);
     broadcast(app);
     dispatch(app);
+}
+
+/// A new avatar for a crew member.
+pub fn new_look(app: &Shared, id: &str) -> anyhow::Result<Crew> {
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.look = c.look.wrapping_add(1);
+        c.clone()
+    };
+    broadcast(app);
+    Ok(c)
 }
 
 /// Board summary for `awak job list` and `awak crew`.

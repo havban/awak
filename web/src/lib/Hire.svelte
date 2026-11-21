@@ -2,6 +2,8 @@
   import { api, go, run, s, type Traits } from './store.svelte'
   import TopBar from './TopBar.svelte'
   import AccountSelect from './AccountSelect.svelte'
+  import Avatar from './Avatar.svelte'
+  import { onMount } from 'svelte'
 
   const keys: (keyof Traits)[] = ['verbosity', 'formality', 'warmth', 'directness', 'humor', 'updates']
 
@@ -15,6 +17,16 @@
   let mode = $state(s.settings?.permission_mode ?? 'default')
   let why = $state('')
   let account = $state('')
+  let look = $state(0)
+  // A name chosen here (random until typed), so the preview is the face
+  // they will really get.
+  let autoName = true
+  async function randomName() {
+    const r = await api('POST', '/api/crew/random-name', { gender }).catch(() => null)
+    if (r?.name) name = r.name
+    autoName = true
+  }
+  onMount(randomName)
   let suggesting = $state(false)
   let busy = $state(false)
 
@@ -38,7 +50,7 @@
     preset = r.preset
     traits = { ...r.traits }
     if (r.gender) gender = r.gender
-    if (r.name && !name.trim()) name = r.name
+    if (r.name && (autoName || !name.trim())) name = r.name
     why = r.why ?? ''
   }
 
@@ -46,7 +58,7 @@
     e.preventDefault()
     busy = true
     const c = await run(
-      api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode, account: account || null }),
+      api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode, account: account || null, look }),
     )
     busy = false
     if (c) go({ k: 'crew', id: c.id, tab: 'chat' }, 'replace')
@@ -64,10 +76,20 @@
       {#if why}<span class="muted why">{why}</span>{/if}
     </div>
 
+    <div class="who">
+      <Avatar {name} {gender} {look} size={112} />
+      <div class="grow col">
+        <div class="row">
+          <button type="button" class="small" onclick={() => look++}>New look</button>
+          <button type="button" class="small ghost" onclick={randomName}>Another name</button>
+        </div>
+        <p class="muted small">Their portrait comes from their name; New look draws another.</p>
+      </div>
+    </div>
     <div class="fields">
-      <label class="field">Name <input bind:value={name} placeholder="a random name" /></label>
+      <label class="field">Name <input bind:value={name} oninput={() => (autoName = false)} placeholder="a name" /></label>
       <label class="field">Gender
-        <select bind:value={gender}>{#each s.genders as g}<option value={g.id}>{g.label} ({g.pronouns})</option>{/each}</select>
+        <select bind:value={gender} onchange={() => autoName && randomName()}>{#each s.genders as g}<option value={g.id}>{g.label} ({g.pronouns})</option>{/each}</select>
       </label>
     </div>
 
@@ -107,6 +129,16 @@
 </div>
 
 <style>
+  .who {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
   .why {
     margin-left: 8px;
     font-size: 13px;

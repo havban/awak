@@ -1,5 +1,6 @@
 <script lang="ts">
   import { crewStatus, go, jobsOf, s, shortPath, statusLabel, wsById, type View } from './store.svelte'
+  import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
   const isWs = (id: string) => s.view.k === 'ws' && s.view.id === id
@@ -43,7 +44,7 @@
       {@const desk = wsById(c.desk)}
       <button class="item" class:active={isCrew(c.id)} class:ring={st === 'waiting'} onclick={() => go({ k: 'crew', id: c.id, tab: 'chat' })}>
         <div class="line">
-          <span class="dot {st}"></span>
+          <span class="face"><Avatar crew={c} size={30} /><span class="dot {st}"></span></span>
           <span class="name">{c.name}</span>
           <span class="chip">{c.preset}</span>
           <span class="grow"></span>
@@ -231,6 +232,18 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+  .face {
+    position: relative;
+    flex: none;
+  }
+  .face .dot {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    border: 2px solid var(--panel);
+    width: 11px;
+    height: 11px;
   }
   .icon {
     width: 9px;
