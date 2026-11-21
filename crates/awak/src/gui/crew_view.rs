@@ -206,6 +206,7 @@ impl Gui {
                     cwd: self.new.cwd.clone(),
                     model: Some(self.hire.model.clone()).filter(|m| !m.trim().is_empty()),
                     permission_mode: self.hire.mode.map(|m| m.0.to_string()),
+                    account: None,
                 };
                 let app = self.app.clone();
                 return Task::perform(

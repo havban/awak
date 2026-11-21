@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, go, run, s, shortPath, statusLabel, type Ws } from './store.svelte'
+  import { accountName, api, go, kTokens, run, s, shortPath, statusLabel, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -49,6 +49,8 @@
       {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
       <span>{shortPath(ws.cwd)}</span>
       {#if ws.model}<span>· {ws.model}</span>{/if}
+      {#if s.accounts.length > 1}<span>· {accountName(ws.account)}</span>{/if}
+      {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
   <select value={ws.permission_mode} onchange={setMode} title="Permission mode">
@@ -125,6 +127,9 @@
   }
   .branch {
     color: var(--purple);
+  }
+  .big {
+    color: var(--orange);
   }
   select {
     max-width: 200px;

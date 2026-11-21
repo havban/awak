@@ -77,6 +77,13 @@ pub struct Workspace {
     /// The job this worker runs.
     #[serde(default)]
     pub job: Option<String>,
+    /// Claude account (see `Account`); None: the default login (~/.claude).
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Tokens in Claude's context after the last reply (prompt, history,
+    /// cache), to see when a fresh conversation would be cheaper.
+    #[serde(default)]
+    pub context_tokens: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -90,6 +97,22 @@ pub struct Usage {
     pub five_hour: Option<(f64, i64)>,
     pub seven_day: Option<(f64, i64)>,
 }
+
+/// A Claude login. Each account has its own config folder
+/// (`CLAUDE_CONFIG_DIR`), so several plans can be used side by side.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    /// Config folder, e.g. ~/.claude-work. Empty: the default (~/.claude).
+    pub config_dir: String,
+}
+
+/// The default login (~/.claude), always available.
+pub const DEFAULT_ACCOUNT: &str = "default";
+/// Pick the account with the most plan left when a workspace is created.
+pub const AUTO_ACCOUNT: &str = "auto";
 
 /// Defaults for new workspaces and quick prompts (Settings page).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -108,6 +131,21 @@ pub struct Settings {
     pub crew_max_subagents: u8,
     /// Minutes between reminders about jobs waiting for review (0: never).
     pub crew_reminder_minutes: u32,
+    /// Extra Claude logins besides the default one.
+    pub accounts: Vec<Account>,
+    /// Account for new workspaces and crew: an account id, "default" or
+    /// "auto". Quick prompts have their own.
+    pub account: String,
+    pub quick_account: String,
+    /// Model for crew members' sub-agents (jobs); empty: the crew member's.
+    /// A cheaper model here saves plan usage on routine jobs.
+    pub crew_worker_model: String,
+    /// Stop chat processes idle this long (they resume when used); 0: never.
+    pub idle_stop_minutes: u32,
+    /// Give agents the awak `search` tool over the indexed folders.
+    pub rag: bool,
+    /// Folders indexed for every agent, besides its own workspace folder.
+    pub knowledge: Vec<String>,
 }
 
 impl Default for Settings {
@@ -122,6 +160,13 @@ impl Default for Settings {
             quick_permission_mode: "default".into(),
             crew_max_subagents: 3,
             crew_reminder_minutes: 30,
+            accounts: vec![],
+            account: DEFAULT_ACCOUNT.into(),
+            quick_account: DEFAULT_ACCOUNT.into(),
+            crew_worker_model: String::new(),
+            idle_stop_minutes: 30,
+            rag: true,
+            knowledge: vec![],
         }
     }
 }
@@ -149,6 +194,8 @@ pub enum Out {
     Scheds { list: Vec<Schedule> },
     /// Plan usage reported by Claude (subscription logins only).
     Usage { usage: Usage },
+    /// Plan usage of one account.
+    AccountUsage { account: String, usage: Usage },
     /// Crew members and their jobs changed.
     Crews { crews: Vec<crate::crew::Crew>, jobs: Vec<crate::crew::Job> },
     /// A turn finished; `text` is the final reply.
@@ -168,6 +215,9 @@ pub struct App {
     pub procs: Mutex<HashMap<String, ChatProc>>,
     pub schedules: Mutex<Vec<Schedule>>,
     pub usage: Mutex<Option<Usage>>,
+    /// Plan usage per account id.
+    pub usages: Mutex<HashMap<String, Usage>>,
+    pub rag: crate::rag::Rag,
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
     pub jobs: Mutex<Vec<crate::crew::Job>>,
@@ -194,6 +244,7 @@ impl App {
         let settings: Settings = read_json(&data.join("settings.json")).unwrap_or_default();
         let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
         let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
+        let usages: HashMap<String, Usage> = read_json(&data.join("usage.json")).unwrap_or_default();
         let (tx, _) = broadcast::channel(1024);
         Ok(App {
             socket: crate::ipc::socket_path(&data),
@@ -206,6 +257,8 @@ impl App {
             procs: Mutex::new(HashMap::new()),
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
+            usages: Mutex::new(usages),
+            rag: crate::rag::Rag::default(),
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
             jobs: Mutex::new(jobs),
@@ -331,12 +384,90 @@ impl App {
     /// other workspaces.
     pub fn child_env(&self, w: &Workspace) -> Vec<(String, String)> {
         let dir = self.bin.parent().map(Path::to_path_buf).unwrap_or_default();
-        vec![
+        let mut env = self.account_env(w.account.as_deref());
+        env.extend([
             ("AWAK_SOCKET".into(), self.socket.display().to_string()),
             ("AWAK_WORKSPACE".into(), w.id.clone()),
             ("AWAK_WORKSPACE_NAME".into(), w.name.clone()),
             ("PATH".into(), format!("{}:{}", dir.display(), self.path)),
-        ]
+        ]);
+        env
+    }
+
+    /// The account's config folder for Claude, if it is not the default.
+    pub fn account_env(&self, account: Option<&str>) -> Vec<(String, String)> {
+        match self.account(account) {
+            Some(a) if !a.config_dir.trim().is_empty() => {
+                vec![("CLAUDE_CONFIG_DIR".into(), crate::ops::expand(a.config_dir.trim()))]
+            }
+            _ => vec![],
+        }
+    }
+
+    pub fn account(&self, id: Option<&str>) -> Option<Account> {
+        let id = id.filter(|i| !i.is_empty() && *i != DEFAULT_ACCOUNT)?;
+        self.settings.lock().unwrap().accounts.iter().find(|a| a.id == id).cloned()
+    }
+
+    /// All accounts, the default first.
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut all = vec![Account { id: DEFAULT_ACCOUNT.into(), name: "Default".into(), config_dir: String::new() }];
+        all.extend(self.settings.lock().unwrap().accounts.iter().cloned());
+        all
+    }
+
+    /// Resolves "auto" (or an unknown id) to a real account: the one with the
+    /// most of its 5-hour window left, then its weekly window. Accounts that
+    /// never reported usage count as fresh.
+    pub fn resolve_account(&self, wanted: &str) -> String {
+        let all = self.accounts();
+        if wanted != AUTO_ACCOUNT {
+            return if all.iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
+        }
+        let usages = self.usages.lock().unwrap().clone();
+        let now = Utc::now().timestamp();
+        // A window that has reset is empty again.
+        let used = |w: Option<(f64, i64)>| w.filter(|(_, reset)| *reset == 0 || *reset > now).map(|(u, _)| u).unwrap_or(0.0);
+        all.iter()
+            .map(|a| {
+                let u = usages.get(&a.id).cloned().unwrap_or_default();
+                (a.id.clone(), used(u.five_hour), used(u.seven_day))
+            })
+            .min_by(|x, y| (x.1, x.2).partial_cmp(&(y.1, y.2)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|x| x.0)
+            .unwrap_or_else(|| DEFAULT_ACCOUNT.into())
+    }
+
+    /// Stores an account's plan usage as Claude reported it.
+    pub fn set_usage(&self, account: Option<&str>, usage: Usage) {
+        let id = account.filter(|a| !a.is_empty()).unwrap_or(DEFAULT_ACCOUNT).to_string();
+        let all = {
+            let mut u = self.usages.lock().unwrap();
+            u.insert(id.clone(), usage.clone());
+            u.clone()
+        };
+        write_json(&self.data.join("usage.json"), &all);
+        if id == DEFAULT_ACCOUNT || self.usage.lock().unwrap().is_none() {
+            *self.usage.lock().unwrap() = Some(usage.clone());
+            self.emit(Out::Usage { usage: usage.clone() });
+        }
+        self.emit(Out::AccountUsage { account: id, usage });
+    }
+
+    /// Claude flags that add awak's MCP server (the `search` tool), allowed
+    /// without a permission prompt. Stdio MCP servers do not inherit Claude's
+    /// environment, so the server is told who is asking.
+    pub fn mcp_args(&self, w: &Workspace) -> Vec<String> {
+        if !self.settings.lock().unwrap().rag {
+            return vec![];
+        }
+        let cfg = json!({"mcpServers": {"awak": {
+            "type": "stdio",
+            "command": self.bin.display().to_string(),
+            "args": ["mcp"],
+            "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
+        }}});
+        vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), "mcp__awak__search".into()]
     }
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
@@ -354,7 +485,14 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id
-        )
+        ) + if self.settings.lock().unwrap().rag {
+            "\n\nThe awak MCP server gives you a `search` tool: keyword search over this workspace's folder and the \
+user's knowledge folders, returning the best matching file chunks with line numbers. To find where something is \
+or how it is done, call it first instead of broad grep/glob runs or reading many whole files, then read only the \
+lines you need. It saves time and context."
+        } else {
+            ""
+        }
     }
 }
 

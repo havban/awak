@@ -19,6 +19,7 @@ portable-pty = "0.9"
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 base64 = "0.22"
 web-push-native = "0.5"
+ignore = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 croner = "2"

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, go, run, s, type Traits } from './store.svelte'
   import TopBar from './TopBar.svelte'
+  import AccountSelect from './AccountSelect.svelte'
 
   const keys: (keyof Traits)[] = ['verbosity', 'formality', 'warmth', 'directness', 'humor', 'updates']
 
@@ -13,6 +14,7 @@
   let model = $state(s.settings?.model ?? '')
   let mode = $state(s.settings?.permission_mode ?? 'default')
   let why = $state('')
+  let account = $state('')
   let suggesting = $state(false)
   let busy = $state(false)
 
@@ -44,7 +46,7 @@
     e.preventDefault()
     busy = true
     const c = await run(
-      api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode }),
+      api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode, account: account || null }),
     )
     busy = false
     if (c) go({ k: 'crew', id: c.id, tab: 'chat' })
@@ -98,6 +100,7 @@
         <select bind:value={mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
       </label>
     </div>
+    <AccountSelect bind:value={account} inherit />
     <datalist id="hmodels"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
     <div><button class="primary" disabled={busy || !cwd.trim()}>Hire</button></div>
   </form>

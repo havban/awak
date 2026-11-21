@@ -620,6 +620,7 @@ impl Gui {
             Out::Notify { id, title, body } => self.notify(id, title, body),
             Out::Scheds { list } => self.schedules = list,
             Out::Usage { usage } => self.usage = Some(usage),
+            Out::AccountUsage { .. } => {}
             Out::Crews { crews, jobs } => {
                 self.crews = crews;
                 self.jobs = jobs;
@@ -952,6 +953,7 @@ impl Gui {
                     prompt: Some(self.new.prompt.text()),
                     from: None,
                     oneshot: self.new.quick,
+                    account: None,
                 };
                 let app = self.app.clone();
                 return Task::perform(
@@ -1209,6 +1211,8 @@ mod tests {
             persona: String::new(),
             crew: None,
             job: None,
+            account: None,
+            context_tokens: 0,
             created_at: now,
             updated_at: now,
         };

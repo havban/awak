@@ -43,6 +43,9 @@ pub struct NewWs {
     pub from: Option<String>,
     #[serde(default)]
     pub oneshot: bool,
+    /// Claude account id, "default" or "auto"; None: the setting.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
@@ -63,6 +66,12 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     if b.kind.is_none() && !b.oneshot {
         b.kind = Some(s.kind);
     }
+    let wanted = b
+        .account
+        .clone()
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(|| if b.oneshot { s.quick_account.clone() } else { s.account.clone() });
+    let account = app.resolve_account(&wanted);
     let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
         .with_context(|| format!("folder {}", b.cwd))?
         .display()
@@ -114,6 +123,8 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         persona: String::new(),
         crew: None,
         job: None,
+        account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
+        context_tokens: 0,
         created_at: now,
         updated_at: now,
     };
@@ -413,4 +424,60 @@ pub fn list_dirs(path: &str) -> anyhow::Result<(String, Option<String>, Vec<Stri
         .collect();
     dirs.sort_by_key(|d| d.to_lowercase());
     Ok((p.display().to_string(), p.parent().map(|x| x.display().to_string()), dirs))
+}
+
+/// Folders the `search` tool looks in for a workspace. `scope`: "workspace"
+/// (its folder, and crew memory for crew), "knowledge" (the knowledge
+/// folders) or "all".
+pub fn rag_roots(app: &Shared, ws: Option<&Workspace>, scope: &str) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![];
+    if scope != "knowledge" {
+        if let Some(w) = ws {
+            roots.push(std::path::PathBuf::from(&w.cwd));
+            if w.crew.is_some() {
+                roots.push(crate::crew::memory_dir(app));
+            }
+        }
+    }
+    if scope != "workspace" || ws.is_none() {
+        for k in app.settings().knowledge {
+            if !k.trim().is_empty() {
+                roots.push(std::path::PathBuf::from(expand(k.trim())));
+            }
+        }
+    }
+    roots
+}
+
+/// Searches for an agent (or the web app) without blocking the runtime.
+pub async fn rag_search(app: &Shared, ws: Option<&str>, query: &str, k: usize, scope: &str) -> anyhow::Result<Vec<crate::rag::Hit>> {
+    let w = ws.and_then(|id| app.resolve(id));
+    let roots = rag_roots(app, w.as_ref(), scope);
+    if roots.is_empty() {
+        bail!("nothing to search: no workspace folder or knowledge folders");
+    }
+    let (a, q) = (app.clone(), query.to_string());
+    Ok(tokio::task::spawn_blocking(move || a.rag.search(&roots, &q, k)).await?)
+}
+
+/// Stops chat processes that have been idle for `idle_stop_minutes`. Their
+/// conversation resumes (`--resume`) with the next message; meanwhile the
+/// memory is free for other agents (small servers run out fast).
+pub async fn idle_reaper(app: Shared) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let minutes = app.settings().idle_stop_minutes;
+        if minutes == 0 {
+            continue;
+        }
+        let cutoff = Utc::now() - chrono::Duration::minutes(minutes as i64);
+        let running: Vec<String> = app.procs.lock().unwrap().keys().cloned().collect();
+        for id in running {
+            let Some(w) = app.get(&id) else { continue };
+            if w.kind == Kind::Chat && w.status == Status::Idle && w.pending.is_empty() && w.session_id.is_some() && w.updated_at < cutoff {
+                tracing::info!("stopping idle {} (resumes with the next message)", w.name);
+                chat::stop(&app, &id);
+            }
+        }
+    }
 }

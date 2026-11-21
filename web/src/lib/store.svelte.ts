@@ -21,6 +21,8 @@ export interface Ws {
   persona: string
   crew: string | null
   job: string | null
+  account: string | null
+  context_tokens: number
   created_at: string
   updated_at: string
 }
@@ -59,6 +61,7 @@ export interface Crew {
   created_at: string
   brief: string
   archived_at: string | null
+  account: string | null
 }
 
 export type Column = 'backlog' | 'doing' | 'review' | 'done'
@@ -89,6 +92,19 @@ export interface Settings {
   quick_permission_mode: string
   crew_max_subagents: number
   crew_reminder_minutes: number
+  accounts: Account[]
+  account: string
+  quick_account: string
+  crew_worker_model: string
+  idle_stop_minutes: number
+  rag: boolean
+  knowledge: string[]
+}
+
+export interface Account {
+  id: string
+  name: string
+  config_dir: string
 }
 
 export interface Usage {
@@ -114,6 +130,7 @@ export type View =
   | { k: 'hire' }
   | { k: 'crew'; id: string; tab: 'chat' | 'board' | 'memory' | 'about' }
   | { k: 'board' }
+  | { k: 'knowledge' }
 
 function savedView(): View {
   try {
@@ -137,6 +154,8 @@ export const s = $state({
   jobs: [] as Job[],
   settings: null as Settings | null,
   usage: null as Usage | null,
+  accounts: [] as Account[],
+  usages: {} as Record<string, Usage>,
   presets: [] as { name: string; blurb: string; traits: Traits }[],
   traits: [] as { name: string; low: string; high: string }[],
   modes: [] as { id: string; label: string }[],
@@ -213,6 +232,8 @@ export async function loadState() {
   s.jobs = st.jobs
   s.settings = st.settings
   s.usage = st.usage
+  s.accounts = st.accounts
+  s.usages = st.usages ?? {}
   s.home = st.home
   s.host = st.host
   s.version = st.version
@@ -291,6 +312,9 @@ function onMessage(m: any) {
       break
     case 'usage':
       s.usage = m.usage
+      break
+    case 'accountusage':
+      s.usages[m.account] = m.usage
       break
     case 'crews':
       s.crews = m.crews
@@ -380,4 +404,12 @@ export function ago(iso: string | null | undefined): string {
   if (sec < 3600) return `${Math.floor(sec / 60)} min ago`
   if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`
   return new Date(iso).toLocaleDateString()
+}
+
+export const accountName = (id: string | null | undefined) =>
+  s.accounts.find((a) => a.id === (id || 'default'))?.name ?? id ?? 'Default'
+
+/** "45k" */
+export function kTokens(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
 }

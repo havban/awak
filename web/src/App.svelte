@@ -12,6 +12,7 @@
   import CrewPage from './lib/CrewPage.svelte'
   import Board from './lib/Board.svelte'
   import TopBar from './lib/TopBar.svelte'
+  import Knowledge from './lib/Knowledge.svelte'
 
   let tokenInput = $state('')
   let loginError = $state('')
@@ -106,6 +107,8 @@
         <Schedules />
       {:else if v.k === 'settings'}
         <Settings />
+      {:else if v.k === 'knowledge'}
+        <Knowledge />
       {:else if v.k === 'hire'}
         <Hire />
       {:else if v.k === 'board'}

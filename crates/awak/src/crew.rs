@@ -166,6 +166,10 @@ pub struct Crew {
     /// Let go: kept read-only with their past jobs, chats and memory.
     #[serde(default)]
     pub archived_at: Option<DateTime<Utc>>,
+    /// Claude account for their chat and jobs: an id or "auto" (each job
+    /// takes the account with the most plan left). None: the setting.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 impl Crew {
@@ -235,6 +239,7 @@ pub struct Hire {
     pub cwd: String,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    pub account: Option<String>,
 }
 
 fn new_id() -> String {
@@ -373,6 +378,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
             kind: Some(Kind::Chat),
             model: h.model.clone(),
             permission_mode: Some(permission_mode.clone()),
+            account: h.account.clone(),
             ..NewWs::default()
         },
     )
@@ -390,6 +396,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         created_at: Utc::now(),
         brief: h.brief.trim().to_string(),
         archived_at: None,
+        account: h.account.clone().filter(|a| !a.trim().is_empty()),
     };
     let mem = memory_path(app, &id);
     std::fs::create_dir_all(mem.parent().unwrap())?;
@@ -623,14 +630,18 @@ pub fn dispatch(app: &Shared) {
 
 async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     let c = get(app, &j.crew).ok_or_else(|| anyhow!("crew member is gone"))?;
+    // Routine jobs can run on a cheaper model than the crew member's chat.
+    let worker_model = app.settings().crew_worker_model;
+    let model = if worker_model.trim().is_empty() { c.model.clone() } else { Some(worker_model) };
     let w = ops::create(
         app,
         NewWs {
             name: Some(format!("{}-job", c.name.to_lowercase())),
             cwd: c.cwd.clone(),
             kind: Some(Kind::Chat),
-            model: c.model.clone(),
+            model,
             permission_mode: Some(c.permission_mode.clone()),
+            account: c.account.clone(),
             ..NewWs::default()
         },
     )

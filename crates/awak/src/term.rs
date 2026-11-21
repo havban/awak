@@ -94,6 +94,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(s) = &w.session_id {
         c.args(["--resume", s]);
     }
+    c.args(app.mcp_args(w));
     let st = c.status()?;
     if !st.success() {
         anyhow::bail!("tmux new-session failed");

@@ -19,6 +19,7 @@ mod install;
 mod ipc;
 mod ops;
 mod push;
+mod rag;
 mod sched;
 mod term;
 mod update;
@@ -142,6 +143,9 @@ enum Cmd {
     /// Called by Claude Code hooks (internal).
     #[command(hide = true)]
     Hook { event: String },
+    /// MCP server (stdio) with the `search` tool, started by Claude (internal).
+    #[command(hide = true)]
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -235,6 +239,7 @@ fn main() -> anyhow::Result<()> {
             init_tracing();
             rt.block_on(serve(bind, ntfy))
         }
+        Some(Cmd::Mcp) => rt.block_on(mcp()),
         Some(Cmd::Token) => {
             println!("{}", web::token(&data_dir())?);
             Ok(())
@@ -255,6 +260,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
+            rt.spawn(ops::idle_reaper(app.clone()));
             let socket = app.socket.clone();
             let res = gui::run(app);
             let _ = std::fs::remove_file(socket);
@@ -282,6 +288,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
+    tokio::spawn(ops::idle_reaper(app.clone()));
     let push = std::sync::Arc::new(push::Push::load(&data, ntfy)?);
     tokio::spawn(push::run(app.clone(), push.clone()));
     let token = web::token(&data)?;
@@ -477,9 +484,60 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token => {
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Mcp => {
             unreachable!()
         }
+    }
+    Ok(())
+}
+
+/// `awak mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
+/// line) with one tool, `search`, answered by the running app.
+async fn mcp() -> anyhow::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut out = tokio::io::stdout();
+    let tool = json!({
+        "name": "search",
+        "description": "Keyword search over this workspace's folder, the user's knowledge folders and crew memory. \
+Returns the best matching file chunks with line numbers. Use it before broad grep/glob or reading many files; \
+query with identifiers, error messages, file names or a few distinctive words.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "Words to look for"},
+            "limit": {"type": "integer", "description": "How many chunks (default 8, at most 30)"},
+            "scope": {"type": "string", "enum": ["all", "workspace", "knowledge"],
+                      "description": "workspace: this folder only; knowledge: the user's knowledge folders; all (default)"}
+        }, "required": ["query"]}
+    });
+    while let Some(line) = lines.next_line().await? {
+        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = req.get("id").cloned() else { continue }; // notifications
+        let result = match req["method"].as_str().unwrap_or("") {
+            "initialize" => Ok(json!({
+                "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "awak", "version": update::CURRENT},
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": [tool]})),
+            "tools/call" => {
+                let a = &req["params"]["arguments"];
+                let r = call(json!({"op": "rag_search", "workspace": me(), "query": a["query"].as_str().unwrap_or(""),
+                                    "k": a["limit"].as_u64().unwrap_or(8), "scope": a["scope"].as_str().unwrap_or("all")}))
+                .await;
+                Ok(match r {
+                    Ok(v) => json!({"content": [{"type": "text", "text": v["text"].as_str().unwrap_or("")}]}),
+                    Err(e) => json!({"content": [{"type": "text", "text": format!("search failed: {e}")}], "isError": true}),
+                })
+            }
+            m => Err(json!({"code": -32601, "message": format!("unknown method {m}")})),
+        };
+        let reply = match result {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+        };
+        out.write_all(format!("{reply}\n").as_bytes()).await?;
+        out.flush().await?;
     }
     Ok(())
 }

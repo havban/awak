@@ -59,6 +59,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(s) = &w.session_id {
         cmd.args(["--resume", s]);
     }
+    for a in app.mcp_args(w) {
+        cmd.arg(a);
+    }
     if w.crew.is_some() {
         // Crew members keep their memory there and read each other's.
         let dir = crate::crew::memory_dir(app);
@@ -306,6 +309,12 @@ fn handle(app: &Shared, id: &str, v: Value) {
         }
         "assistant" => {
             let text = text_of(&v["message"]["content"]);
+            // Everything Claude read for this reply: its context size.
+            let u = &v["message"]["usage"];
+            let context = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+                .iter()
+                .filter_map(|k| u[*k].as_u64())
+                .sum::<u64>();
             let tool = v["message"]["content"]
                 .as_array()
                 .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
@@ -322,6 +331,9 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 if w.status != Status::Waiting {
                     w.status = Status::Working;
                 }
+                if context > 0 {
+                    w.context_tokens = context;
+                }
             });
         }
         "user" => app.record(id, trim(v)),
@@ -332,8 +344,8 @@ fn handle(app: &Shared, id: &str, v: Value) {
             };
             let usage = crate::app::Usage { five_hour: win("five_hour"), seven_day: win("seven_day") };
             if usage.five_hour.is_some() || usage.seven_day.is_some() {
-                *app.usage.lock().unwrap() = Some(usage.clone());
-                app.emit(Out::Usage { usage });
+                let account = app.get(id).and_then(|w| w.account);
+                app.set_usage(account.as_deref(), usage);
             }
         }
         "control_request" => {

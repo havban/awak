@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, go, s, shortPath } from './store.svelte'
   import TopBar from './TopBar.svelte'
+  import AccountSelect from './AccountSelect.svelte'
 
   let name = $state('')
   let cwd = $state('')
@@ -9,6 +10,7 @@
   let model = $state(s.settings?.model ?? '')
   let mode = $state(s.settings?.permission_mode ?? 'default')
   let promptText = $state('')
+  let account = $state('')
   let busy = $state(false)
   let error = $state('')
   let browse: { path: string; parent: string | null; git: boolean; dirs: string[] } | null = $state(null)
@@ -36,6 +38,7 @@
         model: model || null,
         permission_mode: mode,
         prompt: promptText || null,
+        account: account || null,
       })
       localStorage.setItem('awak-last-cwd', browse?.parent ?? cwd)
       go({ k: 'ws', id: w.id })
@@ -81,6 +84,8 @@
       {#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}
     </select>
   </label>
+
+  <AccountSelect bind:value={account} inherit />
 
   <label>First prompt (optional)
     <textarea bind:value={promptText} rows="4"></textarea>

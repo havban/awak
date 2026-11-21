@@ -112,7 +112,16 @@
   </nav>
 
   <footer>
-    {#if s.usage?.five_hour || s.usage?.seven_day}
+    {#if s.accounts.length > 1}
+      <div class="usage" title="Plan used in the 5-hour window, per account">
+        {#each s.accounts as a}
+          {@const u = s.usages[a.id]?.five_hour}
+          <div class="meter acct" title={resets(u)}>
+            <span>{a.name}</span><div class="bar"><i style="width: {pct(u) ?? 0}%"></i></div><span>{u ? pct(u) + '%' : '–'}</span>
+          </div>
+        {/each}
+      </div>
+    {:else if s.usage?.five_hour || s.usage?.seven_day}
       <div class="usage" title="How much of your Claude plan is used">
         {#if s.usage?.five_hour}
           <div class="meter" title={resets(s.usage.five_hour)}>
@@ -128,6 +137,7 @@
     {/if}
     <div class="links">
       <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
+      <button class="ghost small" class:on={active({ k: 'knowledge' })} onclick={() => go({ k: 'knowledge' })}>⌕ Knowledge</button>
       <button class="ghost small" class:on={active({ k: 'settings' })} onclick={() => go({ k: 'settings' })}>⚙ Settings</button>
     </div>
   </footer>
@@ -298,6 +308,7 @@
     gap: 6px;
   }
   .links {
+    flex-wrap: wrap;
     display: flex;
     gap: 4px;
   }
@@ -316,6 +327,14 @@
     gap: 6px;
     font-size: 11px;
     color: var(--muted);
+  }
+  .meter.acct {
+    grid-template-columns: 64px 1fr 34px;
+  }
+  .meter.acct span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .bar {
     height: 5px;

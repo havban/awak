@@ -92,6 +92,7 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 prompt: s(req, "prompt").map(str::to_string),
                 from: s(req, "from").and_then(|f| app.resolve(f)).map(|w| w.name),
                 oneshot: false,
+                account: s(req, "account").map(str::to_string),
             };
             Ok(serde_json::to_value(ops::create(app, b).await?)?)
         }
@@ -133,6 +134,17 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let w = app.resolve(need("target")?).ok_or_else(|| anyhow!("no such workspace"))?;
             ops::interrupt(app, &w.id);
             Ok(Value::Null)
+        }
+        "rag_search" => {
+            let hits = ops::rag_search(
+                app,
+                s(req, "workspace"),
+                need("query")?,
+                req["k"].as_u64().unwrap_or(8) as usize,
+                s(req, "scope").unwrap_or("all"),
+            )
+            .await?;
+            Ok(json!({"text": crate::rag::format(&hits), "hits": hits}))
         }
         "hook" => {
             ops::hook(app, need("workspace")?, need("event")?, &req["payload"])?;
