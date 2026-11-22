@@ -315,8 +315,13 @@ export function markSeen(id: string) {
 let toastId = 0
 export function toast(t: Omit<Toast, 'id'>) {
   const id = ++toastId
-  s.toasts.push({ id, ...t })
-  setTimeout(() => (s.toasts = s.toasts.filter((x) => x.id !== id)), 7000)
+  // Newest first; only a few are kept.
+  s.toasts = [{ id, ...t }, ...s.toasts].slice(0, 6)
+  setTimeout(() => dismissToast(id), 7000)
+}
+
+export function dismissToast(id: number) {
+  s.toasts = s.toasts.filter((x) => x.id !== id)
 }
 
 /** Opens what a notification is about. */

@@ -13,6 +13,7 @@
   import Board from './lib/Board.svelte'
   import TopBar from './lib/TopBar.svelte'
   import Knowledge from './lib/Knowledge.svelte'
+  import Toasts from './lib/Toasts.svelte'
 
   let tokenInput = $state('')
   let loginError = $state('')
@@ -166,14 +167,7 @@
   </div>
 {/if}
 
-<div class="toasts">
-  {#each s.toasts as t (t.id)}
-    <button class="toast" onclick={() => t.ws && openWs(t.ws)}>
-      <b>{t.title}</b>
-      <span>{t.body}</span>
-    </button>
-  {/each}
-</div>
+<Toasts />
 
 <style>
   .shell {
@@ -223,39 +217,6 @@
   }
   .login h1 img {
     width: 36px;
-  }
-  /* At the top, under the title bar: at the bottom they covered the message
-     box and Send (and the iPad's keyboard bar sits there). */
-  .toasts {
-    position: fixed;
-    right: 12px;
-    top: calc(env(safe-area-inset-top) + 60px);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    z-index: 50;
-    max-width: min(380px, calc(100vw - 24px));
-  }
-  .toast {
-    text-align: left;
-    background: var(--panel2);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
-    border-radius: 8px;
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    box-shadow: 0 6px 24px #0008;
-  }
-  .toast span {
-    color: var(--muted);
-    font-size: 13px;
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
   }
   /* iPad portrait, Slide Over and phones: the list slides over the page. */
   @media (max-width: 900px) {
