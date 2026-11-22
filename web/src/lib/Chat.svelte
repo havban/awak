@@ -187,7 +187,11 @@
       <Perm {ws} req={it.req} open={pendingIds.has(it.req.request_id)} decision={it.decision} />
     {:else if it.k === 'result'}
       <div class="result" class:err={it.ev.is_error}>
-        {it.ev.is_error ? `stopped (${it.ev.subtype})` : 'done'}
+        {it.ev.is_error
+          ? `stopped (${it.ev.subtype})`
+          : it.ev.subtype === 'interim'
+            ? `still working: waiting for ${it.ev.background ?? 1} background task${(it.ev.background ?? 1) === 1 ? '' : 's'}`
+            : 'done'}
         {#if it.ev.duration_ms}· {ago(it.ev.duration_ms)}{/if}
       </div>
     {:else if it.k === 'sys'}

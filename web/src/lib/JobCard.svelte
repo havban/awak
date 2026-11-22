@@ -11,12 +11,9 @@
   let busy = $state(false)
 
   const worker = $derived(wsById(job.worker))
+  /** Finished (old files may still say "review"). */
+  const finished = $derived(job.column === 'done' || job.column === 'review')
 
-  async function approve() {
-    busy = true
-    await run(api('POST', `/api/jobs/${job.id}/approve`))
-    busy = false
-  }
   async function sendBack() {
     if (!feedback.trim()) return
     busy = true
@@ -33,7 +30,7 @@
   }
 </script>
 
-<div class="job" class:failed={job.failed} class:review={job.column === 'review'}>
+<div class="job" class:failed={job.failed}>
   <button class="title" onclick={() => (open = !open)}>
     <span class="t">{job.title}</span>
     <span class="meta">
@@ -47,6 +44,10 @@
     {/if}
   </button>
 
+  <!-- The result shows straight away; the rest on tap. -->
+  {#if finished && job.result && !open}
+    <button class="title preview" onclick={() => (open = true)}>{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</button>
+  {/if}
   {#if open}
     <div class="body">
       {#if job.prompt && job.prompt !== job.title}<div class="prompt">{job.prompt}</div>{/if}
@@ -57,7 +58,7 @@
   {/if}
 
   <div class="actions">
-    {#if job.column === 'review'}
+    {#if finished && !crewById(job.crew)?.archived_at}
       {#if sendingBack}
         <textarea bind:value={feedback} rows="3" placeholder="What should change?"></textarea>
         <div class="row">
@@ -65,12 +66,11 @@
           <button class="small" onclick={() => (sendingBack = false)}>Cancel</button>
         </div>
       {:else}
-        <button class="small primary" disabled={busy} onclick={approve}>Approve</button>
-        <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Send back…</button>
+        <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Not right? Send back…</button>
       {/if}
     {/if}
     {#if worker && !sendingBack}<button class="small ghost" onclick={() => go({ k: 'ws', id: worker.id })}>Open sub-agent</button>{/if}
-    {#if job.column !== 'review' && !sendingBack && !crewById(job.crew)?.archived_at}
+    {#if !sendingBack && !crewById(job.crew)?.archived_at}
       <button class="small ghost danger" onclick={remove}>{job.column === 'doing' ? 'Stop' : 'Remove'}</button>
     {/if}
   </div>
@@ -86,9 +86,6 @@
     flex-direction: column;
     gap: 6px;
   }
-  .job.review {
-    border-color: #6e5aa8;
-  }
   .job.failed {
     border-color: #6b2b2b;
   }
@@ -98,6 +95,12 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .preview {
+    font-size: 13px;
+    color: var(--fg);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .t {
     font-weight: 600;

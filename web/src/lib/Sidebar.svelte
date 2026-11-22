@@ -12,13 +12,12 @@
   function summary(id: string): string {
     const js = jobsOf(id)
     const n = (c: string) => js.filter((j) => j.column === c).length
-    return [n('doing') && `${n('doing')} working`, n('review') && `${n('review')} to review`, n('backlog') && `${n('backlog')} queued`]
+    return [n('doing') && `${n('doing')} working`, n('backlog') && `${n('backlog')} queued`]
       .filter(Boolean)
       .join(' · ')
   }
   const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew))
   const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
-  const review = $derived(s.jobs.filter((j) => j.column === 'review').length)
 
   function pct(v: [number, number] | null | undefined) {
     return v ? Math.round(v[0] * 100) : null
@@ -49,7 +48,6 @@
       {@const st = crewStatus(c)}
       {@const jobs = jobsOf(c.id)}
       {@const doing = jobs.filter((j) => j.column === 'doing')}
-      {@const rev = jobs.filter((j) => j.column === 'review').length}
       {@const desk = wsById(c.desk)}
       <button class="item" class:active={isCrew(c.id)} class:ring={st === 'waiting'} onclick={() => go({ k: 'crew', id: c.id, tab: 'chat' })}>
         <div class="line">
@@ -57,7 +55,6 @@
           <span class="name">{c.name}</span>
           <span class="chip">{c.preset}</span>
           <span class="grow"></span>
-          {#if rev}<span class="badge review" title="waiting for your review">{rev}</span>{/if}
           {#if desk && desk.unread > 0}<span class="badge">{desk.unread}</span>{/if}
         </div>
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
@@ -87,7 +84,7 @@
     {/if}
     {#if crews.length}
       <button class="item small-item" class:active={active({ k: 'board' })} onclick={() => go({ k: 'board' })}>
-        <div class="line"><span class="icon">▦</span> Team board {#if review}<span class="grow"></span><span class="badge review">{review}</span>{/if}</div>
+        <div class="line"><span class="icon">▦</span> Team board</div>
       </button>
     {/if}
 
@@ -296,9 +293,6 @@
     padding: 0 6px;
     min-width: 18px;
     text-align: center;
-  }
-  .badge.review {
-    background: var(--purple);
   }
   .meta {
     display: flex;

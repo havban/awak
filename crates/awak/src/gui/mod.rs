@@ -86,7 +86,6 @@ pub enum Msg {
     JobTitle(String),
     JobPrompt(text_editor::Action),
     AddJob,
-    ApproveJob(String),
     Feedback(String, String),
     SendBack(String),
     DeleteJob(String),
@@ -334,7 +333,6 @@ pub enum SettingsField {
     IdleStop(u32),
     Rag(bool),
     CrewLimit(u8),
-    CrewReminder(u32),
     Folder(String),
     Model(String),
     Mode(Mode),
@@ -920,7 +918,6 @@ impl Gui {
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::Rag(on) => s.rag = on,
-                    SettingsField::CrewReminder(m) => s.crew_reminder_minutes = m,
                 }
             }
             Msg::SaveSettings => {
@@ -1303,7 +1300,6 @@ impl Gui {
             | Msg::JobTitle(_)
             | Msg::JobPrompt(_)
             | Msg::AddJob
-            | Msg::ApproveJob(_)
             | Msg::Feedback(..)
             | Msg::SendBack(_)
             | Msg::DeleteJob(_)
@@ -1500,7 +1496,7 @@ mod tests {
         std::fs::write(dir.join("jobs.json"), json!([
             {"id": "j1", "crew": "c1", "title": "Add rate limiting to the cart API", "prompt": "Limit each client to 60 requests a minute on /cart endpoints.", "column": "backlog", "created_at": at(2)},
             {"id": "j2", "crew": "c1", "title": "Write tests for the discount field", "prompt": "Cover 0%, 50% and 100% discounts.", "column": "doing", "worker": "g7", "created_at": at(3), "started_at": at(1)},
-            {"id": "j3", "crew": "c1", "title": "Update the README for discounts", "prompt": "Document the discount field.", "column": "review", "result": "Added a Discounts section to the README with an example request and the 0-100 range. Please check the wording of the limits paragraph.", "created_at": at(5), "started_at": at(4), "finished_at": at(1)},
+            {"id": "j3", "crew": "c1", "title": "Update the README for discounts", "prompt": "Document the discount field.", "column": "done", "result": "Added a Discounts section to the README with an example request and the 0-100 range. Please check the wording of the limits paragraph.", "created_at": at(5), "started_at": at(4), "finished_at": at(1)},
             {"id": "j5", "crew": "c3", "title": "Prototype one-click checkout", "prompt": "A rough version behind a flag.", "column": "done", "result": "Added a one-click checkout behind ONE_CLICK=1. Rough: no tests yet.", "notes": [], "created_at": at(60), "started_at": at(59), "finished_at": at(58)},
             {"id": "j4", "crew": "c1", "title": "Fix the flaky timezone test", "prompt": "parse_date fails around midnight UTC.", "column": "done", "result": "parse_date used local time; it now uses UTC. Ran the suite 50 times, no failures.", "created_at": at(30), "started_at": at(29), "finished_at": at(28)}
         ]).to_string()).unwrap();

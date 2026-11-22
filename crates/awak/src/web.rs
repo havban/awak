@@ -107,7 +107,6 @@ pub fn router(web: Web) -> Router {
         .route("/api/avatar-preview", get(avatar_preview))
         .route("/api/crew/{id}/jobs", post(job_add))
         .route("/api/crew/{id}/let-go", post(let_go))
-        .route("/api/jobs/{id}/approve", post(job_approve))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
         .route("/api/accounts/{id}/status", post(account_status))
@@ -526,14 +525,6 @@ async fn let_go(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<Le
 
 fn has_job(web: &Web, id: &str) -> bool {
     web.app.jobs.lock().unwrap().iter().any(|j| j.id == id)
-}
-
-async fn job_approve(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
-    if !has_job(&web, &id) {
-        return Err(missing("job"));
-    }
-    crew::approve(&web.app, &id);
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

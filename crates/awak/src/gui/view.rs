@@ -924,18 +924,6 @@ impl Gui {
             radio("Terminal (tmux)", Kind::Terminal, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
         ]
         .spacing(18);
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        struct Reminder(u32);
-        impl std::fmt::Display for Reminder {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                match self.0 {
-                    0 => f.write_str("Never"),
-                    m if m < 60 => write!(f, "Every {m} minutes"),
-                    60 => f.write_str("Every hour"),
-                    m => write!(f, "Every {} hours", m / 60),
-                }
-            }
-        }
         let mut col = column![
             row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
             muted("Defaults for new sessions. The New workspace and Quick prompt forms start with these, and so do the awak new and awak ask commands when an option is left out.").size(13),
@@ -960,7 +948,6 @@ impl Gui {
         .spacing(12)
         .max_width(720);
         col = col.push(rule::horizontal(1)).push(self.accounts_section()).push(rule::horizontal(1)).push(self.speed_section());
-        let reminders: Vec<Reminder> = [0, 15, 30, 60, 120, 240].into_iter().map(Reminder).collect();
         col = col
             .push(rule::horizontal(1))
             .push(column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2))
@@ -974,13 +961,6 @@ impl Gui {
                     iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
                 ]
                 .spacing(6),
-            )
-            .push(
-                column![
-                    label("Remind me about jobs waiting for review"),
-                    pick_list(reminders, Some(Reminder(s.crew_reminder_minutes)), |r: Reminder| Msg::SetField(F::CrewReminder(r.0))).text_size(14),
-                ]
-                .spacing(4),
             );
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));

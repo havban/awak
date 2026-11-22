@@ -4,7 +4,7 @@
 //! A crew member is a chat workspace (their "desk") that you talk to. Work
 //! given to them becomes jobs on their board; awak runs each job in its own
 //! hidden worker workspace (a sub-agent), at most `crew_max_subagents` at a
-//! time, so the crew member stays available. Finished jobs wait in Review for
+//! time, so the crew member stays available. Finished jobs go to Done with
 //! the human.
 
 use std::path::PathBuf;
@@ -197,7 +197,6 @@ pub enum Column {
 }
 
 impl Column {
-    pub const ALL: [Column; 4] = [Column::Backlog, Column::Doing, Column::Review, Column::Done];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -309,8 +308,8 @@ the sub-agent can do its best work.\n\n\
 You are the crew member, not the worker. When the user gives you work, do not do it yourself in this \
 conversation: turn it into clear, self-contained jobs with `awak job add \"<title>\" \"<full instructions>\"`. \
 Each job runs in its own sub-agent in {cwd}; at most {limit} run at once and the rest wait in your backlog. \
-Then tell the user what you queued. `awak job list` shows your board. Finished jobs wait in Review for the \
-user to approve or send back. Answer questions, plan and discuss directly.\n\n\
+Then tell the user what you queued. `awak job list` shows your board. Finished jobs go to Done with their \
+result; the user can send one back with feedback. Answer questions, plan and discuss directly.\n\n\
 Your memory file is {memory}. Read it at the start of a conversation, and add short notes worth keeping \
 (decisions, the user's preferences, facts about the project). {others} `awak crew` lists the crew.",
         name = c.name,
@@ -465,13 +464,14 @@ pub fn let_go(app: &Shared, id: &str, handover: Handover) -> anyhow::Result<()> 
                     let what = match j.column {
                         Column::Backlog => "Not started",
                         Column::Doing => "Stopped part-way",
-                        _ => "Closed without review",
+                        _ => "Closed",
                     };
                     j.notes.push(format!("{what}: {} was let go.", c.name));
                     if j.result.is_empty() {
                         j.result = format!("{what}: {} was let go.", c.name);
                     }
                     j.failed = j.column != Column::Review || j.failed;
+                    // (Review is gone; old files may still hold it.)
                     j.column = Column::Done;
                     j.finished_at.get_or_insert_with(Utc::now);
                 }
@@ -686,10 +686,11 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A job's worker finished (or failed): the job waits in Review.
+/// A job's worker finished (or failed): the job goes to Done with its
+/// result. (There is no review step; the user can send a job back.)
 fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     let Some(j) = update_job(app, job, |j| {
-        j.column = Column::Review;
+        j.column = Column::Done;
         j.result = result;
         j.failed = failed;
         j.finished_at = Some(Utc::now());
@@ -703,11 +704,7 @@ fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     dispatch(app);
 }
 
-pub fn approve(app: &Shared, job: &str) {
-    update_job(app, job, |j| j.column = Column::Done);
-}
-
-/// Sends a job back from Review with feedback; its worker continues.
+/// Sends a finished job back with feedback; its worker continues.
 pub async fn send_back(app: &Shared, job: &str, feedback: &str) -> anyhow::Result<()> {
     let j = app.jobs.lock().unwrap().iter().find(|j| j.id == job).cloned().ok_or_else(|| anyhow!("no such job"))?;
     let feedback = feedback.trim();
@@ -776,6 +773,11 @@ pub fn summary(app: &Shared, c: &Crew) -> Value {
 /// had work-style presets ("Careful reviewer", …); they get "Balanced".
 fn migrate(app: &Shared) {
     let mut changed = false;
+    // There is no review step any more: jobs that waited in Review are done.
+    for j in app.jobs.lock().unwrap().iter_mut().filter(|j| j.column == Column::Review) {
+        j.column = Column::Done;
+        changed = true;
+    }
     for c in app.crews.lock().unwrap().iter_mut() {
         if c.preset != "Custom" && !PRESETS.iter().any(|p| p.name == c.preset) {
             c.preset = "Balanced".into();
@@ -811,7 +813,6 @@ pub async fn run(app: Shared) {
 
     let mut rx = app.tx.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(60));
-    let mut last_reminder: std::collections::HashMap<String, DateTime<Utc>> = Default::default();
     loop {
         tokio::select! {
             m = rx.recv() => match m {
@@ -833,21 +834,9 @@ pub async fn run(app: Shared) {
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
-            _ = tick.tick() => {
-                let every = app.settings().crew_reminder_minutes;
-                if every == 0 { continue; }
-                let crews = app.crews.lock().unwrap().clone();
-                for c in crews.into_iter().filter(|c| c.active()) {
-                    let waiting = jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Review).count();
-                    if waiting == 0 { last_reminder.remove(&c.id); continue; }
-                    let due = last_reminder.get(&c.id).is_none_or(|t| Utc::now() - *t >= chrono::Duration::minutes(every as i64));
-                    if due {
-                        last_reminder.insert(c.id.clone(), Utc::now());
-                        let s = if waiting == 1 { "" } else { "s" };
-                        app.notify(Some(&c.desk), format!("{} has {waiting} job{s} waiting for review", c.name), "Open their board to approve or send back.".into());
-                    }
-                }
-            }
+            // Nothing waits for review any more, so there is nothing to remind
+            // about; the tick only keeps the loop's shape for future checks.
+            _ = tick.tick() => {}
         }
     }
 }
@@ -970,7 +959,7 @@ mod tests {
         }
         assert_eq!(columns(&app, &c.id), [Column::Doing, Column::Doing, Column::Backlog], "at most two at once");
 
-        wait_for("all jobs in review", || columns(&app, &c.id).iter().all(|c| *c == Column::Review)).await;
+        wait_for("all jobs done", || columns(&app, &c.id).iter().all(|c| *c == Column::Done)).await;
         let jobs = jobs_of(&app, &c.id);
         assert!(jobs.iter().all(|j| j.result == "Did the job. Tests pass." && !j.failed));
         let workers: Vec<_> = jobs.iter().map(|j| app.get(j.worker.as_ref().unwrap()).unwrap()).collect();
@@ -979,11 +968,11 @@ mod tests {
         assert!(workers[0].persona.contains(WORK_STANDARD), "every sub-agent gets the full work standard");
         assert!(desk.persona.contains(WORK_STANDARD), "so does every crew member");
 
-        approve(&app, &jobs[0].id);
+        // No review step: a finished job can still be sent back with feedback.
         send_back(&app, &jobs[1].id, "Also update the changelog").await.unwrap();
         let j1 = |app: &Shared| jobs_of(app, &c.id).into_iter().find(|j| j.id == jobs[1].id).unwrap();
         assert_eq!(j1(&app).column, Column::Doing);
-        wait_for("sent-back job back in review", || j1(&app).column == Column::Review).await;
+        wait_for("sent-back job done again", || j1(&app).column == Column::Done).await;
         assert_eq!(j1(&app).feedback, ["Also update the changelog"]);
         assert_eq!(jobs_of(&app, &c.id).iter().find(|j| j.id == jobs[0].id).unwrap().column, Column::Done);
 
@@ -1005,14 +994,14 @@ mod tests {
         assert!(memory_path(&app, &c.id).exists(), "memory kept");
         assert!(app.get(&c.desk).is_some(), "desk chat kept");
         assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).count(), 0, "nothing unfinished left with Rina");
-        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 1, "past jobs stay with Rina");
+        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 3, "finished jobs stay with Rina");
         for id in &unfinished {
             let j = app.jobs.lock().unwrap().iter().find(|j| &j.id == id).cloned().unwrap();
             assert_eq!(j.crew, kai.id, "handed over");
             assert!(j.notes.iter().any(|n| n.contains("Handed over from Rina to Kai")));
         }
         assert!(add_job(&app, "Rina", "late", "").is_err(), "no new jobs for an archived crew member");
-        wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Review)).await;
+        wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Done)).await;
         assert!(hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.is_ok(), "the name is free again");
 
         // Each job ran once: one worker per job (the hand-over restarted the
@@ -1069,7 +1058,7 @@ mod real {
         .unwrap();
         ops::deliver(&app, &c.desk, "Please get a file hello.txt created in the project folder, containing the word hi.", None).await.unwrap();
         for _ in 0..180 {
-            if jobs_of(&app, &c.id).iter().any(|j| j.column == Column::Review) {
+            if jobs_of(&app, &c.id).iter().any(|j| j.column == Column::Done) {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1077,7 +1066,7 @@ mod real {
         let jobs = jobs_of(&app, &c.id);
         println!("jobs: {:#?}", jobs.iter().map(|j| (&j.title, j.column, &j.result)).collect::<Vec<_>>());
         assert!(!jobs.is_empty(), "the crew member did not queue a job");
-        assert!(jobs.iter().any(|j| j.column == Column::Review && !j.failed), "no job finished");
+        assert!(jobs.iter().any(|j| j.column == Column::Done && !j.failed), "no job finished");
         let hello = std::fs::read_to_string(dir.join("work/hello.txt")).unwrap_or_default();
         assert!(hello.contains("hi"), "hello.txt: {hello:?}");
         for w in app.list() {

@@ -44,7 +44,7 @@
 
   async function save(e: Event) {
     e.preventDefault()
-    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), crew_reminder_minutes: Number(f.crew_reminder_minutes), idle_stop_minutes: Number(f.idle_stop_minutes) }))
+    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes) }))
     if (r) {
       // Accounts got ids and folders on the server; reload them.
       const st = await api('POST', '/api/state')
@@ -192,7 +192,6 @@
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
-        <label class="field">Remind me about jobs waiting for review every (minutes, 0 for never) <input type="number" min="0" bind:value={f.crew_reminder_minutes} /></label>
       </div>
     </section>
     <datalist id="models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>

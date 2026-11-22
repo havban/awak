@@ -11,7 +11,6 @@
   const desk = $derived(deskOf(crew))
   const archived = $derived(!!crew.archived_at)
   const status = $derived(crewStatus(crew))
-  const review = $derived(jobsOf(crew.id).filter((j) => j.column === 'review').length)
 
   let title = $state('')
   let details = $state('')
@@ -44,12 +43,12 @@
   const count = (c: string) => all.filter((j) => j.column === c).length
   const inCol = (c: string): Job[] => all.filter((j) => j.column === c)
   const doneJobs = $derived(
-    all.filter((j) => j.column === 'done').sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
+    all.filter((j) => j.column === 'done' || j.column === 'review').sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
   )
   async function askReport() {
     if (!desk) return
     const prompt =
-      'Write a short report of your work: what is done, what is in progress, what waits for my review, and what is next. Use `awak job list` for your board.'
+      'Write a short report of your work: what is done, what is in progress, and what is next. Include the results of finished jobs. Use `awak job list` for your board.'
     if ((await run(api('POST', `/api/workspaces/${desk.id}/send`, { text: prompt }))) !== undefined) setTab('chat')
   }
 
@@ -92,7 +91,7 @@
   <span class="me"><Avatar {crew} size={34} /></span>
   <button class:on={tab === 'chat'} onclick={() => setTab('chat')}>Chat</button>
   <button class:on={tab === 'board'} onclick={() => setTab('board')}>Board</button>
-  <button class:on={tab === 'report'} onclick={() => setTab('report')}>Report {#if review}<span class="badge">{review} to review</span>{/if}</button>
+  <button class:on={tab === 'report'} onclick={() => setTab('report')}>Report</button>
   <button class:on={tab === 'memory'} onclick={() => setTab('memory')}>Memory</button>
   <button class:on={tab === 'about'} onclick={() => setTab('about')}>About</button>
 </nav>
@@ -139,7 +138,6 @@
     <div class="page-body">
       <div class="row stats">
         <div class="stat"><b class="blue">{count('doing')}</b><span>working</span></div>
-        <div class="stat"><b class="orange">{count('review')}</b><span>to review</span></div>
         <div class="stat"><b>{count('backlog')}</b><span>queued</span></div>
         <div class="stat"><b class="green">{count('done')}</b><span>done</span></div>
         <span class="grow"></span>
@@ -166,9 +164,8 @@
       {#if archived}
         {@render section('Past jobs', doneJobs, true)}
       {:else}
-        {@render section('Waiting for your review', inCol('review'), true)}
         {@render section('Working on', inCol('doing'), false)}
-        {@render section('Done', doneJobs, true)}
+        {@render section('Results', doneJobs, true)}
         {@render section('Up next', inCol('backlog'), false)}
       {/if}
     </div>

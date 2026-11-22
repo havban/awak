@@ -6,10 +6,10 @@ use iced::widget::{
     Column, Row, button, column, container, pick_list, radio, row, rule, scrollable, slider, space, text, text_editor,
     text_input,
 };
-use iced::{Alignment, Border, Color, Element, Length, Task, color};
+use iced::{Alignment, Border, Color, Element, Length, Task};
 
 use super::view::{
-    ACCENT, BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted,
+    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted,
     panel, small,
 };
 use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
@@ -78,13 +78,10 @@ impl Gui {
         if waiting_perm {
             return ("needs your permission".into(), ORANGE);
         }
-        let (doing, review, backlog) = (n(Col::Doing), n(Col::Review), n(Col::Backlog));
+        let (doing, backlog) = (n(Col::Doing), n(Col::Backlog));
         let mut parts = vec![];
         if doing > 0 {
             parts.push(format!("{doing} working"));
-        }
-        if review > 0 {
-            parts.push(format!("{review} to review"));
         }
         if backlog > 0 {
             parts.push(format!("{backlog} queued"));
@@ -92,7 +89,7 @@ impl Gui {
         if parts.is_empty() {
             ("available".into(), GREEN)
         } else {
-            (parts.join(" · "), if review > 0 { ORANGE } else { BLUE })
+            (parts.join(" · "), BLUE)
         }
     }
 
@@ -263,7 +260,6 @@ impl Gui {
                     Err(e) => return Task::done(Msg::Toast(e.to_string())),
                 }
             }
-            Msg::ApproveJob(id) => crew::approve(&self.app, &id),
             Msg::Feedback(id, s) => {
                 self.feedback.insert(id, s);
             }
@@ -281,8 +277,8 @@ impl Gui {
                 let Some(c) = self.crew().cloned() else { return Task::none() };
                 self.crew_tab = CrewTab::Chat;
                 let app = self.app.clone();
-                let prompt = "Write a short report of your work: what is done, what is in progress, what waits for my \
-review, and what is next. Use `awak job list` for your board."
+                let prompt = "Write a short report of your work: what is done, what is in progress, and what is next. \
+Include the results of finished jobs. Use `awak job list` for your board."
                     .to_string();
                 return Task::perform(
                     async move {
@@ -443,7 +439,6 @@ review, and what is next. Use `awak job list` for your board."
     pub fn crew_view(&self) -> Element<'_, Msg> {
         let Some(c) = self.crew() else { return self.empty_view() };
         let (status, scolor) = self.crew_status(c);
-        let count = |col| self.crew_jobs(&c.id).filter(|j| j.column == col).count();
         let mut header = row![
             if c.active() {
                 Element::from(column![crew_avatar(c, 56.0), small("New look", "ghost", Msg::NewLook(c.id.clone()))].spacing(2).align_x(Alignment::Center))
@@ -507,12 +502,11 @@ review, and what is next. Use `awak job list` for your board."
                 .style(btn(if active { "" } else { "ghost" }))
                 .on_press(Msg::CrewTab(t))
         };
-        let review = count(Col::Review);
         top = top.push(
             row![
                 tab(CrewTab::Chat, "Chat".into()),
                 tab(CrewTab::Board, format!("Board ({})", self.crew_jobs(&c.id).filter(|j| j.column != Col::Done).count())),
-                tab(CrewTab::Report, if review > 0 { format!("Report · {review} to review") } else { "Report".into() }),
+                tab(CrewTab::Report, "Report".into()),
                 tab(CrewTab::Memory, "Memory".into()),
             ]
             .spacing(4),
@@ -552,10 +546,9 @@ review, and what is next. Use `awak job list` for your board."
         } else {
             col = col.push(
                 muted(format!(
-                    "Unfinished: {} queued, {} running, {} waiting for review. Running sub-agents are stopped either way.",
+                    "Unfinished: {} queued, {} running. Running sub-agents are stopped either way.",
                     n(Col::Backlog),
-                    n(Col::Doing),
-                    n(Col::Review)
+                    n(Col::Doing)
                 ))
                 .size(13),
             );
@@ -564,7 +557,7 @@ review, and what is next. Use `awak job list` for your board."
             col = col.push(pick_list(choices, sel, Msg::Handover).text_size(14));
             col = col.push(
                 muted(if self.handover.is_some() {
-                    "Queued and running jobs restart with the new owner; jobs in review move to their review column."
+                    "Queued and running jobs restart with the new owner."
                 } else {
                     "Every unfinished job is closed and marked as stopped."
                 })
@@ -649,7 +642,7 @@ review, and what is next. Use `awak job list` for your board."
             }
             Col::Review | Col::Done => {
                 if !j.result.is_empty() {
-                    c = c.push(text(shorten(&j.result, if j.column == Col::Review { 320 } else { 140 })).size(12.5));
+                    c = c.push(text(shorten(&j.result, 320)).size(12.5));
                 }
             }
         }
@@ -677,12 +670,13 @@ review, and what is next. Use `awak job list` for your board."
             (Col::Doing, true) => {
                 with_open(row![].spacing(4)).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into()
             }
-            (Col::Review, true) => {
+            // Finished: the result, and a way to send it back with feedback.
+            (Col::Review | Col::Done, true) => {
                 let fb = self.feedback.get(&j.id).map(String::as_str).unwrap_or("");
                 let id = j.id.clone();
                 column![
-                    with_open(row![small("Approve", "primary", Msg::ApproveJob(j.id.clone()))].spacing(4)),
-                    text_input("What should change?", fb)
+                    with_open(row![].spacing(4)),
+                    text_input("Not right? Say what should change", fb)
                         .on_input(move |s| Msg::Feedback(id.clone(), s))
                         .on_submit(Msg::SendBack(j.id.clone()))
                         .size(12.5)
@@ -692,14 +686,9 @@ review, and what is next. Use `awak job list` for your board."
                 .spacing(6)
                 .into()
             }
-            (Col::Done, true) => with_open(row![]).into(),
         };
         c = c.push(actions);
-        let border = match j.column {
-            Col::Review if j.failed => RED,
-            Col::Review => ORANGE,
-            _ => BORDER,
-        };
+        let border = if j.failed { RED } else { BORDER };
         container(c).padding(10).width(Length::Fill).style(panel(PANEL2, border)).into()
     }
 
@@ -729,12 +718,14 @@ review, and what is next. Use `awak job list` for your board."
         .into()
     }
 
-    /// Backlog / Doing / Review / Done columns for the given jobs.
+    /// Backlog / Doing / Done columns for the given jobs.
     fn columns<'a>(&'a self, jobs: Vec<&'a Job>, show_crew: bool, editable: bool) -> Element<'a, Msg> {
         let limit = self.app.settings().crew_max_subagents;
         let mut cols = row![].spacing(10).height(Length::Fill);
-        for col in Col::ALL {
-            let mut list: Vec<&Job> = jobs.iter().copied().filter(|j| j.column == col).collect();
+        for col in [Col::Backlog, Col::Doing, Col::Done] {
+            // (Review no longer exists; old jobs that hold it count as done.)
+            let mut list: Vec<&Job> =
+                jobs.iter().copied().filter(|j| j.column == col || (col == Col::Done && j.column == Col::Review)).collect();
             list.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
             if col == Col::Backlog {
                 list.reverse();
@@ -751,7 +742,7 @@ review, and what is next. Use `awak job list` for your board."
             cols = cols.push(
                 container(
                     column![
-                        text(title).font(BOLD).size(13.5).color(if col == Col::Review { ORANGE } else { MUTED }),
+                        text(title).font(BOLD).size(13.5).color(MUTED),
                         scrollable(items).height(Length::Fill)
                     ]
                     .spacing(8),
@@ -800,7 +791,6 @@ review, and what is next. Use `awak job list` for your board."
         let pick = |col: Col| -> Vec<&'a Job> { jobs.iter().copied().filter(|j| j.column == col).collect() };
         let mut stats = row![
             stat("working", n(Col::Doing), BLUE),
-            stat("to review", n(Col::Review), ORANGE),
             stat("queued", n(Col::Backlog), MUTED),
             stat("done", n(Col::Done), GREEN),
             space().width(Length::Fill),
@@ -815,9 +805,8 @@ review, and what is next. Use `awak job list` for your board."
         let body = if c.active() {
             column![
                 stats,
-                section("Waiting for your review".into(), pick(Col::Review), true),
                 section("Working on".into(), pick(Col::Doing), false),
-                section("Done".into(), done, true),
+                section("Results".into(), done, true),
                 section("Up next".into(), pick(Col::Backlog), false),
             ]
         } else {
@@ -896,23 +885,11 @@ review, and what is next. Use `awak job list` for your board."
     fn crew_card<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
         let active = self.page == Page::Crew && self.crew_sel.as_ref() == Some(&c.id);
         let (status, scolor) = self.crew_status(c);
-        let review = self.crew_jobs(&c.id).filter(|j| j.column == Col::Review).count();
         let ring = c.active() && scolor == ORANGE;
         let mut top = row![crew_avatar(c, 30.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
             .spacing(8)
             .align_y(Alignment::Center);
         top = top.push(space().width(Length::Fill));
-        if review > 0 && c.active() {
-            top = top.push(
-                container(text(review.to_string()).size(11).font(BOLD).color(color!(0x111111))).padding([0, 6]).style(
-                    |_| container::Style {
-                        background: Some(ACCENT.into()),
-                        border: Border { radius: Radius::new(9), ..Border::default() },
-                        ..container::Style::default()
-                    },
-                ),
-            );
-        }
         let content =
             column![top, container(text(status).size(12.5).color(scolor)).padding(iced::Padding::ZERO.left(30))].spacing(3);
         let card = button(content).width(Length::Fill).padding([8, 10]).on_press(Msg::OpenCrew(c.id.clone())).style(

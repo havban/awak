@@ -15,6 +15,14 @@ pub struct ChatProc {
     pid: Option<u32>,
     /// Claude repeats its init message every turn; show it once per process.
     started: bool,
+    /// Background tasks (sub-agents, shells) still running. Claude starts a
+    /// new turn by itself when they finish, so a turn that ends while some
+    /// run is not the end of the work.
+    background: usize,
+}
+
+fn waiting_for(n: usize) -> String {
+    if n == 1 { "Waiting for 1 background task".into() } else { format!("Waiting for {n} background tasks") }
 }
 
 /// Longest tool result kept in the transcript.
@@ -86,7 +94,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0 });
 
     tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
@@ -293,6 +301,24 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     "permission_mode": v["permissionMode"]}));
                 }
             }
+            "background_tasks_changed" => {
+                let n = v["tasks"].as_array().map(|t| t.len()).unwrap_or(0);
+                if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                    p.background = n;
+                }
+                if n > 0 {
+                    // After a turn ended with work still running in the
+                    // background: still working, not idle.
+                    app.update(id, |w| {
+                        if w.status == Status::Idle {
+                            w.status = Status::Working;
+                        }
+                        if w.status == Status::Working {
+                            w.activity = waiting_for(n);
+                        }
+                    });
+                }
+            }
             "task_summary" => {
                 let d = v["detail"].as_str().unwrap_or("").to_string();
                 app.update(id, |w| w.activity = d);
@@ -373,6 +399,23 @@ fn handle(app: &Shared, id: &str, v: Value) {
         "result" => {
             let text = v["result"].as_str().unwrap_or("").to_string();
             let is_error = v["is_error"].as_bool().unwrap_or(false);
+            let background = app.procs.lock().unwrap().get(id).map(|p| p.background).unwrap_or(0);
+            if background > 0 && !is_error {
+                // The turn ended but sub-agents still run; Claude continues
+                // when they report back. Keep the reply, but this is not done:
+                // no "finished", no Done event, and a one-time session stays
+                // open (closing it would kill the background work).
+                app.record(id, json!({"type": "result", "subtype": "interim", "result": text, "is_error": false,
+                       "duration_ms": v["duration_ms"], "num_turns": v["num_turns"], "background": background}));
+                app.update(id, |w| {
+                    w.status = Status::Working;
+                    w.activity = waiting_for(background);
+                    if !text.trim().is_empty() {
+                        w.preview = shorten(&text, 160);
+                    }
+                });
+                return;
+            }
             app.record(
                 id,
                 json!({"type": "result", "subtype": v["subtype"], "result": text, "is_error": is_error,
@@ -401,5 +444,56 @@ fn handle(app: &Shared, id: &str, v: Value) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Kind;
+
+    /// A turn that ends while background sub-agents run is not the end:
+    /// no Done, the session stays open, and the follow-up turn (after the
+    /// tasks report back) is the real reply.
+    #[test]
+    fn background_tasks_keep_the_turn_open() {
+        let dir = std::env::temp_dir().join(format!("awak-bg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0,
+            created_at: now, updated_at: now,
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0 });
+        let mut bus = app.tx.subscribe();
+        let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
+            let mut n = 0;
+            while let Ok(m) = bus.try_recv() {
+                if matches!(m, Out::Done { .. }) {
+                    n += 1;
+                }
+            }
+            n
+        };
+
+        handle(&app, "w1", json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a"}]}));
+        handle(&app, "w1", json!({"type": "result", "result": "Waiting on the research agent.", "is_error": false}));
+        assert_eq!(done(&mut bus), 0, "an interim turn must not count as done");
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Working);
+        assert_eq!(w.activity, "Waiting for 1 background task");
+        assert!(app.procs.lock().unwrap().contains_key("w1"), "the one-time session must stay open");
+
+        handle(&app, "w1", json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
+        handle(&app, "w1", json!({"type": "result", "result": "Here is the research.", "is_error": false}));
+        assert_eq!(done(&mut bus), 1, "the follow-up turn is the real end");
+        assert_eq!(app.get("w1").unwrap().status, Status::Idle);
+        assert!(!app.procs.lock().unwrap().contains_key("w1"), "now the one-time session closes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

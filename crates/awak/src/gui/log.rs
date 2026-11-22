@@ -281,6 +281,10 @@ impl ChatLog {
                 let err = ev["is_error"].as_bool().unwrap_or(false);
                 let mut label = if err {
                     format!("stopped ({})", ev["subtype"].as_str().unwrap_or("error"))
+                } else if ev["subtype"] == "interim" {
+                    // The turn ended, but sub-agents still run in the background.
+                    let n = ev["background"].as_u64().unwrap_or(1);
+                    format!("still working: waiting for {n} background task{}", if n == 1 { "" } else { "s" })
                 } else {
                     "done".to_string()
                 };

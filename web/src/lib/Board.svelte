@@ -9,13 +9,13 @@
   const cols: [Column, string][] = [
     ['backlog', 'Backlog'],
     ['doing', 'Doing'],
-    ['review', 'Review'],
     ['done', 'Done'],
   ]
   const who = $derived(crew || filter)
   const jobs = $derived(s.jobs.filter((j) => !who || j.crew === who))
   const inCol = (c: Column): Job[] => {
-    const list = jobs.filter((j) => j.column === c)
+    // Old files may still hold "review": that is finished too.
+    const list = jobs.filter((j) => j.column === c || (c === 'done' && j.column === 'review'))
     // Newest finished work first; queues in order.
     return c === 'done' || c === 'review' ? list.slice().reverse() : list
   }
@@ -53,7 +53,7 @@
   }
   .board {
     display: grid;
-    grid-template-columns: repeat(4, minmax(220px, 1fr));
+    grid-template-columns: repeat(3, minmax(220px, 1fr));
     gap: 10px;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -76,9 +76,6 @@
   }
   .head.doing {
     color: var(--blue);
-  }
-  .head.review {
-    color: var(--purple);
   }
   .head.done {
     color: var(--green);
