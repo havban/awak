@@ -102,6 +102,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/suggest", post(suggest))
         .route("/api/crew/{id}/memory", post(memory))
         .route("/api/crew/{id}/look", post(new_look))
+        .route("/api/crew/{id}/folder", post(crew_folder))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
@@ -475,6 +476,16 @@ struct Preview {
 /// The face a crew member would get, for the hire form.
 async fn avatar_preview(Query(p): Query<Preview>) -> Response {
     svg(crate::avatar::svg(&p.name, p.gender, p.look))
+}
+
+#[derive(Deserialize)]
+struct Folder {
+    cwd: String,
+}
+
+async fn crew_folder(State(web): State<Web>, Path(id): Path<String>, Json(f): Json<Folder>) -> Res<Json<Value>> {
+    let c = crew::set_folder(&web.app, &id, &f.cwd).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 
 async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {

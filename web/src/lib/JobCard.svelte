@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, wsById, type Job } from './store.svelte'
+  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
   import Perm from './Perm.svelte'
@@ -92,6 +92,7 @@
     {/key}
   {/if}
 
+  {#if tokensLine(worker)}<div class="tok">{tokensLine(worker)}</div>{/if}
   {#if finished && job.result}
     <div class="preview">{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</div>
   {/if}
@@ -280,6 +281,10 @@
   }
   .note {
     font-size: 12px;
+  }
+  .tok {
+    font-size: 11.5px;
+    color: var(--muted);
   }
   .actions {
     display: flex;

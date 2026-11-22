@@ -761,6 +761,37 @@ pub fn reopen_for(app: &Shared, worker: &str) {
     }
 }
 
+/// Moves a crew member to another folder (their chat and new jobs work
+/// there). Claude keeps conversations per folder, so their chat starts a new
+/// conversation; their memory file carries over. Running jobs finish where
+/// they started.
+pub fn set_folder(app: &Shared, id: &str, folder: &str) -> anyhow::Result<Crew> {
+    let dir = std::fs::canonicalize(ops::expand(folder.trim())).map_err(|e| anyhow!("{folder}: {e}"))?;
+    if !dir.is_dir() {
+        bail!("{} is not a folder", dir.display());
+    }
+    let cwd = dir.display().to_string();
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        if c.cwd == cwd {
+            return Ok(c.clone());
+        }
+        c.cwd = cwd.clone();
+        c.clone()
+    };
+    ops::stop(app, &c.desk);
+    app.update(&c.desk, |w| {
+        w.cwd = cwd.clone();
+        w.session_id = None;
+        w.branch = crate::app::git_branch(&cwd);
+    });
+    app.record(&c.desk, serde_json::json!({"type": "awak_clear", "reason": format!("now working in {cwd}")}));
+    refresh_desks(app);
+    broadcast(app);
+    Ok(c)
+}
+
 /// A new avatar for a crew member.
 pub fn new_look(app: &Shared, id: &str) -> anyhow::Result<Crew> {
     let c = {

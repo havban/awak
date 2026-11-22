@@ -1113,6 +1113,16 @@ impl Gui {
         if !self.app.settings().rag {
             col = col.push(text("The search tool is off. Turn it on in Settings → Speed and tokens.").size(13).color(ORANGE));
         }
+        // Is the search tool used? Counted from every agent's tool calls.
+        let searches: u32 = self.workspaces.iter().map(|w| w.search_calls).sum();
+        let greps: u32 = self.workspaces.iter().map(|w| w.grep_calls).sum();
+        let mut top: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.search_calls + w.grep_calls > 0).collect();
+        top.sort_by_key(|w| std::cmp::Reverse(w.search_calls + w.grep_calls));
+        let mut usage = column![text("How agents search").font(BOLD).size(16), muted(format!("search tool {searches}× · grep-style {greps}× (grep, rg, find, Grep, Glob), all agents")).size(13)].spacing(4);
+        for w in top.into_iter().take(6) {
+            usage = usage.push(muted(format!("{}: search {}× · grep {}×", w.name, w.search_calls, w.grep_calls)).size(12));
+        }
+        col = col.push(rule::horizontal(1)).push(usage);
         col = col.push(rule::horizontal(1)).push(text("Knowledge folders").font(BOLD).size(16));
         for (i, f) in folders.iter().enumerate() {
             col = col.push(
@@ -1208,4 +1218,15 @@ impl Gui {
 
 fn ops_expand(p: &str) -> String {
     crate::ops::expand(p)
+}
+
+/// "12k", "1.2M".
+pub(super) fn ktok(n: u64) -> String {
+    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1000 { format!("{}k", (n as f64 / 1000.0).round()) } else { n.to_string() }
+}
+
+/// "45k tokens (+300k cached)": what a session used; cached input is cheap.
+pub(super) fn tokens_line(tin: u64, tout: u64, tcached: u64) -> String {
+    let main = format!("{} tokens", ktok(tin + tout));
+    if tcached > 0 { format!("{main} (+{} cached)", ktok(tcached)) } else { main }
 }

@@ -21,6 +21,15 @@ pub struct ChatProc {
     background: usize,
 }
 
+/// A shell command that searches files (grep, rg, ag, ack, find), also
+/// after `cd …&&` or in a pipe.
+fn is_grep(cmd: &str) -> bool {
+    cmd.split(['|', '&', ';', '\n']).any(|part| {
+        let first = part.split_whitespace().next().unwrap_or("");
+        matches!(first.rsplit('/').next().unwrap_or(""), "grep" | "egrep" | "rg" | "ag" | "ack" | "find" | "fd")
+    })
+}
+
 fn waiting_for(n: usize) -> String {
     if n == 1 { "Waiting for 1 background task".into() } else { format!("Waiting for {n} background tasks") }
 }
@@ -346,6 +355,15 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
                 .and_then(|b| b["name"].as_str())
                 .map(str::to_string);
+            let (mut searches, mut greps) = (0u32, 0u32);
+            for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                match b["name"].as_str().unwrap_or("") {
+                    "mcp__awak__search" => searches += 1,
+                    "Grep" | "Glob" => greps += 1,
+                    "Bash" if is_grep(b["input"]["command"].as_str().unwrap_or("")) => greps += 1,
+                    _ => {}
+                }
+            }
             app.record(id, trim(v));
             app.update(id, |w| {
                 if !text.trim().is_empty() {
@@ -360,6 +378,8 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 if context > 0 {
                     w.context_tokens = context;
                 }
+                w.search_calls += searches;
+                w.grep_calls += greps;
             });
         }
         "user" => app.record(id, trim(v)),
@@ -412,6 +432,17 @@ fn handle(app: &Shared, id: &str, v: Value) {
         "result" => {
             let text = v["result"].as_str().unwrap_or("").to_string();
             let is_error = v["is_error"].as_bool().unwrap_or(false);
+            // Tokens of this turn, as Claude reports them.
+            let u = &v["usage"];
+            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            let (tin, tout, tcached) = (n("input_tokens") + n("cache_creation_input_tokens"), n("output_tokens"), n("cache_read_input_tokens"));
+            if tin + tout + tcached > 0 {
+                app.update(id, |w| {
+                    w.tokens_in += tin;
+                    w.tokens_out += tout;
+                    w.tokens_cached += tcached;
+                });
+            }
             let background = app.procs.lock().unwrap().get(id).map(|p| p.background).unwrap_or(0);
             if background > 0 && !is_error {
                 // The turn ended but sub-agents still run; Claude continues
@@ -479,6 +510,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
             oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -494,6 +526,12 @@ mod tests {
             n
         };
 
+        assert!(is_grep("cd /tmp && grep -rn foo .") && is_grep("rg bar | head") && !is_grep("cargo build"));
+        handle(&app, "w1", json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "mcp__awak__search", "input": {"query": "x"}},
+            {"type": "tool_use", "id": "2", "name": "Bash", "input": {"command": "grep -rn x ."}}]}}));
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.search_calls, w.grep_calls), (1, 1), "search and grep are counted");
         handle(&app, "w1", json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a"}]}));
         handle(&app, "w1", json!({"type": "result", "result": "Waiting on the research agent.", "is_error": false}));
         assert_eq!(done(&mut bus), 0, "an interim turn must not count as done");
@@ -503,10 +541,13 @@ mod tests {
         assert!(app.procs.lock().unwrap().contains_key("w1"), "the one-time session must stay open");
 
         handle(&app, "w1", json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
-        handle(&app, "w1", json!({"type": "result", "result": "Here is the research.", "is_error": false}));
+        handle(&app, "w1", json!({"type": "result", "result": "Here is the research.", "is_error": false,
+            "usage": {"input_tokens": 10, "cache_creation_input_tokens": 90, "cache_read_input_tokens": 500, "output_tokens": 40}}));
         assert_eq!(done(&mut bus), 1, "the follow-up turn is the real end");
         assert_eq!(app.get("w1").unwrap().status, Status::Idle);
         assert!(!app.procs.lock().unwrap().contains_key("w1"), "now the one-time session closes");
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.tokens_in, w.tokens_out, w.tokens_cached), (100, 40, 500), "tokens are summed from the report");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

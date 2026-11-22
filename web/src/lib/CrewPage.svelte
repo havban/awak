@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
+  import { ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
   import { md } from './format'
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
@@ -45,6 +45,21 @@
   const doneJobs = $derived(
     all.filter((j) => (j.column === 'done' || j.column === 'review') && inDoneRange(j.finished_at)).sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
   )
+  // Everything this crew member used: their chat and every job.
+  const usage = $derived.by(() => {
+    const mine = s.workspaces.filter((w) => w.id === crew.desk || (w.crew === crew.id && w.job))
+    const sum = (k: 'tokens_in' | 'tokens_out' | 'tokens_cached') => mine.reduce((n, w) => n + (w[k] ?? 0), 0)
+    return { tin: sum('tokens_in'), tout: sum('tokens_out'), cached: sum('tokens_cached') }
+  })
+
+  // About tab: where they work.
+  // svelte-ignore state_referenced_locally (the page is rebuilt per crew member)
+  let folder = $state(crew.cwd)
+  async function saveFolder() {
+    const c = await run(api('POST', `/api/crew/${crew.id}/folder`, { cwd: folder }))
+    if (c) folder = c.cwd
+  }
+
   async function askReport() {
     if (!desk) return
     const prompt =
@@ -157,6 +172,7 @@
         </select>
         {#if !archived && desk}<button class="small" onclick={askReport}>Ask for a written report</button>{/if}
       </div>
+      <p class="muted small">Tokens used: {kTokens(usage.tin)} in, {kTokens(usage.tout)} out, {kTokens(usage.cached)} read from cache (chat and all jobs; cached input costs far less)</p>
       {#snippet section(title: string, jobs: Job[], results: boolean)}
         <div class="sec">
           <h3>{title}</h3>
@@ -166,6 +182,7 @@
                 <span>{j.title}</span>
                 <span class="muted small">{ago(j.finished_at ?? j.started_at ?? j.created_at)}</span>
                 {#if j.failed}<span class="small red">did not finish</span>{/if}
+                {#if tokensLine(wsById(j.worker))}<span class="muted small">{tokensLine(wsById(j.worker))}</span>{/if}
                 {#if j.worker && wsById(j.worker)}<button class="small ghost" onclick={() => go({ k: 'ws', id: j.worker! })}>Open</button>{/if}
               </div>
               {#if results && j.result}<div class="muted small">{j.result.length > 240 ? j.result.slice(0, 240) + '…' : j.result}</div>{/if}
@@ -212,6 +229,16 @@
           {#if !archived}<button class="small" onclick={() => run(api('POST', `/api/crew/${crew.id}/look`))}>New look</button>{/if}
         </div>
       </div>
+      {#if !archived}
+        <div class="card">
+          <h3>Works in</h3>
+          <form class="row" onsubmit={(e) => { e.preventDefault(); saveFolder() }}>
+            <input class="grow" bind:value={folder} placeholder="~/projects/my-app" />
+            <button class="small" disabled={!folder.trim() || folder === crew.cwd}>Change</button>
+          </form>
+          <p class="muted small">Where {crew.name} and their jobs work, and what their search covers. Their chat starts a new conversation there; their memory stays.</p>
+        </div>
+      {/if}
       <div class="card">
         <h3>Role</h3>
         <p>{crew.brief || 'No role description.'}</p>

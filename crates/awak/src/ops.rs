@@ -125,6 +125,11 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
         context_tokens: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        tokens_cached: 0,
+        search_calls: 0,
+        grep_calls: 0,
         created_at: now,
         updated_at: now,
     };
@@ -433,15 +438,20 @@ pub fn list_dirs(path: &str) -> anyhow::Result<(String, Option<String>, Vec<Stri
 /// folders) or "all".
 pub fn rag_roots(app: &Shared, ws: Option<&Workspace>, scope: &str) -> Vec<std::path::PathBuf> {
     let mut roots = vec![];
+    let home = std::path::PathBuf::from(expand("~"));
     if scope != "knowledge" {
         if let Some(w) = ws {
-            roots.push(std::path::PathBuf::from(&w.cwd));
+            // The whole home folder is too broad to index; it gets the
+            // knowledge folders only.
+            if std::path::Path::new(&w.cwd) != home {
+                roots.push(std::path::PathBuf::from(&w.cwd));
+            }
             if w.crew.is_some() {
                 roots.push(crate::crew::memory_dir(app));
             }
         }
     }
-    if scope != "workspace" || ws.is_none() {
+    if scope != "workspace" || ws.is_none() || roots.is_empty() {
         for k in app.settings().knowledge {
             if !k.trim().is_empty() {
                 roots.push(std::path::PathBuf::from(expand(k.trim())));

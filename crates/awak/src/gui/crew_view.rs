@@ -193,6 +193,20 @@ impl Gui {
             Msg::HireGender(g) => self.hire.gender = g,
             Msg::HireLook => self.hire.look = self.hire.look.wrapping_add(1),
             Msg::DoneRange(r) => self.done_range = r,
+            Msg::CrewFolderEdit => self.crew_folder = self.crew().map(|c| c.cwd.clone()),
+            Msg::CrewFolderInput(v) => self.crew_folder = Some(v),
+            Msg::CrewFolderCancel => self.crew_folder = None,
+            Msg::CrewFolderSave => {
+                let (Some(id), Some(dir)) = (self.crew_sel.clone(), self.crew_folder.clone()) else { return Task::none() };
+                match crew::set_folder(&self.app, &id, &dir) {
+                    Ok(c) => {
+                        self.crew_folder = None;
+                        self.crews = self.app.crews.lock().unwrap().clone();
+                        return Task::done(Msg::Toast(format!("{} now works in {}", c.name, self.short_path(&c.cwd))));
+                    }
+                    Err(e) => return Task::done(Msg::Toast(e.to_string())),
+                }
+            }
             Msg::NewLook(id) => {
                 if let Err(e) = crew::new_look(&self.app, &id) {
                     return Task::done(Msg::Toast(e.to_string()));
@@ -484,9 +498,24 @@ Include the results of finished jobs. Use `awak job list` for your board."
         .spacing(12)
         .align_y(Alignment::Center);
         if c.active() && !self.confirm_fire {
-            header = header.push(small("Let go…", "ghost", Msg::AskFire));
+            header = header.push(small("Folder…", "ghost", Msg::CrewFolderEdit)).push(small("Let go…", "ghost", Msg::AskFire));
         }
         let mut top = column![header].spacing(10);
+        if let Some(dir) = &self.crew_folder {
+            top = top.push(
+                column![
+                    row![
+                        text_input("~/projects/my-app", dir).on_input(Msg::CrewFolderInput).on_submit(Msg::CrewFolderSave).size(14).style(input_style),
+                        small("Save", "primary", Msg::CrewFolderSave),
+                        small("Cancel", "ghost", Msg::CrewFolderCancel),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    muted(format!("Where {} and their jobs work, and what their search covers. Their chat starts a new conversation there; their memory stays.", c.name)).size(12),
+                ]
+                .spacing(4),
+            );
+        }
         if !c.brief.is_empty() {
             top = top.push(muted(format!("Role: {}", c.brief)).size(12.5));
         }
@@ -692,6 +721,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if j.column == Col::Doing {
             c = c.push(self.steps_view(j));
         }
+        if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
+            c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(11.5));
+        }
         for n in &j.notes {
             c = c.push(muted(n).size(11.5));
         }
@@ -838,6 +870,11 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 if j.failed {
                     head = head.push(text("did not finish").size(12).color(RED));
                 }
+                if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)) {
+                    if w.tokens_in + w.tokens_out > 0 {
+                        head = head.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(12));
+                    }
+                }
                 if let Some(w) = j.worker.clone() {
                     head = head.push(small("Open", "ghost", Msg::OpenJob(w)));
                 }
@@ -863,16 +900,29 @@ Include the results of finished jobs. Use `awak job list` for your board."
             stats = stats.push(small("Ask for a written report", "", Msg::AskReport));
         }
         let mut done: Vec<&Job> = pick(Col::Done).into_iter().filter(|j| self.done_range.keeps(j.finished_at)).collect();
+        // Everything this crew member used: their chat and every job.
+        let mine: Vec<&crate::app::Workspace> =
+            self.workspaces.iter().filter(|w| w.id == c.desk || (w.crew.as_deref() == Some(c.id.as_str()) && w.job.is_some())).collect();
+        let sum = |f: fn(&crate::app::Workspace) -> u64| mine.iter().map(|w| f(w)).sum::<u64>();
+        let (tin, tout, tcached) = (sum(|w| w.tokens_in), sum(|w| w.tokens_out), sum(|w| w.tokens_cached));
         done.sort_by_key(|j| std::cmp::Reverse(j.finished_at));
+        let usage = muted(format!(
+            "Tokens used: {} in, {} out, {} read from cache (chat and all jobs; cached input costs far less)",
+            super::view::ktok(tin),
+            super::view::ktok(tout),
+            super::view::ktok(tcached)
+        ))
+        .size(12.5);
         let body = if c.active() {
             column![
                 stats,
+                usage,
                 section("Working on".into(), pick(Col::Doing), false),
                 section("Results".into(), done, true),
                 section("Up next".into(), pick(Col::Backlog), false),
             ]
         } else {
-            column![stats, section("Past jobs".into(), done, true)]
+            column![stats, usage, section("Past jobs".into(), done, true)]
         }
         .spacing(18)
         .max_width(900);

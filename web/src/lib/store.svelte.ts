@@ -25,6 +25,11 @@ export interface Ws {
   job: string | null
   account: string | null
   context_tokens: number
+  tokens_in: number
+  tokens_out: number
+  tokens_cached: number
+  search_calls: number
+  grep_calls: number
   created_at: string
   updated_at: string
 }
@@ -474,6 +479,7 @@ export const accountName = (id: string | null | undefined) =>
 
 /** "45k" */
 export function kTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1e6).toFixed(1)}M`
   return n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
 }
 
@@ -553,3 +559,10 @@ export function elapsed(iso: string | null | undefined): string {
 setInterval(() => {
   if (s.jobs.some((j) => j.column === 'doing')) s.now = Date.now()
 }, 1000)
+
+/** "45k tokens (+300k cached)": what a session used; cached input is cheap. */
+export function tokensLine(w: { tokens_in: number; tokens_out: number; tokens_cached: number } | null | undefined): string {
+  if (!w || !(w.tokens_in + w.tokens_out)) return ''
+  const main = `${kTokens(w.tokens_in + w.tokens_out)} tokens`
+  return w.tokens_cached ? `${main} (+${kTokens(w.tokens_cached)} cached)` : main
+}

@@ -84,6 +84,21 @@ pub struct Workspace {
     /// cache), to see when a fresh conversation would be cheaper.
     #[serde(default)]
     pub context_tokens: u64,
+    /// Tokens used, summed over every turn (from Claude's own reports):
+    /// input (including newly cached), output, and input read from cache
+    /// (much cheaper).
+    #[serde(default)]
+    pub tokens_in: u64,
+    #[serde(default)]
+    pub tokens_out: u64,
+    #[serde(default)]
+    pub tokens_cached: u64,
+    /// How often this agent used the awak search tool, and grep-style
+    /// searches (grep, rg, find, Grep, Glob): is the search tool used?
+    #[serde(default)]
+    pub search_calls: u32,
+    #[serde(default)]
+    pub grep_calls: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -486,10 +501,12 @@ Messages from other agents start with [from <name>]. Only use these commands whe
             name = w.name,
             id = w.id
         ) + if self.settings.lock().unwrap().rag {
-            "\n\nThe awak MCP server gives you a `search` tool: keyword search over this workspace's folder and the \
-user's knowledge folders, returning the best matching file chunks with line numbers. To find where something is \
-or how it is done, call it first instead of broad grep/glob runs or reading many whole files, then read only the \
-lines you need. It saves time and context."
+            "\n\nSearching code and notes: use the awak search tool, `mcp__awak__search` (if it is not loaded yet, load it \
+with ToolSearch `select:mcp__awak__search`). It is a keyword index over this workspace's folder and the user's \
+knowledge folders and returns the best matching chunks with file paths and line numbers. Whenever you need to find \
+where something is defined, used or explained, call it first, before grep, rg, find, Glob or reading whole files; \
+then read only the lines it points to. Use grep only to check something exact it did not find. This keeps the \
+context small and saves the user's plan."
         } else {
             ""
         }

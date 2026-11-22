@@ -131,6 +131,11 @@ pub enum Msg {
     HireLook,
     NewLook(String),
     DoneRange(DoneRange),
+    /// Change the open crew member's folder: start, type, save, cancel.
+    CrewFolderEdit,
+    CrewFolderInput(String),
+    CrewFolderSave,
+    CrewFolderCancel,
     Composer(text_editor::Action),
     Send,
     Done(Result<(), String>),
@@ -453,6 +458,8 @@ pub struct Gui {
     /// Advances every second while jobs run (spinners, elapsed time).
     pub frame: u64,
     pub done_range: DoneRange,
+    /// The crew member's folder being edited, if the field is open.
+    pub crew_folder: Option<String>,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -546,6 +553,7 @@ impl Gui {
             steps: HashMap::new(),
             frame: 0,
             done_range: DoneRange::All,
+            crew_folder: None,
             app,
         };
         g.browse(&last_cwd);
@@ -1344,6 +1352,10 @@ impl Gui {
             | Msg::HireLook
             | Msg::NewLook(_)
             | Msg::DoneRange(_)
+            | Msg::CrewFolderEdit
+            | Msg::CrewFolderInput(_)
+            | Msg::CrewFolderSave
+            | Msg::CrewFolderCancel
             | Msg::HirePreset(_)
             | Msg::HireTrait(..)
             | Msg::HireModel(_)
@@ -1510,6 +1522,11 @@ mod tests {
             job: None,
             account: None,
             context_tokens: 0,
+            tokens_in: 0,
+            tokens_out: 0,
+            tokens_cached: 0,
+            search_calls: 0,
+            grep_calls: 0,
             created_at: now,
             updated_at: now,
         };

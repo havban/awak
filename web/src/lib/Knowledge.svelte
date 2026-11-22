@@ -14,6 +14,10 @@
   let hits = $state<Hit[] | null>(null)
   let searching = $state(false)
   const workspaces = $derived(s.workspaces.filter((w) => !w.oneshot && !w.job))
+  // Is the search tool used? Counted from every agent's tool calls.
+  const searches = $derived(s.workspaces.reduce((n, w) => n + (w.search_calls ?? 0), 0))
+  const greps = $derived(s.workspaces.reduce((n, w) => n + (w.grep_calls ?? 0), 0))
+  const top = $derived(s.workspaces.filter((w) => (w.search_calls ?? 0) + (w.grep_calls ?? 0) > 0).sort((a, b) => b.search_calls + b.grep_calls - a.search_calls - a.grep_calls).slice(0, 6))
 
   async function refresh() {
     indexes = null
@@ -48,6 +52,12 @@
     {#if !s.settings?.rag}
       <p class="card warn">The search tool is off. Turn it on in Settings → Speed and tokens.</p>
     {/if}
+    <section class="card">
+      <h3>How agents search</h3>
+      <p class="small">Search tool <b>{searches}×</b> · grep-style <b>{greps}×</b> <span class="muted">(grep, rg, find, Grep, Glob), all agents</span></p>
+      {#each top as w}<div class="muted small">{w.name}: search {w.search_calls}× · grep {w.grep_calls}×</div>{/each}
+    </section>
+
     <section class="card">
       <h3>Knowledge folders</h3>
       <p class="muted small">Every agent can search these (docs, notes, other projects), as well as its own workspace folder. Files ignored by git, build output and binaries are skipped.</p>
