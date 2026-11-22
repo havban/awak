@@ -329,7 +329,10 @@ pub fn worker_prompt(app: &Shared, c: &Crew, j: &Job) -> String {
         "You are a sub-agent doing one job for {name}, a member of the user's crew.{role}\n\n{standard}\n\nThe job: \
 \"{title}\". Do it completely, then reply with a report: what you did, how you verified it, what is left, and \
 anything the user must check. Write the report the way {name} talks: {character} {name}'s memory file is {memory}: read it for context, and append notes \
-that would help future jobs under a \"## Notes from jobs\" heading. {others}",
+that would help future jobs under a \"## Notes from jobs\" heading. {others}\n\nIf you need a decision or \
+information only the user has, ask with the AskUserQuestion tool and wait for the answer: the user answers it in awak \
+and the job stays in progress. Never end your reply with a question instead, because the end of your reply is \
+taken as the finished job. Ask only what really matters; decide the rest yourself and say what you assumed.",
         name = c.name,
         character = character_prompt(&c.traits),
         title = j.title,

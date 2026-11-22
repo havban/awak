@@ -49,6 +49,7 @@ fn status_color(s: Status) -> Color {
 
 fn status_label(w: &Workspace) -> &'static str {
     match w.status {
+        Status::Waiting if w.pending.first().is_some_and(|p| p["tool_name"] == "AskUserQuestion") => "has a question",
         Status::Waiting if !w.pending.is_empty() => "needs permission",
         Status::Waiting => "needs you",
         Status::Idle => "idle",

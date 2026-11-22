@@ -593,7 +593,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 card = card.push(text(shorten(snippet, 160)).size(12).font(MONO).color(MUTED));
             }
             if let Some(w) = w {
-                card = card.push(small("Open session", "", Msg::OpenJob(w.id.clone())));
+                let label = if w.status == Status::Waiting { "Answer" } else { "Open session" };
+                card = card.push(small(label, if w.status == Status::Waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone())));
             }
             cards = cards.push(
                 container(card).padding(10).width(300).style(panel(PANEL2, if color == ORANGE { ORANGE } else { BORDER })),
@@ -613,7 +614,15 @@ Include the results of finished jobs. Use `awak job list` for your board."
     fn job_status(&self, j: &Job) -> Option<(String, Color)> {
         let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w))?;
         Some(match w.status {
-            Status::Waiting => ("needs your permission".into(), ORANGE),
+            // Still in progress: it waits for your answer or permission.
+            Status::Waiting => match w.pending.first() {
+                Some(p) if p["tool_name"] == "AskUserQuestion" => {
+                    let q = p["input"]["questions"][0]["question"].as_str().unwrap_or("");
+                    (format!("has a question: {}", shorten(q, 120)), ORANGE)
+                }
+                Some(p) => (format!("needs your permission: {}", p["tool_name"].as_str().unwrap_or("a tool")), ORANGE),
+                None => ("needs you".into(), ORANGE),
+            },
             Status::Working => (if w.activity.is_empty() { "working…".into() } else { w.activity.clone() }, BLUE),
             Status::Error => ("error".into(), RED),
             _ => return None,
@@ -660,7 +669,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if !j.feedback.is_empty() {
             c = c.push(muted(format!("sent back {}×", j.feedback.len())).size(11.5));
         }
+        let waiting = j.worker.as_ref().is_some_and(|w| self.workspaces.iter().any(|x| &x.id == w && x.status == Status::Waiting));
         let with_open = |r: Row<'a, Msg>| match j.worker.clone() {
+            Some(w) if waiting => r.push(small("Answer", "primary", Msg::OpenJob(w))),
             Some(w) => r.push(small("Open", "ghost", Msg::OpenJob(w))),
             None => r,
         };

@@ -2,6 +2,8 @@
   import { ago, api, go, run, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
+  import Perm from './Perm.svelte'
+  import { statusLabel } from './store.svelte'
   import { crewById } from './store.svelte'
 
   let { job, showCrew = '' }: { job: Job; showCrew?: string } = $props()
@@ -31,19 +33,35 @@
 </script>
 
 <div class="job" class:failed={job.failed}>
-  <button class="title" onclick={() => (open = !open)}>
-    <span class="t">{job.title}</span>
-    <span class="meta">
-      {#if showCrew}<span class="who"><Avatar crew={crewById(job.crew)} size={18} />{showCrew}</span>{/if}
-      {#if job.failed}<span class="chip bad">failed</span>{/if}
-      {#if job.feedback.length}<span class="chip">sent back ×{job.feedback.length}</span>{/if}
-      <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
-    </span>
-    {#if job.column === 'doing' && worker}
-      <span class="now {worker.status}">{worker.status === 'waiting' ? 'needs you' : worker.activity || 'working…'}</span>
+  <div class="top">
+    <!-- Tapping the card shows the longer text; the sub-agent has its own button. -->
+      <button class="title" onclick={() => (open = !open)}>
+      <span class="t">{job.title}</span>
+      <span class="meta">
+        {#if showCrew}<span class="who"><Avatar crew={crewById(job.crew)} size={18} />{showCrew}</span>{/if}
+        {#if job.failed}<span class="chip bad">failed</span>{/if}
+        {#if job.feedback.length}<span class="chip">sent back ×{job.feedback.length}</span>{/if}
+        <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
+      </span>
+      {#if job.column === 'doing' && worker}
+        <span class="now {worker.status}">{worker.status === 'waiting' ? statusLabel(worker) : worker.activity || 'working…'}</span>
+      {/if}
+    </button>
+    {#if worker}
+      <button class="side" class:primary={worker.status === 'waiting'} onclick={() => go({ k: 'ws', id: worker.id })}
+        aria-label={worker.status === 'waiting' ? 'Answer in the sub-agent' : 'Open the sub-agent'}>
+        {worker.status === 'waiting' ? 'Answer' : 'Open'} ›
+      </button>
     {/if}
-  </button>
+  </div>
 
+  <!-- A question or permission request from the sub-agent: answer it right
+       here. The job stays in progress meanwhile. -->
+  {#if job.column === 'doing' && worker && worker.pending.length}
+    {#key worker.pending[0].request_id}
+      <Perm ws={worker} req={worker.pending[0]} open={true} />
+    {/key}
+  {/if}
   <!-- The result shows straight away; the rest on tap. -->
   {#if finished && job.result && !open}
     <button class="title preview" onclick={() => (open = true)}>{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</button>
@@ -69,7 +87,6 @@
         <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Not right? Send back…</button>
       {/if}
     {/if}
-    {#if worker && !sendingBack}<button class="small ghost" onclick={() => go({ k: 'ws', id: worker.id })}>Open sub-agent</button>{/if}
     {#if !sendingBack && !crewById(job.crew)?.archived_at}
       <button class="small ghost danger" onclick={remove}>{job.column === 'doing' ? 'Stop' : 'Remove'}</button>
     {/if}
@@ -88,6 +105,24 @@
   }
   .job.failed {
     border-color: #6b2b2b;
+  }
+  .top {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .top .title {
+    flex: 1;
+    min-width: 0;
+  }
+  /* Big enough to hit with a thumb, at the side of the card. */
+  .side {
+    flex: none;
+    min-width: 76px;
+    min-height: 44px;
+    padding: 6px 12px;
+    font-size: 14px;
+    font-weight: 600;
   }
   .title {
     all: unset;

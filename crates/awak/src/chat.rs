@@ -387,12 +387,25 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 app.record(id, json!({"type": "awak_perm", "request": pending.clone()}));
                 let tool = r["tool_name"].as_str().unwrap_or("a tool").to_string();
                 let desc = r["description"].as_str().unwrap_or("").to_string();
+                let question = r["input"]["questions"][0]["question"].as_str().map(str::to_string);
                 let w = app.update(id, |w| {
                     w.pending.push(pending);
                     w.status = Status::Waiting;
                 });
                 if let Some(w) = w {
-                    app.notify(Some(id), format!("{} needs permission", w.name), format!("{tool}: {desc}"));
+                    // A job's sub-agent speaks for its crew member: "Mira has a
+                    // question: <job>". The job stays in progress meanwhile.
+                    let who = match (w.job.as_deref(), w.crew.as_deref().and_then(|c| crate::crew::get(app, c))) {
+                        (Some(job), Some(c)) => {
+                            let title = app.jobs.lock().unwrap().iter().find(|j| j.id == job).map(|j| j.title.clone()).unwrap_or_default();
+                            format!("{}: {}", c.name, crate::app::shorten(&title, 60))
+                        }
+                        _ => w.name.clone(),
+                    };
+                    match (tool.as_str(), question) {
+                        ("AskUserQuestion", Some(q)) => app.notify(Some(id), format!("{who} — a question"), q),
+                        _ => app.notify(Some(id), format!("{who} needs permission"), format!("{tool}: {desc}")),
+                    }
                 }
             }
         }

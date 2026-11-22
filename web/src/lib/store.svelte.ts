@@ -421,7 +421,8 @@ document.addEventListener('visibilitychange', () => {
 })
 
 export function statusLabel(w: Ws): string {
-  if (w.status === 'waiting') return w.pending.length ? 'needs permission' : 'needs you'
+  if (w.status === 'waiting')
+    return w.pending[0]?.tool_name === 'AskUserQuestion' ? 'has a question' : w.pending.length ? 'needs permission' : 'needs you'
   return w.status
 }
 

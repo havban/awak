@@ -105,9 +105,14 @@
         {@const snip = latestSnippet(j.worker)}
         <div class="nowcard" class:waiting={w?.status === 'waiting'}>
           <b>{j.title}</b>
-          <span class="act {w?.status ?? ''}">{w ? (w.status === 'waiting' ? 'needs you' : w.activity || 'working…') : 'starting…'}</span>
+          <span class="act {w?.status ?? ''}">{w ? (w.status === 'waiting' ? statusLabel(w) : w.activity || 'working…') : 'starting…'}</span>
+          {#if w?.status === 'waiting' && w.pending[0]?.tool_name === 'AskUserQuestion'}
+            <span class="q">{w.pending[0].input?.questions?.[0]?.question}</span>
+          {/if}
           {#if snip}<code>{snip.length > 160 ? snip.slice(0, 160) + '…' : snip}</code>{/if}
-          {#if w}<button class="small" onclick={() => go({ k: 'ws', id: w.id })}>Open session</button>{/if}
+          {#if w}
+            <button class="small" class:primary={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>{w.status === 'waiting' ? 'Answer' : 'Open session'}</button>
+          {/if}
         </div>
       {/each}
     </div>
@@ -310,6 +315,10 @@
   }
   .nowcard button {
     align-self: flex-start;
+  }
+  .q {
+    font-size: 13px;
+    font-weight: 600;
   }
   .act {
     font-size: 12px;
