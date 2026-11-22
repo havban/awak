@@ -130,6 +130,7 @@ pub enum Msg {
     HireAccount(Choice),
     HireLook,
     NewLook(String),
+    DoneRange(DoneRange),
     Composer(text_editor::Action),
     Send,
     Done(Result<(), String>),
@@ -261,6 +262,43 @@ pub struct HireForm {
     pub look: u32,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+/// How far back the Done column goes, so a long history stays readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DoneRange {
+    #[default]
+    All,
+    Today,
+    Week,
+    Month,
+}
+
+impl DoneRange {
+    pub const ALL: [DoneRange; 4] = [DoneRange::All, DoneRange::Today, DoneRange::Week, DoneRange::Month];
+
+    /// Whether a job finished at `t` is shown.
+    pub fn keeps(self, t: Option<chrono::DateTime<chrono::Utc>>) -> bool {
+        let Some(t) = t else { return self == DoneRange::All };
+        let now = chrono::Utc::now();
+        match self {
+            DoneRange::All => true,
+            DoneRange::Today => t.with_timezone(&chrono::Local).date_naive() == now.with_timezone(&chrono::Local).date_naive(),
+            DoneRange::Week => now - t <= chrono::Duration::days(7),
+            DoneRange::Month => now - t <= chrono::Duration::days(30),
+        }
+    }
+}
+
+impl std::fmt::Display for DoneRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DoneRange::All => "All",
+            DoneRange::Today => "Today",
+            DoneRange::Week => "Last 7 days",
+            DoneRange::Month => "Last 30 days",
+        })
+    }
 }
 
 /// An entry in a pick list: a value and how it is shown.
@@ -410,6 +448,11 @@ pub struct Gui {
     pub show_archived: bool,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
+    /// The last few steps of each running sub-agent (newest last).
+    pub steps: HashMap<String, Vec<String>>,
+    /// Advances every second while jobs run (spinners, elapsed time).
+    pub frame: u64,
+    pub done_range: DoneRange,
 }
 
 /// Remembers the selected workspace and last folder between runs.
@@ -500,6 +543,9 @@ impl Gui {
             team_filter: None,
             show_archived: false,
             snippets: HashMap::new(),
+            steps: HashMap::new(),
+            frame: 0,
+            done_range: DoneRange::All,
             app,
         };
         g.browse(&last_cwd);
@@ -696,6 +742,14 @@ impl Gui {
                 }
                 if self.workspaces.iter().any(|w| w.id == id && w.job.is_some()) {
                     if let Some(s) = log::snippet(&ev) {
+                        let steps = self.steps.entry(id.clone()).or_default();
+                        if steps.last() != Some(&s) {
+                            steps.push(s.clone());
+                            let n = steps.len();
+                            if n > 3 {
+                                steps.drain(..n - 3);
+                            }
+                        }
                         self.snippets.insert(id.clone(), s);
                     }
                 }
@@ -1289,6 +1343,7 @@ impl Gui {
             | Msg::HireGender(_)
             | Msg::HireLook
             | Msg::NewLook(_)
+            | Msg::DoneRange(_)
             | Msg::HirePreset(_)
             | Msg::HireTrait(..)
             | Msg::HireModel(_)
@@ -1325,6 +1380,7 @@ impl Gui {
                 }
             }
             Msg::Tick => {
+                self.frame = self.frame.wrapping_add(1);
                 let now = Instant::now();
                 self.toasts.retain(|t| t.until > now);
             }
@@ -1382,7 +1438,10 @@ impl Gui {
             }),
         ];
         subs.push(iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Msg::CheckUpdate));
-        if !self.toasts.is_empty() {
+        // Toasts expire, and running jobs show a spinner and elapsed time;
+        // nothing ticks when idle.
+        let running = self.jobs.iter().any(|j| j.column == crate::crew::Column::Doing);
+        if !self.toasts.is_empty() || running {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick));
         }
         for t in self.terms.values() {

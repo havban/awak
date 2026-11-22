@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { crewById, s, type Column, type Job } from './store.svelte'
+  import { crewById, DONE_RANGES, inDoneRange, s, setDoneRange, type Column, type DoneRange, type Job } from './store.svelte'
   import JobCard from './JobCard.svelte'
 
   /** One crew member's board, or everyone's (team board) when empty. */
@@ -15,7 +15,9 @@
   const jobs = $derived(s.jobs.filter((j) => !who || j.crew === who))
   const inCol = (c: Column): Job[] => {
     // Old files may still hold "review": that is finished too.
-    const list = jobs.filter((j) => j.column === c || (c === 'done' && j.column === 'review'))
+    const list = jobs
+      .filter((j) => j.column === c || (c === 'done' && j.column === 'review'))
+      .filter((j) => c !== 'done' || inDoneRange(j.finished_at))
     // Newest finished work first; queues in order.
     return c === 'done' || c === 'review' ? list.slice().reverse() : list
   }
@@ -33,7 +35,15 @@
   {#each cols as [c, label]}
     {@const list = inCol(c)}
     <div class="col">
-      <div class="head {c}">{label} <span class="muted">{list.length}</span></div>
+      <div class="head {c}">
+        {label} <span class="muted">{list.length}</span>
+        {#if c === 'done'}
+          <!-- Keeps a long history readable. -->
+          <select class="range" value={s.doneRange} onchange={(e) => setDoneRange((e.target as HTMLSelectElement).value as DoneRange)} aria-label="Show finished jobs from">
+            {#each DONE_RANGES as [v, l]}<option value={v}>{l}</option>{/each}
+          </select>
+        {/if}
+      </div>
       {#each c === 'done' ? list.slice(0, 30) : list as j (j.id)}
         <JobCard job={j} showCrew={!crew ? (crewById(j.crew)?.name ?? '') : ''} />
       {:else}
@@ -79,6 +89,17 @@
   }
   .head.done {
     color: var(--green);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .range {
+    margin-left: auto;
+    font-size: 12px;
+    padding: 2px 6px;
+    min-height: 0;
   }
   .none {
     font-size: 12.5px;

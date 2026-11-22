@@ -172,6 +172,8 @@ pub fn keep(app: &Shared, id: &str) {
 /// Sends a prompt to a workspace. `from` is the sending agent's name, if any.
 pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) -> anyhow::Result<Workspace> {
     let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    // Talking to a finished job's sub-agent: the job is in progress again.
+    crate::crew::reopen_for(app, &w.id);
     let body = match from {
         Some(f) => format!("[from {f}] {text}"),
         None => text.to_string(),

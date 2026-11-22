@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, crewStatus, deskOf, go, jobsOf, latestSnippet, loadEvents, pronouns, run, s, shortPath, statusLabel, wsById, type Crew, type CrewTab, type Job } from './store.svelte'
+  import { ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
   import { md } from './format'
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
@@ -43,7 +43,7 @@
   const count = (c: string) => all.filter((j) => j.column === c).length
   const inCol = (c: string): Job[] => all.filter((j) => j.column === c)
   const doneJobs = $derived(
-    all.filter((j) => j.column === 'done' || j.column === 'review').sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
+    all.filter((j) => (j.column === 'done' || j.column === 'review') && inDoneRange(j.finished_at)).sort((a, b) => (b.finished_at ?? '').localeCompare(a.finished_at ?? '')),
   )
   async function askReport() {
     if (!desk) return
@@ -102,14 +102,20 @@
     <div class="cards">
       {#each running as j (j.id)}
         {@const w = wsById(j.worker)}
-        {@const snip = latestSnippet(j.worker)}
-        <div class="nowcard" class:waiting={w?.status === 'waiting'}>
+        {@const steps = recentSteps(j.worker)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="nowcard" class:waiting={w?.status === 'waiting'} onclick={(e) => { if (w && !(e.target as HTMLElement).closest('button')) go({ k: 'ws', id: w.id }) }}>
+          {#if w}<div class="bar" class:paused={w.status === 'waiting'}></div>{/if}
           <b>{j.title}</b>
+          <span class="live">running · {elapsed(j.started_at)}</span>
           <span class="act {w?.status ?? ''}">{w ? (w.status === 'waiting' ? statusLabel(w) : w.activity || 'working…') : 'starting…'}</span>
           {#if w?.status === 'waiting' && w.pending[0]?.tool_name === 'AskUserQuestion'}
             <span class="q">{w.pending[0].input?.questions?.[0]?.question}</span>
           {/if}
-          {#if snip}<code>{snip.length > 160 ? snip.slice(0, 160) + '…' : snip}</code>{/if}
+          {#each steps as st, i (i + st)}
+            <code class:last={i === steps.length - 1}>{i === steps.length - 1 ? '› ' : '· '}{st.length > 120 ? st.slice(0, 120) + '…' : st}</code>
+          {/each}
           {#if w}
             <button class="small" class:primary={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>{w.status === 'waiting' ? 'Answer' : 'Open session'}</button>
           {/if}
@@ -146,6 +152,9 @@
         <div class="stat"><b>{count('backlog')}</b><span>queued</span></div>
         <div class="stat"><b class="green">{count('done')}</b><span>done</span></div>
         <span class="grow"></span>
+        <select value={s.doneRange} onchange={(e) => setDoneRange((e.target as HTMLSelectElement).value as DoneRange)} aria-label="Show results from">
+          {#each DONE_RANGES as [v, l]}<option value={v}>{l}</option>{/each}
+        </select>
         {#if !archived && desk}<button class="small" onclick={askReport}>Ask for a written report</button>{/if}
       </div>
       {#snippet section(title: string, jobs: Job[], results: boolean)}
@@ -293,7 +302,46 @@
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
+  .nowcard .bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    background: linear-gradient(90deg, transparent, var(--blue), transparent);
+    background-size: 40% 100%;
+    background-repeat: no-repeat;
+    animation: slide 1.4s linear infinite;
+  }
+  .nowcard .bar.paused {
+    background: var(--orange);
+    animation: none;
+  }
+  @keyframes slide {
+    from {
+      background-position: -40% 0;
+    }
+    to {
+      background-position: 140% 0;
+    }
+  }
+  .live {
+    font-size: 12px;
+    color: var(--blue);
+  }
+  .nowcard code {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nowcard code.last {
+    color: var(--fg);
+  }
   .nowcard {
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
     flex: none;
     width: 280px;
     background: var(--panel2);

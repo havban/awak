@@ -54,12 +54,38 @@ impl Gui {
             self.jobs.iter().filter(|j| j.column == Col::Doing).filter_map(|j| j.worker.clone()).collect();
         for w in workers {
             if !self.snippets.contains_key(&w) {
-                let s = self.app.events(&w, 40).iter().rev().find_map(super::log::snippet);
-                if let Some(s) = s {
-                    self.snippets.insert(w, s);
+                let mut steps: Vec<String> = self.app.events(&w, 60).iter().filter_map(super::log::snippet).collect();
+                steps.dedup();
+                let n = steps.len();
+                if n > 3 {
+                    steps.drain(..n - 3);
                 }
+                if let Some(s) = steps.last().cloned() {
+                    self.snippets.insert(w.clone(), s);
+                }
+                self.steps.insert(w, steps);
             }
         }
+    }
+
+    /// "◐ working · 1m 20s" for a running job: shows it is alive.
+    fn alive(&self, j: &Job) -> String {
+        const SPIN: [&str; 4] = ["◐", "◓", "◑", "◒"];
+        let secs = j.started_at.map(|t| (chrono::Utc::now() - t).num_seconds().max(0)).unwrap_or(0);
+        let took = if secs < 60 { format!("{secs}s") } else if secs < 3600 { format!("{}m {}s", secs / 60, secs % 60) } else { format!("{}h {}m", secs / 3600, secs / 60 % 60) };
+        format!("{} running · {took}", SPIN[(self.frame % 4) as usize])
+    }
+
+    /// The last few steps of a running job's sub-agent, oldest first.
+    fn steps_view<'a>(&'a self, j: &Job) -> Column<'a, Msg> {
+        let mut col = Column::new().spacing(2);
+        let steps = j.worker.as_ref().and_then(|w| self.steps.get(w)).cloned().unwrap_or_default();
+        let n = steps.len();
+        for (i, s) in steps.into_iter().enumerate() {
+            let last = i + 1 == n;
+            col = col.push(text(format!("{} {}", if last { "›" } else { "·" }, shorten(&s.replace('\n', " "), 80))).size(11.5).font(MONO).color(if last { FG } else { MUTED }));
+        }
+        col
     }
 
     /// One line about what a crew member is doing.
@@ -166,6 +192,7 @@ impl Gui {
             }
             Msg::HireGender(g) => self.hire.gender = g,
             Msg::HireLook => self.hire.look = self.hire.look.wrapping_add(1),
+            Msg::DoneRange(r) => self.done_range = r,
             Msg::NewLook(id) => {
                 if let Err(e) = crew::new_look(&self.app, &id) {
                     return Task::done(Msg::Toast(e.to_string()));
@@ -586,12 +613,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
         for j in running {
             let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w));
             let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
-            let snippet = j.worker.as_ref().and_then(|w| self.snippets.get(w)).map(String::as_str).unwrap_or("");
-            let mut card =
-                column![text(shorten(&j.title, 60)).font(BOLD).size(13), text(shorten(&s, 60)).size(12).color(color)].spacing(4);
-            if !snippet.is_empty() {
-                card = card.push(text(shorten(snippet, 160)).size(12).font(MONO).color(MUTED));
-            }
+            let mut card = column![
+                text(shorten(&j.title, 60)).font(BOLD).size(13),
+                text(self.alive(j)).size(12).color(BLUE),
+                text(shorten(&s, 90)).size(12).color(color),
+                self.steps_view(j),
+            ]
+            .spacing(4);
             if let Some(w) = w {
                 let label = if w.status == Status::Waiting { "Answer" } else { "Open session" };
                 card = card.push(small(label, if w.status == Status::Waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone())));
@@ -655,13 +683,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 }
             }
         }
+        if j.column == Col::Doing && j.worker.is_some() {
+            c = c.push(text(self.alive(j)).size(12).color(BLUE));
+        }
         if let Some((s, color)) = self.job_status(j) {
             c = c.push(text(s).size(12).color(color));
         }
         if j.column == Col::Doing {
-            if let Some(s) = j.worker.as_ref().and_then(|w| self.snippets.get(w)) {
-                c = c.push(text(shorten(s, 120)).size(11.5).font(MONO).color(MUTED));
-            }
+            c = c.push(self.steps_view(j));
         }
         for n in &j.notes {
             c = c.push(muted(n).size(11.5));
@@ -699,8 +728,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
             }
         };
         c = c.push(actions);
-        let border = if j.failed { RED } else { BORDER };
-        container(c).padding(10).width(Length::Fill).style(panel(PANEL2, border)).into()
+        let border = if j.failed { RED } else if j.column == Col::Doing { BLUE } else { BORDER };
+        let card = container(c).padding(10).width(Length::Fill).style(panel(PANEL2, border));
+        // The whole card opens the sub-agent's chat (buttons and fields inside
+        // still do their own thing).
+        match j.worker.clone() {
+            Some(w) => iced::widget::mouse_area(card).on_press(Msg::OpenJob(w)).interaction(iced::mouse::Interaction::Pointer).into(),
+            None => card.into(),
+        }
     }
 
     fn add_job_box<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
@@ -735,8 +770,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let mut cols = row![].spacing(10).height(Length::Fill);
         for col in [Col::Backlog, Col::Doing, Col::Done] {
             // (Review no longer exists; old jobs that hold it count as done.)
-            let mut list: Vec<&Job> =
-                jobs.iter().copied().filter(|j| j.column == col || (col == Col::Done && j.column == Col::Review)).collect();
+            let mut list: Vec<&Job> = jobs
+                .iter()
+                .copied()
+                .filter(|j| j.column == col || (col == Col::Done && j.column == Col::Review))
+                .filter(|j| col != Col::Done || self.done_range.keeps(j.finished_at))
+                .collect();
             list.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
             if col == Col::Backlog {
                 list.reverse();
@@ -753,7 +792,18 @@ Include the results of finished jobs. Use `awak job list` for your board."
             cols = cols.push(
                 container(
                     column![
-                        text(title).font(BOLD).size(13.5).color(MUTED),
+                        if col == Col::Done {
+                            Element::from(
+                                row![
+                                    text(title).font(BOLD).size(13.5).color(MUTED),
+                                    space().width(Length::Fill),
+                                    pick_list(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(12).padding([2, 6]),
+                                ]
+                                .align_y(Alignment::Center),
+                            )
+                        } else {
+                            text(title).font(BOLD).size(13.5).color(MUTED).into()
+                        },
                         scrollable(items).height(Length::Fill)
                     ]
                     .spacing(8),
@@ -808,10 +858,11 @@ Include the results of finished jobs. Use `awak job list` for your board."
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        stats = stats.push(pick_list(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(13).padding([4, 8]));
         if c.active() {
             stats = stats.push(small("Ask for a written report", "", Msg::AskReport));
         }
-        let mut done = pick(Col::Done);
+        let mut done: Vec<&Job> = pick(Col::Done).into_iter().filter(|j| self.done_range.keeps(j.finished_at)).collect();
         done.sort_by_key(|j| std::cmp::Reverse(j.finished_at));
         let body = if c.active() {
             column![

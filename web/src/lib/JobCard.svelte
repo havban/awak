@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { ago, api, go, run, wsById, type Job } from './store.svelte'
+  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
   import Perm from './Perm.svelte'
-  import { statusLabel } from './store.svelte'
-  import { crewById } from './store.svelte'
 
   let { job, showCrew = '' }: { job: Job; showCrew?: string } = $props()
   let open = $state(false)
@@ -15,6 +13,22 @@
   const worker = $derived(wsById(job.worker))
   /** Finished (old files may still say "review"). */
   const finished = $derived(job.column === 'done' || job.column === 'review')
+  const running = $derived(job.column === 'doing')
+  const archived = $derived(!!crewById(job.crew)?.archived_at)
+  const steps = $derived(running ? recentSteps(job.worker) : [])
+
+  // A running job's steps come from its sub-agent's session.
+  $effect(() => {
+    if (running && job.worker && !s.events[job.worker]) loadEvents(job.worker).catch(() => {})
+  })
+
+  /** Tapping the card opens the sub-agent's chat; controls inside the card
+   * (answering a question, sending back, stopping) keep working. */
+  function onCard(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest('button, a, input, textarea, select, label, .perm')) return
+    if (worker) go({ k: 'ws', id: worker.id })
+    else open = !open
+  }
 
   async function sendBack() {
     if (!feedback.trim()) return
@@ -27,26 +41,32 @@
     }
   }
   async function remove() {
-    const q = job.column === 'doing' ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
+    const q = running ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
     if (confirm(q)) await run(api('DELETE', `/api/jobs/${job.id}`))
   }
 </script>
 
-<div class="job" class:failed={job.failed}>
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="job" class:failed={job.failed} class:running class:link={!!worker} onclick={onCard}>
+  {#if running && worker}<div class="bar" class:paused={worker.status === 'waiting'}></div>{/if}
   <div class="top">
-    <!-- Tapping the card shows the longer text; the sub-agent has its own button. -->
-      <button class="title" onclick={() => (open = !open)}>
+    <div class="title">
       <span class="t">{job.title}</span>
       <span class="meta">
         {#if showCrew}<span class="who"><Avatar crew={crewById(job.crew)} size={18} />{showCrew}</span>{/if}
         {#if job.failed}<span class="chip bad">failed</span>{/if}
         {#if job.feedback.length}<span class="chip">sent back ×{job.feedback.length}</span>{/if}
-        <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
+        {#if running && worker}
+          <span class="live">running · {elapsed(job.started_at)}</span>
+        {:else}
+          <span class="muted">{ago(job.finished_at ?? job.started_at ?? job.created_at)}</span>
+        {/if}
       </span>
-      {#if job.column === 'doing' && worker}
+      {#if running && worker}
         <span class="now {worker.status}">{worker.status === 'waiting' ? statusLabel(worker) : worker.activity || 'working…'}</span>
       {/if}
-    </button>
+    </div>
     {#if worker}
       <button class="side" class:primary={worker.status === 'waiting'} onclick={() => go({ k: 'ws', id: worker.id })}
         aria-label={worker.status === 'waiting' ? 'Answer in the sub-agent' : 'Open the sub-agent'}>
@@ -55,16 +75,25 @@
     {/if}
   </div>
 
+  <!-- What the sub-agent did last, newest at the bottom: it is moving. -->
+  {#if steps.length}
+    <ol class="steps">
+      {#each steps as st, i (i + st)}
+        <li class:last={i === steps.length - 1}>{st.length > 140 ? st.slice(0, 140) + '…' : st}</li>
+      {/each}
+    </ol>
+  {/if}
+
   <!-- A question or permission request from the sub-agent: answer it right
        here. The job stays in progress meanwhile. -->
-  {#if job.column === 'doing' && worker && worker.pending.length}
+  {#if running && worker && worker.pending.length}
     {#key worker.pending[0].request_id}
       <Perm ws={worker} req={worker.pending[0]} open={true} />
     {/key}
   {/if}
-  <!-- The result shows straight away; the rest on tap. -->
-  {#if finished && job.result && !open}
-    <button class="title preview" onclick={() => (open = true)}>{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</button>
+
+  {#if finished && job.result}
+    <div class="preview">{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</div>
   {/if}
   {#if open}
     <div class="body">
@@ -76,7 +105,7 @@
   {/if}
 
   <div class="actions">
-    {#if finished && !crewById(job.crew)?.archived_at}
+    {#if finished && !archived}
       {#if sendingBack}
         <textarea bind:value={feedback} rows="3" placeholder="What should change?"></textarea>
         <div class="row">
@@ -87,14 +116,17 @@
         <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Not right? Send back…</button>
       {/if}
     {/if}
-    {#if !sendingBack && !crewById(job.crew)?.archived_at}
-      <button class="small ghost danger" onclick={remove}>{job.column === 'doing' ? 'Stop' : 'Remove'}</button>
+    <!-- Finished jobs stay: no Remove. Queued ones can be removed, running ones stopped. -->
+    {#if !finished && !archived}
+      <button class="small ghost danger" onclick={remove}>{running ? 'Stop' : 'Remove'}</button>
     {/if}
   </div>
 </div>
 
 <style>
   .job {
+    position: relative;
+    overflow: hidden;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -103,17 +135,51 @@
     flex-direction: column;
     gap: 6px;
   }
+  .job.link {
+    cursor: pointer;
+  }
+  .job.running {
+    border-color: #3a5a8c;
+  }
   .job.failed {
     border-color: #6b2b2b;
+  }
+  /* A moving bar along the top while the sub-agent works. */
+  .bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    background: linear-gradient(90deg, transparent, var(--blue), transparent);
+    background-size: 40% 100%;
+    background-repeat: no-repeat;
+    animation: slide 1.4s linear infinite;
+  }
+  .bar.paused {
+    background: var(--orange);
+    animation: none;
+    opacity: 0.8;
+  }
+  @keyframes slide {
+    from {
+      background-position: -40% 0;
+    }
+    to {
+      background-position: 140% 0;
+    }
   }
   .top {
     display: flex;
     gap: 8px;
     align-items: flex-start;
   }
-  .top .title {
+  .title {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   /* Big enough to hit with a thumb, at the side of the card. */
   .side {
@@ -123,13 +189,6 @@
     padding: 6px 12px;
     font-size: 14px;
     font-weight: 600;
-  }
-  .title {
-    all: unset;
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
   }
   .preview {
     font-size: 13px;
@@ -147,6 +206,9 @@
     flex-wrap: wrap;
     align-items: center;
     font-size: 11.5px;
+  }
+  .live {
+    color: var(--blue);
   }
   .who {
     display: inline-flex;
@@ -167,6 +229,32 @@
   }
   .now.waiting {
     color: var(--orange);
+  }
+  .steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  /* One line per step, so the newest is easy to spot. */
+  .steps li {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .steps li::before {
+    content: '· ';
+  }
+  .steps li.last {
+    color: var(--fg);
+  }
+  .steps li.last::before {
+    content: '› ';
   }
   .body {
     display: flex;

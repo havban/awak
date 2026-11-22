@@ -172,6 +172,10 @@ export const s = $state({
   toasts: [] as Toast[],
   /** Sidebar shown on narrow screens (iPad portrait, phones). */
   nav: true,
+  /** The Done column's range (board and report). */
+  doneRange: (localStorage.getItem('awak-done-range') ?? 'all') as DoneRange,
+  /** Ticks every second: elapsed times of running jobs. */
+  now: Date.now(),
 })
 
 export class ApiError extends Error {
@@ -497,3 +501,50 @@ export function latestSnippet(id: string | null | undefined): string {
   }
   return ''
 }
+
+export type DoneRange = 'all' | 'today' | 'week' | 'month'
+export const DONE_RANGES: [DoneRange, string][] = [
+  ['all', 'All'],
+  ['today', 'Today'],
+  ['week', 'Last 7 days'],
+  ['month', 'Last 30 days'],
+]
+
+export function setDoneRange(r: DoneRange) {
+  s.doneRange = r
+  localStorage.setItem('awak-done-range', r)
+}
+
+/** Whether a job finished at `iso` is in the chosen range. */
+export function inDoneRange(iso: string | null | undefined): boolean {
+  if (s.doneRange === 'all') return true
+  if (!iso) return false
+  const t = new Date(iso).getTime()
+  if (s.doneRange === 'today') return new Date(t).toDateString() === new Date().toDateString()
+  const days = s.doneRange === 'week' ? 7 : 30
+  return Date.now() - t <= days * 86400000
+}
+
+/** The last few steps of a workspace's session, oldest first. */
+export function recentSteps(id: string | null | undefined, n = 3): string[] {
+  const evs = (id && s.events[id]) || []
+  const out: string[] = []
+  for (let i = evs.length - 1; i >= 0 && out.length < n; i--) {
+    const t = snippet(evs[i])
+    if (t && out[0] !== t) out.unshift(t)
+  }
+  return out
+}
+
+/** "1m 20s" since `iso`, following the clock. */
+export function elapsed(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const sec = Math.max(0, Math.round((s.now - new Date(iso).getTime()) / 1000))
+  if (sec < 60) return `${sec}s`
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`
+  return `${Math.floor(sec / 3600)}h ${Math.floor(sec / 60) % 60}m`
+}
+
+setInterval(() => {
+  if (s.jobs.some((j) => j.column === 'doing')) s.now = Date.now()
+}, 1000)

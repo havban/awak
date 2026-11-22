@@ -747,6 +747,20 @@ pub fn delete_job(app: &Shared, job: &str) {
     dispatch(app);
 }
 
+/// A message to a finished job's sub-agent puts the job back in progress;
+/// it finishes again (with the new result) when the sub-agent's turn ends.
+pub fn reopen_for(app: &Shared, worker: &str) {
+    let Some(job) = app.get(worker).and_then(|w| w.job) else { return };
+    let finished = app.jobs.lock().unwrap().iter().any(|j| j.id == job && matches!(j.column, Column::Done | Column::Review));
+    if finished {
+        update_job(app, &job, |j| {
+            j.column = Column::Doing;
+            j.failed = false;
+            j.started_at = Some(Utc::now());
+        });
+    }
+}
+
 /// A new avatar for a crew member.
 pub fn new_look(app: &Shared, id: &str) -> anyhow::Result<Crew> {
     let c = {
@@ -978,6 +992,11 @@ mod tests {
         wait_for("sent-back job done again", || j1(&app).column == Column::Done).await;
         assert_eq!(j1(&app).feedback, ["Also update the changelog"]);
         assert_eq!(jobs_of(&app, &c.id).iter().find(|j| j.id == jobs[0].id).unwrap().column, Column::Done);
+        // Writing to a finished job's sub-agent puts the job back in progress.
+        let j0 = |app: &Shared| jobs_of(app, &c.id).into_iter().find(|j| j.id == jobs[0].id).unwrap();
+        ops::deliver(&app, jobs[0].worker.as_ref().unwrap(), "One more thing: add a test.", None).await.unwrap();
+        assert_eq!(j0(&app).column, Column::Doing, "a message reopens the job");
+        wait_for("reopened job done again", || j0(&app).column == Column::Done).await;
 
         // A crew member adds jobs through the socket, from their desk.
         let listener = crate::ipc::bind(&app.socket).await.unwrap();
