@@ -398,6 +398,7 @@ async fn action(State(web): State<Web>, Path((id, action)): Path<(String, String
         "seen" => ops::seen(app, &w.id),
         "keep" => ops::keep(app, &w.id),
         "archive" => ops::archive(app, &w.id, true),
+        "phone" => ops::to_phone(app, &w.id).await.map_err(bad)?,
         "unarchive" => ops::archive(app, &w.id, false),
         "start" if w.kind == Kind::Terminal => {
             let (a, w2) = (app.clone(), w.clone());

@@ -186,6 +186,9 @@ pub enum Msg {
     RichRelease,
     /// Sub-agent cards: fold open/shut, type to one, send it.
     ToggleSub(String),
+    /// Reopen this chat with Remote Control (the Claude app on a phone).
+    ToPhone,
+    OpenUrl(String),
     /// Search in the board's Done column.
     DoneQuery(String),
     SubInput(String, String),
@@ -432,6 +435,7 @@ pub enum SettingsField {
     CompactAt(u64),
     CompactOnSwitch(bool),
     AutoReadonly(bool),
+    RemoteControl(bool),
     Rag(bool),
     CrewLimit(u8),
     Folder(String),
@@ -1204,6 +1208,7 @@ impl Gui {
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
                     SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
+                    SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
                 }
             }
@@ -1440,6 +1445,16 @@ impl Gui {
                 }
             }
             Msg::DoneQuery(q) => self.done_query = q,
+            Msg::OpenUrl(u) => {
+                let _ = open::that_detached(u);
+            }
+            Msg::ToPhone => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                self.menu = false;
+                let app = self.app.clone();
+                return Task::perform(async move { ops::to_phone(&app, &id).await.map_err(|e| e.to_string()) }, Msg::Done)
+                    .chain(Task::done(Msg::Toast("Reopened with Remote Control: open it in the Claude app (Code), or use the link in the header.".into())));
+            }
             Msg::ToggleSub(id) => {
                 if let Some(log) = self.current_log_mut() {
                     if !log.toggled.remove(&id) {
@@ -1895,7 +1910,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false,
+            context_tokens: 0, archived: false, remote_control: false, remote_url: None,
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

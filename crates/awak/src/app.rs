@@ -87,6 +87,13 @@ pub struct Workspace {
     /// Hidden from the lists (folded under "Archived"); not deleted.
     #[serde(default)]
     pub archived: bool,
+    /// Started with Claude's Remote Control (terminal workspaces): it shows
+    /// in the Claude app and at claude.ai/code.
+    #[serde(default)]
+    pub remote_control: bool,
+    /// The session's Remote Control address, as Claude printed it.
+    #[serde(default)]
+    pub remote_url: Option<String>,
     /// Tokens used, summed over every turn (from Claude's own reports):
     /// input (including newly cached), output, and input read from cache
     /// (much cheaper).
@@ -173,6 +180,8 @@ pub struct Settings {
     /// Allow read-only actions without asking (readonly.rs): for accounts
     /// that ask before every command. Off unless turned on.
     pub auto_approve_readonly: bool,
+    /// Start every terminal workspace with Claude's Remote Control.
+    pub remote_control: bool,
 }
 
 impl Default for Settings {
@@ -197,6 +206,7 @@ impl Default for Settings {
             compact_at_tokens: 150_000,
             compact_on_switch: true,
             auto_approve_readonly: false,
+            remote_control: false,
         }
     }
 }

@@ -168,6 +168,7 @@
         </label>
       </div>
       <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} /> <span>Compact before a chat moves to another account, so the new account starts from the summary</span></label>
+      <label class="check"><input type="checkbox" bind:checked={f.remote_control} /> <span><b>Remote Control</b> for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code. A chat can move there with ⋯ → Continue on phone</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} /> <span>Allow <b>read-only</b> commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks, and each one shows in the chat as auto-allowed</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.rag} /> <span>Give agents the <b>search</b> tool over their folder and your knowledge folders, so they read less to find things</span></label>
       <p class="muted small">Stopped processes resume their conversation with the next message, so nothing is lost; the memory is free meanwhile. A cheaper sub-agent model (e.g. sonnet or haiku) saves plan usage on routine jobs. Changes apply to Claude processes started from now on.</p>

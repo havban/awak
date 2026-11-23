@@ -482,6 +482,11 @@ impl Gui {
         }
         right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
         let mut bar = bar.push(right);
+        if let Some(url) = &w.remote_url {
+            bar = bar.push(
+                button(text("📱 Remote Control").size(12.5)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenUrl(url.clone())),
+            );
+        }
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }
@@ -506,6 +511,9 @@ impl Gui {
             .align_y(Alignment::Center);
             if w.oneshot {
                 actions = actions.push(small("Keep as workspace", "", Msg::Keep));
+            }
+            if w.kind == Kind::Chat {
+                actions = actions.push(small("Continue on phone", "", Msg::ToPhone));
             }
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
@@ -1300,6 +1308,10 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            iced::widget::checkbox(s.remote_control)
+                .label("Remote Control for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code")
+                .on_toggle(|on| Msg::SetField(SettingsField::RemoteControl(on)))
+                .text_size(14),
             iced::widget::checkbox(s.auto_approve_readonly)
                 .label("Allow read-only commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks")
                 .on_toggle(|on| Msg::SetField(SettingsField::AutoReadonly(on)))

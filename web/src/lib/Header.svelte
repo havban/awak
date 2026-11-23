@@ -67,6 +67,7 @@
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
+  {#if ws.remote_url}<a class="rc" href={ws.remote_url} target="_blank" rel="noopener" title="Open this session in the Claude app or claude.ai/code">📱 Remote Control</a>{/if}
   {#if ws.kind === 'chat' && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} title="Claude account (the conversation moves with it)">
       {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
@@ -86,6 +87,7 @@
         <button onclick={setModel}>Model…</button>
         <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
         <button onclick={clear}>New conversation</button>
+        {#if ws.kind === 'chat'}<button onclick={() => act('phone')} title="Reopens this conversation in an interactive Claude with Remote Control, for the Claude app">Continue on phone (Remote Control)</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
           <button onclick={() => act('start')}>Start Claude</button>
@@ -190,5 +192,13 @@
     select {
       max-width: 175px;
     }
+  }
+  .rc {
+    font-size: 12.5px;
+    white-space: nowrap;
+    text-decoration: none;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
   }
 </style>

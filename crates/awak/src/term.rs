@@ -95,13 +95,42 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         c.args(["--resume", s]);
     }
     c.args(app.mcp_args(w));
+    // Remote Control (the Claude app, claude.ai/code) works only for an
+    // interactive Claude, which a terminal workspace is.
+    let remote = w.remote_control || app.settings().remote_control;
+    if remote {
+        c.args(["--remote-control", &format!("awak · {}", w.name)]);
+    }
     let st = c.status()?;
     if !st.success() {
         anyhow::bail!("tmux new-session failed");
     }
     let _ = tmux().args(["set-option", "-t", &session(&w.id), "status", "off"]).status();
-    app.update(&w.id, |w| w.status = Status::Idle);
+    app.update(&w.id, |w| {
+        w.status = Status::Idle;
+        w.remote_url = None;
+    });
+    if remote {
+        // Claude prints the session's address once it is connected.
+        let (a, id) = (app.clone(), w.id.clone());
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if let Some(url) = remote_url(&capture(&id, 200)) {
+                    a.update(&id, |w| w.remote_url = Some(url));
+                    return;
+                }
+            }
+        });
+    }
     Ok(())
+}
+
+/// The Remote Control address in a terminal's text, if Claude printed one.
+pub fn remote_url(screen: &str) -> Option<String> {
+    let i = screen.find("https://claude.ai/code/session_")?;
+    let url: String = screen[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '_' | '-')).collect();
+    (url.len() > "https://claude.ai/code/session_".len()).then_some(url)
 }
 
 pub fn stop(app: &Shared, id: &str) {
@@ -144,4 +173,15 @@ pub fn capture(id: &str, lines: u32) -> String {
 /// Program and arguments that attach a terminal widget to the workspace.
 pub fn attach_command(id: &str) -> (String, Vec<String>) {
     (tmux_bin(), vec!["-L".into(), SOCKET.into(), "attach-session".into(), "-t".into(), session(id)])
+}
+
+#[cfg(test)]
+mod rc_tests {
+    #[test]
+    fn finds_the_remote_control_link() {
+        let screen = "  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01TXpgbnAvJ9YuhUkqR9mfiC\n───";
+        assert_eq!(super::remote_url(screen).as_deref(), Some("https://claude.ai/code/session_01TXpgbnAvJ9YuhUkqR9mfiC"));
+        assert_eq!(super::remote_url("no link here"), None);
+        assert_eq!(super::remote_url("https://claude.ai/code/session_"), None);
+    }
 }

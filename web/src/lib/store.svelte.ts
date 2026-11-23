@@ -8,6 +8,8 @@ export interface Ws {
   id: string
   /** Hidden from the lists (folded under Archived). */
   archived?: boolean
+  /** Remote Control address (terminal workspaces started with it). */
+  remote_url?: string | null
   name: string
   cwd: string
   kind: 'chat' | 'terminal'
@@ -116,6 +118,7 @@ export interface Settings {
   compact_at_tokens: number
   compact_on_switch: boolean
   auto_approve_readonly: boolean
+  remote_control: boolean
   knowledge: string[]
 }
 

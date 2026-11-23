@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false,
+        context_tokens: 0, archived: false, remote_control: false, remote_url: None,
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -342,6 +342,29 @@ fn copy_session(from: &std::path::Path, to: &std::path::Path, sid: &str) -> bool
         }
     }
     false
+}
+
+/// Reopens a chat as a terminal workspace with Remote Control, so it can go
+/// on from the Claude app on a phone: the same conversation (resumed), in an
+/// interactive Claude, which Remote Control needs.
+pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    if matches!(w.status, Status::Working | Status::Waiting) {
+        bail!("{} is busy; wait for it to finish, then continue it on the phone", w.name);
+    }
+    if w.kind == Kind::Chat {
+        chat::stop(app, id);
+    } else {
+        term::stop(app, id);
+    }
+    let w = app.update(id, |w| {
+        w.kind = Kind::Terminal;
+        w.remote_control = true;
+    })
+    .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let a = app.clone();
+    tokio::task::spawn_blocking(move || term::start(&a, &w)).await??;
+    Ok(())
 }
 
 /// Archives (hides) a workspace, stopping its Claude, or brings it back.
