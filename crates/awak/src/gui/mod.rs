@@ -2199,6 +2199,55 @@ mod tests {
         assert_eq!(hit.map(|h| h.2).as_deref(), Some("https://github.com/acme-ops/jive/pull/3"), "no click reached the link");
     }
 
+    /// Runs frames like the real app: the widget tree (focus included) is
+    /// kept from one frame to the next, and messages are applied in between.
+    fn run_frames(gui: &mut Gui, frames: Vec<(iced::Point, Vec<iced::Event>)>) {
+        use iced::advanced::renderer::Headless;
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(
+            iced::Font::with_name("Fira Sans"),
+            iced::Pixels(16.0),
+            None,
+        ))
+        .unwrap();
+        let mut cache = Cache::default();
+        for (at, events) in frames {
+            let mut msgs = vec![];
+            {
+                let mut ui = UserInterface::build(gui.view(), iced::Size::new(1280.0, 800.0), cache, &mut renderer);
+                let _ = ui.update(&events, iced::mouse::Cursor::Available(at), &mut renderer, &mut iced::advanced::clipboard::Null, &mut msgs);
+                cache = ui.into_cache();
+            }
+            for m in msgs {
+                let _ = gui.update(m);
+            }
+        }
+    }
+
+    /// Typing "/" opens the command list; what is typed next still goes in
+    /// the box (the list must not take the keyboard away).
+    #[test]
+    fn typing_on_after_slash() {
+        let app = sample_app(&std::env::temp_dir().join("awak-slash-focus-test"));
+        crate::complete::learn(&app, "/home/dev/projects/shop", vec!["compact".into(), "code-review".into(), "mcp".into()]);
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        let boxp = iced::Point::new(800.0, 772.0);
+        let typed = |t: &str| iced_test::simulator::typewrite(t).collect::<Vec<_>>();
+        run_frames(
+            &mut gui,
+            vec![
+                (boxp, vec![]),
+                (boxp, iced_test::simulator::click().collect()),
+                (boxp, typed("/")),
+                (boxp, vec![]),
+                (boxp, typed("co")),
+            ],
+        );
+        assert_eq!(gui.composer.text(), "/co", "keys typed after the list opened were lost");
+        assert_eq!(gui.sugg, ["/compact", "/code-review"]);
+    }
+
     /// A one-choice option clicked again is unpicked.
     #[test]
     fn one_choice_unpicks() {

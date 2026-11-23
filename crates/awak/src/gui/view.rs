@@ -620,10 +620,12 @@ impl Gui {
 
     /// The completion list above the composer (empty when closed).
     fn suggestions(&self) -> Element<'_, Msg> {
-        if self.sugg.is_empty() {
-            return space::vertical().height(0).into();
-        }
+        // Always a Column, list or not: swapping the widget kind here made
+        // iced rebuild the composer's state and drop its keyboard focus.
         let mut col = Column::new().spacing(2);
+        if self.sugg.is_empty() {
+            return col.into();
+        }
         for (i, s) in self.sugg.iter().enumerate() {
             let kind = if i == self.sugg_sel { "primary" } else { "ghost" };
             col = col.push(button(text(s.as_str()).font(MONO).size(13)).padding([4, 10]).width(Length::Fill).style(btn(kind)).on_press(Msg::SuggPick(i)));

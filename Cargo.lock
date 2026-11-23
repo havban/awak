@@ -438,6 +438,7 @@ dependencies = [
  "croner",
  "futures",
  "iced",
+ "iced_runtime",
  "iced_term",
  "iced_test",
  "ignore",

@@ -47,3 +47,5 @@ objc2-foundation = { optional = true, version = "0.3", default-features = false,
 
 [dev-dependencies]
 iced_test = "0.14"
+# The UI runtime itself, so a test can keep widget state across frames.
+iced_runtime = "0.14"
