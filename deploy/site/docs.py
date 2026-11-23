@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Turns docs/plugins.md and docs/plugin-api.md into the site's plugin page,
+docs/plugins/index.html (committed, so the site build needs nothing extra).
+
+    python3 deploy/site/docs.py        (from the repository; needs python3-markdown)
+
+The repository is private, so links to its files become plain paths."""
+import html, pathlib, re, markdown
+
+root = pathlib.Path(__file__).resolve().parents[2]
+out = pathlib.Path(__file__).resolve().parent / "docs" / "plugins" / "index.html"
+
+
+def convert(name, prefix):
+    s = (root / "docs" / name).read_text()
+    s = s.replace("](plugin-api.md#events)", "](#events)").replace("](plugin-api.md)", "](#api)").replace("](plugins.md)", "](#guide)")
+    # Links into the (private) repository: the path, as code.
+    s = re.sub(r"\[([^\]]+)\]\(\.\./([^)]+)\)", lambda m: m.group(1) if m.group(1).startswith("`") else f"`{m.group(2)}`", s)
+    s = re.sub(r"^# .*\n", "", s, count=1)
+    h = markdown.markdown(s, extensions=["tables", "fenced_code", "toc"])
+    ids = re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', h)
+    for i, _ in ids:
+        h = h.replace(f'<h2 id="{i}"', f'<h2 id="{prefix}{i}"')
+    toc = "".join(f'<li><a href="#{prefix}{i}">{re.sub("<[^>]+>", "", t)}</a></li>' for i, t in ids)
+    return h.replace("<table>", '<div class="tbl"><table>').replace("</table>", "</table></div>"), toc
+
+
+guide, gtoc = convert("plugins.md", "g-")
+api, atoc = convert("plugin-api.md", "")
+page = (pathlib.Path(__file__).resolve().parent / "docs" / "plugins.template.html").read_text()
+page = page.replace("__GUIDE_TOC__", gtoc).replace("__API_TOC__", atoc).replace("__GUIDE__", guide).replace("__API__", api)
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(page)
+print(f"wrote {out.relative_to(root)}")

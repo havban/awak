@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>awak plugins</title>
+<meta name="description" content="Add pages, a sidebar section, settings, tools for agents and events to awak with your own program (protocol awak-plugin/1).">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+/* A reference manual: contents rail on wide screens, one reading column, code in recessed wells. Colors follow the awak app. */
+:root { --bg: #fbfaf7; --panel: #f1eee7; --fg: #1d1f24; --muted: #646a76; --line: #dcd7cc; --accent: #b8681e;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color-scheme: light }
+@media (prefers-color-scheme: dark) { :root { --bg: #16181d; --panel: #1c1f26; --fg: #e3e6ec; --muted: #8d94a3; --line: #323744; --accent: #e8a15c; color-scheme: dark } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15.5px/1.6 var(--sans) }
+.bar { border-bottom: 1px solid var(--line); padding: 12px max(16px, env(safe-area-inset-left, 0px)) }
+.bar a { color: var(--fg); text-decoration: none; font-weight: 600; display: inline-flex; gap: 8px; align-items: center }
+.bar img { width: 22px; height: 22px }
+.wrap { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; max-width: 1120px; margin: 0 auto; padding-block: 32px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+nav { position: sticky; top: 24px; align-self: start; font-size: 13.5px; max-height: calc(100vh - 48px); overflow: auto }
+nav h4 { font: 600 11px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 18px 0 8px }
+nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
+nav a { color: var(--fg); text-decoration: none }
+nav a:hover, nav a:focus-visible { color: var(--accent) }
+main { min-width: 0; max-width: 760px }
+header h1 { font: 600 34px/1.15 var(--sans); margin: 0 0 8px; text-wrap: balance }
+header p { margin: 0 0 8px; color: var(--muted) }
+.proto { font-family: var(--mono); font-size: 13px; color: var(--accent) }
+section > h1 { font: 600 26px/1.2 var(--sans); margin: 48px 0 8px }
+h2 { font: 600 20px/1.3 var(--sans); margin: 36px 0 8px }
+h3 { font: 600 16px/1.35 var(--mono); margin: 26px 0 6px }
+p, li { max-width: 68ch }
+a { color: var(--accent) }
+code { font: 13.5px var(--mono); background: var(--panel); padding: 1px 5px; border-radius: 4px }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.5 }
+pre code { background: none; padding: 0; font-size: inherit }
+.tbl { overflow-x: auto; margin: 12px 0 }
+table { border-collapse: collapse; font-size: 14px; min-width: 100% }
+th, td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line) }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: .04em; text-transform: uppercase }
+blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 6px 6px 0 }
+blockquote p { margin: 0 }
+hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
+@media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr); gap: 16px } nav { position: static; max-height: none } }
+</style>
+</head>
+<body>
+<div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
+<div class="wrap">
+<nav aria-label="Contents">
+  <h4>Guide</h4><ul><li><a href="#g-what-a-plugin-can-add">What a plugin can add</a></li><li><a href="#g-a-first-plugin">A first plugin</a></li><li><a href="#g-install-it">Install it</a></li><li><a href="#g-pages">Pages</a></li><li><a href="#g-settings">Settings</a></li><li><a href="#g-tools-for-agents">Tools for agents</a></li><li><a href="#g-events">Events</a></li><li><a href="#g-examples">Examples</a></li><li><a href="#g-tips">Tips</a></li></ul>
+  <h4>Protocol</h4><ul><li><a href="#overview">Overview</a></li><li><a href="#lifecycle">Lifecycle</a></li><li><a href="#methods-awak-calls">Methods awak calls</a></li><li><a href="#methods-the-plugin-calls">Methods the plugin calls</a></li><li><a href="#types">Types</a></li><li><a href="#events">Events</a></li><li><a href="#settings">Settings</a></li><li><a href="#example-session">Example session</a></li><li><a href="#versioning">Versioning</a></li></ul>
+</nav>
+<main>
+  <header>
+    <h1>awak plugins</h1>
+    <p>Add pages, a sidebar section, settings, tools for agents and events to awak with your own program. Protocol <span class="proto">awak-plugin/1</span>.</p>
+  </header>
+  <section id="guide"><h1>Writing a plugin</h1><p>A plugin adds things to awak without changing awak itself: a Jenkins
+plugin can list builds in the sidebar, show a page with <em>Build</em> and
+<em>Give to Haruka</em> buttons, and give agents a tool to read a build's log.</p>
+<p>A plugin is <strong>its own program</strong>. awak starts it and they talk JSON-RPC
+over the plugin's stdin and stdout. Write it in Rust with the
+<code>awak-plugin</code> crate (this guide), or in any
+language that can read and write lines of JSON (see
+<a href="#api">plugin-api.md</a>, the full protocol).</p>
+<blockquote>
+<p>The plugin UI (pages, sidebar, settings) is in the desktop app for now.
+Tools and events work everywhere awak runs.</p>
+</blockquote>
+<h2 id="g-what-a-plugin-can-add">What a plugin can add</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it is</th>
+<th>In the plugin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Pages</strong></td>
+<td>Its own pages, listed in the sidebar under <em>Plugins</em>. A page is made of blocks: text, item cards (status, link, buttons), a table, a form, buttons.</td>
+<td><code>Info::page</code>, <code>Plugin::page</code></td>
+</tr>
+<tr>
+<td><strong>Sidebar section</strong></td>
+<td>A titled list of items with a status dot; a click opens the item's link or the plugin's page.</td>
+<td><code>Info::sidebar</code>, <code>Plugin::sidebar</code></td>
+</tr>
+<tr>
+<td><strong>Settings</strong></td>
+<td>Fields on awak's Settings page (text, secret, number, true/false, choice). awak stores them and hands them to the plugin.</td>
+<td><code>Info::setting</code>, <code>Plugin::settings_changed</code></td>
+</tr>
+<tr>
+<td><strong>Tools for agents</strong></td>
+<td>Tools Claude can call in every awak chat, next to awak's own <code>search</code>.</td>
+<td><code>Info::tools</code>, <code>Plugin::tools</code>, <code>Plugin::call_tool</code></td>
+</tr>
+<tr>
+<td><strong>Events</strong></td>
+<td>When a chat or a crew job finishes.</td>
+<td><code>Info::event</code>, <code>Plugin::event</code></td>
+</tr>
+<tr>
+<td><strong>A timer</strong></td>
+<td>Runs every N seconds, e.g. to poll a build server.</td>
+<td><code>Plugin::tick_every</code>, <code>Plugin::tick</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>And through <code>Host</code> it can ask awak to:</p>
+<ul>
+<li>show a notification (<code>host.notify</code>),</li>
+<li>add a job to a crew member's backlog (<code>host.add_job</code>),</li>
+<li>send a message to a chat (<code>host.send</code>),</li>
+<li>list workspaces and crew (<code>host.workspaces</code>, <code>host.crew</code>),</li>
+<li>fetch its sidebar or a page again (<code>host.refresh_sidebar</code>, <code>host.refresh_page</code>).</li>
+</ul>
+<h2 id="g-a-first-plugin">A first plugin</h2>
+<pre><code class="language-sh">cargo new --bin my-plugin
+cd my-plugin
+cargo add awak-plugin --path /path/to/awak/crates/awak-plugin
+</code></pre>
+<p><code>src/main.rs</code>:</p>
+<pre><code class="language-rust">use awak_plugin::*;
+
+struct Mine;
+
+impl Plugin for Mine {
+    fn info(&amp;self) -&gt; Info {
+        Info::new(&quot;mine&quot;, &quot;0.1.0&quot;, &quot;My first plugin&quot;).page(&quot;main&quot;, &quot;Mine&quot;)
+    }
+
+    fn page(&amp;mut self, _page: &amp;str, _host: &amp;Host) -&gt; View {
+        View::new(&quot;Mine&quot;)
+            .text(&quot;Hello from **my plugin**.&quot;)
+            .items(vec![Item::new(&quot;a&quot;, &quot;Something&quot;).status(Status::Ok).action(&quot;poke&quot;, &quot;Poke&quot;)])
+    }
+
+    fn action(&amp;mut self, call: ActionCall, _host: &amp;Host) -&gt; ActionResult {
+        ActionResult::toast(&amp;format!(&quot;{} on {:?}&quot;, call.action, call.item))
+    }
+}
+
+fn main() {
+    awak_plugin::run(Mine);
+}
+</code></pre>
+<p><code>plugin.json</code>, next to the program:</p>
+<pre><code class="language-json">{ &quot;name&quot;: &quot;mine&quot;, &quot;command&quot;: &quot;./my-plugin&quot;, &quot;description&quot;: &quot;My first plugin&quot; }
+</code></pre>
+<h2 id="g-install-it">Install it</h2>
+<p>From its Rust project (with <code>plugin.json</code> next to <code>Cargo.toml</code>):</p>
+<pre><code class="language-sh">awak plugin install ./my-plugin          # builds it (release), copies it in, starts it
+awak plugin list                         # name, version, state
+awak plugin restart mine                 # e.g. after it crashed
+awak plugin remove mine                  # stops and deletes it
+</code></pre>
+<p>While developing, <strong>link</strong> it instead: nothing is copied, awak runs the
+debug build from your project, so a change is one build and one restart
+away:</p>
+<pre><code class="language-sh">awak plugin install --link ./my-plugin
+cargo build                              # in ./my-plugin, after each change
+awak plugin restart mine                 # or Settings → Plugins → Restart
+</code></pre>
+<p>In the desktop app the same is in <strong>Settings → Plugins</strong>: <em>Install from
+folder</em> (with a <em>for development (link)</em> box), <em>Restart</em>, <em>Remove</em> and
+<em>Reload plugins</em>. A running awak starts a newly installed plugin at once;
+otherwise it starts with awak.</p>
+<p>A folder holding an already built plugin (its program and <code>plugin.json</code>)
+installs the same way, without building. By hand: copy both into
+<code>&lt;awak data&gt;/plugins/&lt;name&gt;/</code> (macOS: <code>~/Library/Application
+Support/awak/plugins/</code>, Linux: <code>~/.local/share/awak/plugins/</code>) and press
+<em>Reload plugins</em>.</p>
+<p>Its page shows in the sidebar under <em>Plugins</em>; its state, last error and
+settings are in Settings → Plugins.</p>
+<p>The plugin runs in its own folder, with <code>AWAK_PLUGIN_DIR</code> and <code>AWAK_DATA</code>
+set. Anything it prints to stderr goes to awak's log (the last line shows
+in Settings → Plugins). Its stdout is the protocol: print nothing else
+there.</p>
+<h2 id="g-pages">Pages</h2>
+<p>A page is a title and blocks, drawn by awak:</p>
+<pre><code class="language-rust">View::new(&quot;Builds&quot;)
+    .text(&quot;3 jobs, **1 failing**&quot;)                         // markdown
+    .items(vec![
+        Item::new(&quot;deploy-api&quot;, &quot;deploy-api #412&quot;)
+            .subtitle(&quot;failed 3 min ago&quot;)
+            .status(Status::Failed)                          // ok, failed, running, waiting, info
+            .url(&quot;https://ci/job/deploy-api/412&quot;)            // an Open button
+            .action(&quot;build&quot;, &quot;Rebuild&quot;),                     // buttons → Plugin::action
+    ])
+    .table(&amp;[&quot;Job&quot;, &quot;Last&quot;], vec![vec![&quot;docs&quot;.into(), &quot;#31&quot;.into()]])
+    .form(&quot;trigger&quot;, vec![Field::string(&quot;branch&quot;, &quot;Branch&quot;).value(&quot;main&quot;)], &quot;Build&quot;)
+    .buttons(vec![Action::new(&quot;refresh&quot;, &quot;Refresh now&quot;)])
+</code></pre>
+<p>A button press or a form submit calls <code>Plugin::action</code> with an
+<code>ActionCall</code>: which page (<code>source: "page:&lt;id&gt;"</code> or <code>"sidebar"</code>), the
+action's id, the item's id (for item buttons) and the form's values. It
+answers with an <code>ActionResult</code>: a toast, <code>refresh</code> (fetch the page again)
+and/or a link to <code>open</code>.</p>
+<p>When something changes on its own (a timer, an event), call
+<code>host.refresh_page("&lt;id&gt;")</code> and <code>host.refresh_sidebar()</code>.</p>
+<h2 id="g-settings">Settings</h2>
+<pre><code class="language-rust">Info::new(&quot;jenkins&quot;, &quot;0.1.0&quot;, &quot;Jenkins builds&quot;)
+    .setting(Field::string(&quot;url&quot;, &quot;Jenkins URL&quot;).help(&quot;e.g. https://ci.example.com&quot;))
+    .setting(Field::secret(&quot;token&quot;, &quot;API token&quot;))
+</code></pre>
+<p>awak shows them in Settings → Plugins and stores them in the plugin's
+folder (<code>settings.json</code>, readable only by the user). <code>settings_changed</code>
+gets them at start and after every Save, secrets in clear text. The UI
+never shows a saved secret again: leaving the field empty keeps it.</p>
+<h2 id="g-tools-for-agents">Tools for agents</h2>
+<pre><code class="language-rust">fn tools(&amp;self) -&gt; Vec&lt;Tool&gt; {
+    vec![Tool {
+        name: &quot;log&quot;.into(),
+        description: &quot;The end of a Jenkins job's last build log&quot;.into(),
+        input_schema: json!({&quot;type&quot;: &quot;object&quot;, &quot;properties&quot;: {&quot;job&quot;: {&quot;type&quot;: &quot;string&quot;}}, &quot;required&quot;: [&quot;job&quot;]}),
+    }]
+}
+
+fn call_tool(&amp;mut self, name: &amp;str, args: &amp;Value, _host: &amp;Host) -&gt; Result&lt;String, String&gt; {
+    match name {
+        &quot;log&quot; =&gt; self.log_tail(args[&quot;job&quot;].as_str().unwrap_or(&quot;&quot;)),
+        _ =&gt; Err(format!(&quot;no tool {name}&quot;)),
+    }
+}
+</code></pre>
+<p>Claude sees it as <code>mcp__awak__&lt;plugin&gt;__&lt;tool&gt;</code> (here
+<code>mcp__awak__jenkins__log</code>). Tools are listed when a chat's Claude starts:
+after installing a plugin, start a new chat (or stop and resume one) for
+its tools. Calls go through awak's permission prompt like any other tool;
+"Always allow … here" and trusted workspaces apply.</p>
+<h2 id="g-events">Events</h2>
+<pre><code class="language-rust">Info::new(...).event(&quot;chat.finished&quot;).event(&quot;job.finished&quot;)
+
+fn event(&amp;mut self, ev: &amp;Value, host: &amp;Host) {
+    if ev[&quot;type&quot;] == &quot;job.finished&quot; {
+        host.notify(&quot;Job done&quot;, ev[&quot;job&quot;][&quot;title&quot;].as_str().unwrap_or(&quot;&quot;), None);
+    }
+}
+</code></pre>
+<p>See <a href="#events">plugin-api.md</a> for what each event carries.</p>
+<h2 id="g-examples">Examples</h2>
+<ul>
+<li><code>examples/plugins/hello</code>: every extension
+  point, small enough to copy.</li>
+<li><code>examples/plugins/jenkins</code>: Jenkins
+  builds in the sidebar, a page with <em>Build</em> and <em>Give to <crew member></em>,
+  tools <code>status</code>, <code>build</code> and <code>log</code>, a notification when a job turns red.</li>
+</ul>
+<h2 id="g-tips">Tips</h2>
+<ul>
+<li>Keep handlers quick: awak waits up to 30 s for an answer. Do slow work
+  in <code>tick</code> and keep the result.</li>
+<li>One plugin, one name: the folder, <code>plugin.json</code>'s <code>name</code> and
+  <code>Info::new</code>'s name should match.</li>
+<li>Version your plugin (<code>Info::new(_, "0.2.0", _)</code>): Settings shows it.</li>
+<li>Test without awak: <code>awak_plugin::serve</code> runs the loop on any streams
+  (see the crate's tests), or pipe JSON lines into the binary.</li>
+</ul></section>
+  <hr>
+  <section id="api"><h1>Protocol reference</h1><p>This is the full protocol between awak and a plugin, for writing a plugin
+in any language. In Rust, the <code>awak-plugin</code> crate
+implements it (see <a href="#guide">plugins.md</a>).</p>
+<h2 id="overview">Overview</h2>
+<ul>
+<li>A plugin is a program in its own folder: <code>&lt;awak data&gt;/plugins/&lt;name&gt;/</code>.</li>
+<li>awak starts it, in that folder, when awak starts (and on <em>Reload</em> /
+  <em>Restart</em>), with <code>AWAK_PLUGIN_DIR</code> and <code>AWAK_DATA</code> set.</li>
+<li>They talk <strong>JSON-RPC 2.0</strong> over the plugin's <strong>stdin</strong> (from awak) and
+  <strong>stdout</strong> (to awak): one JSON object per line, UTF-8, no other output
+  on stdout. <strong>stderr</strong> is the plugin's log.</li>
+<li>Both sides send requests (with <code>id</code>, answered) and notifications (no
+  <code>id</code>). Ids are each side's own; a reply carries the request's id.</li>
+<li>awak waits <strong>30 seconds</strong> for an answer, then gives up on that request.</li>
+<li>When awak stops the plugin it sends the notification <code>shutdown</code>, then
+  closes stdin; the plugin should exit.</li>
+</ul>
+<h3 id="data-folder">Data folder</h3>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>OS</th>
+<th><code>&lt;awak data&gt;</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS</td>
+<td><code>~/Library/Application Support/awak</code></td>
+</tr>
+<tr>
+<td>Linux</td>
+<td><code>$XDG_DATA_HOME/awak</code> or <code>~/.local/share/awak</code></td>
+</tr>
+<tr>
+<td>any</td>
+<td><code>$AWAK_DATA</code> if set</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="pluginjson">plugin.json</h3>
+<pre><code class="language-json">{
+  &quot;name&quot;: &quot;jenkins&quot;,
+  &quot;command&quot;: &quot;./jenkins-plugin&quot;,
+  &quot;description&quot;: &quot;Jenkins builds in awak&quot;
+}
+</code></pre>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>required</td>
+<td>Unique; used in tool names (<code>&lt;name&gt;__&lt;tool&gt;</code>) and the UI. Letters, digits, <code>-</code>.</td>
+</tr>
+<tr>
+<td><code>command</code></td>
+<td>required</td>
+<td>A string, or an array (program and arguments). A program starting with <code>./</code> is in the plugin's folder; otherwise it is looked up on <code>PATH</code>.</td>
+</tr>
+<tr>
+<td><code>description</code></td>
+<td></td>
+<td>Shown in Settings when the plugin's <code>initialize</code> answer has none.</td>
+</tr>
+</tbody>
+</table></div>
+<p>awak also keeps <code>settings.json</code> in the folder (see <em>Settings</em>). Anything
+else in the folder is the plugin's own.</p>
+<h2 id="lifecycle">Lifecycle</h2>
+<pre><code>awak                                   plugin
+ │ ── initialize {protocol, awak, settings} ──▶ │
+ │ ◀── {name, version, description, contributes, protocol} ── │
+ │ ── tools/list ──▶ (if contributes.tools)     │
+ │ ── sidebar/get ──▶ (if contributes.sidebar)  │
+ │            … requests both ways …            │
+ │ ── shutdown (notification), stdin closed ──▶ │
+</code></pre>
+<h2 id="methods-awak-calls">Methods awak calls</h2>
+<h3 id="initialize-request"><code>initialize</code> (request)</h3>
+<p>Params:</p>
+<pre><code class="language-json">{
+  &quot;protocol&quot;: &quot;awak-plugin/1&quot;,
+  &quot;awak&quot;: { &quot;version&quot;: &quot;0.2.19&quot; },
+  &quot;settings&quot;: { &quot;url&quot;: &quot;https://ci.example.com&quot;, &quot;token&quot;: &quot;…&quot; }
+}
+</code></pre>
+<p>Result: the plugin's <strong>Info</strong>:</p>
+<pre><code class="language-json">{
+  &quot;protocol&quot;: &quot;awak-plugin/1&quot;,
+  &quot;name&quot;: &quot;jenkins&quot;,
+  &quot;version&quot;: &quot;0.1.0&quot;,
+  &quot;description&quot;: &quot;Jenkins builds in awak&quot;,
+  &quot;contributes&quot;: {
+    &quot;pages&quot;: [ { &quot;id&quot;: &quot;builds&quot;, &quot;title&quot;: &quot;Jenkins builds&quot;, &quot;icon&quot;: &quot;🔧&quot; } ],
+    &quot;sidebar&quot;: { &quot;title&quot;: &quot;Jenkins&quot; },
+    &quot;settings&quot;: [ Field, … ],
+    &quot;tools&quot;: true,
+    &quot;events&quot;: [ &quot;chat.finished&quot;, &quot;job.finished&quot; ]
+  }
+}
+</code></pre>
+<p>All of <code>contributes</code> is optional. A plugin answering another <code>protocol</code>
+is not used (its state shows the mismatch).</p>
+<h3 id="settingschanged-notification"><code>settings/changed</code> (notification)</h3>
+<p>After the user saves the plugin's settings. Params: <code>{ "settings": { key: value } }</code>,
+all values as strings, secrets in clear text.</p>
+<h3 id="pageget-request"><code>page/get</code> (request)</h3>
+<p>Params: <code>{ "page": "&lt;page id&gt;" }</code>. Result: a <strong>View</strong>. Called when the page
+is opened, on <em>Refresh</em>, after an action answered <code>refresh: true</code>, and
+when the plugin asks (<code>awak/refresh</code> with <code>page</code>).</p>
+<h3 id="sidebarget-request"><code>sidebar/get</code> (request)</h3>
+<p>Params: <code>{}</code>. Result: <code>{ "items": [ Item, … ] }</code>. Called at start, after an
+action answered <code>refresh: true</code>, and when the plugin asks (<code>awak/refresh</code>
+with <code>sidebar: true</code>).</p>
+<h3 id="action-request"><code>action</code> (request)</h3>
+<p>A button pressed or a form submitted. Params:</p>
+<pre><code class="language-json">{
+  &quot;source&quot;: &quot;page:builds&quot;,
+  &quot;action&quot;: &quot;build&quot;,
+  &quot;item&quot;: &quot;deploy-api&quot;,
+  &quot;values&quot;: { &quot;branch&quot;: &quot;main&quot; }
+}
+</code></pre>
+<p><code>source</code> is <code>page:&lt;id&gt;</code> or <code>sidebar</code>; <code>item</code> is the item whose button it
+was (or null); <code>values</code> are a form's fields (for a form's submit, <code>action</code>
+is the form's id).</p>
+<p>Result (all optional):</p>
+<pre><code class="language-json">{ &quot;toast&quot;: &quot;Build started&quot;, &quot;refresh&quot;: true, &quot;open&quot;: &quot;https://ci/job/x&quot; }
+</code></pre>
+<p><code>toast</code> is shown; <code>refresh</code> makes awak fetch the page and sidebar again;
+<code>open</code> is opened in the browser.</p>
+<h3 id="toolslist-request"><code>tools/list</code> (request)</h3>
+<p>Params: <code>{}</code>. Result: <code>{ "tools": [ { "name", "description", "inputSchema" } ] }</code>
+(MCP tool shape; <code>inputSchema</code> is a JSON Schema). Agents see each tool as
+<code>&lt;plugin&gt;__&lt;tool&gt;</code> through awak's MCP server, from the next chat start.</p>
+<h3 id="toolscall-request"><code>tools/call</code> (request)</h3>
+<p>Params: <code>{ "name": "&lt;tool&gt;", "arguments": { … }, "workspace": "&lt;id&gt;" }</code>
+(<code>workspace</code>: the chat calling it, if known). Result (MCP shape):</p>
+<pre><code class="language-json">{ &quot;content&quot;: [ { &quot;type&quot;: &quot;text&quot;, &quot;text&quot;: &quot;…&quot; } ], &quot;isError&quot;: false }
+</code></pre>
+<h3 id="event-notification"><code>event</code> (notification)</h3>
+<p>An event the plugin listed in <code>contributes.events</code>. Params: the event
+(see <em>Events</em>).</p>
+<h3 id="ping-request"><code>ping</code> (request)</h3>
+<p>Params: <code>{}</code>. Result: <code>{}</code>.</p>
+<h3 id="shutdown-notification"><code>shutdown</code> (notification)</h3>
+<p>Exit soon. stdin closes after it.</p>
+<h2 id="methods-the-plugin-calls">Methods the plugin calls</h2>
+<p>Requests get a result or a JSON-RPC error (<code>{"code": -32000, "message": …}</code>).</p>
+<h3 id="awaknotify-notification-or-request"><code>awak/notify</code> (notification or request)</h3>
+<p>Params: <code>{ "title": "…", "body": "…", "workspace": "&lt;id or name&gt;" }</code>
+(<code>workspace</code> optional: the chat it is about). A toast in awak, and a
+system notification when awak is not in front.</p>
+<h3 id="awakrefresh-notification-or-request"><code>awak/refresh</code> (notification or request)</h3>
+<p>Params: <code>{ "sidebar": true }</code> and/or <code>{ "page": "&lt;id&gt;" }</code>. awak fetches
+them again (a page only if it is open).</p>
+<h3 id="awaklog-notification-or-request"><code>awak/log</code> (notification or request)</h3>
+<p>Params: <code>{ "message": "…" }</code>. A line in awak's log.</p>
+<h3 id="awakworkspaces-request"><code>awak/workspaces</code> (request)</h3>
+<p>Params: <code>{}</code>. Result: <code>[ { "id", "name", "cwd", "kind", "status", "crew", "job" } ]</code>.
+<code>kind</code>: <code>chat</code> or <code>terminal</code>; <code>status</code>: <code>idle</code>, <code>working</code>, <code>waiting</code>,
+<code>stopped</code> or <code>error</code>.</p>
+<h3 id="awakcrew-request"><code>awak/crew</code> (request)</h3>
+<p>Params: <code>{}</code>. Result: the crew members, as <code>awak crew</code> lists them (id,
+name, status, jobs…).</p>
+<h3 id="awakaddjob-request"><code>awak/addJob</code> (request)</h3>
+<p>Params: <code>{ "crew": "&lt;name or id&gt;", "title": "…", "prompt": "…", "account": "&lt;optional&gt;" }</code>.
+Adds a job to that crew member's backlog. Result: the job.</p>
+<h3 id="awaksend-request"><code>awak/send</code> (request)</h3>
+<p>Params: <code>{ "workspace": "&lt;name or id&gt;", "text": "…" }</code>. Sends a message to
+that workspace's agent (it shows as from the plugin). Result:
+<code>{ "workspace": "&lt;name&gt;" }</code>.</p>
+<h2 id="types">Types</h2>
+<h3 id="view">View</h3>
+<pre><code class="language-json">{ &quot;title&quot;: &quot;Jenkins builds&quot;, &quot;blocks&quot;: [ Block, … ] }
+</code></pre>
+<h3 id="block">Block</h3>
+<p>Every block has a <code>type</code>:</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th><code>type</code></th>
+<th>Fields</th>
+<th>Shown as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>text</code></td>
+<td><code>text</code> (markdown)</td>
+<td>text</td>
+</tr>
+<tr>
+<td><code>items</code></td>
+<td><code>items</code>: [Item]</td>
+<td>cards</td>
+</tr>
+<tr>
+<td><code>table</code></td>
+<td><code>columns</code>: [string], <code>rows</code>: [[string]]</td>
+<td>a table</td>
+</tr>
+<tr>
+<td><code>form</code></td>
+<td><code>id</code>, <code>fields</code>: [Field], <code>submit</code> (button label)</td>
+<td>fields and a submit button; submitting sends <code>action</code> with <code>action</code> = the form's <code>id</code> and <code>values</code></td>
+</tr>
+<tr>
+<td><code>buttons</code></td>
+<td><code>actions</code>: [Action]</td>
+<td>a row of buttons</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="item">Item</h3>
+<pre><code class="language-json">{
+  &quot;id&quot;: &quot;deploy-api&quot;,
+  &quot;title&quot;: &quot;deploy-api #412&quot;,
+  &quot;subtitle&quot;: &quot;failed 3 min ago&quot;,
+  &quot;status&quot;: &quot;failed&quot;,
+  &quot;url&quot;: &quot;https://ci/job/deploy-api/412&quot;,
+  &quot;actions&quot;: [ Action, … ]
+}
+</code></pre>
+<p><code>status</code>: <code>none</code> (default), <code>ok</code>, <code>failed</code>, <code>running</code>, <code>waiting</code>, <code>info</code>
+(a colored dot). On a page, <code>url</code> adds an <em>Open</em> button; in the sidebar a
+click opens <code>url</code> (or the plugin's first page).</p>
+<h3 id="action">Action</h3>
+<pre><code class="language-json">{ &quot;id&quot;: &quot;build&quot;, &quot;label&quot;: &quot;Build&quot;, &quot;style&quot;: &quot;primary&quot; }
+</code></pre>
+<p><code>style</code>: <code>primary</code>, <code>danger</code> or empty.</p>
+<h3 id="field">Field</h3>
+<pre><code class="language-json">{ &quot;key&quot;: &quot;token&quot;, &quot;label&quot;: &quot;API token&quot;, &quot;type&quot;: &quot;secret&quot;, &quot;help&quot;: &quot;…&quot;, &quot;options&quot;: [], &quot;value&quot;: &quot;&quot; }
+</code></pre>
+<p><code>type</code>: <code>string</code> (default), <code>secret</code> (hidden; never shown again once
+saved), <code>number</code>, <code>bool</code> (<code>"true"</code>/<code>"false"</code>), <code>select</code> (one of
+<code>options</code>). <code>value</code>: the starting value (forms).</p>
+<h2 id="events">Events</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th><code>type</code></th>
+<th>Fields</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>chat.finished</code></td>
+<td><code>workspace</code>: {id, name, cwd}, <code>text</code>: the final reply</td>
+</tr>
+<tr>
+<td><code>job.finished</code></td>
+<td><code>job</code>: {id, title, crew}, <code>workspace</code>: {id, name, cwd}, <code>result</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="settings">Settings</h2>
+<p>awak stores a plugin's settings in <code>&lt;plugin folder&gt;/settings.json</code>
+(mode 0600), as a JSON object of strings. Secrets are kept there and sent
+to the plugin (<code>initialize</code>, <code>settings/changed</code>) but never back to the UI.</p>
+<h2 id="example-session">Example session</h2>
+<pre><code>→ {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;initialize&quot;,&quot;params&quot;:{&quot;protocol&quot;:&quot;awak-plugin/1&quot;,&quot;awak&quot;:{&quot;version&quot;:&quot;0.2.19&quot;},&quot;settings&quot;:{}}}
+← {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;result&quot;:{&quot;protocol&quot;:&quot;awak-plugin/1&quot;,&quot;name&quot;:&quot;hello&quot;,&quot;version&quot;:&quot;0.1.0&quot;,&quot;contributes&quot;:{&quot;pages&quot;:[{&quot;id&quot;:&quot;main&quot;,&quot;title&quot;:&quot;Hello&quot;}]}}}
+→ {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;page/get&quot;,&quot;params&quot;:{&quot;page&quot;:&quot;main&quot;}}
+← {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1000001,&quot;method&quot;:&quot;awak/workspaces&quot;,&quot;params&quot;:{}}
+→ {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1000001,&quot;result&quot;:[{&quot;id&quot;:&quot;a1&quot;,&quot;name&quot;:&quot;api&quot;, …}]}
+← {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:2,&quot;result&quot;:{&quot;title&quot;:&quot;Hello&quot;,&quot;blocks&quot;:[{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;awak has 1 workspace&quot;}]}}
+→ {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:3,&quot;method&quot;:&quot;action&quot;,&quot;params&quot;:{&quot;source&quot;:&quot;page:main&quot;,&quot;action&quot;:&quot;greet&quot;,&quot;item&quot;:null,&quot;values&quot;:{&quot;name&quot;:&quot;Ana&quot;}}}
+← {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;method&quot;:&quot;awak/refresh&quot;,&quot;params&quot;:{&quot;sidebar&quot;:true}}
+← {&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:3,&quot;result&quot;:{&quot;toast&quot;:&quot;Hello Ana!&quot;,&quot;refresh&quot;:true}}
+</code></pre>
+<p>(<code>→</code> awak to plugin, <code>←</code> plugin to awak.) Note the plugin calling
+<code>awak/workspaces</code> while answering <code>page/get</code>: requests may interleave.</p>
+<h2 id="versioning">Versioning</h2>
+<p>The protocol is <code>awak-plugin/1</code>. Additions that old plugins can ignore
+(new optional fields, methods, block types, events) keep the version; a
+change that breaks plugins gets <code>awak-plugin/2</code>. awak ignores fields it
+does not know, and draws an unknown block type as a note; plugins should
+ignore unknown fields and methods (answer unknown requests with error
+<code>-32601</code>).</p></section>
+</main>
+</div>
+</body>
+</html>

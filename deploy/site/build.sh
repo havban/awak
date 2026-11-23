@@ -20,6 +20,8 @@ gh release download "$TAG" --dir "$OUT/v$VERSION" --pattern 'awak-*'
 (cd "$OUT/v$VERSION" && chmod +x awak-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
 cp install.sh icon.svg "$OUT/"
 cp img/*.png "$OUT/img/"
+# Docs pages (made by docs.py from docs/*.md), without their templates.
+cp -r docs "$OUT/" && find "$OUT/docs" -name '*.template.html' -delete
 sed "s/__VERSION__/$VERSION/g" index.html > "$OUT/index.html"
 printf '{"version":"%s","url":"https://awak.ployin.dev/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
 echo "built $OUT for v$VERSION"
