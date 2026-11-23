@@ -927,6 +927,12 @@ pub async fn run(app: Shared) {
                         finish(&app, &job, text, failed);
                     }
                 }
+                // A finished job's chat at work again (a message, or Claude
+                // carrying on when background sub-agents report back): the
+                // job is in progress again, and done again when that ends.
+                Ok(Out::Ws { ws }) if ws.job.is_some() && matches!(ws.status, Status::Working | Status::Waiting) => {
+                    reopen_for(&app, &ws.id);
+                }
                 Ok(Out::Ws { ws }) if ws.job.is_some() && ws.status == Status::Error => {
                     let job = ws.job.clone().unwrap();
                     let doing = app.jobs.lock().unwrap().iter().any(|x| x.id == job && x.column == Column::Doing);
@@ -1257,6 +1263,16 @@ done
 
         set_pinned(&app, &j.id, true).unwrap();
         assert!(jobs_of(&app, &c.id)[0].pinned);
+
+        // Its chat starts working again without a message (Claude carrying
+        // on after background sub-agents): the job is in progress again.
+        app.update(&w.id, |x| x.status = crate::app::Status::Working);
+        wait_for("job back in progress", || jobs_of(&app, &c.id)[0].column == Column::Doing).await;
+        assert!(jobs_of(&app, &c.id)[0].pinned, "still pinned for when it is done again");
+        app.update(&w.id, |x| x.status = crate::app::Status::Idle);
+        app.emit(Out::Done { id: w.id.clone(), text: "Done again.".into() });
+        wait_for("job done again", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        assert_eq!(jobs_of(&app, &c.id)[0].result, "Done again.");
 
         // Renaming the job renames its chat too.
         rename_job(&app, &j.id, "  GCP   cost review ").unwrap();
