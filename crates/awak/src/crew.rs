@@ -1270,8 +1270,16 @@ done
         wait_for("job back in progress", || jobs_of(&app, &c.id)[0].column == Column::Doing).await;
         assert!(jobs_of(&app, &c.id)[0].pinned, "still pinned for when it is done again");
         app.update(&w.id, |x| x.status = crate::app::Status::Idle);
+        let mut bus = app.tx.subscribe();
         app.emit(Out::Done { id: w.id.clone(), text: "Done again.".into() });
         wait_for("job done again", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        let mut notes = vec![];
+        while let Ok(o) = bus.try_recv() {
+            if let Out::Notify { title, .. } = o {
+                notes.push(title);
+            }
+        }
+        assert_eq!(notes, ["Rina finished: Check  the GCP cost"], "one notification per finished job");
         assert_eq!(jobs_of(&app, &c.id)[0].result, "Done again.");
 
         // Renaming the job renames its chat too.
@@ -1314,12 +1322,25 @@ done
         assert!(memory_path(&app, &c.id).exists(), "memory file");
         assert!(hire(&app, Hire { name: "rina".into(), cwd: dir.display().to_string(), ..Hire::default() }).await.is_err(), "names are unique");
 
+        let mut bus = app.tx.subscribe();
         for t in ["one", "two", "three"] {
             add_job(&app, "Rina", t, "", None).unwrap();
         }
         assert_eq!(columns(&app, &c.id), [Column::Doing, Column::Doing, Column::Backlog], "at most two at once");
 
         wait_for("all jobs done", || columns(&app, &c.id).iter().all(|c| *c == Column::Done)).await;
+        // One notification per finished job, from the crew member, not a
+        // second one from the job's chat.
+        let mut finished = vec![];
+        while let Ok(o) = bus.try_recv() {
+            if let Out::Notify { title, .. } = o {
+                if title.contains("finished") {
+                    finished.push(title);
+                }
+            }
+        }
+        finished.sort();
+        assert_eq!(finished, ["Rina finished: one", "Rina finished: three", "Rina finished: two"]);
         let jobs = jobs_of(&app, &c.id);
         assert!(jobs.iter().all(|j| j.result == "Did the job. Tests pass." && !j.failed));
         let workers: Vec<_> = jobs.iter().map(|j| app.get(j.worker.as_ref().unwrap()).unwrap()).collect();

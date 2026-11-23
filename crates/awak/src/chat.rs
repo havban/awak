@@ -662,7 +662,9 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 }
                 w.branch = crate::app::git_branch(&w.cwd);
             });
-            if let Some(w) = w {
+            // A job's chat: its crew member says it ("Haruka finished: <job>",
+            // crew::finish), so not twice.
+            if let Some(w) = w.filter(|w| w.job.is_none()) {
                 app.notify(Some(id), format!("{} finished", w.name), shorten(&text, 200));
             }
             app.emit(Out::Done { id: id.to_string(), text });
