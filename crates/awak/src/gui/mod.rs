@@ -206,6 +206,8 @@ pub enum Msg {
     Updated(Result<String, String>),
     Restart,
     Keyboard(keyboard::Event),
+    /// The window is up (macOS has finished launching the app).
+    Opened,
     /// A file dropped on the window: its path goes in the open message box.
     Dropped(PathBuf),
     /// Cmd/Ctrl+V in a message box: copied files attach, anything else pastes.
@@ -1384,6 +1386,10 @@ impl Gui {
             }
             Msg::Restart => crate::update::restart(&self.app.socket),
             Msg::Keyboard(e) => return self.on_key(e),
+            // macOS gives a binary outside an app bundle the generic "exec"
+            // icon when it finishes launching, which happens after `new`:
+            // set ours again once the window is up.
+            Msg::Opened => crate::icon::set_dock_icon(),
             Msg::Dropped(path) => {
                 let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
                 if chat_open {
@@ -1506,6 +1512,7 @@ impl Gui {
                 iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
                 iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
+                iced::Event::Window(window::Event::Opened { .. }) => Some(Msg::Opened),
                 _ => None,
             }),
         ];
