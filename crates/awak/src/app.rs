@@ -84,6 +84,9 @@ pub struct Workspace {
     /// cache), to see when a fresh conversation would be cheaper.
     #[serde(default)]
     pub context_tokens: u64,
+    /// Hidden from the lists (folded under "Archived"); not deleted.
+    #[serde(default)]
+    pub archived: bool,
     /// Tokens used, summed over every turn (from Claude's own reports):
     /// input (including newly cached), output, and input read from cache
     /// (much cheaper).
@@ -161,6 +164,12 @@ pub struct Settings {
     pub rag: bool,
     /// Folders indexed for every agent, besides its own workspace folder.
     pub knowledge: Vec<String>,
+    /// A chat whose context is above this many tokens is compacted
+    /// (Claude's /compact) before the next message goes in; 0: never.
+    pub compact_at_tokens: u64,
+    /// Compact a chat (on its old account) before it moves to another one,
+    /// so the new account starts from the summary.
+    pub compact_on_switch: bool,
 }
 
 impl Default for Settings {
@@ -182,6 +191,8 @@ impl Default for Settings {
             idle_stop_minutes: 30,
             rag: true,
             knowledge: vec![],
+            compact_at_tokens: 150_000,
+            compact_on_switch: true,
         }
     }
 }

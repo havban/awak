@@ -6,6 +6,8 @@ export type Status = 'stopped' | 'idle' | 'working' | 'waiting' | 'error'
 
 export interface Ws {
   id: string
+  /** Hidden from the lists (folded under Archived). */
+  archived?: boolean
   name: string
   cwd: string
   kind: 'chat' | 'terminal'
@@ -111,6 +113,8 @@ export interface Settings {
   crew_worker_model: string
   idle_stop_minutes: number
   rag: boolean
+  compact_at_tokens: number
+  compact_on_switch: boolean
   knowledge: string[]
 }
 

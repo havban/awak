@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0,
+        context_tokens: 0, archived: false,
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -287,6 +287,22 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     if matches!(w.status, Status::Working | Status::Waiting) {
         bail!("{} is busy; stop it or wait, then change the account", w.name);
     }
+    // A long conversation is compacted on the old account first, so the new
+    // one starts from the summary; the move happens when that is done.
+    if app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
+        return chat::compact(app, &w, Some(to));
+    }
+    move_account(app, id, &to)
+}
+
+/// Below this, a conversation moves to another account as it is.
+const COMPACT_BEFORE_MOVE: u64 = 20_000;
+
+/// The move itself (see set_account): `to` is a resolved account id.
+pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let to = to.to_string();
+    let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     if app.procs.lock().unwrap().contains_key(id) {
         chat::stop(app, id);
     }
@@ -326,6 +342,14 @@ fn copy_session(from: &std::path::Path, to: &std::path::Path, sid: &str) -> bool
         }
     }
     false
+}
+
+/// Archives (hides) a workspace, stopping its Claude, or brings it back.
+pub fn archive(app: &Shared, id: &str, on: bool) {
+    if on {
+        stop(app, id);
+    }
+    app.update(id, |w| w.archived = on);
 }
 
 pub fn seen(app: &Shared, id: &str) {

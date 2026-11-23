@@ -396,6 +396,8 @@ async fn action(State(web): State<Web>, Path((id, action)): Path<(String, String
         "clear" => ops::clear(app, &w.id),
         "seen" => ops::seen(app, &w.id),
         "keep" => ops::keep(app, &w.id),
+        "archive" => ops::archive(app, &w.id, true),
+        "unarchive" => ops::archive(app, &w.id, false),
         "start" if w.kind == Kind::Terminal => {
             let (a, w2) = (app.clone(), w.clone());
             tokio::task::spawn_blocking(move || term::start(&a, &w2)).await.map_err(bad)?.map_err(bad)?;

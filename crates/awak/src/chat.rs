@@ -19,6 +19,10 @@ pub struct ChatProc {
     /// new turn by itself when they finish, so a turn that ends while some
     /// run is not the end of the work.
     background: usize,
+    /// A /compact was sent: its "result" ends the compaction, not a turn.
+    compacting: bool,
+    /// Move to this account once the compaction is done (ops::set_account).
+    then_account: Option<String>,
 }
 
 /// A shell command that searches files (grep, rg, ag, ack, find), also
@@ -107,7 +111,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0 });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None });
 
     tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
@@ -170,8 +174,44 @@ fn exit_detail(s: std::process::ExitStatus) -> String {
     s.code().map(|c| format!("exit code {c}")).unwrap_or_else(|| "unknown exit".into())
 }
 
-/// Sends a user message, starting Claude if needed.
+/// Whether a chat's context is big enough to compact before the next
+/// message (Settings: compact_at_tokens).
+fn too_big(app: &Shared, w: &Workspace) -> bool {
+    let limit = app.settings().compact_at_tokens;
+    limit > 0 && w.session_id.is_some() && w.context_tokens > limit
+}
+
+/// Sends Claude's /compact (starting Claude if needed). With `then_account`,
+/// the chat moves to that account when it is done.
+pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
+    ensure(app, w)?;
+    let msg = json!({"type": "user", "message": {"role": "user", "content": "/compact"}});
+    if !write(app, &w.id, msg) {
+        anyhow::bail!("claude is not running");
+    }
+    if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
+        p.compacting = true;
+        p.then_account = then_account.clone();
+    }
+    let k = w.context_tokens / 1000;
+    let why = match &then_account {
+        Some(a) => format!("Compacting the conversation ({k}k context) before it moves to {}…", app.account(Some(a)).map(|a| a.name).unwrap_or("Default".into())),
+        None => format!("Compacting the conversation first: {k}k context…"),
+    };
+    app.record(&w.id, json!({"type": "awak_note", "text": why}));
+    app.update(&w.id, |w| {
+        w.status = Status::Working;
+        w.activity = "Compacting…".into();
+    });
+    Ok(())
+}
+
+/// Sends a user message, starting Claude if needed. A chat grown past the
+/// compaction limit is compacted first (the message waits behind it).
 pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
+    if too_big(app, w) {
+        compact(app, w, None)?;
+    }
     ensure(app, w)?;
     let msg = json!({"type": "user", "message": {"role": "user", "content": text}});
     if !write(app, &w.id, msg) {
@@ -348,6 +388,13 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     });
                 }
             }
+            "compact_boundary" => {
+                let m = &v["compact_metadata"];
+                if let (Some(pre), Some(post)) = (m["pre_tokens"].as_u64(), m["post_tokens"].as_u64()) {
+                    app.update(id, |w| w.context_tokens = post);
+                    app.record(id, json!({"type": "awak_note", "text": format!("Compacted: {}k → {}k context", pre / 1000, post / 1000)}));
+                }
+            }
             "task_summary" => {
                 let d = v["detail"].as_str().unwrap_or("").to_string();
                 app.update(id, |w| w.activity = d);
@@ -486,6 +533,32 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     w.tokens_cached += tcached;
                 });
             }
+            // The end of a /compact (compact()), not of a reply: no "finished",
+            // no Done; the queued message (if any) runs next.
+            let compacted = app.procs.lock().unwrap().get_mut(id).filter(|p| p.compacting).map(|p| {
+                p.compacting = false;
+                p.then_account.take()
+            });
+            if let Some(then) = compacted {
+                if is_error {
+                    app.record(id, json!({"type": "awak_note", "text": format!("Compacting failed: {}", shorten(&text, 200))}));
+                }
+                match then {
+                    Some(acct) => {
+                        let (a, id) = (app.clone(), id.to_string());
+                        // Moving stops this Claude; not from inside its own reader.
+                        tokio::spawn(async move {
+                            if let Err(e) = crate::ops::move_account(&a, &id, &acct) {
+                                a.record(&id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+                            }
+                        });
+                    }
+                    None => {
+                        app.update(id, |w| w.activity.clear());
+                    }
+                }
+                return;
+            }
             let background = app.procs.lock().unwrap().get(id).map(|p| p.background).unwrap_or(0);
             if background > 0 && !is_error {
                 // The turn ended but sub-agents still run; Claude continues
@@ -554,7 +627,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false,
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -584,12 +657,12 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0,
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false,
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0 });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;

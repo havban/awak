@@ -16,7 +16,9 @@
       .filter(Boolean)
       .join(' · ')
   }
-  const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew))
+  const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && !w.archived))
+  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived))
+  let showArchived = $state(false)
   const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
 
   function pct(v: [number, number] | null | undefined) {
@@ -115,6 +117,17 @@
     {:else}
       <p class="none">No workspaces yet.</p>
     {/each}
+    {#if archivedWs.length}
+      <button class="ghost small gone" onclick={() => (showArchived = !showArchived)}>{showArchived ? '▾' : '▸'} Archived ({archivedWs.length})</button>
+      {#if showArchived}
+        {#each archivedWs as w (w.id)}
+          <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
+            <div class="line"><span class="dot stopped"></span><span class="name muted">{w.name}</span><span class="chip">archived</span></div>
+            <div class="meta"><span class="path">{shortPath(w.cwd)}</span></div>
+          </button>
+        {/each}
+      {/if}
+    {/if}
 
     <div class="section">
       <span>Quick prompts</span>

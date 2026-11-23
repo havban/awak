@@ -44,7 +44,7 @@
 
   async function save(e: Event) {
     e.preventDefault()
-    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes) }))
+    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens) }))
     if (r) {
       // Accounts got ids and folders on the server; reload them.
       const st = await api('POST', '/api/state')
@@ -158,6 +158,16 @@
           <input type="number" min="0" bind:value={f.idle_stop_minutes} />
         </label>
       </div>
+      <div class="row2">
+        <label class="field">Compact a chat before the next message when its context is over
+          <select bind:value={f.compact_at_tokens}>
+            <option value={0}>Never (Claude's own limit only)</option>
+            {#each [80000, 120000, 150000, 200000] as t}<option value={t}>{t / 1000}k tokens</option>{/each}
+            {#if ![0, 80000, 120000, 150000, 200000].includes(Number(f.compact_at_tokens))}<option value={f.compact_at_tokens}>{Math.round(f.compact_at_tokens / 1000)}k tokens</option>{/if}
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} /> <span>Compact before a chat moves to another account, so the new account starts from the summary</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.rag} /> <span>Give agents the <b>search</b> tool over their folder and your knowledge folders, so they read less to find things</span></label>
       <p class="muted small">Stopped processes resume their conversation with the next message, so nothing is lost; the memory is free meanwhile. A cheaper sub-agent model (e.g. sonnet or haiku) saves plan usage on routine jobs. Changes apply to Claude processes started from now on.</p>
       <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>

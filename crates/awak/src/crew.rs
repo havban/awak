@@ -1013,6 +1013,84 @@ mod tests {
         assert_eq!(get(&app, "c1").unwrap().preset, "Balanced");
     }
 
+    /// A stand-in for claude that reports a big context until it is sent
+    /// /compact, and logs which config folder (account) each input ran on.
+    fn compacting_claude(dir: &std::path::Path) -> String {
+        let p = dir.join("fake-claude-compact");
+        std::fs::write(
+            &p,
+            r#"#!/bin/sh
+ctx=200000
+echo '{"type":"system","subtype":"init","session_id":"s1","model":"fake"}'
+while IFS= read -r line; do
+  echo "${CLAUDE_CONFIG_DIR:-default} $line" >> "$LOG"
+  case "$line" in
+    *'"/compact"'*)
+      echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":'$ctx',"post_tokens":6000}}'
+      ctx=6000
+      echo '{"type":"result","subtype":"success","result":"","is_error":false}' ;;
+    *)
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":'$ctx',"output_tokens":10}}}'
+      echo '{"type":"result","subtype":"success","result":"ok","is_error":false}' ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    }
+
+    /// Over the limit, the next message is preceded by /compact, which is
+    /// not a reply of its own; moving a big chat compacts on the old account.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compacts_before_message_and_move() {
+        let dir = std::env::temp_dir().join("awak-compact-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let log = dir.join("inputs.log");
+        // SAFETY: tests in this module that read LOG run after this point only.
+        unsafe { std::env::set_var("LOG", &log) };
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), compacting_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], compact_at_tokens: 150_000, ..Default::default() });
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), account: Some("work".into()), ..NewWs::default() }).await.unwrap();
+        let mut bus = app.tx.subscribe();
+        let get = |app: &Shared| app.get(&w.id).unwrap();
+
+        ops::deliver(&app, &w.id, "first", None).await.unwrap();
+        wait_for("first reply", || get(&app).status == Status::Idle).await;
+        assert_eq!(get(&app).context_tokens, 200_010);
+
+        ops::deliver(&app, &w.id, "second", None).await.unwrap();
+        wait_for("second reply", || get(&app).status == Status::Idle && get(&app).context_tokens < 10_000).await;
+        let inputs = std::fs::read_to_string(&log).unwrap();
+        let order: Vec<&str> = inputs.lines().map(|l| if l.contains("/compact") { "compact" } else if l.contains("second") { "second" } else { "first" }).collect();
+        assert_eq!(order, ["first", "compact", "second"], "compacted before the second message");
+        let mut dones = 0;
+        while let Ok(o) = bus.try_recv() {
+            if matches!(o, Out::Done { .. }) {
+                dones += 1;
+            }
+        }
+        assert_eq!(dones, 2, "the compaction is not a reply of its own");
+        let notes: Vec<String> = app.events(&w.id, 100).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert!(notes.iter().any(|n| n == "Compacted: 200k → 6k context"), "{notes:?}");
+
+        // Grow it again, then move to "home": /compact runs on work first.
+        app.update(&w.id, |x| x.context_tokens = 90_000);
+        ops::set_account(&app, &w.id, "home").unwrap();
+        wait_for("moved to home", || get(&app).account.as_deref() == Some("home")).await;
+        let last = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
+        assert!(last.contains("cfg-work") && last.contains("/compact"), "compacted on the old account: {last}");
+        assert_eq!(get(&app).status, Status::Stopped, "stopped after the move; resumes on home with the next message");
+
+        // Archive hides it.
+        ops::archive(&app, &w.id, true);
+        assert!(get(&app).archived);
+    }
+
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
     #[tokio::test(flavor = "multi_thread")]

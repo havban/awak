@@ -80,6 +80,7 @@
         <button onclick={setModel}>Model…</button>
         <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
         <button onclick={clear}>New conversation</button>
+        {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
           <button onclick={() => act('start')}>Start Claude</button>
         {/if}

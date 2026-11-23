@@ -189,12 +189,28 @@ impl Gui {
                 )
                 .push(self.crew_cards());
         }
-        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none()).collect();
+        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && !w.archived).collect();
         if !self.crews.is_empty() && !plain.is_empty() {
             list = list.push(section("WORKSPACES"));
         }
         for w in plain {
             list = list.push(self.ws_card(w));
+        }
+        // Archived workspaces: folded, out of the way.
+        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived).collect();
+        if !archived.is_empty() {
+            let arrow = if self.show_archived_ws { "▾" } else { "▸" };
+            list = list.push(
+                button(muted(format!("{arrow} Archived ({})", archived.len())).size(11.5))
+                    .padding([2, 10])
+                    .style(btn("ghost"))
+                    .on_press(Msg::ToggleArchivedWs),
+            );
+            if self.show_archived_ws {
+                for w in archived {
+                    list = list.push(self.ws_card(w));
+                }
+            }
         }
         let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot && w.crew.is_none()).rev().collect();
         if !quick.is_empty() {
@@ -234,8 +250,14 @@ impl Gui {
     /// New version available / installing / ready to restart.
     fn update_view(&self) -> Element<'_, Msg> {
         use super::Update;
+        let version = muted(format!("awak v{}", crate::update::CURRENT)).size(11.5);
+        let check = || button(text("Check for updates").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CheckNow);
         let body: Element<Msg> = match &self.update {
-            Update::None => return space().height(0).into(),
+            Update::None => row![version, space().width(Length::Fill), check()].align_y(Alignment::Center).into(),
+            Update::Checking => muted("Checking for updates…").size(11.5).into(),
+            Update::UpToDate => row![text(format!("v{} is the latest", crate::update::CURRENT)).size(11.5).color(GREEN), space().width(Length::Fill), check()]
+                .align_y(Alignment::Center)
+                .into(),
             Update::Available(l) => button(text(format!("Update to v{}", l.version)).font(BOLD).size(13))
                 .width(Length::Fill)
                 .padding([6, 10])
@@ -243,16 +265,31 @@ impl Gui {
                 .on_press(Msg::DoUpdate)
                 .into(),
             Update::Installing(v) => muted(format!("Downloading v{v}…")).size(12.5).into(),
-            Update::Ready(v) => column![
-                text(format!("v{v} is installed.")).size(12.5).color(GREEN),
-                muted("Restarting stops running chats; they resume when you send again. Terminal workspaces keep running.").size(11),
-                button(text("Restart awak").font(BOLD).size(13)).width(Length::Fill).padding([6, 10]).style(btn("primary")).on_press(Msg::Restart),
-            ]
-            .spacing(4)
-            .into(),
+            Update::Ready(v) => {
+                let busy = self.busy_chats();
+                let when = if !self.restart_when_idle {
+                    "Restart when it suits you. Conversations carry on after it.".to_string()
+                } else if busy > 0 {
+                    format!("Restarting by itself when {busy} busy chat{} finish{} — no reply is cut short.", if busy == 1 { "" } else { "s" }, if busy == 1 { "es" } else { "" })
+                } else {
+                    "Restarting…".to_string()
+                };
+                let mut buttons = row![button(text("Restart now").font(BOLD).size(13)).padding([6, 10]).style(btn("primary")).on_press(Msg::Restart)].spacing(6);
+                if self.restart_when_idle && busy > 0 {
+                    buttons = buttons.push(small("Not by itself", "ghost", Msg::RestartLater));
+                }
+                column![
+                    text(format!("v{v} is installed.")).size(12.5).color(GREEN),
+                    muted(when).size(11),
+                    muted("After it: the open chat and your drafts come back, and each chat resumes its conversation with your next message. Terminal workspaces keep running.").size(11),
+                    buttons,
+                ]
+                .spacing(4)
+                .into()
+            }
             Update::Failed(e) => column![
                 text(format!("Update failed: {}", crate::app::shorten(e, 120))).size(12).color(RED),
-                small("Try again", "", Msg::CheckUpdate),
+                small("Try again", "", Msg::CheckNow),
             ]
             .spacing(4)
             .into(),
@@ -442,6 +479,7 @@ impl Gui {
                 small("Set model", "", Msg::ModelSave),
                 small("Schedule…", "", Msg::ShowSchedules),
                 small("New conversation", "", Msg::Clear),
+                if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) },
             ]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -1100,6 +1138,20 @@ impl Gui {
                 }
             }
         }
+        #[derive(Clone, PartialEq)]
+        struct Compact(u64);
+        impl std::fmt::Display for Compact {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self.0 {
+                    0 => f.write_str("Never (Claude's own limit only)"),
+                    t => write!(f, "{}k tokens", t / 1000),
+                }
+            }
+        }
+        let mut compacts: Vec<Compact> = [0, 80_000, 120_000, 150_000, 200_000].into_iter().map(Compact).collect();
+        if !compacts.contains(&Compact(s.compact_at_tokens)) {
+            compacts.push(Compact(s.compact_at_tokens));
+        }
         let mut idles: Vec<Idle> = [0, 10, 30, 60, 120].into_iter().map(Idle).collect();
         if !idles.contains(&Idle(s.idle_stop_minutes)) {
             idles.push(Idle(s.idle_stop_minutes));
@@ -1124,6 +1176,21 @@ impl Gui {
                 .width(Length::Fill),
             ]
             .spacing(12),
+            row![
+                column![
+                    muted("Compact a chat before the next message when its context is over").size(13),
+                    pick_list(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                iced::widget::checkbox(s.compact_on_switch)
+                    .label("Compact before a chat moves to another account (the new account starts from the summary)")
+                    .on_toggle(|on| Msg::SetField(SettingsField::CompactOnSwitch(on)))
+                    .text_size(13.5)
+                    .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::End),
             iced::widget::checkbox(s.rag)
                 .label("Give agents the search tool over their folder and your knowledge folders, so they read less to find things")
                 .on_toggle(|on| Msg::SetField(SettingsField::Rag(on)))

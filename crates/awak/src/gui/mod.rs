@@ -90,6 +90,9 @@ pub enum Msg {
     JobAccount(Choice),
     /// Move the open chat to another Claude account.
     SetAccount(Choice),
+    /// Archive (hide) the open workspace, or bring one back.
+    Archive(String, bool),
+    ToggleArchivedWs,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
     JobPrompt(text_editor::Action),
@@ -207,6 +210,12 @@ pub enum Msg {
     /// Result of a check on awak.ployin.dev (None: up to date or offline).
     UpdateChecked(Option<crate::update::Latest>),
     CheckUpdate,
+    /// The "Check for updates" button: like CheckUpdate, but says so when
+    /// there is nothing newer or the check fails.
+    CheckNow,
+    CheckedNow(Result<Option<crate::update::Latest>, String>),
+    /// Restart now / not by itself after an update.
+    RestartLater,
     DoUpdate,
     Updated(Result<String, String>),
     Restart,
@@ -409,6 +418,8 @@ pub enum SettingsField {
     QuickAccount(String),
     WorkerModel(String),
     IdleStop(u32),
+    CompactAt(u64),
+    CompactOnSwitch(bool),
     Rag(bool),
     CrewLimit(u8),
     Folder(String),
@@ -422,6 +433,10 @@ pub enum SettingsField {
 
 pub enum Update {
     None,
+    /// A check started from the button.
+    Checking,
+    /// The button's check found nothing newer.
+    UpToDate,
     Available(crate::update::Latest),
     Installing(String),
     /// Installed; takes effect after a restart.
@@ -496,6 +511,13 @@ pub struct Gui {
     pub handover: Option<String>,
     pub team_filter: Option<String>,
     pub show_archived: bool,
+    /// Archived workspaces folded open in the sidebar.
+    pub show_archived_ws: bool,
+    /// When the last update check ran (another runs when the window comes
+    /// back after 30 minutes).
+    last_check: Instant,
+    /// After an update: restart by itself once no chat is busy.
+    restart_when_idle: bool,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -616,6 +638,9 @@ impl Gui {
             handover: None,
             team_filter: None,
             show_archived: false,
+            show_archived_ws: false,
+            last_check: Instant::now(),
+            restart_when_idle: true,
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -931,6 +956,20 @@ impl Gui {
         }
     }
 
+    /// Chats in the middle of a turn (a restart would cut it short).
+    pub fn busy_chats(&self) -> usize {
+        self.workspaces.iter().filter(|w| w.kind == Kind::Chat && matches!(w.status, Status::Working | Status::Waiting)).count()
+    }
+
+    /// After an update: restart once no chat is busy, so no reply is cut
+    /// short. Conversations resume with the next message either way.
+    fn restart_if_idle(&mut self) -> Task<Msg> {
+        if self.restart_when_idle && matches!(self.update, Update::Ready(_)) && self.busy_chats() == 0 {
+            return Task::done(Msg::Restart);
+        }
+        Task::none()
+    }
+
     fn field(&mut self, f: Field) -> &mut text_editor::Content {
         match f {
             Field::Composer => &mut self.composer,
@@ -1140,6 +1179,8 @@ impl Gui {
                     SettingsField::QuickAccount(a) => s.quick_account = a,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
+                    SettingsField::CompactAt(t) => s.compact_at_tokens = t,
+                    SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
                     SettingsField::Rag(on) => s.rag = on,
                 }
             }
@@ -1489,10 +1530,26 @@ impl Gui {
             Msg::SchedDelete(id) => ops::delete_schedule(&self.app, &id),
             Msg::SchedReset => self.sched = SchedForm::blank(self.sched.ws.clone()),
             Msg::CheckUpdate => {
-                if matches!(self.update, Update::None | Update::Failed(_)) {
+                if matches!(self.update, Update::None | Update::UpToDate | Update::Failed(_)) {
+                    self.last_check = Instant::now();
                     return Task::perform(async { crate::update::check().await.ok().flatten() }, Msg::UpdateChecked);
                 }
             }
+            Msg::CheckNow => {
+                if !matches!(self.update, Update::Installing(_) | Update::Ready(_)) {
+                    self.update = Update::Checking;
+                    self.last_check = Instant::now();
+                    return Task::perform(async { crate::update::check().await.map_err(|e| e.to_string()) }, Msg::CheckedNow);
+                }
+            }
+            Msg::CheckedNow(r) => {
+                self.update = match r {
+                    Ok(Some(l)) => Update::Available(l),
+                    Ok(None) => Update::UpToDate,
+                    Err(e) => Update::Failed(e),
+                }
+            }
+            Msg::RestartLater => self.restart_when_idle = false,
             Msg::UpdateChecked(l) => {
                 if let Some(l) = l {
                     self.update = Update::Available(l);
@@ -1512,9 +1569,15 @@ impl Gui {
                 self.update = match r {
                     Ok(v) => Update::Ready(v),
                     Err(e) => Update::Failed(e),
-                }
+                };
+                self.restart_when_idle = true;
+                return self.restart_if_idle();
             }
-            Msg::Restart => crate::update::restart(&self.app.socket),
+            Msg::Restart => {
+                // The open chat and every draft come back after the restart.
+                self.save_ui();
+                crate::update::restart(&self.app.socket)
+            }
             Msg::Keyboard(e) => return self.on_key(e),
             // macOS gives a binary outside an app bundle the generic "exec"
             // icon when it finishes launching, which happens after `new`:
@@ -1527,6 +1590,11 @@ impl Gui {
                     }
                 }
             }
+            Msg::Archive(id, on) => {
+                ops::archive(&self.app, &id, on);
+                self.menu = false;
+            }
+            Msg::ToggleArchivedWs => self.show_archived_ws = !self.show_archived_ws,
             Msg::PinJob(id, on) => {
                 if let Err(e) = crate::crew::set_pinned(&self.app, &id, on) {
                     return Task::done(Msg::Toast(e.to_string()));
@@ -1592,6 +1660,9 @@ impl Gui {
             | Msg::Suggested(_)
             | Msg::ShowMemory(_)) => return self.crew_update(m),
             Msg::Focus(f) => {
+                if f && self.last_check.elapsed() > Duration::from_secs(30 * 60) {
+                    let _ = self.update(Msg::CheckUpdate);
+                }
                 if !f {
                     // Leaving the window: keep the unsent text if awak is quit.
                     self.save_ui();
@@ -1607,6 +1678,7 @@ impl Gui {
                 self.frame = self.frame.wrapping_add(1);
                 let now = Instant::now();
                 self.toasts.retain(|t| t.until > now);
+                return self.restart_if_idle();
             }
             Msg::Toast(body) => self.notify(None, "awak".into(), body),
         }
@@ -1663,11 +1735,12 @@ impl Gui {
                 _ => None,
             }),
         ];
-        subs.push(iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Msg::CheckUpdate));
+        subs.push(iced::time::every(Duration::from_secs(3600)).map(|_| Msg::CheckUpdate));
         // Toasts expire, and running jobs show a spinner and elapsed time;
         // nothing ticks when idle.
         let running = self.jobs.iter().any(|j| j.column == crate::crew::Column::Doing);
-        if !self.toasts.is_empty() || running {
+        let waiting_to_restart = self.restart_when_idle && matches!(self.update, Update::Ready(_));
+        if !self.toasts.is_empty() || running || waiting_to_restart {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick));
         }
         for t in self.terms.values() {
@@ -1735,7 +1808,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0,
+            context_tokens: 0, archived: false,
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -1882,6 +1955,30 @@ mod tests {
             let _ = gui.update(Msg::Bus(out));
         }
         assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
+    }
+
+    /// The update button's states; after an install the restart waits for
+    /// busy chats (a restart would cut their reply short).
+    #[test]
+    fn update_states_and_idle_restart() {
+        let app = sample_app(&std::env::temp_dir().join("awak-update-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::CheckedNow(Ok(None)));
+        assert!(matches!(gui.update, Update::UpToDate));
+        let _ = gui.update(Msg::CheckedNow(Err("offline".into())));
+        assert!(matches!(gui.update, Update::Failed(_)));
+        assert!(gui.busy_chats() > 0, "the sample has chats at work");
+        let _ = gui.update(Msg::Updated(Ok("9.9.9".into())));
+        assert!(matches!(gui.update, Update::Ready(_)) && gui.restart_when_idle);
+        // Busy: no restart yet; "Not by itself" turns the automatic restart off.
+        let _ = gui.update(Msg::RestartLater);
+        assert!(!gui.restart_when_idle);
+        // Once idle (and allowed), the restart is due.
+        for w in app.workspaces.lock().unwrap().iter_mut() {
+            w.status = Status::Idle;
+        }
+        gui.workspaces = app.workspaces.lock().unwrap().clone();
+        assert_eq!(gui.busy_chats(), 0);
     }
 
     /// Each chat keeps its unsent text when another one is shown.
