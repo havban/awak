@@ -130,9 +130,37 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                     crate::plugins::remove(app, name)?;
                     Ok(json!({}))
                 }
+                // For `awak mcp-control`: test a plugin as the UI uses it.
+                "install" => {
+                    let (data, folder, link) = (app.data.clone(), std::path::PathBuf::from(need("folder")?), req["link"].as_bool().unwrap_or(false));
+                    let (name, dest) = tokio::task::spawn_blocking(move || crate::plugins::install(&data, &folder, link)).await??;
+                    crate::plugins::start(app, &dest).await?;
+                    let view = crate::plugins::views(app).into_iter().find(|v| v.name == name);
+                    Ok(json!({"name": name, "dir": dest, "plugin": view}))
+                }
+                "logs" => Ok(json!(crate::plugins::logs(app, name, req["n"].as_u64().unwrap_or(50) as usize))),
+                "page" => crate::plugins::page(app, name, s(req, "page").unwrap_or("main")).await,
+                "action" => {
+                    let call = json!({"source": s(req, "source").unwrap_or("page"), "action": need("action")?,
+                                      "item": req["item"], "values": req.get("values").cloned().unwrap_or(json!({}))});
+                    crate::plugins::action(app, name, call).await
+                }
+                "settings" => {
+                    let values = serde_json::from_value(req["values"].clone())?;
+                    crate::plugins::save_settings(app, name, values)?;
+                    Ok(serde_json::to_value(crate::plugins::views(app).into_iter().find(|v| v.name == name))?)
+                }
+                "event" => {
+                    let mut ev = req.get("event").cloned().unwrap_or(json!({}));
+                    let kind = need("kind")?;
+                    ev["type"] = json!(kind);
+                    Ok(json!({"sent_to": crate::plugins::send_event(app, kind, ev)}))
+                }
                 d => anyhow::bail!("unknown plugin action {d}"),
             }
         }
+        // Things only the open window can do (gui/control.rs).
+        "ui" => app.ui(req["call"].clone()).await,
         "plugin_call" => Ok(crate::plugins::call_tool(app, need("tool")?, req["arguments"].clone(), s(req, "workspace")).await),
         "crew" => {
             let crews = app.crews.lock().unwrap().clone();

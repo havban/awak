@@ -152,6 +152,26 @@ fill in its settings there. Its page is in the sidebar under *Plugins*.
 New tools reach a chat when its Claude next starts (a new chat, or stop
 and resume).
 
+### Test it in the running awak (when `awak mcp-control` is available)
+
+If the session has awak's control tools (`plugin_install`, `ui_screenshot`,
+…; set up with `claude mcp add awak -- awak mcp-control --only
+plugins,window`), check the plugin in the real app too:
+
+1. `plugin_install` the project with `link: true`; check its status in
+   the answer (`running`, or the error).
+2. `ui_navigate` to `plugin` with its page, `ui_screenshot` with
+   `wait_ms: 500`, and look at it: titles, forms, items, tables.
+3. `ui_click` each button and form (form values go in `values`); check
+   the answer's toast and the refreshed view in `ui_state`.
+4. `plugin_settings`, `plugin_tool` for its tools, `plugin_event` for
+   events it listens to.
+5. `plugin_logs` after anything odd. After a fix: `cargo build`, then
+   `plugin_restart`.
+
+Don't install into the user's awak without saying so; remove a test
+plugin afterwards (`plugin_remove`) unless they want to keep it.
+
 ## 6. Report
 
 Tell the user what the plugin adds (pages, sidebar, settings, tools,

@@ -71,6 +71,28 @@ struct Running {
 #[derive(Default)]
 pub struct Plugins {
     list: Mutex<Vec<Arc<Running>>>,
+    /// The last lines each plugin wrote (stderr and `awak/log`), by name;
+    /// kept across restarts, so a crash's last words can be read.
+    logs: Mutex<HashMap<String, std::collections::VecDeque<String>>>,
+}
+
+const LOG_LINES: usize = 300;
+
+fn log_line(app: &Shared, name: &str, line: String) {
+    tracing::info!("plugin {name}: {line}");
+    let mut logs = app.plugins.logs.lock().unwrap();
+    let l = logs.entry(name.to_string()).or_default();
+    if l.len() == LOG_LINES {
+        l.pop_front();
+    }
+    l.push_back(format!("{} {line}", chrono::Local::now().format("%H:%M:%S")));
+}
+
+/// A plugin's last `n` log lines (stderr, `awak/log`, starts and stops).
+pub fn logs(app: &Shared, name: &str, n: usize) -> Vec<String> {
+    let logs = app.plugins.logs.lock().unwrap();
+    let l = logs.get(name).map(|l| l.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    l[l.len().saturating_sub(n)..].to_vec()
 }
 
 pub fn dir(data: &Path) -> PathBuf {
@@ -143,11 +165,12 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
         }
     });
     let stderr = child.stderr.take().unwrap();
-    let p2 = p.clone();
+    let (p2, a2) = (p.clone(), app.clone());
+    log_line(app, &m.name, format!("[awak] starting {}", plugin_dir.display()));
     tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(l)) = lines.next_line().await {
-            tracing::info!("plugin {}: {l}", p2.name);
+            log_line(&a2, &p2.name, format!("[stderr] {l}"));
             let mut st = p2.state.lock().unwrap();
             st.error = crate::app::shorten(&l, 300);
         }
@@ -181,7 +204,9 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
             }
         }
         // Its output closed: it ended.
-        let _ = child.wait().await;
+        let code = child.wait().await.ok().and_then(|s| s.code()).map_or("none".into(), |c| c.to_string());
+        let stopped = p3.state.lock().unwrap().status == "stopped";
+        log_line(&a, &p3.name, if stopped { format!("[awak] stopped (exit code {code})") } else { format!("[awak] exited on its own (code {code})") });
         {
             let mut st = p3.state.lock().unwrap();
             if st.status != "stopped" {
@@ -510,13 +535,17 @@ pub async fn run_events(app: Shared) {
     }
 }
 
-fn send_event(app: &Shared, kind: &str, ev: Value) {
+/// Sends an event to the plugins that asked for its kind; returns their names.
+pub fn send_event(app: &Shared, kind: &str, ev: Value) -> Vec<String> {
+    let mut to = vec![];
     for p in app.plugins.list.lock().unwrap().iter() {
         let wants = p.state.lock().unwrap().info["contributes"]["events"].as_array().is_some_and(|e| e.iter().any(|x| x == kind));
         if wants {
             tell(p, "event", ev.clone());
+            to.push(p.name.clone());
         }
     }
+    to
 }
 
 // ---------------------------------------------------------------- calls into awak
@@ -539,7 +568,7 @@ async fn from_plugin(app: &Shared, p: &Arc<Running>, method: &str, params: &Valu
             Ok(json!({}))
         }
         "awak/log" => {
-            tracing::info!("plugin {}: {}", p.name, s("message"));
+            log_line(app, &p.name, format!("[log] {}", s("message")));
             Ok(json!({}))
         }
         "awak/workspaces" => Ok(json!(
@@ -567,7 +596,7 @@ async fn from_plugin(app: &Shared, p: &Arc<Running>, method: &str, params: &Valu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::Instant;
 
@@ -582,7 +611,7 @@ mod tests {
     }
 
     /// Builds the hello example plugin (examples/plugins/hello).
-    fn hello_binary() -> PathBuf {
+    pub(crate) fn hello_binary() -> PathBuf {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let st = std::process::Command::new(cargo).args(["build", "-q", "-p", "awak-hello-plugin"]).current_dir(&root).status().unwrap();

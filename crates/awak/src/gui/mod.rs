@@ -1,6 +1,7 @@
 //! The app window (iced): a sidebar of workspaces and a chat or terminal view.
 
 mod clip;
+mod control;
 mod crew_view;
 mod log;
 mod plugin_view;
@@ -69,6 +70,10 @@ impl std::fmt::Display for WsChoice {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Bus(Out),
+    /// `awak mcp-control` asks the window something (control.rs).
+    Control(control::Req),
+    ControlShot(control::Req, std::sync::Arc<window::Screenshot>),
+    ControlActed(control::Req, Result<serde_json::Value, String>),
     Resync,
     Select(String),
     Back,
@@ -1504,6 +1509,8 @@ impl Gui {
                 }
             }
             Msg::DoneQuery(q) => self.done_query = q,
+            Msg::Control(r) => return self.control(r),
+            m @ (Msg::ControlShot(..) | Msg::ControlActed(..)) => return self.control_done(m),
             m @ (Msg::OpenPluginPage(..)
             | Msg::PluginLoaded(..)
             | Msg::PluginForm(..)
@@ -1927,6 +1934,7 @@ impl Gui {
     fn subscription(&self) -> Subscription<Msg> {
         let mut subs = vec![
             Subscription::run_with(Bus(self.app.clone()), bus_stream),
+            Subscription::run_with(control::Channel(self.app.clone()), control::stream),
             keyboard::listen().map(Msg::Keyboard),
             event::listen_with(|e, _, _| match e {
                 iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
@@ -2202,6 +2210,49 @@ mod tests {
         assert_eq!((i.kind.as_str(), i.status.as_str()), ("Explore", "completed"));
         assert!(i.history.iter().any(|h| h.starts_with("Running Count regular files")), "{:?}", i.history);
         assert_eq!(outer.status, "completed");
+    }
+
+    /// The window's side of `awak mcp-control`: what is on screen, going to
+    /// pages, typing, a plugin button, a screenshot's PNG.
+    #[test]
+    fn control_requests() {
+        let app = sample_app(&std::env::temp_dir().join("awak-control-gui-test"));
+        let (mut gui, _) = Gui::new(app);
+        let ask = |gui: &mut Gui, call: serde_json::Value| {
+            let (r, mut rx) = control::Req::new(call);
+            let _ = gui.update(Msg::Control(r));
+            rx.try_recv()
+        };
+        let st = ask(&mut gui, json!({"do": "state"})).unwrap().unwrap();
+        assert_eq!(st["page"], "workspace");
+        assert!(ask(&mut gui, json!({"do": "compose", "text": "hi"})).unwrap().is_err(), "no workspace open yet");
+
+        let st = ask(&mut gui, json!({"do": "navigate", "to": "workspace", "workspace": "api"})).unwrap().unwrap();
+        assert_eq!((st["page"].as_str(), st["workspace"]["name"].as_str()), (Some("workspace"), Some("api")));
+        ask(&mut gui, json!({"do": "compose", "text": "/rev"})).unwrap().unwrap();
+        assert_eq!(gui.composer.text().trim_end(), "/rev");
+        assert_eq!(ask(&mut gui, json!({"do": "state"})).unwrap().unwrap()["composer"], "/rev");
+        assert!(ask(&mut gui, json!({"do": "navigate", "to": "workspace", "workspace": "nope"})).unwrap().is_err());
+
+        let st = ask(&mut gui, json!({"do": "navigate", "to": "plugin", "plugin": "hello"})).unwrap().unwrap();
+        assert_eq!((st["page"].as_str(), st["plugin_page"]["plugin"].as_str(), st["plugin_page"]["page"].as_str()), (Some("plugin"), Some("hello"), Some("main")));
+        // A form's values go into the open page as if typed.
+        let (r, mut rx) = control::Req::new(json!({"do": "plugin_action", "plugin": "hello", "action": "greet", "form": "greet", "values": {"name": "Ana"}}));
+        let _ = gui.update(Msg::Control(r.clone()));
+        assert_eq!(gui.plugin_page.as_ref().unwrap().form.get("greet.name").map(String::as_str), Some("Ana"));
+        let _ = gui.update(Msg::ControlActed(r, Err("no plugin named hello".into())));
+        assert_eq!(rx.try_recv().unwrap(), Err("no plugin named hello".into()));
+
+        assert_eq!(ask(&mut gui, json!({"do": "navigate", "to": "settings"})).unwrap().unwrap()["page"], "settings");
+        assert!(ask(&mut gui, json!({"do": "fly"})).unwrap().is_err());
+
+        let (r, mut rx) = control::Req::new(json!({"do": "screenshot"}));
+        let shot = window::Screenshot::new(vec![255u8; 4 * 6 * 4], iced::Size::new(6, 4), 2.0);
+        let _ = gui.update(Msg::ControlShot(r, std::sync::Arc::new(shot)));
+        let v = rx.try_recv().unwrap().unwrap();
+        assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(6), Some(4)));
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, v["png_base64"].as_str().unwrap()).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     /// "Running now" lists the running sub-agents, each after its parent

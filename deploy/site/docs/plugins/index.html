@@ -49,7 +49,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Guide</h4><ul><li><a href="#g-what-a-plugin-can-add">What a plugin can add</a></li><li><a href="#g-a-first-plugin">A first plugin</a></li><li><a href="#g-install-it">Install it</a></li><li><a href="#g-pages">Pages</a></li><li><a href="#g-settings">Settings</a></li><li><a href="#g-tools-for-agents">Tools for agents</a></li><li><a href="#g-events">Events</a></li><li><a href="#g-examples">Examples</a></li><li><a href="#g-tips">Tips</a></li></ul>
+  <h4>Guide</h4><ul><li><a href="#g-what-a-plugin-can-add">What a plugin can add</a></li><li><a href="#g-a-first-plugin">A first plugin</a></li><li><a href="#g-install-it">Install it</a></li><li><a href="#g-test-it-with-an-agent">Test it with an agent</a></li><li><a href="#g-pages">Pages</a></li><li><a href="#g-settings">Settings</a></li><li><a href="#g-tools-for-agents">Tools for agents</a></li><li><a href="#g-events">Events</a></li><li><a href="#g-examples">Examples</a></li><li><a href="#g-tips">Tips</a></li></ul>
+  <h4>Agent control</h4><ul><li><a href="#c-set-it-up">Set it up</a></li><li><a href="#c-the-tools">The tools</a></li><li><a href="#c-scenarios">Scenarios</a></li><li><a href="#c-safety">Safety</a></li></ul>
   <h4>Protocol</h4><ul><li><a href="#overview">Overview</a></li><li><a href="#lifecycle">Lifecycle</a></li><li><a href="#methods-awak-calls">Methods awak calls</a></li><li><a href="#methods-the-plugin-calls">Methods the plugin calls</a></li><li><a href="#types">Types</a></li><li><a href="#events">Events</a></li><li><a href="#settings">Settings</a></li><li><a href="#example-session">Example session</a></li><li><a href="#versioning">Versioning</a></li></ul>
 </nav>
 <main>
@@ -181,6 +182,16 @@ settings are in Settings → Plugins.</p>
 set. Anything it prints to stderr goes to awak's log (the last line shows
 in Settings → Plugins). Its stdout is the protocol: print nothing else
 there.</p>
+<h2 id="g-test-it-with-an-agent">Test it with an agent</h2>
+<p><code>awak mcp-control</code> lets Claude Code drive the running awak: install your
+plugin, open its page, take a screenshot, press its buttons, fire events,
+read its logs, restart it after a build.</p>
+<pre><code class="language-sh">claude mcp add awak -- awak mcp-control --only plugins,window
+</code></pre>
+<p>Then ask, for example: <em>"Install ./my-plugin linked, open its page,
+screenshot it, submit the form with a test value and check the log."</em>
+The tools and more uses are in <a href="#control">Controlling awak from an
+agent</a>.</p>
 <h2 id="g-pages">Pages</h2>
 <p>A page is a title and blocks, drawn by awak:</p>
 <pre><code class="language-rust">View::new(&quot;Builds&quot;)
@@ -261,6 +272,169 @@ fn event(&amp;mut self, ev: &amp;Value, host: &amp;Host) {
 <li>Test without awak: <code>awak_plugin::serve</code> runs the loop on any streams
   (see the crate's tests), or pipe JSON lines into the binary.</li>
 </ul></section>
+  <hr>
+  <section id="control"><h1>Controlling awak from an agent</h1><p><code>awak mcp-control</code> is an MCP server that lets an agent (Claude Code or any
+MCP client) drive the awak running on the same computer: test a plugin,
+look at and use the window, start and talk to workspaces, give the crew
+jobs. It talks to the app through its control socket (the one the <code>awak</code>
+command uses), so the app must be running.</p>
+<h2 id="c-set-it-up">Set it up</h2>
+<pre><code class="language-sh">claude mcp add awak -- awak mcp-control                        # all tools
+claude mcp add awak -- awak mcp-control --only plugins,window  # just these groups
+</code></pre>
+<p>Or for one project, in its <code>.mcp.json</code> (handy in a plugin's repository):</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;awak&quot;: { &quot;command&quot;: &quot;awak&quot;, &quot;args&quot;: [&quot;mcp-control&quot;, &quot;--only&quot;, &quot;plugins,window&quot;] } } }
+</code></pre>
+<p>To drive another awak (a test copy with its own data folder), set
+<code>AWAK_DATA</code> for the server: <code>"env": {"AWAK_DATA": "/tmp/awak-test"}</code>.</p>
+<h2 id="c-the-tools">The tools</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Group</th>
+<th>Tool</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>plugins</td>
+<td><code>plugin_list</code></td>
+<td>Plugins: status, last error, version, contributions, sidebar items, settings (secrets left out)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_install</code></td>
+<td>Install from a folder or Rust project (built first) and start it; <code>link</code> runs it from the project</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_restart</code></td>
+<td>Restart one, e.g. after a rebuild</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_remove</code></td>
+<td>Stop and delete one</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_logs</code></td>
+<td>Its last lines: stderr, <code>awak/log</code>, starts, stops and unexpected exits (with the exit code); kept across restarts</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_page</code></td>
+<td>A page's blocks as JSON, straight from the plugin</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_action</code></td>
+<td>Call an action (button, item action, form submit) straight; returns toast/refresh/open</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_settings</code></td>
+<td>Save settings as the settings page does</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_tool</code></td>
+<td>Call a tool the plugin gives agents (<code>&lt;plugin&gt;__&lt;tool&gt;</code>)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>plugin_event</code></td>
+<td>Send a test event (e.g. <code>chat.finished</code>) and say which plugins got it</td>
+</tr>
+<tr>
+<td>window</td>
+<td><code>ui_state</code></td>
+<td>What the window shows: page, open workspace, plugin page (view, error, typed values), notifications, message box text, running sub-agents, plugins</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_navigate</code></td>
+<td>Go to a page: workspace, plugin, crew, settings, schedules, knowledge, team, new, hire</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_screenshot</code></td>
+<td>A PNG of the window (or saved to <code>path</code>); <code>wait_ms</code> lets a page load first</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_click</code></td>
+<td>Press a button on the open plugin page as the user would (types form values first); the window shows the toast and refreshes</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_type</code></td>
+<td>Type into the open workspace's message box; <code>send</code> presses Send</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_resize</code></td>
+<td>Resize the window</td>
+</tr>
+<tr>
+<td></td>
+<td><code>ui_clear_toasts</code></td>
+<td>Close the notifications on screen</td>
+</tr>
+<tr>
+<td></td>
+<td><code>notify</code></td>
+<td>Show a notification</td>
+</tr>
+<tr>
+<td>workspaces</td>
+<td><code>workspace_list</code>, <code>workspace_new</code>, <code>workspace_send</code> (with <code>wait</code> for the reply), <code>workspace_read</code>, <code>workspace_interrupt</code>, <code>ask</code></td>
+<td>Run agents</td>
+</tr>
+<tr>
+<td>crew</td>
+<td><code>crew_list</code>, <code>job_add</code>, <code>job_list</code></td>
+<td>The crew and their boards</td>
+</tr>
+</tbody>
+</table></div>
+<p>The window tools need the desktop app; under <code>awak serve</code> they answer
+that no window is open, and the other groups work as usual.</p>
+<h2 id="c-scenarios">Scenarios</h2>
+<p><strong>Testing a plugin while writing it.</strong> With <code>--only plugins,window</code>, ask
+the agent to build and check it end to end:</p>
+<ol>
+<li><code>plugin_install</code> with <code>link: true</code> (runs your debug build in place).</li>
+<li><code>ui_navigate</code> to <code>plugin</code> / its page, then <code>ui_screenshot</code> (with
+   <code>wait_ms: 500</code>): does the page look right?</li>
+<li><code>ui_click</code> its buttons and forms; read the answer and <code>ui_state</code>
+   (toasts, the refreshed view, sidebar items).</li>
+<li><code>plugin_settings</code> to try settings, <code>plugin_tool</code> for its agent tools,
+   <code>plugin_event</code> to fire <code>chat.finished</code> without running a chat.</li>
+<li>Something wrong: <code>plugin_logs</code> (stderr, crashes with exit codes).
+   Fix, <code>cargo build</code>, <code>plugin_restart</code>, repeat.</li>
+</ol>
+<p><strong>Checking a layout.</strong> <code>ui_resize</code> to a narrow width, <code>ui_screenshot</code>,
+and compare; useful for plugin pages with tables or long text, and for
+awak's own pages while working on awak.</p>
+<p><strong>Reproducing a bug report.</strong> <code>ui_navigate</code> to the workspace, <code>ui_type</code>
+the message (e.g. a <code>/</code> command to see completion), <code>ui_screenshot</code>, and
+<code>ui_state</code> for exactly what the window holds.</p>
+<p><strong>A supervising agent.</strong> One agent fans work out: <code>workspace_new</code> in each
+repository with a prompt, <code>workspace_send</code> with <code>wait</code> to collect the
+replies, <code>workspace_interrupt</code> when one goes astray; or <code>ask</code> for one-off
+questions in a folder.</p>
+<p><strong>Feeding the crew.</strong> An agent triaging issues or alerts adds jobs with
+<code>job_add</code> and checks progress with <code>job_list</code>, while awak runs them.</p>
+<p><strong>Long scripts.</strong> <code>notify</code> when a long run finishes, so it shows in awak
+and on the desktop.</p>
+<h2 id="c-safety">Safety</h2>
+<p>These tools can do what you can do in awak: start agents, send them
+messages, change plugin settings. Offer only the groups a task needs
+(<code>--only</code>). The socket is readable by your user only. There is no tool to
+answer a permission request: an agent cannot approve another agent's
+actions.</p></section>
   <hr>
   <section id="api"><h1>Protocol reference</h1><p>This is the full protocol between awak and a plugin, for writing a plugin
 in any language. In Rust, the <code>awak-plugin</code> crate

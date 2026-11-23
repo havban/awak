@@ -13,6 +13,7 @@ mod app;
 mod avatar;
 mod chat;
 mod complete;
+mod control;
 mod crew;
 #[cfg(feature = "gui")]
 mod gui;
@@ -154,6 +155,16 @@ enum Cmd {
     /// Called by Claude Code hooks (internal).
     #[command(hide = true)]
     Hook { event: String },
+    /// MCP server (stdio) that lets an agent drive the running app: test a
+    /// plugin (install, restart, logs, pages, buttons), look at and use the
+    /// window (state, pages, screenshots), run workspaces and the crew.
+    /// Add it to Claude Code: `claude mcp add awak -- awak mcp-control`.
+    McpControl {
+        /// Offer only these tool groups: plugins, window, workspaces, crew
+        /// (comma-separated; default all).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
     /// MCP server (stdio) with the `search` tool, started by Claude (internal).
     #[command(hide = true)]
     Mcp,
@@ -270,6 +281,7 @@ fn main() -> anyhow::Result<()> {
             rt.block_on(serve(bind, ntfy))
         }
         Some(Cmd::Mcp) => rt.block_on(mcp()),
+        Some(Cmd::McpControl { only }) => rt.block_on(control::serve(&socket(), &only)),
         Some(Cmd::Token) => {
             println!("{}", web::token(&data_dir())?);
             Ok(())
@@ -554,7 +566,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Mcp => {
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Mcp | Cmd::McpControl { .. } => {
             unreachable!()
         }
     }

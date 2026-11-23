@@ -280,7 +280,13 @@ pub struct App {
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
+    /// The desktop window's control channel (gui/control.rs), while a
+    /// window is open: requests from `awak mcp-control` that need the UI.
+    pub ui: Mutex<Option<tokio::sync::mpsc::UnboundedSender<UiCall>>>,
 }
+
+/// A request for the window and where its answer goes.
+pub type UiCall = (Value, tokio::sync::oneshot::Sender<Result<Value, String>>);
 
 pub type Shared = Arc<App>;
 
@@ -322,6 +328,7 @@ impl App {
             commands: Mutex::new(commands),
             plugins: crate::plugins::Plugins::default(),
             seq: Mutex::new(0),
+            ui: Mutex::new(None),
         })
     }
 
@@ -435,6 +442,20 @@ impl App {
 
     /// Asks the GUI to show a notification. The GUI skips it when the user
     /// is already looking at that workspace.
+    /// Asks the open window to do something (gui/control.rs).
+    pub async fn ui(&self, req: Value) -> anyhow::Result<Value> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let sent = self.ui.lock().unwrap().as_ref().is_some_and(|ui| ui.send((req, tx)).is_ok());
+        if !sent {
+            anyhow::bail!("no awak window is open: the window tools need the desktop app (awak open), not awak serve");
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+            Ok(Ok(r)) => r.map_err(|e| anyhow::anyhow!(e)),
+            Ok(Err(_)) => anyhow::bail!("the window closed before answering"),
+            Err(_) => anyhow::bail!("the window did not answer in 30 s"),
+        }
+    }
+
     pub fn notify(&self, id: Option<&str>, title: String, body: String) {
         self.emit(Out::Notify { id: id.map(str::to_string), title, body });
     }

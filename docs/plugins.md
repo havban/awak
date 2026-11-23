@@ -114,6 +114,21 @@ set. Anything it prints to stderr goes to awak's log (the last line shows
 in Settings → Plugins). Its stdout is the protocol: print nothing else
 there.
 
+## Test it with an agent
+
+`awak mcp-control` lets Claude Code drive the running awak: install your
+plugin, open its page, take a screenshot, press its buttons, fire events,
+read its logs, restart it after a build.
+
+```sh
+claude mcp add awak -- awak mcp-control --only plugins,window
+```
+
+Then ask, for example: *"Install ./my-plugin linked, open its page,
+screenshot it, submit the form with a test value and check the log."*
+The tools and more uses are in [Controlling awak from an
+agent](control-mcp.md).
+
 ## Pages
 
 A page is a title and blocks, drawn by awak:

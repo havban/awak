@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turns docs/plugins.md and docs/plugin-api.md into the site's plugin page,
+"""Turns docs/plugins.md, docs/control-mcp.md and docs/plugin-api.md into the site's plugin page,
 docs/plugins/index.html (committed, so the site build needs nothing extra).
 
     python3 deploy/site/docs.py        (from the repository; needs python3-markdown)
@@ -13,7 +13,7 @@ out = pathlib.Path(__file__).resolve().parent / "docs" / "plugins" / "index.html
 
 def convert(name, prefix):
     s = (root / "docs" / name).read_text()
-    s = s.replace("](plugin-api.md#events)", "](#events)").replace("](plugin-api.md)", "](#api)").replace("](plugins.md)", "](#guide)")
+    s = s.replace("](plugin-api.md#events)", "](#events)").replace("](plugin-api.md)", "](#api)").replace("](plugins.md)", "](#guide)").replace("](control-mcp.md)", "](#control)")
     # Links into the (private) repository: the path, as code.
     s = re.sub(r"\[([^\]]+)\]\(\.\./([^)]+)\)", lambda m: m.group(1) if m.group(1).startswith("`") else f"`{m.group(2)}`", s)
     s = re.sub(r"^# .*\n", "", s, count=1)
@@ -26,9 +26,10 @@ def convert(name, prefix):
 
 
 guide, gtoc = convert("plugins.md", "g-")
+control, ctoc = convert("control-mcp.md", "c-")
 api, atoc = convert("plugin-api.md", "")
 page = (pathlib.Path(__file__).resolve().parent / "docs" / "plugins.template.html").read_text()
-page = page.replace("__GUIDE_TOC__", gtoc).replace("__API_TOC__", atoc).replace("__GUIDE__", guide).replace("__API__", api)
+page = page.replace("__GUIDE_TOC__", gtoc).replace("__API_TOC__", atoc).replace("__CONTROL_TOC__", ctoc).replace("__CONTROL__", control).replace("__GUIDE__", guide).replace("__API__", api)
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(page)
 print(f"wrote {out.relative_to(root)}")
