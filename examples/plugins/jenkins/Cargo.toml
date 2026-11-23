@@ -1,0 +1,14 @@
+[package]
+name = "awak-jenkins-plugin"
+version = "0.1.0"
+edition = "2024"
+description = "Jenkins builds in awak: sidebar, a page with Build / Give to crew, tools for agents"
+
+[[bin]]
+name = "jenkins-plugin"
+path = "src/main.rs"
+
+[dependencies]
+awak-plugin = { path = "../../../crates/awak-plugin" }
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+base64 = "0.22"

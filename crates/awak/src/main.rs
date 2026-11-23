@@ -20,6 +20,7 @@ mod icon;
 mod install;
 mod ipc;
 mod ops;
+mod plugins;
 mod push;
 mod rag;
 mod readonly;
@@ -121,6 +122,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: JobCmd,
     },
+    /// Plugins: `awak plugin install <folder>`, `list`, `restart`, `remove`.
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -151,6 +157,25 @@ enum Cmd {
     /// MCP server (stdio) with the `search` tool, started by Claude (internal).
     #[command(hide = true)]
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Install a plugin from a folder with a plugin.json. A Rust project
+    /// (Cargo.toml) is built first. The running awak starts it.
+    Install {
+        folder: PathBuf,
+        /// Don't copy: run it from the project (a debug build), for
+        /// developing it; rebuild, then `awak plugin restart <name>`.
+        #[arg(long)]
+        link: bool,
+    },
+    /// The plugins and their state.
+    List,
+    /// Restart a plugin (after a new build).
+    Restart { name: String },
+    /// Stop and delete a plugin.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -265,6 +290,8 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
+            rt.spawn(plugins::start_all(app.clone()));
+            rt.spawn(plugins::run_events(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
             let socket = app.socket.clone();
             let res = gui::run(app);
@@ -277,6 +304,17 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
+        // Installing works without a running awak (it starts the plugin when
+        // it starts); with one, it starts it now.
+        Some(Cmd::Plugin { cmd: PluginCmd::Install { folder, link } }) => {
+            let (name, dest) = plugins::install(&data_dir(), &folder, link)?;
+            println!("Installed {name} in {}", dest.display());
+            match rt.block_on(call(json!({"op": "plugin", "do": "restart", "name": name}))) {
+                Ok(_) => println!("Started it in the running awak."),
+                Err(_) => println!("awak is not running; it starts the plugin when it starts."),
+            }
+            Ok(())
+        }
         Some(cmd) => rt.block_on(client(cmd)),
     }
 }
@@ -297,6 +335,8 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
+    tokio::spawn(plugins::start_all(app.clone()));
+    tokio::spawn(plugins::run_events(app.clone()));
     tokio::spawn(ops::idle_reaper(app.clone()));
     let push = std::sync::Arc::new(push::Push::load(&data, ntfy)?);
     tokio::spawn(push::run(app.clone(), push.clone()));
@@ -384,6 +424,27 @@ async fn call(req: Value) -> anyhow::Result<Value> {
 
 async fn client(cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
+        Cmd::Plugin { cmd } => match cmd {
+            PluginCmd::Install { .. } => unreachable!("handled before"),
+            PluginCmd::List => {
+                let list = call(json!({"op": "plugin", "do": "list"})).await?;
+                if list.as_array().is_none_or(|a| a.is_empty()) {
+                    println!("No plugins. Install one: awak plugin install <folder>");
+                }
+                for p in list.as_array().into_iter().flatten() {
+                    let err = p["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!("  ({e})")).unwrap_or_default();
+                    println!("{:<16} {:<8} {}{err}", p["name"].as_str().unwrap_or(""), p["info"]["version"].as_str().unwrap_or(""), p["status"].as_str().unwrap_or(""));
+                }
+            }
+            PluginCmd::Restart { name } => {
+                call(json!({"op": "plugin", "do": "restart", "name": name})).await?;
+                println!("Restarted {name}.");
+            }
+            PluginCmd::Remove { name } => {
+                call(json!({"op": "plugin", "do": "remove", "name": name})).await?;
+                println!("Removed {name}.");
+            }
+        },
         Cmd::List => {
             let list = call(json!({"op": "list"})).await?;
             let mine = me();
@@ -528,7 +589,27 @@ query with identifiers, error messages, file names or a few distinctive words.",
                 "serverInfo": {"name": "awak", "version": update::CURRENT},
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": [tool]})),
+            "tools/list" => {
+                // The app says which: search (if on) and plugins' tools.
+                let mut tools = vec![];
+                match call(json!({"op": "mcp_tools"})).await {
+                    Ok(v) => {
+                        for t in v["tools"].as_array().into_iter().flatten() {
+                            if t["name"] == "search" {
+                                tools.push(tool.clone());
+                            } else {
+                                tools.push(t.clone());
+                            }
+                        }
+                    }
+                    Err(_) => tools.push(tool.clone()),
+                }
+                Ok(json!({"tools": tools}))
+            }
+            "tools/call" if req["params"]["name"].as_str().is_some_and(|n| n.contains("__")) => {
+                let r = call(json!({"op": "plugin_call", "tool": req["params"]["name"], "arguments": req["params"]["arguments"], "workspace": me()})).await;
+                Ok(r.unwrap_or_else(|e| json!({"content": [{"type": "text", "text": format!("plugin tool failed: {e}")}], "isError": true})))
+            }
             "tools/call" => {
                 let a = &req["params"]["arguments"];
                 let r = call(json!({"op": "rag_search", "workspace": me(), "query": a["query"].as_str().unwrap_or(""),

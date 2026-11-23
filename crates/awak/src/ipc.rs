@@ -108,6 +108,32 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let (w, reply) = ops::ask(app, b, req["timeout"].as_u64()).await?;
             Ok(json!({"workspace": w.name, "reply": reply}))
         }
+        // awak's MCP server: its tool list (search if on, plugins' tools) and
+        // plugin tool calls.
+        "mcp_tools" => {
+            let mut tools = vec![];
+            if app.settings().rag {
+                tools.push(json!({"name": "search"}));
+            }
+            tools.extend(crate::plugins::mcp_tools(app));
+            Ok(json!({"tools": tools}))
+        }
+        "plugin" => {
+            let name = s(req, "name").unwrap_or("");
+            match need("do")? {
+                "list" => Ok(serde_json::to_value(crate::plugins::views(app))?),
+                "restart" => {
+                    crate::plugins::restart(app, name).await?;
+                    Ok(json!({}))
+                }
+                "remove" => {
+                    crate::plugins::remove(app, name)?;
+                    Ok(json!({}))
+                }
+                d => anyhow::bail!("unknown plugin action {d}"),
+            }
+        }
+        "plugin_call" => Ok(crate::plugins::call_tool(app, need("tool")?, req["arguments"].clone(), s(req, "workspace")).await),
         "crew" => {
             let crews = app.crews.lock().unwrap().clone();
             Ok(Value::Array(crews.iter().map(|c| crate::crew::summary(app, c)).collect()))

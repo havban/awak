@@ -248,6 +248,10 @@ pub enum Out {
     Crews { crews: Vec<crate::crew::Crew>, jobs: Vec<crate::crew::Job> },
     /// A turn finished; `text` is the final reply.
     Done { id: String, text: String },
+    /// Plugins changed (started, stopped, sidebar items, settings).
+    Plugins { list: Vec<crate::plugins::View> },
+    /// A plugin asks for one of its pages to be fetched again.
+    PluginPage { plugin: String, page: String },
 }
 
 pub struct App {
@@ -271,6 +275,8 @@ pub struct App {
     pub jobs: Mutex<Vec<crate::crew::Job>>,
     /// Slash commands per folder, for completion (complete.rs).
     pub commands: Mutex<crate::complete::Commands>,
+    /// Running plugins (plugins.rs).
+    pub plugins: crate::plugins::Plugins,
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
@@ -314,6 +320,7 @@ impl App {
             crews: Mutex::new(crews),
             jobs: Mutex::new(jobs),
             commands: Mutex::new(commands),
+            plugins: crate::plugins::Plugins::default(),
             seq: Mutex::new(0),
         })
     }
@@ -510,7 +517,8 @@ impl App {
     /// without a permission prompt. Stdio MCP servers do not inherit Claude's
     /// environment, so the server is told who is asking.
     pub fn mcp_args(&self, w: &Workspace) -> Vec<String> {
-        if !self.settings.lock().unwrap().rag {
+        // awak's MCP server: the search tool, plus plugins' tools.
+        if !self.settings.lock().unwrap().rag && crate::plugins::mcp_tools_of(self).is_empty() {
             return vec![];
         }
         let cfg = json!({"mcpServers": {"awak": {

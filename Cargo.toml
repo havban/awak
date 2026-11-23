@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/awak"]
+members = ["crates/awak", "crates/awak-plugin", "examples/plugins/hello", "examples/plugins/jenkins"]
 exclude = ["tools"]
 resolver = "3"
 

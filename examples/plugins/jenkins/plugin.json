@@ -1,0 +1,5 @@
+{
+  "name": "jenkins",
+  "command": "./jenkins-plugin",
+  "description": "Jenkins builds in awak"
+}

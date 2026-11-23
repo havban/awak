@@ -141,6 +141,7 @@ impl Gui {
             Page::Schedules => self.schedules_view(),
             Page::Settings => self.settings_view(),
             Page::Knowledge => self.knowledge_view(),
+            Page::Plugin => self.plugin_page_view(),
             Page::Hire => self.hire_view(),
             Page::Crew => self.crew_view(),
             Page::Team => self.team_view(),
@@ -221,6 +222,7 @@ impl Gui {
                 list = list.push(self.ws_card(w));
             }
         }
+        list = list.push(self.plugin_sidebar());
         let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let hint = row![
             link("Schedules", self.page == Page::Schedules, Msg::ShowSchedules),
@@ -1179,6 +1181,7 @@ impl Gui {
         .spacing(12)
         .max_width(720);
         col = col.push(rule::horizontal(1)).push(self.accounts_section()).push(rule::horizontal(1)).push(self.speed_section());
+        col = col.push(rule::horizontal(1)).push(self.plugins_settings());
         col = col
             .push(rule::horizontal(1))
             .push(column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2))

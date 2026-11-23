@@ -1,0 +1,448 @@
+//! Plugins in the window (plugins.rs): their pages (blocks drawn here),
+//! sidebar sections, and their part of the Settings page.
+
+use std::collections::HashMap;
+
+use iced::border::Radius;
+use iced::widget::{Column, button, column, container, pick_list, row, rule, space, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Task};
+use serde_json::{Value, json};
+
+use super::view::{ACCENT, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL2, RED, btn, input_style, muted, panel, small};
+use super::{Gui, Msg, Page};
+
+/// A plugin page open in the window.
+#[derive(Debug, Clone, Default)]
+pub struct OpenPage {
+    pub plugin: String,
+    pub page: String,
+    /// Its content (`page/get`), or None while loading.
+    pub view: Option<Value>,
+    pub error: Option<String>,
+    /// Form values, by "<form>.<key>".
+    pub form: HashMap<String, String>,
+}
+
+fn status_color(s: &str) -> Color {
+    match s {
+        "ok" => GREEN,
+        "failed" => RED,
+        "running" => BLUE,
+        "waiting" => ORANGE,
+        "info" => ACCENT,
+        _ => MUTED,
+    }
+}
+
+fn dot<'a>(s: &str) -> Element<'a, Msg> {
+    text("●").size(11).color(status_color(s)).into()
+}
+
+impl Gui {
+    pub(super) fn plugin_update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::OpenPluginPage(plugin, page) => {
+                self.page = Page::Plugin;
+                self.plugin_page = Some(OpenPage { plugin: plugin.clone(), page: page.clone(), ..OpenPage::default() });
+                return self.load_plugin_page();
+            }
+            Msg::PluginLoaded(plugin, page, r) => {
+                if let Some(o) = self.plugin_page.as_mut().filter(|o| o.plugin == plugin && o.page == page) {
+                    match r {
+                        Ok(v) => {
+                            // A form's starting values, unless typed already.
+                            for b in v["blocks"].as_array().into_iter().flatten().filter(|b| b["type"] == "form") {
+                                let id = b["id"].as_str().unwrap_or("");
+                                for f in b["fields"].as_array().into_iter().flatten() {
+                                    let k = format!("{id}.{}", f["key"].as_str().unwrap_or(""));
+                                    o.form.entry(k).or_insert_with(|| f["value"].as_str().unwrap_or("").to_string());
+                                }
+                            }
+                            o.view = Some(v);
+                            o.error = None;
+                        }
+                        Err(e) => o.error = Some(e),
+                    }
+                }
+            }
+            Msg::PluginForm(key, value) => {
+                if let Some(o) = self.plugin_page.as_mut() {
+                    o.form.insert(key, value);
+                }
+            }
+            Msg::PluginAction { plugin, source, action, item, form } => {
+                let values: HashMap<String, String> = match (&form, &self.plugin_page) {
+                    (Some(f), Some(o)) => o.form.iter().filter_map(|(k, v)| k.strip_prefix(&format!("{f}.")).map(|k| (k.to_string(), v.clone()))).collect(),
+                    _ => HashMap::new(),
+                };
+                let app = self.app.clone();
+                let call = json!({"source": source, "action": action, "item": item, "values": values});
+                return Task::perform(
+                    async move { crate::plugins::action(&app, &plugin, call).await.map_err(|e| e.to_string()) },
+                    Msg::PluginActed,
+                );
+            }
+            Msg::PluginActed(r) => match r {
+                Err(e) => return Task::done(Msg::Toast(e)),
+                Ok(v) => {
+                    let mut tasks = vec![];
+                    if let Some(t) = v["toast"].as_str() {
+                        tasks.push(Task::done(Msg::Toast(t.to_string())));
+                    }
+                    if let Some(u) = v["open"].as_str() {
+                        let _ = open::that_detached(u);
+                    }
+                    if v["refresh"] == true {
+                        tasks.push(self.load_plugin_page());
+                    }
+                    return Task::batch(tasks);
+                }
+            },
+            Msg::PluginSetting(plugin, key, value) => {
+                self.plugin_settings.insert((plugin, key), value);
+            }
+            Msg::PluginSaveSettings(plugin) => {
+                let values: HashMap<String, String> =
+                    self.plugin_settings.iter().filter(|((p, _), _)| *p == plugin).map(|((_, k), v)| (k.clone(), v.clone())).collect();
+                self.plugin_settings.retain(|(p, _), _| *p != plugin);
+                return match crate::plugins::save_settings(&self.app, &plugin, values) {
+                    Ok(()) => Task::done(Msg::Toast(format!("{plugin}: settings saved"))),
+                    Err(e) => Task::done(Msg::Toast(e.to_string())),
+                };
+            }
+            Msg::PluginRestart(plugin) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::plugins::restart(&app, &plugin).await.map_err(|e| e.to_string()) }, Msg::Done);
+            }
+            Msg::PluginInstallPath(p) => self.plugin_install = p,
+            Msg::PluginInstallLink(on) => self.plugin_link = on,
+            Msg::PluginInstall => {
+                let folder = crate::ops::expand(self.plugin_install.trim());
+                if folder.is_empty() {
+                    return Task::done(Msg::Toast("Type the folder of a plugin (or its Rust project) first.".into()));
+                }
+                let (app, link) = (self.app.clone(), self.plugin_link);
+                return Task::done(Msg::Toast(format!("Installing from {folder}… (a Rust project is built first)"))).chain(Task::perform(
+                    async move {
+                        let data = app.data.clone();
+                        let (name, dest) = tokio::task::spawn_blocking(move || crate::plugins::install(&data, std::path::Path::new(&folder), link))
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .map_err(|e| e.to_string())?;
+                        crate::plugins::start(&app, &dest).await.map_err(|e| e.to_string())?;
+                        Ok(name)
+                    },
+                    Msg::PluginInstalled,
+                ));
+            }
+            Msg::PluginInstalled(r) => {
+                return Task::done(Msg::Toast(match r {
+                    Ok(name) => {
+                        self.plugin_install.clear();
+                        format!("Installed and started {name}.")
+                    }
+                    Err(e) => format!("Not installed: {e}"),
+                }));
+            }
+            Msg::PluginRemove(name) => {
+                if let Err(e) = crate::plugins::remove(&self.app, &name) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+                if self.plugin_page.as_ref().is_some_and(|o| o.plugin == name) {
+                    self.plugin_page = None;
+                    self.page = Page::Workspace;
+                }
+            }
+            Msg::PluginsReload => {
+                let app = self.app.clone();
+                return Task::perform(
+                    async move {
+                        crate::plugins::start_all(app).await;
+                        Ok(())
+                    },
+                    Msg::Done,
+                );
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    pub(super) fn load_plugin_page(&mut self) -> Task<Msg> {
+        let Some(o) = self.plugin_page.clone() else { return Task::none() };
+        let app = self.app.clone();
+        let (p, pg) = (o.plugin.clone(), o.page.clone());
+        Task::perform(async move { crate::plugins::page(&app, &o.plugin, &o.page).await.map_err(|e| e.to_string()) }, move |r| {
+            Msg::PluginLoaded(p.clone(), pg.clone(), r)
+        })
+    }
+
+    /// The sidebar: each plugin's pages, then its section and items.
+    pub(super) fn plugin_sidebar(&self) -> Column<'_, Msg> {
+        let mut col = Column::new().spacing(2);
+        let running: Vec<&crate::plugins::View> = self.plugins.iter().filter(|p| p.status == "running").collect();
+        if running.is_empty() {
+            return col;
+        }
+        col = col.push(container(muted("PLUGINS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
+        for p in running {
+            let c = &p.info["contributes"];
+            for pg in c["pages"].as_array().into_iter().flatten() {
+                let id = pg["id"].as_str().unwrap_or("").to_string();
+                let on = self.page == Page::Plugin && self.plugin_page.as_ref().is_some_and(|o| o.plugin == p.name && o.page == id);
+                let icon = pg["icon"].as_str().filter(|i| !i.is_empty()).unwrap_or("▸");
+                let label = format!("{icon} {}", pg["title"].as_str().unwrap_or(&id));
+                col = col.push(
+                    button(text(label).size(13))
+                        .width(Length::Fill)
+                        .padding([4, 10])
+                        .style(btn(if on { "" } else { "ghost" }))
+                        .on_press(Msg::OpenPluginPage(p.name.clone(), id)),
+                );
+            }
+            if let Some(title) = c["sidebar"]["title"].as_str() {
+                col = col.push(container(text(title).size(12).font(BOLD).color(MUTED)).padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 10.0 }));
+                for it in &p.sidebar {
+                    let mut line = column![
+                        row![dot(it["status"].as_str().unwrap_or("")), text(it["title"].as_str().unwrap_or("").to_string()).size(12.5)].spacing(6).align_y(Alignment::Center),
+                    ];
+                    if let Some(s) = it["subtitle"].as_str().filter(|s| !s.is_empty()) {
+                        line = line.push(muted(s.to_string()).size(11.5));
+                    }
+                    // Click: its link, or the plugin's first page.
+                    let msg = match (it["url"].as_str(), c["pages"][0]["id"].as_str()) {
+                        (Some(u), _) => Some(Msg::OpenUrl(u.to_string())),
+                        (None, Some(pg)) => Some(Msg::OpenPluginPage(p.name.clone(), pg.to_string())),
+                        _ => None,
+                    };
+                    let b = button(line).width(Length::Fill).padding(Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 18.0 }).style(btn("ghost"));
+                    col = col.push(match msg {
+                        Some(m) => b.on_press(m),
+                        None => b,
+                    });
+                }
+                if p.sidebar.is_empty() {
+                    col = col.push(container(muted("Nothing yet.").size(11.5)).padding(Padding { top: 0.0, right: 8.0, bottom: 2.0, left: 18.0 }));
+                }
+            }
+        }
+        col
+    }
+
+    /// A plugin's page: its blocks.
+    pub(super) fn plugin_page_view(&self) -> Element<'_, Msg> {
+        let Some(o) = &self.plugin_page else { return self.empty_view() };
+        let plugin = o.plugin.clone();
+        let source = format!("page:{}", o.page);
+        let title = o.view.as_ref().and_then(|v| v["title"].as_str()).unwrap_or(&o.page).to_string();
+        let head = row![
+            column![text(title).font(BOLD).size(18), muted(format!("plugin {}", o.plugin)).size(12)].spacing(2).width(Length::Fill),
+            small("Refresh", "", Msg::OpenPluginPage(o.plugin.clone(), o.page.clone())),
+        ]
+        .align_y(Alignment::Center);
+        let mut col = Column::new().spacing(14).padding([18, 22]).max_width(1000);
+        col = col.push(head);
+        if let Some(e) = &o.error {
+            col = col.push(text(format!("The plugin could not show this page: {e}")).size(13).color(RED));
+        }
+        let Some(v) = &o.view else {
+            return container(col.push(muted("Loading…").size(13))).width(Length::Fill).into();
+        };
+        for b in v["blocks"].as_array().into_iter().flatten() {
+            col = col.push(self.block(&plugin, &source, b, &o.form));
+        }
+        iced::widget::scrollable(container(col).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    fn action_button<'a>(&self, plugin: &str, source: &str, a: &Value, item: Option<String>, form: Option<String>) -> Element<'a, Msg> {
+        let label = a["label"].as_str().unwrap_or("").to_string();
+        let style = match a["style"].as_str().unwrap_or("") {
+            "primary" => "primary",
+            "danger" => "danger",
+            _ => "",
+        };
+        button(text(label).size(13))
+            .padding([4, 10])
+            .style(btn(style))
+            .on_press(Msg::PluginAction {
+                plugin: plugin.to_string(),
+                source: source.to_string(),
+                action: a["id"].as_str().unwrap_or("").to_string(),
+                item,
+                form,
+            })
+            .into()
+    }
+
+    fn block<'a>(&self, plugin: &str, source: &str, b: &Value, form: &HashMap<String, String>) -> Element<'a, Msg> {
+        match b["type"].as_str().unwrap_or("") {
+            "text" => text(b["text"].as_str().unwrap_or("").to_string()).size(14).into(),
+            "items" => {
+                let mut list = Column::new().spacing(8);
+                for it in b["items"].as_array().into_iter().flatten() {
+                    let id = it["id"].as_str().map(str::to_string);
+                    let mut head = row![dot(it["status"].as_str().unwrap_or("")), text(it["title"].as_str().unwrap_or("").to_string()).font(BOLD).size(14)]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
+                    if let Some(s) = it["status"].as_str().filter(|s| *s != "none" && !s.is_empty()) {
+                        head = head.push(text(s.to_string()).size(12).color(status_color(s)));
+                    }
+                    let mut c = column![head].spacing(4);
+                    if let Some(s) = it["subtitle"].as_str().filter(|s| !s.is_empty()) {
+                        c = c.push(muted(s.to_string()).size(12.5));
+                    }
+                    let mut acts = row![].spacing(6);
+                    if let Some(u) = it["url"].as_str() {
+                        acts = acts.push(button(text("Open").size(13)).padding([4, 10]).style(btn("ghost")).on_press(Msg::OpenUrl(u.to_string())));
+                    }
+                    for a in it["actions"].as_array().into_iter().flatten() {
+                        acts = acts.push(self.action_button(plugin, source, a, id.clone(), None));
+                    }
+                    c = c.push(acts);
+                    list = list.push(container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)));
+                }
+                list.into()
+            }
+            "table" => {
+                let cols: Vec<String> = b["columns"].as_array().into_iter().flatten().map(|c| c.as_str().unwrap_or("").to_string()).collect();
+                let mut t = Column::new().spacing(4);
+                let mut header = row![].spacing(12);
+                for c in &cols {
+                    header = header.push(text(c.clone()).font(BOLD).size(12.5).color(MUTED).width(Length::FillPortion(1)));
+                }
+                t = t.push(header).push(rule::horizontal(1));
+                for r in b["rows"].as_array().into_iter().flatten() {
+                    let mut line = row![].spacing(12);
+                    for cell in r.as_array().into_iter().flatten() {
+                        line = line.push(text(cell.as_str().map(str::to_string).unwrap_or_else(|| cell.to_string())).size(13).font(MONO).width(Length::FillPortion(1)));
+                    }
+                    t = t.push(line);
+                }
+                container(t).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)).into()
+            }
+            "form" => {
+                let id = b["id"].as_str().unwrap_or("").to_string();
+                let mut c = Column::new().spacing(8);
+                for f in b["fields"].as_array().into_iter().flatten() {
+                    let key = format!("{id}.{}", f["key"].as_str().unwrap_or(""));
+                    let value = form.get(&key).cloned().unwrap_or_default();
+                    c = c.push(field_input(f, value, move |v| Msg::PluginForm(key.clone(), v)));
+                }
+                let submit = json!({"id": id, "label": b["submit"].as_str().unwrap_or("Submit"), "style": "primary"});
+                c = c.push(self.action_button(plugin, source, &submit, None, Some(id)));
+                container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)).into()
+            }
+            "buttons" => {
+                let mut r = row![].spacing(6);
+                for a in b["actions"].as_array().into_iter().flatten() {
+                    r = r.push(self.action_button(plugin, source, a, None, None));
+                }
+                r.into()
+            }
+            other => muted(format!("(unknown block {other})")).size(12).into(),
+        }
+    }
+
+    /// Settings → Plugins: the folder, and each plugin's state and fields.
+    pub(super) fn plugins_settings(&self) -> Element<'_, Msg> {
+        let folder = crate::plugins::dir(&self.app.data).display().to_string();
+        let mut col = column![
+            column![text("Plugins").font(BOLD).size(16), muted(format!("Programs in {folder}, one folder each (see docs/plugins.md)")).size(12.5)].spacing(2),
+            row![
+                text_input("Install from folder: a plugin, or its Rust project (built for you)", &self.plugin_install)
+                    .on_input(Msg::PluginInstallPath)
+                    .on_submit(Msg::PluginInstall)
+                    .size(13.5)
+                    .style(input_style),
+                iced::widget::checkbox(self.plugin_link).label("for development (link)").on_toggle(Msg::PluginInstallLink).text_size(12.5),
+                small("Install", "primary", Msg::PluginInstall),
+                small("Reload plugins", "", Msg::PluginsReload),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            muted("Or in a terminal: awak plugin install <folder> [--link]. Linked: runs from the project; rebuild, then Restart.").size(11.5),
+        ]
+        .spacing(10);
+        if self.plugins.is_empty() {
+            col = col.push(muted("No plugins yet.").size(13));
+        }
+        for p in &self.plugins {
+            let version = p.info["version"].as_str().unwrap_or("");
+            let color = match p.status.as_str() {
+                "running" => GREEN,
+                "error" => RED,
+                _ => MUTED,
+            };
+            let mut c = column![
+                row![
+                    text(p.name.clone()).font(BOLD).size(14),
+                    muted(version.to_string()).size(12),
+                    text(p.status.clone()).size(12).color(color),
+                    space().width(Length::Fill),
+                    small("Restart", "", Msg::PluginRestart(p.name.clone())),
+                    small("Remove", "ghost", Msg::PluginRemove(p.name.clone())),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6);
+            if let Some(d) = p.info["description"].as_str().filter(|d| !d.is_empty()) {
+                c = c.push(muted(d.to_string()).size(12.5));
+            }
+            if !p.error.is_empty() {
+                c = c.push(text(p.error.clone()).size(12).color(if p.status == "error" { RED } else { MUTED }));
+            }
+            let fields: Vec<Value> = p.info["contributes"]["settings"].as_array().cloned().unwrap_or_default();
+            for f in &fields {
+                let key = f["key"].as_str().unwrap_or("").to_string();
+                let edited = self.plugin_settings.get(&(p.name.clone(), key.clone())).cloned();
+                let secret = f["type"] == "secret";
+                let value = edited.unwrap_or_else(|| if secret { String::new() } else { p.settings.get(&key).cloned().unwrap_or_default() });
+                let mut f = f.clone();
+                if secret && p.secret_set.contains(&key) {
+                    f["help"] = json!(format!("{} (set; leave empty to keep it)", f["help"].as_str().unwrap_or("")).trim().to_string());
+                }
+                let (name, k) = (p.name.clone(), key.clone());
+                c = c.push(field_input(&f, value, move |v| Msg::PluginSetting(name.clone(), k.clone(), v)));
+            }
+            if !fields.is_empty() {
+                c = c.push(small("Save", "primary", Msg::PluginSaveSettings(p.name.clone())));
+            }
+            col = col.push(container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)));
+        }
+        col.into()
+    }
+}
+
+/// One field (form or settings), by type: string, secret, number, bool, select.
+fn field_input<'a>(f: &Value, value: String, on: impl Fn(String) -> Msg + Clone + 'a) -> Element<'a, Msg> {
+    let label = f["label"].as_str().unwrap_or("").to_string();
+    let help = f["help"].as_str().unwrap_or("").to_string();
+    let input: Element<'a, Msg> = match f["type"].as_str().unwrap_or("string") {
+        "bool" => {
+            let on2 = on.clone();
+            iced::widget::checkbox(value == "true").label(label.clone()).on_toggle(move |b| on2(b.to_string())).text_size(13.5).into()
+        }
+        "select" => {
+            let opts: Vec<String> = f["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
+            let sel = opts.iter().find(|o| **o == value).cloned();
+            pick_list(opts, sel, on).text_size(13.5).into()
+        }
+        kind => {
+            let mut t = text_input(&label, &value).on_input(on).size(13.5).style(input_style);
+            if kind == "secret" {
+                t = t.secure(true);
+            }
+            t.into()
+        }
+    };
+    let mut c = Column::new().spacing(3);
+    if f["type"] != "bool" {
+        c = c.push(text(label).size(12.5).color(MUTED));
+    }
+    c = c.push(input);
+    if !help.is_empty() {
+        c = c.push(muted(help).size(11.5));
+    }
+    container(c).style(|_| container::Style { border: Border { radius: Radius::new(0), ..Border::default() }, ..container::Style::default() }).into()
+}

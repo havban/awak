@@ -1,0 +1,12 @@
+[package]
+name = "awak-hello-plugin"
+version = "0.1.0"
+edition = "2024"
+description = "An awak plugin showing every extension point: a page, a sidebar section, settings, a tool, an event and a timer"
+
+[[bin]]
+name = "hello-plugin"
+path = "src/main.rs"
+
+[dependencies]
+awak-plugin = { path = "../../../crates/awak-plugin" }

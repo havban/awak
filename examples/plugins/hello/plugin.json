@@ -1,0 +1,5 @@
+{
+  "name": "hello",
+  "command": "./hello-plugin",
+  "description": "Shows what a plugin can add to awak"
+}

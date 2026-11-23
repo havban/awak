@@ -3,6 +3,7 @@
 mod clip;
 mod crew_view;
 mod log;
+mod plugin_view;
 mod rich;
 mod view;
 
@@ -186,6 +187,21 @@ pub enum Msg {
     RichRelease,
     /// Sub-agent cards: fold open/shut, type to one, send it.
     ToggleSub(String),
+    /// Plugins (plugin_view.rs).
+    OpenPluginPage(String, String),
+    PluginLoaded(String, String, Result<serde_json::Value, String>),
+    PluginForm(String, String),
+    PluginAction { plugin: String, source: String, action: String, item: Option<String>, form: Option<String> },
+    PluginActed(Result<serde_json::Value, String>),
+    PluginSetting(String, String, String),
+    PluginSaveSettings(String),
+    PluginRestart(String),
+    PluginsReload,
+    PluginInstallPath(String),
+    PluginInstallLink(bool),
+    PluginInstall,
+    PluginInstalled(Result<String, String>),
+    PluginRemove(String),
     /// Reopen this chat with Remote Control (the Claude app on a phone).
     ToPhone,
     /// Continue a job's conversation on the phone (from its board card).
@@ -268,6 +284,8 @@ pub enum Page {
     Knowledge,
     /// All crew members' jobs on one board.
     Team,
+    /// A plugin's page (which: `Gui::plugin_page`).
+    Plugin,
 }
 
 /// Who gets a leaving crew member's unfinished jobs (None: stop them).
@@ -548,6 +566,14 @@ pub struct Gui {
     pub done_query: String,
     /// "Trust this workspace?" is showing.
     pub confirm_trust: bool,
+    /// Plugins, as plugins.rs reports them; the plugin page open; settings
+    /// typed but not saved, by (plugin, key).
+    pub plugins: Vec<crate::plugins::View>,
+    pub plugin_page: Option<plugin_view::OpenPage>,
+    pub plugin_settings: HashMap<(String, String), String>,
+    /// Settings → Plugins: a folder to install from, and how.
+    pub plugin_install: String,
+    pub plugin_link: bool,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -675,6 +701,11 @@ impl Gui {
             sub_msgs: HashMap::new(),
             done_query: String::new(),
             confirm_trust: false,
+            plugins: crate::plugins::views(&app),
+            plugin_page: None,
+            plugin_settings: HashMap::new(),
+            plugin_install: String::new(),
+            plugin_link: false,
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -862,6 +893,16 @@ impl Gui {
 
     fn on_bus(&mut self, out: Out) -> Task<Msg> {
         match out {
+            Out::Plugins { list } => {
+                self.plugins = list;
+                return Task::none();
+            }
+            Out::PluginPage { plugin, page } => {
+                if self.page == Page::Plugin && self.plugin_page.as_ref().is_some_and(|o| o.plugin == plugin && o.page == page) {
+                    return self.load_plugin_page();
+                }
+                return Task::none();
+            }
             Out::Ws { ws } => {
                 if Some(&ws.id) == self.selected.as_ref() && ws.unread > 0 && self.focused && self.page == Page::Workspace {
                     ops::seen(&self.app, &ws.id);
@@ -1458,6 +1499,20 @@ impl Gui {
                 }
             }
             Msg::DoneQuery(q) => self.done_query = q,
+            m @ (Msg::OpenPluginPage(..)
+            | Msg::PluginLoaded(..)
+            | Msg::PluginForm(..)
+            | Msg::PluginAction { .. }
+            | Msg::PluginActed(..)
+            | Msg::PluginSetting(..)
+            | Msg::PluginSaveSettings(..)
+            | Msg::PluginRestart(..)
+            | Msg::PluginsReload
+            | Msg::PluginInstallPath(..)
+            | Msg::PluginInstallLink(..)
+            | Msg::PluginInstall
+            | Msg::PluginInstalled(..)
+            | Msg::PluginRemove(..)) => return self.plugin_update(m),
             Msg::Trust(on) => {
                 if on {
                     self.confirm_trust = true;
@@ -2434,6 +2489,43 @@ mod tests {
         sub.toggled.insert(id);
         let saved = gui.logs.insert("a1".into(), sub);
         shot(&gui, &out, "subagent");
+        // A plugin: its sidebar section and page, and its settings.
+        gui.plugins = vec![crate::plugins::View {
+            name: "jenkins".into(),
+            status: "running".into(),
+            info: json!({"version": "0.1.0", "description": "Jenkins builds in awak",
+                "contributes": {"pages": [{"id": "builds", "title": "Jenkins builds", "icon": "🔧"}], "sidebar": {"title": "Jenkins"},
+                    "settings": [{"key": "url", "label": "Jenkins URL", "type": "string"}, {"key": "token", "label": "API token", "type": "secret"},
+                                 {"key": "crew", "label": "Crew member for failed builds", "type": "string"}]}}),
+            sidebar: vec![json!({"id": "deploy-api", "title": "deploy-api", "subtitle": "#412 · 3 min ago", "status": "failed"}),
+                          json!({"id": "web", "title": "web", "subtitle": "#88 · building", "status": "running"}),
+                          json!({"id": "docs", "title": "docs", "status": "ok"})],
+            settings: HashMap::from([("url".into(), "https://ci.example.com".into()), ("crew".into(), "Haruka".into())]),
+            secret_set: vec!["token".into()],
+            ..Default::default()
+        }];
+        gui.page = Page::Plugin;
+        gui.plugin_page = Some(plugin_view::OpenPage {
+            plugin: "jenkins".into(),
+            page: "builds".into(),
+            view: Some(json!({"title": "Jenkins builds", "blocks": [
+                {"type": "text", "text": "3 jobs on https://ci.example.com. Failed builds can go to Haruka."},
+                {"type": "items", "items": [
+                    {"id": "deploy-api", "title": "deploy-api #412", "subtitle": "failed 3 min ago · main", "status": "failed", "url": "https://ci/job/deploy-api/412",
+                     "actions": [{"id": "build", "label": "Rebuild"}, {"id": "crew", "label": "Give to Haruka", "style": "primary"}]},
+                    {"id": "web", "title": "web #88", "subtitle": "building, 1 min in", "status": "running", "actions": [{"id": "stop", "label": "Stop", "style": "danger"}]},
+                    {"id": "docs", "title": "docs #31", "subtitle": "ok 1 h ago", "status": "ok", "actions": [{"id": "build", "label": "Build"}]}]},
+                {"type": "table", "columns": ["Job", "Last", "Took"], "rows": [["deploy-api", "#412", "4m 10s"], ["web", "#88", "…"], ["docs", "#31", "52s"]]},
+                {"type": "form", "id": "trigger", "fields": [{"key": "job", "label": "Job", "type": "select", "options": ["deploy-api", "web", "docs"]},
+                                                              {"key": "branch", "label": "Branch", "type": "string", "value": "main"}], "submit": "Build"}]})),
+            ..Default::default()
+        });
+        shot(&gui, &out, "plugin-page");
+        let _ = gui.update(Msg::ShowSettings);
+        shot_sized(&gui, &out, "plugin-settings", 2400.0);
+        gui.plugins.clear();
+        gui.plugin_page = None;
+        let _ = gui.update(Msg::Select("a1".into()));
         // A session on the phone: the header's Remote Control link.
         app_rc(&mut gui, "a1");
         shot(&gui, &out, "remote-control");
