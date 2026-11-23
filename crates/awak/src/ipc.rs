@@ -114,7 +114,7 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         }
         "job_add" => {
             let crew = crew_of(app, req)?;
-            let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""))?;
+            let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string))?;
             Ok(serde_json::to_value(j)?)
         }
         "job_list" => {

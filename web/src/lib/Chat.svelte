@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { tick } from 'svelte'
-  import { api, s, toast, type Ws } from './store.svelte'
+  import { tick, untrack } from 'svelte'
+  import { api, s, toast, wsTitle, type Ws } from './store.svelte'
   import { md, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -8,7 +8,37 @@
 
   let { ws, header = true, readonly = false }: { ws: Ws; header?: boolean; readonly?: boolean } = $props()
 
-  let text = $state('')
+  // Each chat keeps its unsent text (in this browser): switching chats puts
+  // the text away and brings back the other chat's.
+  const DRAFTS = 'awak-drafts'
+  function drafts(): Record<string, string> {
+    try {
+      return JSON.parse(localStorage.getItem(DRAFTS) || '{}')
+    } catch {
+      return {}
+    }
+  }
+  function keepDraft(id: string, t: string) {
+    try {
+      const d = drafts()
+      if (t.trim()) d[id] = t
+      else delete d[id]
+      localStorage.setItem(DRAFTS, JSON.stringify(d))
+    } catch {}
+  }
+  let text = $state(untrack(() => drafts()[ws.id] ?? ''))
+  let draftFor = untrack(() => ws.id)
+  $effect.pre(() => {
+    const id = ws.id
+    if (id === draftFor) return
+    untrack(() => {
+      keepDraft(draftFor, text)
+      draftFor = id
+      text = drafts()[id] ?? ''
+      sugg = []
+    })
+  })
+  $effect(() => keepDraft(draftFor, text))
   let sending = $state(false)
   let scroller: HTMLElement | undefined = $state()
   let stick = true
@@ -68,6 +98,9 @@
           break
         case 'awak_exit':
           out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
+          break
+        case 'awak_note':
+          out.push({ k: 'sys', text: ev.text ?? '' })
           break
         case 'awak_stderr':
           out.push({ k: 'sys', text: ev.text, err: true })
@@ -309,7 +342,7 @@
     data-lpignore="true"
     data-1p-ignore
     rows="2"
-    placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${ws.name}…`}
+    placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${wsTitle(ws)}…`}
   ></textarea>
   <!-- Not `disabled`: a disabled button cannot take focus, so Tab could not
        reach it; an empty message is ignored instead. -->

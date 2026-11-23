@@ -87,6 +87,11 @@ pub enum Msg {
     OpenCrew(String),
     CrewTab(CrewTab),
     JobTitle(String),
+    JobAccount(Choice),
+    /// Move the open chat to another Claude account.
+    SetAccount(Choice),
+    /// Keep a done job in the sidebar, or stop.
+    PinJob(String, bool),
     JobPrompt(text_editor::Action),
     AddJob,
     Feedback(String, String),
@@ -477,6 +482,11 @@ pub struct Gui {
     pub hire: HireForm,
     pub job_title: String,
     pub job_prompt: text_editor::Content,
+    /// Account for the next job added (None: the crew member's).
+    pub job_account: Option<String>,
+    /// Unsent text per chat, swapped in when another chat is shown.
+    drafts: HashMap<String, String>,
+    draft_for: Option<String>,
     /// Send-back feedback being typed, per job.
     pub feedback: HashMap<String, String>,
     /// Memory shown on the Memory tab: (crew id, text).
@@ -597,6 +607,9 @@ impl Gui {
             },
             job_title: String::new(),
             job_prompt: text_editor::Content::new(),
+            job_account: None,
+            drafts: ui["drafts"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
+            draft_for: None,
             feedback: HashMap::new(),
             memory: None,
             confirm_fire: false,
@@ -663,7 +676,16 @@ impl Gui {
     }
 
     fn save_ui(&self) {
-        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default()});
+        let mut drafts = self.drafts.clone();
+        if let Some(id) = &self.draft_for {
+            let t = self.composer.text();
+            if t.trim().is_empty() {
+                drafts.remove(id);
+            } else {
+                drafts.insert(id.clone(), t);
+            }
+        }
+        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default(), "drafts": drafts});
         let _ = std::fs::write(ui_state_path(&self.app), v.to_string());
     }
 
@@ -932,6 +954,34 @@ impl Gui {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let task = self.update_inner(msg);
+        self.sync_draft();
+        task
+    }
+
+    /// Keeps each chat's unsent text: when the chat shown changes, the
+    /// composer's text is put away and the new chat's comes back.
+    fn sync_draft(&mut self) {
+        if self.draft_for == self.selected {
+            return;
+        }
+        if let Some(old) = self.draft_for.take() {
+            let t = self.composer.text();
+            if t.trim().is_empty() {
+                self.drafts.remove(&old);
+            } else {
+                self.drafts.insert(old, t);
+            }
+        }
+        let t = self.selected.as_ref().and_then(|id| self.drafts.get(id)).cloned().unwrap_or_default();
+        self.composer = text_editor::Content::with_text(&t);
+        self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        self.sugg.clear();
+        self.draft_for = self.selected.clone();
+        self.save_ui();
+    }
+
+    fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Bus(out) => return self.on_bus(out),
             Msg::Resync => {
@@ -1470,6 +1520,18 @@ impl Gui {
             // icon when it finishes launching, which happens after `new`:
             // set ours again once the window is up.
             Msg::Opened => crate::icon::set_dock_icon(),
+            Msg::SetAccount(c) => {
+                if let Some(id) = self.selected.clone() {
+                    if let Err(e) = ops::set_account(&self.app, &id, &c.0) {
+                        return Task::done(Msg::Toast(e.to_string()));
+                    }
+                }
+            }
+            Msg::PinJob(id, on) => {
+                if let Err(e) = crate::crew::set_pinned(&self.app, &id, on) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
             Msg::Dropped(path) => {
                 let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
                 if chat_open {
@@ -1510,6 +1572,7 @@ impl Gui {
             | Msg::OpenCrew(_)
             | Msg::CrewTab(_)
             | Msg::JobTitle(_)
+            | Msg::JobAccount(_)
             | Msg::JobPrompt(_)
             | Msg::AddJob
             | Msg::Feedback(..)
@@ -1529,6 +1592,10 @@ impl Gui {
             | Msg::Suggested(_)
             | Msg::ShowMemory(_)) => return self.crew_update(m),
             Msg::Focus(f) => {
+                if !f {
+                    // Leaving the window: keep the unsent text if awak is quit.
+                    self.save_ui();
+                }
                 self.focused = f;
                 if f {
                     if let Some(id) = self.selected.clone() {
@@ -1817,13 +1884,37 @@ mod tests {
         assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
     }
 
+    /// Each chat keeps its unsent text when another one is shown.
+    #[test]
+    fn drafts_follow_the_chat() {
+        let app = sample_app(&std::env::temp_dir().join("awak-draft-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let ids: Vec<String> = app.workspaces.lock().unwrap().iter().filter(|w| w.kind == Kind::Chat).map(|w| w.id.clone()).take(2).collect();
+        let (a, b) = (ids[0].clone(), ids[1].clone());
+        let _ = gui.update(Msg::Select(a.clone()));
+        for c in "half a thought".chars() {
+            let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+        let _ = gui.update(Msg::Select(b.clone()));
+        assert_eq!(gui.composer.text(), "", "the other chat has its own (empty) box");
+        let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert('x'))));
+        let _ = gui.update(Msg::Select(a.clone()));
+        assert_eq!(gui.composer.text(), "half a thought");
+        let _ = gui.update(Msg::Select(b));
+        assert_eq!(gui.composer.text(), "x");
+        // Kept across restarts (ui.json).
+        let _ = gui.update(Msg::Select(a));
+        let (gui2, _) = Gui::new(app);
+        assert_eq!(gui2.drafts.get(&ids[1]).map(String::as_str), Some("x"));
+    }
+
     /// `/` in the composer lists commands; Down + Enter inserts the second.
     #[test]
     fn completes_commands() {
         let app = sample_app(&std::env::temp_dir().join("awak-complete-test"));
         crate::complete::learn(&app, "/home/dev/projects/shop", vec!["compact".into(), "code-review".into(), "simplify".into()]);
         let (mut gui, _) = Gui::new(app.clone());
-        let _ = gui.select("d4".into());
+        let _ = gui.update(Msg::Select("d4".into()));
         for c in "/co".chars() {
             let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
         }

@@ -381,18 +381,20 @@ impl Gui {
         .into()
     }
 
+    /// A job's chat is titled by its job; any other by its name.
+    pub(super) fn ws_title(&self, w: &Workspace) -> String {
+        w.job.as_ref().and_then(|id| self.jobs.iter().find(|j| &j.id == id)).map(|j| j.title.clone()).unwrap_or_else(|| w.name.clone())
+    }
+
     fn header<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let mut sub = row![].spacing(6);
         if let Some(b) = &w.branch {
             sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE));
         }
         sub = sub.push(muted(self.short_path(&w.cwd)).size(12));
-        if let Some(m) = &w.model {
-            sub = sub.push(muted(format!("· {m}")).size(12));
-        }
-        if self.app.accounts().len() > 1 {
-            sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12));
-        }
+        // The model and the account, always: which plan pays for this chat.
+        sub = sub.push(muted(format!("· {}", w.model.as_deref().unwrap_or("default model"))).size(12));
+        sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12));
         if w.context_tokens > 0 {
             // Claude reads all of it on every turn; past ~120k a fresh
             // conversation is much cheaper.
@@ -405,7 +407,7 @@ impl Gui {
             sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
         }
         let title = column![
-            row![dot(w.status), text(&w.name).font(BOLD).size(15), text(status_label(w)).size(11.5).color(
+            row![dot(w.status), text(self.ws_title(w)).font(BOLD).size(15), text(status_label(w)).size(11.5).color(
                 if matches!(w.status, Status::Idle | Status::Stopped) { MUTED } else { status_color(w.status) }
             )]
             .spacing(8)
@@ -418,12 +420,15 @@ impl Gui {
         if let (Some(_), Some(c)) = (&w.job, w.crew.as_ref().and_then(|c| self.crews.iter().find(|x| &x.id == c))) {
             bar = bar.push(button(text(format!("‹ {}'s board", c.name)).size(13)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenCrew(c.id.clone())));
         }
-        let mut bar = bar.push(row![
-            title,
-            pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8])
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center));
+        let mut right = row![title].spacing(8).align_y(Alignment::Center);
+        if w.kind == Kind::Chat && self.app.accounts().len() > 1 {
+            let choices = self.account_choices(false);
+            let current = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+            let selected = choices.iter().find(|c| c.0 == current).cloned();
+            right = right.push(pick_list(choices, selected, Msg::SetAccount).text_size(13).padding([5, 8]));
+        }
+        right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
+        let mut bar = bar.push(right);
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }

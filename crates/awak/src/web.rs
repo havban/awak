@@ -112,6 +112,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
+        .route("/api/jobs/{id}/pin", post(job_pin))
         .route("/api/accounts/{id}/status", post(account_status))
         .route("/api/accounts/{id}/login", post(account_login))
         .route("/api/rag/search", post(rag_search))
@@ -298,6 +299,8 @@ struct Patch {
     name: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
+    /// Another Claude account: an id, "default" or "auto".
+    account: Option<String>,
 }
 
 async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Patch>) -> Res<StatusCode> {
@@ -307,6 +310,9 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
     }
     if let Some(m) = p.model {
         ops::set_model(&web.app, &w.id, &m);
+    }
+    if let Some(a) = p.account {
+        ops::set_account(&web.app, &w.id, &a).map_err(bad)?;
     }
     if let Some(m) = p.permission_mode {
         if !ops::MODES.iter().any(|(x, _)| *x == m) {
@@ -538,14 +544,27 @@ struct JobBody {
     title: String,
     #[serde(default)]
     prompt: String,
+    /// An account id or "auto"; none or empty: the crew member's.
+    #[serde(default)]
+    account: Option<String>,
 }
 
 async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
     if b.title.trim().is_empty() {
         return Err(bad("a job needs a title"));
     }
-    let j = crew::add_job(&web.app, &id, &b.title, &b.prompt).map_err(bad)?;
+    let j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account).map_err(bad)?;
     Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    pinned: bool,
+}
+
+async fn job_pin(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<PinBody>) -> Res<StatusCode> {
+    crew::set_pinned(&web.app, &id, b.pinned).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

@@ -290,10 +290,11 @@ impl Gui {
                 }
             }
             Msg::JobTitle(s) => self.job_title = s,
+            Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
             Msg::JobPrompt(a) => self.job_prompt.perform(a),
             Msg::AddJob => {
                 let Some(c) = self.crew().cloned() else { return Task::none() };
-                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text()) {
+                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone()) {
                     Ok(_) => {
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
@@ -746,8 +747,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
             (Col::Review | Col::Done, true) => {
                 let fb = self.feedback.get(&j.id).map(String::as_str).unwrap_or("");
                 let id = j.id.clone();
+                let pin = if j.pinned { small("Unpin from sidebar", "ghost", Msg::PinJob(j.id.clone(), false)) } else { small("Pin to sidebar", "ghost", Msg::PinJob(j.id.clone(), true)) };
                 column![
-                    with_open(row![].spacing(4)),
+                    with_open(row![].spacing(4)).push(pin),
                     text_input("Not right? Say what should change", fb)
                         .on_input(move |s| Msg::Feedback(id.clone(), s))
                         .on_submit(Msg::SendBack(j.id.clone()))
@@ -770,6 +772,21 @@ Include the results of finished jobs. Use `awak job list` for your board."
         }
     }
 
+    /// Which account the next job runs on: the crew member's, or another.
+    fn job_account_picker<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
+        if self.app.accounts().len() < 2 {
+            return space().height(0).into();
+        }
+        let mut choices = self.account_choices(true);
+        choices[0].1 = format!("{}'s account ({})", c.name, self.account_name(c.account.as_deref()));
+        let current = self.job_account.clone().unwrap_or_default();
+        let selected = choices.iter().find(|x| x.0 == current).cloned();
+        row![muted("Runs on").size(12.5), pick_list(choices, selected, Msg::JobAccount).text_size(13).padding([4, 8])]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
     fn add_job_box<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
         container(
             column![
@@ -783,6 +800,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
+                self.job_account_picker(c),
                 text_editor(&self.job_prompt)
                     .placeholder(format!("Instructions for the sub-agent (optional; paste or drop files to attach). Or just tell {} in Chat.", c.name))
                     .on_action(Msg::JobPrompt)
@@ -1036,6 +1054,19 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 button(row![text("↳").size(12).color(MUTED), line].spacing(6))
                     .width(Length::Fill)
                     .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
+                    .style(btn("ghost"))
+                    .on_press(Msg::OpenJob(w)),
+            );
+        }
+        // Finished jobs pinned to the sidebar.
+        for j in self.crew_jobs(&c.id).filter(|j| j.pinned && matches!(j.column, Col::Review | Col::Done)) {
+            let Some(w) = j.worker.clone() else { continue };
+            let state = if j.column == Col::Review { "to review" } else { "done" };
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(state).size(11.5).color(GREEN)].spacing(1);
+            col = col.push(
+                button(row![text("📌").size(11), line].spacing(6))
+                    .width(Length::Fill)
+                    .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
                     .style(btn("ghost"))
                     .on_press(Msg::OpenJob(w)),
             );

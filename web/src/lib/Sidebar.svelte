@@ -58,6 +58,10 @@
           {#if desk && desk.unread > 0}<span class="badge">{desk.unread}</span>{/if}
         </div>
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
+        {#each jobs.filter((j) => j.pinned && (j.column === 'done' || j.column === 'review')) as j (j.id)}
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="sub pinned" title="Pinned: open its chat" onclick={(e) => { e.stopPropagation(); if (j.worker) go({ k: 'ws', id: j.worker }) }}>📌 {j.title} · {j.column === 'review' ? 'to review' : 'done'}</div>
+        {/each}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
           <div class="sub {w?.status ?? ''}">↳ {j.title}{w?.activity ? ' · ' + w.activity : ''}</div>
@@ -324,6 +328,13 @@
   .sub {
     -webkit-line-clamp: 1;
     line-clamp: 1;
+  }
+  .sub.pinned {
+    cursor: pointer;
+    color: var(--green, #6fcf8e);
+  }
+  .sub.pinned:hover {
+    text-decoration: underline;
   }
   .sub.working {
     color: var(--blue);

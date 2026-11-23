@@ -308,6 +308,7 @@ impl ChatLog {
                 self.items.push(Item::Sys { text: clip(ev["text"].as_str().unwrap_or("")), err: true });
             }
             "awak_clear" => self.items.push(Item::Sys { text: "— new conversation —".into(), err: false }),
+            "awak_note" => self.items.push(Item::Sys { text: ev["text"].as_str().unwrap_or("").to_string(), err: false }),
             _ => {}
         }
     }

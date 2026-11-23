@@ -117,6 +117,9 @@
         <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Not right? Send back…</button>
       {/if}
     {/if}
+    {#if finished}
+      <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
+    {/if}
     <!-- Finished jobs stay: no Remove. Queued ones can be removed, running ones stopped. -->
     {#if !finished && !archived}
       <button class="small ghost danger" onclick={remove}>{running ? 'Stop' : 'Remove'}</button>

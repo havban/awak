@@ -269,6 +269,65 @@ pub fn set_model(app: &Shared, id: &str, model: &str) {
     app.update(id, |w| w.model = Some(m).filter(|m| !m.is_empty()));
 }
 
+/// Moves a chat to another Claude account (an id or "auto"). Claude keeps a
+/// conversation in the account's config folder, so it is copied there and
+/// the chat goes on where it was; if it cannot be found, the next message
+/// starts a new conversation. A running Claude is stopped (it resumes with
+/// the next message), unless it is busy.
+pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    if w.kind != Kind::Chat {
+        bail!("only chats can change account; a terminal keeps the one it started with");
+    }
+    let to = app.resolve_account(wanted.trim());
+    let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    if to == from {
+        return Ok(());
+    }
+    if matches!(w.status, Status::Working | Status::Waiting) {
+        bail!("{} is busy; stop it or wait, then change the account", w.name);
+    }
+    if app.procs.lock().unwrap().contains_key(id) {
+        chat::stop(app, id);
+    }
+    let moved = w.session_id.as_deref().is_some_and(|sid| copy_session(&config_dir(app, &from), &config_dir(app, &to), sid));
+    app.update(id, |x| {
+        x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
+        if !moved {
+            x.session_id = None;
+        }
+    });
+    let name = app.accounts().into_iter().find(|a| a.id == to).map(|a| a.name).unwrap_or(to);
+    let note = if moved || w.session_id.is_none() { format!("Account: {name}") } else { format!("Account: {name} (a new conversation: the old one was not found)") };
+    app.record(id, json!({"type": "awak_note", "text": note}));
+    Ok(())
+}
+
+/// Claude's config folder for an account: its own, or the default
+/// (CLAUDE_CONFIG_DIR if awak was started with one, else ~/.claude).
+fn config_dir(app: &Shared, account: &str) -> std::path::PathBuf {
+    let env: std::collections::HashMap<_, _> = app.account_env(Some(account)).into_iter().collect();
+    match env.get("CLAUDE_CONFIG_DIR").cloned().or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok()) {
+        Some(d) => d.into(),
+        None => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".claude"),
+    }
+}
+
+/// Copies conversation `sid` (projects/<folder>/<sid>.jsonl) between config
+/// folders; true if it is there afterwards.
+fn copy_session(from: &std::path::Path, to: &std::path::Path, sid: &str) -> bool {
+    let file = format!("{sid}.jsonl");
+    let Ok(dirs) = std::fs::read_dir(from.join("projects")) else { return false };
+    for d in dirs.flatten() {
+        let src = d.path().join(&file);
+        if src.is_file() {
+            let dst = to.join("projects").join(d.file_name());
+            return std::fs::create_dir_all(&dst).is_ok() && std::fs::copy(&src, dst.join(&file)).is_ok();
+        }
+    }
+    false
+}
+
 pub fn seen(app: &Shared, id: &str) {
     if app.get(id).is_some_and(|w| w.unread > 0) {
         app.update(id, |w| w.unread = 0);

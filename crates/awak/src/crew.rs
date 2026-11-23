@@ -233,6 +233,13 @@ pub struct Job {
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub finished_at: Option<DateTime<Utc>>,
+    /// Claude account for this job's sub-agent (an id or "auto"); None:
+    /// the crew member's.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Kept in the sidebar after it is done, like a running job.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// What the hire form sends.
@@ -578,7 +585,7 @@ description implies one, else null), \"name\": a short first name (only if the d
     Ok(s)
 }
 
-pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str) -> anyhow::Result<Job> {
+pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>) -> anyhow::Result<Job> {
     let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
@@ -599,6 +606,8 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str) -> anyhow::R
         created_at: Utc::now(),
         started_at: None,
         finished_at: None,
+        account: account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+        pinned: false,
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
@@ -650,12 +659,12 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     let w = ops::create(
         app,
         NewWs {
-            name: Some(format!("{}-job", c.name.to_lowercase())),
+            name: Some(job_ws_name(&c.name, &j.title)),
             cwd: c.cwd.clone(),
             kind: Some(Kind::Chat),
             model,
             permission_mode: Some(c.permission_mode.clone()),
-            account: c.account.clone(),
+            account: j.account.clone().or_else(|| c.account.clone()),
             ..NewWs::default()
         },
     )
@@ -734,6 +743,26 @@ pub async fn send_back(app: &Shared, job: &str, feedback: &str) -> anyhow::Resul
             dispatch(app);
         }
     }
+    Ok(())
+}
+
+/// A job's chat is named after the job ("haruka-gcp-cost-reduction"), so
+/// lists say what it is about; its page shows the full title.
+fn job_ws_name(crew: &str, title: &str) -> String {
+    let slug: String = title.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let slug: Vec<&str> = slug.split('-').filter(|p| !p.is_empty()).collect();
+    let mut slug = slug.join("-");
+    if slug.chars().count() > 40 {
+        slug = slug.chars().take(40).collect::<String>().trim_end_matches('-').to_string();
+    }
+    let crew = crew.to_lowercase();
+    if slug.is_empty() { format!("{crew}-job") } else { format!("{crew}-{slug}") }
+}
+
+/// Keeps a job in the sidebar (or not) after it is done.
+pub fn set_pinned(app: &Shared, job: &str, pinned: bool) -> anyhow::Result<()> {
+    update_job(app, job, |j| j.pinned = pinned).ok_or_else(|| anyhow!("no such job"))?;
+    broadcast(app);
     Ok(())
 }
 
@@ -984,6 +1013,46 @@ mod tests {
         assert_eq!(get(&app, "c1").unwrap().preset, "Balanced");
     }
 
+    /// A job on its own account, its chat named after it, pinned when done;
+    /// then its chat moves to another account and keeps its conversation.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_account_pin_and_move() {
+        let dir = std::env::temp_dir().join("awak-jobacct-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let claude = fake_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+
+        let j = add_job(&app, "Rina", "Check  the GCP cost", "", Some("work".into())).unwrap();
+        assert_eq!(j.account.as_deref(), Some("work"));
+        wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        let w = app.get(jobs_of(&app, &c.id)[0].worker.as_ref().unwrap()).unwrap();
+        assert_eq!(w.account.as_deref(), Some("work"), "the job's account, not the crew member's");
+        assert_eq!(w.name, "rina-check-the-gcp-cost");
+
+        set_pinned(&app, &j.id, true).unwrap();
+        assert!(jobs_of(&app, &c.id)[0].pinned);
+
+        // Its conversation lives in the work account's folder; moving the chat
+        // to "home" copies it there and keeps the session.
+        let sid = w.session_id.clone().expect("a session");
+        let conv = dir.join("cfg-work/projects/-tmp-work");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::write(conv.join(format!("{sid}.jsonl")), "{}\n").unwrap();
+        ops::set_account(&app, &w.id, "home").unwrap();
+        let moved = app.get(&w.id).unwrap();
+        assert_eq!(moved.account.as_deref(), Some("home"));
+        assert_eq!(moved.session_id.as_deref(), Some(sid.as_str()), "conversation kept");
+        assert!(dir.join(format!("cfg-home/projects/-tmp-work/{sid}.jsonl")).is_file(), "copied to the new account");
+        // Busy chats do not move.
+        app.update(&w.id, |x| x.status = crate::app::Status::Working);
+        assert!(ops::set_account(&app, &w.id, "work").is_err());
+    }
+
     /// Hire, queue three jobs with a limit of two, finish, review, fire.
     #[tokio::test(flavor = "multi_thread")]
     async fn crew_pipeline() {
@@ -1003,7 +1072,7 @@ mod tests {
         assert!(hire(&app, Hire { name: "rina".into(), cwd: dir.display().to_string(), ..Hire::default() }).await.is_err(), "names are unique");
 
         for t in ["one", "two", "three"] {
-            add_job(&app, "Rina", t, "").unwrap();
+            add_job(&app, "Rina", t, "", None).unwrap();
         }
         assert_eq!(columns(&app, &c.id), [Column::Doing, Column::Doing, Column::Backlog], "at most two at once");
 
@@ -1053,7 +1122,7 @@ mod tests {
             assert_eq!(j.crew, kai.id, "handed over");
             assert!(j.notes.iter().any(|n| n.contains("Handed over from Rina to Kai")));
         }
-        assert!(add_job(&app, "Rina", "late", "").is_err(), "no new jobs for an archived crew member");
+        assert!(add_job(&app, "Rina", "late", "", None).is_err(), "no new jobs for an archived crew member");
         wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Done)).await;
         assert!(hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.is_ok(), "the name is free again");
 

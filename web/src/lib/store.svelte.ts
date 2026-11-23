@@ -89,6 +89,10 @@ export interface Job {
   created_at: string
   started_at: string | null
   finished_at: string | null
+  /** Account for its sub-agent; null: the crew member's. */
+  account: string | null
+  /** Kept in the sidebar after it is done. */
+  pinned: boolean
 }
 
 export interface Settings {
@@ -473,6 +477,9 @@ export function ago(iso: string | null | undefined): string {
   if (sec < 86400) return `${Math.floor(sec / 3600)} h ago`
   return new Date(iso).toLocaleDateString()
 }
+
+/** A job's chat is titled by its job; any other chat by its name. */
+export const wsTitle = (w: Ws) => (w.job && s.jobs.find((j) => j.id === w.job)?.title) || w.name
 
 export const accountName = (id: string | null | undefined) =>
   s.accounts.find((a) => a.id === (id || 'default'))?.name ?? id ?? 'Default'

@@ -1,9 +1,17 @@
 <script lang="ts">
-  import { accountName, api, go, kTokens, run, s, shortPath, statusLabel, type Ws } from './store.svelte'
+  import { accountName, api, go, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
 
+
+  async function setAccount(e: Event) {
+    const el = e.target as HTMLSelectElement
+    const account = el.value
+    // Show the current one again until the server says it changed.
+    el.value = ws.account || 'default'
+    await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
+  }
 
   function setMode(e: Event) {
     api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value })
@@ -42,17 +50,22 @@
   <div class="title">
     <div class="name">
       <span class="dot {ws.status}"></span>
-      {ws.name}
+      {wsTitle(ws)}
       <span class="status {ws.status}">{statusLabel(ws)}</span>
     </div>
     <div class="sub">
       {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
       <span>{shortPath(ws.cwd)}</span>
-      {#if ws.model}<span>· {ws.model}</span>{/if}
-      {#if s.accounts.length > 1}<span>· {accountName(ws.account)}</span>{/if}
+      <span>· {ws.model || 'default model'}</span>
+      <span>· {accountName(ws.account)}</span>
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
+  {#if ws.kind === 'chat' && s.accounts.length > 1}
+    <select value={ws.account || 'default'} onchange={setAccount} title="Claude account (the conversation moves with it)">
+      {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
+    </select>
+  {/if}
   <select value={ws.permission_mode} onchange={setMode} title="Permission mode">
     {#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}
   </select>

@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
+  import { accountName, ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
   import { md } from './format'
   import { attachable } from './attach'
+  import AccountSelect from './AccountSelect.svelte'
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
   import Board from './Board.svelte'
@@ -14,6 +15,7 @@
   const status = $derived(crewStatus(crew))
 
   let title = $state('')
+  let jobAccount = $state('')
   let details = $state('')
   let memory = $state<string | null>(null)
   let handTo = $state('')
@@ -71,7 +73,7 @@
   async function addJob(e: Event) {
     e.preventDefault()
     if (!title.trim()) return
-    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details }))
+    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null }))
     if (j) {
       title = ''
       details = ''
@@ -154,6 +156,7 @@
         <form class="card add" onsubmit={addJob}>
           <input bind:value={title} placeholder={`New job for ${crew.name}`} />
           {#if title.trim()}<textarea bind:value={details} use:attachable rows="3" placeholder="Instructions (optional; the title is used if empty). Paste or drop files to attach them."></textarea>{/if}
+          {#if title.trim()}<AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />{/if}
           <div><button class="primary small" disabled={!title.trim()}>Add to backlog</button></div>
         </form>
       {/if}
