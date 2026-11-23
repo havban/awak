@@ -475,8 +475,13 @@ impl Gui {
         let mut col = column![bar].spacing(8);
         if self.menu {
             let mut actions = row![
-                text_input("name", &self.rename).on_input(Msg::RenameInput).on_submit(Msg::RenameSave).size(13).width(150).style(input_style),
-                small("Rename", "", Msg::RenameSave),
+                text_input(if w.job.is_some() { "job title" } else { "name" }, &self.rename)
+                    .on_input(Msg::RenameInput)
+                    .on_submit(Msg::RenameSave)
+                    .size(13)
+                    .width(if w.job.is_some() { 260 } else { 150 })
+                    .style(input_style),
+                small(if w.job.is_some() { "Rename job" } else { "Rename" }, "", Msg::RenameSave),
                 text_input("model (opus, sonnet…)", &self.model).on_input(Msg::ModelInput).on_submit(Msg::ModelSave).size(13).width(170).style(input_style),
                 small("Set model", "", Msg::ModelSave),
                 small("Schedule…", "", Msg::ShowSchedules),

@@ -117,6 +117,9 @@
         <button class="small" disabled={busy} onclick={() => (sendingBack = true)}>Not right? Send back…</button>
       {/if}
     {/if}
+    {#if !archived}
+      <button class="small ghost" onclick={() => { const t = prompt('New job title', job.title); if (t?.trim()) run(api('POST', `/api/jobs/${job.id}/rename`, { title: t })) }}>Rename</button>
+    {/if}
     {#if finished}
       <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
     {/if}

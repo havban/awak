@@ -771,7 +771,8 @@ impl Gui {
         self.save_ui();
         ops::seen(&self.app, &id);
         let Some(w) = self.app.get(&id) else { return Task::none() };
-        self.rename = w.name.clone();
+        // A job's chat renames its job (the title its page shows).
+        self.rename = w.job.as_ref().and_then(|j| self.jobs.iter().find(|x| &x.id == j)).map(|j| j.title.clone()).unwrap_or_else(|| w.name.clone());
         self.model = w.model.clone().unwrap_or_default();
         self.sched.ws = Some(WsChoice { id: w.id.clone(), name: w.name.clone() });
         match w.kind {
@@ -1311,7 +1312,14 @@ impl Gui {
             Msg::RenameInput(s) => self.rename = s,
             Msg::RenameSave => {
                 let n = self.rename.clone();
-                self.with_ws(|app, id| ops::rename(app, id, &n));
+                match self.current().and_then(|w| w.job.clone()) {
+                    Some(job) => {
+                        if let Err(e) = crate::crew::rename_job(&self.app, &job, &n) {
+                            return Task::done(Msg::Toast(e.to_string()));
+                        }
+                    }
+                    None => self.with_ws(|app, id| ops::rename(app, id, &n)),
+                }
             }
             Msg::ModelInput(s) => self.model = s,
             Msg::ModelSave => {

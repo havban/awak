@@ -759,6 +759,19 @@ fn job_ws_name(crew: &str, title: &str) -> String {
     if slug.is_empty() { format!("{crew}-job") } else { format!("{crew}-{slug}") }
 }
 
+/// Gives a job a new title; its chat is renamed to match.
+pub fn rename_job(app: &Shared, job: &str, title: &str) -> anyhow::Result<Job> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        bail!("a job needs a title");
+    }
+    let j = update_job(app, job, |j| j.title = title.clone()).ok_or_else(|| anyhow!("no such job"))?;
+    if let (Some(w), Some(c)) = (&j.worker, get(app, &j.crew)) {
+        ops::rename(app, w, &job_ws_name(&c.name, &title));
+    }
+    Ok(j)
+}
+
 /// Keeps a job in the sidebar (or not) after it is done.
 pub fn set_pinned(app: &Shared, job: &str, pinned: bool) -> anyhow::Result<()> {
     update_job(app, job, |j| j.pinned = pinned).ok_or_else(|| anyhow!("no such job"))?;
@@ -1114,6 +1127,12 @@ done
 
         set_pinned(&app, &j.id, true).unwrap();
         assert!(jobs_of(&app, &c.id)[0].pinned);
+
+        // Renaming the job renames its chat too.
+        rename_job(&app, &j.id, "  GCP   cost review ").unwrap();
+        assert_eq!(jobs_of(&app, &c.id)[0].title, "GCP cost review");
+        assert_eq!(app.get(&w.id).unwrap().name, "rina-gcp-cost-review");
+        assert!(rename_job(&app, &j.id, "   ").is_err(), "a job needs a title");
 
         // Its conversation lives in the work account's folder; moving the chat
         // to "home" copies it there and keeps the session.

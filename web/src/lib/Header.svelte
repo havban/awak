@@ -24,6 +24,12 @@
 
   async function rename() {
     menu = false
+    // A job's chat renames its job (the title its page shows).
+    if (ws.job) {
+      const title = prompt('New job title', wsTitle(ws))
+      if (title?.trim()) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title }))
+      return
+    }
     const name = prompt('New name', ws.name)
     if (name) await api('PATCH', `/api/workspaces/${ws.id}`, { name })
   }
@@ -76,7 +82,7 @@
     <button class="ghost" onclick={() => (menu = !menu)} title="More">⋯</button>
     {#if menu}
       <div class="menu">
-        <button onclick={rename}>Rename</button>
+        <button onclick={rename}>{ws.job ? 'Rename job' : 'Rename'}</button>
         <button onclick={setModel}>Model…</button>
         <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
         <button onclick={clear}>New conversation</button>
