@@ -2163,6 +2163,10 @@ mod tests {
         gui.workspaces = gui.app.list();
     }
 
+    fn subagent2_events() -> Vec<serde_json::Value> {
+        include_str!("testdata/subagent2.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
     fn subagent_events() -> Vec<serde_json::Value> {
         include_str!("testdata/subagent.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
@@ -2544,6 +2548,16 @@ mod tests {
         sub.toggled.insert(id);
         let saved = gui.logs.insert("a1".into(), sub);
         shot(&gui, &out, "subagent");
+        // Sub-agents two levels deep (a real recording): while both run, and
+        // after both finished (opened).
+        let all = subagent2_events();
+        gui.logs.insert("a1".into(), ChatLog::from_events(&all[..10]));
+        shot(&gui, &out, "nested-running");
+        let mut done = ChatLog::from_events(&all);
+        let ids: Vec<String> = done.subs.keys().cloned().collect();
+        done.toggled.extend(ids);
+        gui.logs.insert("a1".into(), done);
+        shot(&gui, &out, "nested-done");
         // A plugin: its sidebar section and page, and its settings.
         gui.plugins = vec![crate::plugins::View {
             name: "jenkins".into(),
