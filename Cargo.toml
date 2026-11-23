@@ -16,13 +16,5 @@ lto = false
 codegen-units = 16
 incremental = false
 
-# The macOS build (GetMac minutes are billed): release without LTO and
-# with parallel codegen, about a third faster to build, a slightly bigger
-# binary.
-[profile.mac]
-inherits = "release"
-lto = false
-codegen-units = 16
-
 [profile.dev]
 debug = false

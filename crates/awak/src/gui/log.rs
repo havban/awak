@@ -211,6 +211,28 @@ impl ChatLog {
         }
     }
 
+    /// The sub-agents still running, in chat order, each after its parent:
+    /// (depth, id). For the "Running now" strip above the message box, which
+    /// stays in view however far the chat has scrolled.
+    pub fn running(&self) -> Vec<(usize, String)> {
+        fn walk(log: &ChatLog, items: &[Item], depth: usize, out: &mut Vec<(usize, String)>) {
+            for it in items {
+                if let Item::Agent { id } = it {
+                    if let Some(s) = log.subs.get(id) {
+                        let running = s.status == "running";
+                        if running {
+                            out.push((depth, id.clone()));
+                        }
+                        walk(log, &s.items, depth + usize::from(running), out);
+                    }
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(self, &self.items, 0, &mut out);
+        out
+    }
+
     /// Whether a sub-agent's card is open: running ones open, finished ones
     /// shut, unless toggled.
     pub fn sub_open(&self, id: &str) -> bool {

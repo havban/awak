@@ -2204,6 +2204,19 @@ mod tests {
         assert_eq!(outer.status, "completed");
     }
 
+    /// "Running now" lists the running sub-agents, each after its parent
+    /// and one level deeper; finished ones drop out.
+    #[test]
+    fn running_strip_lists_nested_running_agents() {
+        let all = subagent2_events();
+        let mid = ChatLog::from_events(&all[..10]);
+        let r = mid.running();
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!((r[0].0, r[1].0), (0, 1));
+        assert_eq!(mid.subs[&r[1].1].kind, "Explore");
+        assert!(ChatLog::from_events(&all).running().is_empty());
+    }
+
     /// Agents started by something other than an Agent call (a multi-agent
     /// step, as a code review runs) get cards too, with their progress.
     #[test]

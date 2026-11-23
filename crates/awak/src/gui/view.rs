@@ -638,10 +638,51 @@ impl Gui {
             ..container::Style::default()
         });
         if writable {
-            column![log_view, composer].into()
+            column![log_view, self.running_strip(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// "Running now": the sub-agents still at work, nested ones indented,
+    /// with what each is doing. Always in view above the message box, so
+    /// they stay visible when the chat scrolls on (empty when none run).
+    fn running_strip<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let Some(log) = self.logs.get(&w.id) else { return Column::new().into() };
+        let running = log.running();
+        if running.is_empty() {
+            return Column::new().into();
+        }
+        let mut col = Column::new().spacing(3).push(muted(format!("RUNNING NOW · {}", running.len())).size(11));
+        for (depth, id) in running.iter().take(8) {
+            let Some(s) = log.subs.get(id) else { continue };
+            let doing = if s.progress.is_empty() { "working…".to_string() } else { crate::app::shorten(&s.progress, 90) };
+            let mut line = row![
+                space().width(Length::Fixed((*depth.min(&4) * 18) as f32)),
+                text(if *depth > 0 { "↳" } else { "⎇" }).size(12).color(BLUE),
+                text(s.kind.clone()).font(BOLD).size(12.5).color(ACCENT),
+                text(crate::app::shorten(&s.desc, 48)).size(12.5),
+                text(doing).size(12).color(BLUE).width(Length::Fill),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if s.uses > 0 || s.tokens > 0 {
+                line = line.push(muted(format!("{} tools · {}k", s.uses, s.tokens / 1000)).size(11));
+            }
+            col = col.push(line);
+        }
+        if running.len() > 8 {
+            col = col.push(muted(format!("…and {} more", running.len() - 8)).size(11));
+        }
+        container(container(col).max_width(900))
+            .center_x(Length::Fill)
+            .padding([8, 16])
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// The completion list above the composer (empty when closed).

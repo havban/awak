@@ -70,6 +70,23 @@
     history: string[]
   }
 
+  /** "Running now": the running sub-agents, each after its parent and one
+   *  level deeper. Shown above the message box so they stay in view when
+   *  the chat scrolls on. */
+  const running = $derived.by(() => {
+    const out: { a: Agent; depth: number }[] = []
+    const walk = (list: Item[], depth: number) => {
+      for (const it of list) {
+        if (it.k !== 'agent') continue
+        const on = it.status === 'running'
+        if (on) out.push({ a: it, depth })
+        walk(it.children, depth + (on ? 1 : 0))
+      }
+    }
+    walk(items, 0)
+    return out
+  })
+
   const items = $derived.by(() => {
     const evs = s.events[ws.id] ?? []
     const out: Item[] = []
@@ -404,6 +421,22 @@
   {/if}
 </div>
 
+{#if running.length}
+  <div class="running" aria-label="Running sub-agents">
+    <div class="rhead">RUNNING NOW · {running.length}</div>
+    {#each running.slice(0, 8) as { a, depth }}
+      <div class="rline" style:padding-left="{Math.min(depth, 4) * 16}px">
+        <span class="rmark">{depth ? '↳' : '⎇'}</span>
+        <b>{a.kind}</b>
+        <span class="rdesc">{a.desc}</span>
+        <span class="rdoing">{a.progress || 'working…'}</span>
+        {#if a.uses || a.tokens}<span class="rmeta">{a.uses ?? 0} tools · {Math.round((a.tokens ?? 0) / 1000)}k</span>{/if}
+      </div>
+    {/each}
+    {#if running.length > 8}<div class="rhead">…and {running.length - 8} more</div>{/if}
+  </div>
+{/if}
+
 {#if !readonly}
 <!-- Not a <form>, and marked as no-autofill: Chrome on iPad shows its
      AutoFill bar (passwords, cards, addresses) over form fields, covering
@@ -628,6 +661,19 @@
     font-size: 11.5px;
     padding-top: 6px;
   }
+  .running {
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+    padding: 6px max(16px, calc((100% - 860px) / 2));
+    font-size: 12.5px;
+  }
+  .running .rhead { color: var(--muted); font-size: 11px; }
+  .running .rline { display: flex; gap: 6px; align-items: baseline; min-width: 0; white-space: nowrap; }
+  .running .rmark { color: var(--blue, #7fb5ff); }
+  .running b { color: var(--accent); }
+  .running .rdesc { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+  .running .rdoing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--blue, #7fb5ff); }
+  .running .rmeta { color: var(--muted); font-size: 11px; }
   .agent {
     border: 1px solid var(--border);
     border-left: 3px solid var(--blue, #7fb5ff);
