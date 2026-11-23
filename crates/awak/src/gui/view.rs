@@ -654,8 +654,80 @@ impl Gui {
         .into()
     }
 
+    /// A sub-agent: what it is, how far along, and (open) its own steps,
+    /// sub-agents of its own nested inside.
+    fn sub_card<'a>(&'a self, log: &'a ChatLog, id: &'a str) -> Element<'a, Msg> {
+        let Some(s) = log.subs.get(id) else { return space().height(0).into() };
+        let color = match s.status.as_str() {
+            "completed" => GREEN,
+            "running" => BLUE,
+            _ => RED,
+        };
+        let state = if s.status == "running" { if s.progress.is_empty() { "working…".to_string() } else { s.progress.clone() } } else { s.status.clone() };
+        let mut head = row![
+            text(if log.sub_open(id) { "▾" } else { "▸" }).size(12).color(MUTED),
+            text(&s.kind).font(BOLD).size(13).color(ACCENT),
+            text(&s.desc).size(13),
+            text(crate::app::shorten(&state, 80)).size(12).color(color).width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if s.uses > 0 || s.tokens > 0 {
+            head = head.push(muted(format!("{} tools · {}k tokens", s.uses, s.tokens / 1000)).size(11.5));
+        }
+        let mut col = column![button(head).padding([6, 10]).width(Length::Fill).style(btn("ghost")).on_press(Msg::ToggleSub(id.to_string()))].spacing(4);
+        if log.sub_open(id) {
+            let mut steps = Column::new().spacing(4).padding(Padding { top: 0.0, right: 10.0, bottom: 6.0, left: 18.0 });
+            for it in &s.items {
+                steps = steps.push(match it {
+                    Item::Text { raw, .. } => Element::from(text(raw.as_str()).size(13.5)),
+                    Item::Thinking(_) => muted("thinking…").size(12).into(),
+                    Item::Tool { name, summary, result, .. } => row![
+                        text(name.as_str()).font(BOLD).size(12.5).color(ACCENT),
+                        text(crate::app::shorten(summary, 120)).font(MONO).size(12).color(MUTED).width(Length::Fill),
+                        text(match result {
+                            None => "…",
+                            Some((_, true)) => "✗",
+                            Some(_) => "✓",
+                        })
+                        .size(12)
+                        .color(if matches!(result, Some((_, true))) { RED } else { MUTED }),
+                    ]
+                    .spacing(8)
+                    .into(),
+                    Item::Agent { id } => self.sub_card(log, id),
+                    _ => space().height(0).into(),
+                });
+            }
+            if s.items.is_empty() {
+                steps = steps.push(muted("No steps yet.").size(12));
+            }
+            col = col.push(steps);
+        }
+        if s.status == "running" {
+            let typed = self.sub_msgs.get(id).map(String::as_str).unwrap_or("");
+            col = col.push(
+                container(
+                    row![
+                        text_input("Message this sub-agent…", typed)
+                            .on_input(move |v| Msg::SubInput(id.to_string(), v))
+                            .on_submit(Msg::SubSend(id.to_string()))
+                            .size(13)
+                            .style(input_style),
+                        small("Send", "", Msg::SubSend(id.to_string())),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding { top: 0.0, right: 10.0, bottom: 8.0, left: 18.0 }),
+            );
+        }
+        container(col).width(Length::Fill).style(panel(PANEL, color)).into()
+    }
+
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         match it {
+            Item::Agent { id } => self.sub_card(log, id),
             Item::User { text: t, from } => {
                 let mut c = column![].spacing(2).align_x(Alignment::End);
                 if let Some(f) = from {
@@ -666,7 +738,7 @@ impl Gui {
             }
             // Selectable as it is: drag, then Cmd/Ctrl+C (rich.rs).
             Item::Text { raw, rich, .. } => column![
-                text_editor(&rich.content)
+                mouse_area(text_editor(&rich.content)
                     .on_action(move |a| Msg::RichAction(i, a))
                     .highlight_with::<super::rich::Hl>(rich.spans.clone(), super::rich::format)
                     .height(Length::Shrink)
@@ -679,7 +751,8 @@ impl Gui {
                         placeholder: MUTED,
                         value: FG,
                         selection: Color { a: 0.35, ..ACCENT },
-                    }),
+                    }))
+                .on_release(Msg::RichRelease),
                 button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
             ]
             .spacing(2)

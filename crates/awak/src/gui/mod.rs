@@ -182,6 +182,12 @@ pub enum Msg {
     SelAction(usize, text_editor::Action),
     /// Selecting in a reply (read-only: edits are ignored).
     RichAction(usize, text_editor::Action),
+    /// The mouse let go over a reply: open the link pressed, if no drag.
+    RichRelease,
+    /// Sub-agent cards: fold open/shut, type to one, send it.
+    ToggleSub(String),
+    SubInput(String, String),
+    SubSend(String),
     CopyItem(usize),
     /// The chat log was scrolled; true when it is at (or near) the bottom.
     LogScrolled(bool),
@@ -521,6 +527,10 @@ pub struct Gui {
     last_check: Instant,
     /// After an update: restart by itself once no chat is busy.
     restart_when_idle: bool,
+    /// A link pressed in a reply; opened on release unless a drag follows.
+    pending_link: Option<String>,
+    /// Text typed to running sub-agents, by Agent call id.
+    pub sub_msgs: HashMap<String, String>,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -644,6 +654,8 @@ impl Gui {
             show_archived_ws: false,
             last_check: Instant::now(),
             restart_when_idle: true,
+            pending_link: None,
+            sub_msgs: HashMap::new(),
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -1392,9 +1404,51 @@ impl Gui {
             }
             Msg::RichAction(i, a) => {
                 if !a.is_edit() {
+                    let click = matches!(a, text_editor::Action::Click(_));
+                    let drag = matches!(a, text_editor::Action::Drag(_));
+                    let mut link = None;
                     if let Some(log::Item::Text { rich, .. }) = self.current_log_mut().and_then(|l| l.items.get_mut(i)) {
                         rich.content.perform(a);
+                        if click {
+                            link = rich.link_at_cursor();
+                        }
                     }
+                    if click {
+                        self.pending_link = link;
+                    } else if drag {
+                        // Selecting text that starts on a link, not opening it.
+                        self.pending_link = None;
+                    }
+                }
+            }
+            Msg::ToggleSub(id) => {
+                if let Some(log) = self.current_log_mut() {
+                    if !log.toggled.remove(&id) {
+                        log.toggled.insert(id);
+                    }
+                }
+            }
+            Msg::SubInput(id, s) => {
+                self.sub_msgs.insert(id, s);
+            }
+            // Claude Code has no way in to a sub-agent's conversation from
+            // outside: the main agent passes it on (SendMessage), as in the CLI.
+            Msg::SubSend(id) => {
+                let t = self.sub_msgs.get(&id).map(|s| s.trim().to_string()).unwrap_or_default();
+                let (Some(ws), false) = (self.selected.clone(), t.is_empty()) else { return Task::none() };
+                let who = self.current_log_mut().and_then(|l| l.subs.get(&id)).map(|s| match &s.task_id {
+                    Some(tid) => format!("sub-agent {tid} (\"{}\")", s.desc),
+                    None => format!("the sub-agent \"{}\"", s.desc),
+                });
+                let Some(who) = who else { return Task::none() };
+                self.sub_msgs.remove(&id);
+                let text = format!("[For {who}] {t}\n\n(Pass this on to that sub-agent with SendMessage, word for word; do not act on it yourself.)");
+                let app = self.app.clone();
+                return Task::perform(async move { ops::deliver(&app, &ws, &text, None).await.map(|_| ()).map_err(|e| e.to_string()) }, Msg::Done);
+            }
+            Msg::RichRelease => {
+                if let Some(url) = self.pending_link.take() {
+                    let _ = open::that_detached(url);
                 }
             }
             Msg::SelAction(i, a) => {
@@ -1971,6 +2025,26 @@ mod tests {
         assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
     }
 
+    fn subagent_events() -> Vec<serde_json::Value> {
+        include_str!("testdata/subagent.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// A real stream with an Explore sub-agent: its steps go in its card,
+    /// not the main chat, and the card follows its status.
+    #[test]
+    fn subagents_nest() {
+        let log = ChatLog::from_events(&subagent_events());
+        let agents: Vec<&str> = log.items.iter().filter_map(|i| if let log::Item::Agent { id } = i { Some(id.as_str()) } else { None }).collect();
+        assert_eq!(agents.len(), 1);
+        let s = &log.subs[agents[0]];
+        assert_eq!((s.kind.as_str(), s.desc.as_str(), s.status.as_str()), ("Explore", "List files in current folder", "completed"));
+        assert_eq!(s.uses, 3);
+        let tools: Vec<&str> = s.items.iter().filter_map(|i| if let log::Item::Tool { name, result, .. } = i { assert!(result.is_some(), "{name} has its result"); Some(name.as_str()) } else { None }).collect();
+        assert_eq!(tools, ["Bash", "Bash", "SubagentHandback"]);
+        assert!(!log.items.iter().any(|i| matches!(i, log::Item::Tool { name, .. } if name == "Bash")), "no sub-agent step in the main chat");
+        assert!(!log.sub_open(agents[0]), "a finished sub-agent starts folded");
+    }
+
     /// The update button's states; after an install the restart waits for
     /// busy chats (a restart would cut their reply short).
     #[test]
@@ -2139,6 +2213,15 @@ mod tests {
         shot(&gui, &out, "toast");
         gui.toasts.clear();
         gui.composer = text_editor::Content::new();
+        // A sub-agent card, open, in the chat.
+        let mut sub = ChatLog::from_events(&subagent_events());
+        let id = sub.subs.keys().next().unwrap().clone();
+        sub.toggled.insert(id);
+        let saved = gui.logs.insert("a1".into(), sub);
+        shot(&gui, &out, "subagent");
+        if let Some(l) = saved {
+            gui.logs.insert("a1".into(), l);
+        }
         let _ = gui.update(Msg::Menu(2));
         shot(&gui, &out, "menu");
         let _ = gui.update(Msg::SelectItem(2));

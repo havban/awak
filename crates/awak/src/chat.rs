@@ -395,6 +395,30 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     app.record(id, json!({"type": "awak_note", "text": format!("Compacted: {}k → {}k context", pre / 1000, post / 1000)}));
                 }
             }
+            // Sub-agents (Agent tool): started, progress, done. Kept for the
+            // chat's nested view, and the latest progress is the activity.
+            "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+                if v["subtype"] == "task_progress" {
+                    let d = v["description"].as_str().unwrap_or("").to_string();
+                    if !d.is_empty() {
+                        app.update(id, |w| {
+                            if w.status == Status::Working {
+                                w.activity = format!("Sub-agent: {d}");
+                            }
+                        });
+                    }
+                }
+                let mut e = v.clone();
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("uuid");
+                    o.remove("session_id");
+                    // The full prompt is long; the description says enough.
+                    if let Some(Value::String(p)) = o.get_mut("prompt") {
+                        *p = shorten(p, 600);
+                    }
+                }
+                app.record(id, e);
+            }
             "task_summary" => {
                 let d = v["detail"].as_str().unwrap_or("").to_string();
                 app.update(id, |w| w.activity = d);

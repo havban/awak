@@ -13,6 +13,22 @@ pub enum Item {
     Perm { req: Value, plan: Option<markdown::Content>, decision: Option<String> },
     Result { label: String, err: bool },
     Sys { text: String, err: bool },
+    /// A sub-agent (the Agent tool); its steps are in `ChatLog::subs`.
+    Agent { id: String },
+}
+
+/// A sub-agent's state and its own steps (sub-agents of its own included).
+#[derive(Default)]
+pub struct Sub {
+    pub desc: String,
+    pub kind: String,
+    /// running, completed, failed or stopped.
+    pub status: String,
+    pub progress: String,
+    pub tokens: u64,
+    pub uses: u64,
+    pub task_id: Option<String>,
+    pub items: Vec<Item>,
 }
 
 /// The answer to one of Claude's questions: options picked, plus anything
@@ -38,7 +54,15 @@ impl Answer {
 #[derive(Default)]
 pub struct ChatLog {
     pub items: Vec<Item>,
-    tools: HashMap<String, usize>,
+    /// Tool calls by id: where they are (None: the main list, else the
+    /// sub-agent's) and their index there.
+    tools: HashMap<String, (Option<String>, usize)>,
+    /// Sub-agents by the id of their Agent call.
+    pub subs: HashMap<String, Sub>,
+    /// Sub-agent task id → Agent call id.
+    tasks: HashMap<String, String>,
+    /// Sub-agents folded open (or shut, when running).
+    pub toggled: HashSet<String>,
     perms: HashMap<String, usize>,
     /// Streaming text of the reply being written.
     pub draft: Option<markdown::Content>,
@@ -171,8 +195,24 @@ impl ChatLog {
             Some(Item::Perm { req, .. }) => serde_json::to_string_pretty(&req["input"]).unwrap_or_default(),
             Some(Item::Result { label, .. }) => label.clone(),
             Some(Item::Sys { text, .. }) => text.clone(),
+            Some(Item::Agent { id }) => self.subs.get(id).map(|s| format!("{} {}: {}", s.kind, s.desc, s.progress)).unwrap_or_default(),
             None => String::new(),
         }
+    }
+
+    /// The main list, or a sub-agent's.
+    fn list(&mut self, at: &Option<String>) -> &mut Vec<Item> {
+        match at.as_ref().and_then(|id| self.subs.get_mut(id)) {
+            Some(s) => &mut s.items,
+            None => &mut self.items,
+        }
+    }
+
+    /// Whether a sub-agent's card is open: running ones open, finished ones
+    /// shut, unless toggled.
+    pub fn sub_open(&self, id: &str) -> bool {
+        let running = self.subs.get(id).is_some_and(|s| s.status == "running");
+        running != self.toggled.contains(id)
     }
 
     pub fn select(&mut self, i: usize) {
@@ -212,35 +252,88 @@ impl ChatLog {
                 self.items.push(Item::User { text, from });
             }
             "assistant" => {
-                self.draft = None;
+                // A sub-agent's messages carry the id of the Agent call that
+                // started it: they go in its card, not the main chat.
+                let into = ev["parent_tool_use_id"].as_str().filter(|p| self.subs.contains_key(*p)).map(str::to_string);
+                if into.is_none() {
+                    self.draft = None;
+                }
                 for b in ev["message"]["content"].as_array().into_iter().flatten() {
-                    match b["type"].as_str().unwrap_or("") {
+                    let item = match b["type"].as_str().unwrap_or("") {
                         "text" => {
                             let t = b["text"].as_str().unwrap_or("");
-                            if !t.trim().is_empty() {
-                                self.items.push(Item::Text { raw: t.to_string(), rich: super::rich::Rich::new(t) });
+                            if t.trim().is_empty() {
+                                continue;
                             }
+                            Item::Text { raw: t.to_string(), rich: super::rich::Rich::new(t) }
                         }
                         "thinking" => {
                             let t = b["thinking"].as_str().unwrap_or("");
-                            if !t.trim().is_empty() {
-                                self.items.push(Item::Thinking(t.to_string()));
+                            if t.trim().is_empty() {
+                                continue;
                             }
+                            Item::Thinking(t.to_string())
                         }
                         "tool_use" => {
                             let name = b["name"].as_str().unwrap_or("tool").to_string();
-                            if let Some(id) = b["id"].as_str() {
-                                self.tools.insert(id.to_string(), self.items.len());
+                            let id = b["id"].as_str().unwrap_or("").to_string();
+                            if matches!(name.as_str(), "Agent" | "Task") && !id.is_empty() {
+                                let i = &b["input"];
+                                self.subs.insert(
+                                    id.clone(),
+                                    Sub {
+                                        desc: i["description"].as_str().unwrap_or("sub-agent").to_string(),
+                                        kind: i["subagent_type"].as_str().unwrap_or("Agent").to_string(),
+                                        status: "running".into(),
+                                        ..Sub::default()
+                                    },
+                                );
+                                let n = self.list(&into).len();
+                                self.tools.insert(id.clone(), (into.clone(), n));
+                                Item::Agent { id }
+                            } else {
+                                if !id.is_empty() {
+                                    let n = self.list(&into).len();
+                                    self.tools.insert(id, (into.clone(), n));
+                                }
+                                Item::Tool { summary: tool_summary(&name, &b["input"]), name, input: b["input"].clone(), result: None }
                             }
-                            self.items.push(Item::Tool {
-                                summary: tool_summary(&name, &b["input"]),
-                                name,
-                                input: b["input"].clone(),
-                                result: None,
-                            });
                         }
-                        _ => {}
+                        _ => continue,
+                    };
+                    self.list(&into).push(item);
+                }
+            }
+            "system" => {
+                let key = ev["tool_use_id"].as_str().map(str::to_string).or_else(|| ev["task_id"].as_str().and_then(|t| self.tasks.get(t).cloned()));
+                let Some(key) = key else { return };
+                if let Some(t) = ev["task_id"].as_str() {
+                    self.tasks.insert(t.to_string(), key.clone());
+                }
+                let Some(s) = self.subs.get_mut(&key) else { return };
+                match ev["subtype"].as_str().unwrap_or("") {
+                    "task_started" => {
+                        if let Some(d) = ev["description"].as_str() {
+                            s.desc = d.to_string();
+                        }
+                        s.task_id = ev["task_id"].as_str().map(str::to_string);
                     }
+                    "task_progress" => {
+                        s.progress = ev["description"].as_str().unwrap_or("").to_string();
+                        s.tokens = ev["usage"]["total_tokens"].as_u64().unwrap_or(s.tokens);
+                        s.uses = ev["usage"]["tool_uses"].as_u64().unwrap_or(s.uses);
+                    }
+                    "task_updated" | "task_notification" => {
+                        let st = ev["patch"]["status"].as_str().or(ev["status"].as_str()).unwrap_or("");
+                        s.status = match st {
+                            "completed" => "completed",
+                            "failed" => "failed",
+                            "killed" | "stopped" => "stopped",
+                            _ => return,
+                        }
+                        .into();
+                    }
+                    _ => {}
                 }
             }
             "user" => {
@@ -248,7 +341,7 @@ impl ChatLog {
                     if b["type"] != "tool_result" {
                         continue;
                     }
-                    let Some(&i) = b["tool_use_id"].as_str().and_then(|id| self.tools.get(id)) else { continue };
+                    let Some((at, i)) = b["tool_use_id"].as_str().and_then(|id| self.tools.get(id)).cloned() else { continue };
                     let out = match &b["content"] {
                         Value::String(s) => s.clone(),
                         Value::Array(parts) => {
@@ -256,7 +349,7 @@ impl ChatLog {
                         }
                         _ => String::new(),
                     };
-                    if let Some(Item::Tool { result, .. }) = self.items.get_mut(i) {
+                    if let Some(Item::Tool { result, .. }) = self.list(&at).get_mut(i) {
                         *result = Some((clip(&out), b["is_error"].as_bool().unwrap_or(false)));
                     }
                 }

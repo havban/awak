@@ -51,25 +51,50 @@
     | { k: 'perm'; req: any; decision?: string }
     | { k: 'result'; ev: any }
     | { k: 'sys'; text: string; err?: boolean }
+    | Agent
+
+  /** A sub-agent (the Agent tool): its own steps, nested sub-agents too. */
+  type Agent = {
+    k: 'agent'
+    block: any
+    result?: any
+    taskId?: string
+    desc: string
+    kind: string
+    status: 'running' | 'completed' | 'failed' | 'stopped'
+    progress?: string
+    tokens?: number
+    uses?: number
+    children: Item[]
+  }
 
   const items = $derived.by(() => {
     const evs = s.events[ws.id] ?? []
     const out: Item[] = []
-    const tools = new Map<string, Item & { k: 'tool' }>()
+    const tools = new Map<string, { k: string; result?: any }>()
     const perms = new Map<string, Item & { k: 'perm' }>()
+    const agents = new Map<string, Agent>()
+    const byTask = new Map<string, Agent>()
     for (const ev of evs) {
+      // A sub-agent's messages carry the id of the Agent call that started it.
+      const into = (ev.parent_tool_use_id && agents.get(ev.parent_tool_use_id)?.children) || out
       switch (ev.type) {
         case 'awak_user':
           out.push({ k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from })
           break
         case 'assistant':
           for (const b of ev.message?.content ?? []) {
-            if (b.type === 'text' && b.text?.trim()) out.push({ k: 'text', text: b.text })
-            else if (b.type === 'thinking' && b.thinking?.trim()) out.push({ k: 'thinking', text: b.thinking })
-            else if (b.type === 'tool_use') {
+            if (b.type === 'text' && b.text?.trim()) into.push({ k: 'text', text: b.text })
+            else if (b.type === 'thinking' && b.thinking?.trim()) into.push({ k: 'thinking', text: b.thinking })
+            else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task')) {
+              const a: Agent = { k: 'agent', block: b, desc: b.input?.description ?? 'sub-agent', kind: b.input?.subagent_type ?? '', status: 'running', children: [] }
+              agents.set(b.id, a)
+              tools.set(b.id, a)
+              into.push(a)
+            } else if (b.type === 'tool_use') {
               const it = { k: 'tool' as const, block: b }
               tools.set(b.id, it)
-              out.push(it)
+              into.push(it)
             }
           }
           break
@@ -79,6 +104,23 @@
             if (t) t.result = b
           }
           break
+        case 'system': {
+          const a = (ev.tool_use_id && agents.get(ev.tool_use_id)) || byTask.get(ev.task_id)
+          if (!a) break
+          if (ev.task_id) {
+            a.taskId = ev.task_id
+            byTask.set(ev.task_id, a)
+          }
+          if (ev.subtype === 'task_started') a.desc = ev.description || a.desc
+          if (ev.subtype === 'task_progress') {
+            a.progress = ev.description
+            a.tokens = ev.usage?.total_tokens
+            a.uses = ev.usage?.tool_uses
+          }
+          const st = ev.subtype === 'task_updated' ? ev.patch?.status : ev.subtype === 'task_notification' ? ev.status : null
+          if (st) a.status = st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : st === 'killed' || st === 'stopped' ? 'stopped' : a.status
+          break
+        }
         case 'awak_perm': {
           const it = { k: 'perm' as const, req: ev.request }
           perms.set(ev.request.request_id, it)
@@ -224,6 +266,23 @@
     })
   }
 
+  /** Text typed to a running sub-agent, by its Agent call id. */
+  let toAgent: Record<string, string> = $state({})
+  /** Claude Code has no way in to a sub-agent's conversation from outside:
+   * the main agent passes the message on (SendMessage), as in the CLI. */
+  async function messageAgent(a: Agent) {
+    const t = (toAgent[a.block.id] ?? '').trim()
+    if (!t) return
+    const who = a.taskId ? `sub-agent ${a.taskId} ("${a.desc}")` : `the sub-agent "${a.desc}"`
+    const msg = `[For ${who}] ${t}\n\n(Pass this on to that sub-agent with SendMessage, word for word; do not act on it yourself.)`
+    try {
+      await api('POST', `/api/workspaces/${ws.id}/send`, { text: msg })
+      toAgent[a.block.id] = ''
+    } catch (err: any) {
+      toast({ ws: null, title: 'Not sent', body: err.message })
+    }
+  }
+
   let copied = $state(-1)
   /** Copies a reply as Markdown (the clipboard API needs HTTPS; fall back). */
   async function copy(text: string, i: number) {
@@ -250,8 +309,7 @@
 
 {#if header}<Header {ws} />{/if}
 
-<div class="log" bind:this={scroller} onscroll={onScroll}>
-  {#each items as it, i (i)}
+{#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
       <div class="user">
         {#if it.from}<div class="from">from {it.from}</div>{/if}
@@ -298,8 +356,32 @@
       </div>
     {:else if it.k === 'sys'}
       <div class="sys" class:err={it.err}>{it.text}</div>
+    {:else if it.k === 'agent'}
+      <details class="agent {it.status}" open={it.status === 'running'}>
+        <summary>
+          <span class="aicon">⎇</span>
+          <span class="tname">{it.kind || 'Agent'}</span>
+          <span class="targ">{it.desc}</span>
+          <span class="astate">{it.status === 'running' ? (it.progress ? it.progress : 'working…') : it.status}</span>
+          {#if it.uses || it.tokens}<span class="ameta">{it.uses ?? 0} tools · {Math.round((it.tokens ?? 0) / 1000)}k tokens</span>{/if}
+          {#if it.status === 'running'}<span class="spin"></span>{/if}
+        </summary>
+        <div class="children">
+          {#each it.children as c, j (j)}{@render entry(c, i * 1000 + j + 1)}{/each}
+          {#if !it.children.length}<div class="sys">No steps yet.</div>{/if}
+        </div>
+        {#if it.status === 'running' && !readonly}
+          <div class="tell">
+            <input placeholder="Message this sub-agent…" bind:value={toAgent[it.block.id]} onkeydown={(e) => e.key === 'Enter' && messageAgent(it)} />
+            <button class="small" onclick={() => messageAgent(it)}>Send</button>
+          </div>
+        {/if}
+      </details>
     {/if}
-  {/each}
+{/snippet}
+
+<div class="log" bind:this={scroller} onscroll={onScroll}>
+  {#each items as it, i (i)}{@render entry(it, i)}{/each}
   {#if draft}
     <div class="md streaming">{@html md(draft)}</div>
   {/if}
@@ -535,6 +617,29 @@
     font-size: 11.5px;
     padding-top: 6px;
   }
+  .agent {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--blue, #7fb5ff);
+    border-radius: 8px;
+    margin: 6px 0;
+    background: var(--panel);
+  }
+  .agent.completed { border-left-color: var(--green, #6fcf8e); }
+  .agent.failed, .agent.stopped { border-left-color: var(--red, #f07272); }
+  .agent > summary {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 13px;
+    flex-wrap: wrap;
+  }
+  .agent .astate { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent .ameta { color: var(--muted); font-size: 11.5px; }
+  .agent .children { padding: 4px 10px 8px 18px; border-top: 1px solid var(--border); }
+  .agent .tell { display: flex; gap: 6px; padding: 0 10px 10px 18px; }
+  .agent .tell input { flex: 1; }
   .attach {
     align-self: flex-end;
     padding: 8px 6px;

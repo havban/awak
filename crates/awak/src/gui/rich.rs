@@ -20,7 +20,8 @@ pub enum Sty {
     Italic,
     Code,
     Heading,
-    Link,
+    /// A link: the index of its URL in `Rich::urls`.
+    Link(u16),
     Quote,
 }
 
@@ -30,12 +31,24 @@ type Spans = Vec<Vec<(Range<usize>, Sty)>>;
 pub struct Rich {
     pub content: text_editor::Content,
     pub spans: Settings,
+    pub urls: Vec<String>,
 }
 
 impl Rich {
     pub fn new(md: &str) -> Self {
-        let (text, spans) = render(md);
-        Rich { content: text_editor::Content::with_text(&text), spans: Settings(Arc::new(spans)) }
+        let (text, spans, urls) = render(md);
+        Rich { content: text_editor::Content::with_text(&text), spans: Settings(Arc::new(spans)), urls }
+    }
+
+    /// The link under the cursor (where a click put it), if any.
+    pub fn link_at_cursor(&self) -> Option<String> {
+        let p = self.content.cursor().position;
+        let spans = self.spans.0.get(p.line)?;
+        spans.iter().find_map(|(r, s)| match s {
+            // A click right after the last letter still counts.
+            Sty::Link(u) if r.start <= p.column && p.column <= r.end => self.urls.get(*u as usize).cloned(),
+            _ => None,
+        })
     }
 }
 
@@ -90,15 +103,16 @@ pub fn format(s: &Sty, _: &Theme) -> highlighter::Format<Font> {
         Sty::Italic => (None, Some(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })),
         Sty::Code => (Some(ACCENT), Some(MONO)),
         Sty::Heading => (None, Some(BOLD)),
-        Sty::Link => (Some(BLUE), None),
+        Sty::Link(_) => (Some(BLUE), None),
         Sty::Quote => (Some(MUTED), None),
     };
     highlighter::Format { color, font }
 }
 
-/// Markdown → (text, spans per line).
-pub fn render(md: &str) -> (String, Spans) {
+/// Markdown → (text, spans per line, link URLs).
+pub fn render(md: &str) -> (String, Spans, Vec<String>) {
     let mut out = Out::default();
+    let mut urls: Vec<String> = vec![];
     let mut lists: Vec<Option<u64>> = vec![];
     let mut styles: Vec<Sty> = vec![];
     let mut code_block = false;
@@ -182,7 +196,8 @@ pub fn render(md: &str) -> (String, Spans) {
                 styles.pop();
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                styles.push(Sty::Link);
+                urls.push(dest_url.to_string());
+                styles.push(Sty::Link((urls.len() - 1) as u16));
                 link_url.push(dest_url.to_string());
             }
             Event::End(TagEnd::Link) => {
@@ -236,7 +251,38 @@ pub fn render(md: &str) -> (String, Spans) {
             _ => {}
         }
     }
-    out.finish()
+    let (text, mut spans) = out.finish();
+    autolink(&text, &mut spans, &mut urls);
+    (text, spans, urls)
+}
+
+/// Bare http(s) URLs in the text become links too (Claude often writes
+/// them without markdown), unless already inside a link.
+fn autolink(text: &str, spans: &mut Spans, urls: &mut Vec<String>) {
+    for (line, s) in text.split('\n').zip(spans.iter_mut()) {
+        let mut from = 0;
+        while let Some(i) = line[from..].find("http").map(|i| i + from) {
+            let rest = &line[i..];
+            if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+                from = i + 4;
+                continue;
+            }
+            let mut end = i + rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`')).unwrap_or(rest.len());
+            // Trailing punctuation belongs to the sentence.
+            while end > i && line[..end].ends_with(['.', ',', ';', ':', ')', ']', '!', '?', '\'']) {
+                end -= 1;
+            }
+            let inside = s.iter().any(|(r, st)| matches!(st, Sty::Link(_)) && r.start < end && i < r.end);
+            if !inside && end > i + 8 {
+                urls.push(line[i..end].to_string());
+                // The link wins over any other style on those letters.
+                s.retain(|(r, _)| r.end <= i || r.start >= end);
+                s.push((i..end, Sty::Link((urls.len() - 1) as u16)));
+                s.sort_by_key(|(r, _)| r.start);
+            }
+            from = end.max(i + 1);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -343,7 +389,8 @@ mod tests {
     #[test]
     fn renders_the_reply_shapes() {
         let md = "## Plan\n\nWe **must** check `plan.json` first.\n\n- one\n- two with [a link](https://x.y)\n  - nested\n\n1. first\n2. second\n\n```rust\nfn main() {}\n```\n\nDone.";
-        let (text, spans) = render(md);
+        let (text, spans, urls) = render(md);
+        assert_eq!(urls, ["https://x.y"]);
         assert_eq!(
             text,
             "Plan\n\nWe must check plan.json first.\n\n• one\n• two with a link\n    ◦ nested\n\n1. first\n2. second\n\n  rust\n  fn main() {}\n\nDone."
@@ -351,14 +398,26 @@ mod tests {
         assert_eq!(styled(&text, &spans, Sty::Heading), ["Plan"]);
         assert_eq!(styled(&text, &spans, Sty::Bold), ["must"]);
         assert_eq!(styled(&text, &spans, Sty::Code), ["plan.json", "  fn main() {}"]);
-        assert_eq!(styled(&text, &spans, Sty::Link), ["a link"]);
+        assert_eq!(styled(&text, &spans, Sty::Link(0)), ["a link"]);
     }
 
     #[test]
     fn tables_and_breaks() {
-        let (text, _) = render("| a | b |\n|---|---|\n| 1 | 2 |");
+        let (text, _, _) = render("| a | b |\n|---|---|\n| 1 | 2 |");
         assert_eq!(text, "a  │  b\n1  │  2");
-        let (text, _) = render("line one\nline two");
+        let (text, _, _) = render("line one\nline two");
         assert_eq!(text, "line one line two");
+    }
+
+    #[test]
+    fn bare_urls_are_links() {
+        let (text, spans, urls) = render("It's here: https://github.com/acme/agent-plugins/pull/583. And [x](https://a.b/c) too.");
+        assert_eq!(urls, ["https://a.b/c", "https://github.com/acme/agent-plugins/pull/583"]);
+        assert_eq!(styled(&text, &spans, Sty::Link(1)), ["https://github.com/acme/agent-plugins/pull/583"]);
+        let mut r = Rich::new("see https://x.io/a now");
+        r.content.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 8 }, selection: None });
+        assert_eq!(r.link_at_cursor().as_deref(), Some("https://x.io/a"));
+        r.content.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 1 }, selection: None });
+        assert_eq!(r.link_at_cursor(), None);
     }
 }
