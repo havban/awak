@@ -12,6 +12,7 @@
 mod app;
 mod avatar;
 mod chat;
+mod complete;
 mod crew;
 #[cfg(feature = "gui")]
 mod gui;

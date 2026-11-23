@@ -146,15 +146,28 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         }
         let status = child.wait().await.ok();
         a.procs.lock().unwrap().remove(&id);
-        let ok = status.map(|s| s.success()).unwrap_or(false);
+        // awak's own stop (Stop, or idle_stop_minutes) ends Claude with a
+        // signal: that is "stopped", not an error.
+        let stopped = a.get(&id).is_some_and(|w| w.status == Status::Stopped);
+        let ok = stopped || status.is_some_and(|s| s.success());
         a.update(&id, |w| {
             w.pending.clear();
             w.activity.clear();
-            w.status = if ok || w.status == Status::Stopped { Status::Stopped } else { Status::Error };
+            w.status = if ok { Status::Stopped } else { Status::Error };
         });
-        a.record(&id, json!({"type": "awak_exit", "ok": ok}));
+        let detail = if ok { None } else { status.map(exit_detail) };
+        a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
     });
     Ok(())
+}
+
+/// "exit code 1" or "killed by signal 9", for the chat's error line.
+fn exit_detail(s: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&s) {
+        return format!("killed by signal {sig}");
+    }
+    s.code().map(|c| format!("exit code {c}")).unwrap_or_else(|| "unknown exit".into())
 }
 
 /// Sends a user message, starting Claude if needed.
@@ -308,6 +321,9 @@ fn handle(app: &Shared, id: &str, v: Value) {
                         w.session_id = sid;
                     }
                 });
+                if let (Some(cwd), Some(list)) = (v["cwd"].as_str(), v["slash_commands"].as_array()) {
+                    crate::complete::learn(app, cwd, list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
+                }
                 let first = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| !std::mem::replace(&mut p.started, true));
                 if first {
                     app.record(id, json!({"type": "awak_init", "model": v["model"], "cwd": v["cwd"],
@@ -340,7 +356,29 @@ fn handle(app: &Shared, id: &str, v: Value) {
         },
         "stream_event" => {
             let e = &v["event"];
-            if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
+            // A sub-agent's stream (parent_tool_use_id set) is not this chat's
+            // reply; it only shows in the activity line.
+            let sub = !v["parent_tool_use_id"].is_null();
+            if e["type"] == "content_block_start" {
+                // Long thinking or a slow tool shows no text for minutes: say
+                // what is going on instead of a bare "Working…".
+                let b = &e["content_block"];
+                let what = match b["type"].as_str().unwrap_or("") {
+                    "thinking" | "redacted_thinking" => Some("Thinking…".to_string()),
+                    "tool_use" | "server_tool_use" => Some(format!("Using {}", b["name"].as_str().unwrap_or("a tool"))),
+                    "text" if sub => Some("Writing…".to_string()),
+                    _ => None,
+                };
+                if let Some(w) = what {
+                    let w = if sub { format!("Sub-agent: {w}") } else { w };
+                    app.update(id, |ws| {
+                        if ws.status == Status::Working {
+                            ws.activity = w;
+                        }
+                    });
+                }
+            }
+            if !sub && e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
                 if let Some(t) = e["delta"]["text"].as_str() {
                     app.emit(Out::Delta { id: id.to_string(), text: t.to_string() });
                 }
@@ -359,6 +397,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
                 .and_then(|b| b["name"].as_str())
                 .map(str::to_string);
+            let sub = !v["parent_tool_use_id"].is_null();
             let (mut searches, mut greps) = (0u32, 0u32);
             for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
                 match b["name"].as_str().unwrap_or("") {
@@ -374,7 +413,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     w.preview = shorten(&text, 160);
                 }
                 if let Some(t) = tool {
-                    w.activity = format!("Using {t}");
+                    w.activity = if sub { format!("Sub-agent: Using {t}") } else { format!("Using {t}") };
                 }
                 if w.status != Status::Waiting {
                     w.status = Status::Working;
@@ -503,6 +542,38 @@ mod tests {
     /// A turn that ends while background sub-agents run is not the end:
     /// no Done, the session stays open, and the follow-up turn (after the
     /// tasks report back) is the real reply.
+    /// While no text streams (thinking, tools, sub-agents), the activity
+    /// line says what is going on; a sub-agent's text stays out of the chat.
+    #[test]
+    fn activity_while_quiet() {
+        let dir = std::env::temp_dir().join(format!("awak-act-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            created_at: now, updated_at: now,
+        });
+        let mut bus = app.tx.subscribe();
+        let start = |b: Value, parent: Value| json!({"type": "stream_event", "parent_tool_use_id": parent,
+            "event": {"type": "content_block_start", "index": 0, "content_block": b}});
+        handle(&app, "w1", start(json!({"type": "thinking"}), Value::Null));
+        assert_eq!(app.get("w1").unwrap().activity, "Thinking…");
+        handle(&app, "w1", start(json!({"type": "tool_use", "name": "Agent"}), Value::Null));
+        assert_eq!(app.get("w1").unwrap().activity, "Using Agent");
+        handle(&app, "w1", start(json!({"type": "tool_use", "name": "Bash"}), json!("toolu_1")));
+        assert_eq!(app.get("w1").unwrap().activity, "Sub-agent: Using Bash");
+        while bus.try_recv().is_ok() {}
+        handle(&app, "w1", json!({"type": "stream_event", "parent_tool_use_id": "toolu_1",
+            "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "sub-agent notes"}}}));
+        assert!(!std::iter::from_fn(|| bus.try_recv().ok()).any(|o| matches!(o, Out::Delta { .. })), "a sub-agent's text leaked into the chat");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn background_tasks_keep_the_turn_open() {
         let dir = std::env::temp_dir().join(format!("awak-bg-test-{}", std::process::id()));

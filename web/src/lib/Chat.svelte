@@ -67,7 +67,7 @@
           out.push({ k: 'sys', text: `Claude started${ev.model ? ' · ' + ev.model : ''}` })
           break
         case 'awak_exit':
-          out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : 'Claude exited with an error', err: !ev.ok })
+          out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
           break
         case 'awak_stderr':
           out.push({ k: 'sys', text: ev.text, err: true })
@@ -113,6 +113,23 @@
   /** Enter sends (also on the iPad); Shift+Enter starts a new line. Not while
    * an input method (Japanese, Chinese…) is composing: its Enter picks a word. */
   function onKey(e: KeyboardEvent) {
+    if (sugg.length && !e.isComposing) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        sel = (sel + (e.key === 'ArrowDown' ? 1 : sugg.length - 1)) % sugg.length
+        return
+      }
+      if ((e.key === 'Tab' && !e.shiftKey) || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault()
+        pick(sugg[sel])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        sugg = []
+        return
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) send(e)
     // Tab goes to Send. Safari (iPad, Mac) leaves buttons out of the Tab
     // order unless a setting is on, so move the focus explicitly.
@@ -123,6 +140,56 @@
   }
   let sendBtn: HTMLButtonElement | undefined = $state()
   let box: HTMLTextAreaElement | undefined = $state()
+
+  // Completion, like Claude Code's prompt: `/` at the start of the message
+  // suggests commands and skills, `@` suggests paths in the folder.
+  let sugg: string[] = $state([])
+  let sel = $state(0)
+  let tokStart = 0
+  let tokEnd = 0
+  let reqNo = 0
+  /** The `/` or `@` token ending at the cursor (same rules as complete.rs). */
+  function tokenAt(t: string, cur: number): [number, string] | null {
+    const before = t.slice(0, cur)
+    const m = /\S*$/.exec(before)!
+    const tok = m[0]
+    if (tok.startsWith('@') || (tok.startsWith('/') && !before.slice(0, m.index).trim())) return [m.index, tok]
+    return null
+  }
+  async function suggest() {
+    if (!box) return
+    const n = ++reqNo
+    const cur = box.selectionStart ?? 0
+    const at = box.selectionEnd === cur ? tokenAt(text, cur) : null
+    if (!at) {
+      sugg = []
+      return
+    }
+    tokStart = at[0]
+    tokEnd = cur
+    try {
+      const r = await api<{ items: string[] }>('POST', `/api/workspaces/${ws.id}/complete`, { token: at[1] })
+      if (n !== reqNo) return
+      // Nothing to add when the only match is what is typed already.
+      sugg = r.items.length === 1 && r.items[0] === at[1] ? [] : r.items
+      sel = 0
+    } catch {
+      sugg = []
+    }
+  }
+  function pick(item: string) {
+    if (!box) return
+    // A folder keeps completing; anything else ends with a space.
+    const add = item.endsWith('/') ? item : item + ' '
+    text = text.slice(0, tokStart) + add + text.slice(tokEnd)
+    sugg = []
+    const at = tokStart + add.length
+    tick().then(() => {
+      box?.focus()
+      box?.setSelectionRange(at, at)
+      if (add.endsWith('/')) suggest()
+    })
+  }
 
   let copied = $state(-1)
   /** Copies a reply as Markdown (the clipboard API needs HTTPS; fall back). */
@@ -215,6 +282,15 @@
 <!-- Not a <form>, and marked as no-autofill: Chrome on iPad shows its
      AutoFill bar (passwords, cards, addresses) over form fields, covering
      the message box. -->
+{#if sugg.length}
+  <ul class="sugg" role="listbox" aria-label="Suggestions">
+    {#each sugg as item, i}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <li role="option" aria-selected={i === sel} class:on={i === sel} onmousedown={(e) => { e.preventDefault(); pick(item) }}>{item}</li>
+    {/each}
+    <li class="hint" aria-hidden="true">↑↓ to choose · Tab or Enter to insert · Esc to close</li>
+  </ul>
+{/if}
 <div class="composer" role="group" aria-label="Message">
   <button type="button" class="ghost attach" onclick={() => pickFiles(box)} title="Attach files (or paste / drop them in the message)" aria-label="Attach files">📎</button>
   <textarea
@@ -222,6 +298,9 @@
     bind:this={box}
     use:attachable
     onkeydown={onKey}
+    oninput={suggest}
+    onclick={suggest}
+    onblur={() => setTimeout(() => (sugg = []), 150)}
     enterkeyhint="send"
     name="awak-message"
     autocomplete="off"
@@ -390,6 +469,38 @@
   .composer button:focus-visible {
     outline: 2px solid var(--fg);
     outline-offset: 2px;
+  }
+  .sugg {
+    list-style: none;
+    margin: 0 max(12px, calc((100% - 860px) / 2)) -1px;
+    padding: 4px;
+    max-height: 40vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 13px;
+  }
+  .sugg li {
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sugg li.on {
+    background: var(--accent);
+    color: #1a1a1a;
+  }
+  .sugg li.hint {
+    cursor: default;
+    opacity: 0.55;
+    font-family: inherit;
+    font-size: 11.5px;
+    padding-top: 6px;
   }
   .attach {
     align-self: flex-end;

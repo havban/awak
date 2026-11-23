@@ -206,6 +206,11 @@ pub enum Msg {
     Updated(Result<String, String>),
     Restart,
     Keyboard(keyboard::Event),
+    /// Completion list: move the highlight, insert one (usize::MAX: the
+    /// highlighted one), or close it.
+    SuggMove(i32),
+    SuggPick(usize),
+    SuggClose,
     /// The window is up (macOS has finished launching the app).
     Opened,
     /// A file dropped on the window: its path goes in the open message box.
@@ -433,6 +438,11 @@ pub struct Gui {
     pub page: Page,
     pub logs: HashMap<String, ChatLog>,
     pub composer: text_editor::Content,
+    /// Completions for the `/command` or `@path` at the composer's cursor
+    /// (complete.rs), the highlighted one, and the token's byte range.
+    pub sugg: Vec<String>,
+    pub sugg_sel: usize,
+    sugg_tok: (usize, usize),
     pub quick: String,
     pub menu: bool,
     pub rename: String,
@@ -529,6 +539,9 @@ impl Gui {
             page: Page::Workspace,
             logs: HashMap::new(),
             composer: text_editor::Content::new(),
+            sugg: vec![],
+            sugg_sel: 0,
+            sugg_tok: (0, 0),
             quick: String::new(),
             menu: false,
             rename: String::new(),
@@ -855,6 +868,47 @@ impl Gui {
         }
     }
 
+    /// Looks for a `/command` or `@path` at the composer's cursor and lists
+    /// what it completes to.
+    fn refresh_sugg(&mut self) {
+        self.sugg.clear();
+        let Some(w) = self.selected.as_ref().and_then(|id| self.app.get(id)) else { return };
+        let c = self.composer.cursor();
+        if c.selection.is_some() {
+            return;
+        }
+        let text = self.composer.text();
+        let off = text.split('\n').take(c.position.line).map(|l| l.len() + 1).sum::<usize>() + c.position.column;
+        let Some((start, tok)) = crate::complete::token_at(&text, off) else { return };
+        let items = crate::complete::suggest(&self.app, &w.cwd, tok);
+        if items.len() == 1 && items[0] == tok {
+            return;
+        }
+        self.sugg = items;
+        self.sugg_sel = 0;
+        self.sugg_tok = (start, off.min(text.len()));
+    }
+
+    /// Replaces the token being typed with suggestion `i`.
+    fn pick_sugg(&mut self, i: usize) {
+        let Some(item) = self.sugg.get(i).cloned() else { return };
+        let text = self.composer.text();
+        let (start, end) = self.sugg_tok;
+        let (Some(a), Some(b)) = (text.get(..start), text.get(end..)) else { return };
+        // A folder keeps completing; anything else ends with a space.
+        let add = if item.ends_with('/') { item } else { format!("{item} ") };
+        let new = format!("{a}{add}{b}");
+        let at = a.len() + add.len();
+        let line = new[..at].matches('\n').count();
+        let column = at - new[..at].rfind('\n').map_or(0, |i| i + 1);
+        self.composer = text_editor::Content::with_text(&new);
+        self.composer.move_to(text_editor::Cursor { position: text_editor::Position { line, column }, selection: None });
+        self.sugg.clear();
+        if add.ends_with('/') {
+            self.refresh_sugg();
+        }
+    }
+
     fn field(&mut self, f: Field) -> &mut text_editor::Content {
         match f {
             Field::Composer => &mut self.composer,
@@ -1080,7 +1134,16 @@ impl Gui {
                 self.menu = false;
                 self.page = Page::Schedules;
             }
-            Msg::Composer(a) => self.composer.perform(a),
+            Msg::Composer(a) => {
+                self.composer.perform(a);
+                self.refresh_sugg();
+            }
+            Msg::SuggMove(d) => {
+                let n = self.sugg.len().max(1) as i32;
+                self.sugg_sel = (self.sugg_sel as i32 + d).rem_euclid(n) as usize;
+            }
+            Msg::SuggPick(i) => self.pick_sugg(if i == usize::MAX { self.sugg_sel } else { i }),
+            Msg::SuggClose => self.sugg.clear(),
             Msg::Send => {
                 let text = self.composer.text().trim().to_string();
                 let Some(id) = self.selected.clone() else { return Task::none() };
@@ -1088,6 +1151,7 @@ impl Gui {
                     return Task::none();
                 }
                 self.composer = text_editor::Content::new();
+                self.sugg.clear();
                 self.follow = true;
                 let app = self.app.clone();
                 return Task::perform(
@@ -1751,6 +1815,29 @@ mod tests {
             let _ = gui.update(Msg::Bus(out));
         }
         assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
+    }
+
+    /// `/` in the composer lists commands; Down + Enter inserts the second.
+    #[test]
+    fn completes_commands() {
+        let app = sample_app(&std::env::temp_dir().join("awak-complete-test"));
+        crate::complete::learn(&app, "/home/dev/projects/shop", vec!["compact".into(), "code-review".into(), "simplify".into()]);
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.select("d4".into());
+        for c in "/co".chars() {
+            let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+        assert_eq!(gui.sugg, ["/compact", "/code-review"]);
+        let _ = gui.update(Msg::SuggMove(1));
+        let _ = gui.update(Msg::SuggPick(usize::MAX));
+        assert_eq!(gui.composer.text(), "/code-review ");
+        assert!(gui.sugg.is_empty());
+        let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert('x'))));
+        assert_eq!(gui.composer.text(), "/code-review x", "the cursor is after the inserted command");
+        // Mid-message, `/` is just a slash.
+        gui.composer = text_editor::Content::with_text("see a/");
+        let _ = gui.update(Msg::Composer(text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
+        assert!(gui.sugg.is_empty());
     }
 
     /// Claude's questions: options, multi-select and typed answers.

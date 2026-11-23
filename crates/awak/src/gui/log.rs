@@ -297,8 +297,12 @@ impl ChatLog {
             }
             "awak_exit" => {
                 let ok = ev["ok"].as_bool().unwrap_or(false);
-                let text = if ok { "Claude stopped" } else { "Claude exited with an error" };
-                self.items.push(Item::Sys { text: text.into(), err: !ok });
+                let text = match (ok, ev["detail"].as_str()) {
+                    (true, _) => "Claude stopped".to_string(),
+                    (false, Some(d)) => format!("Claude exited with an error ({d})"),
+                    (false, None) => "Claude exited with an error".to_string(),
+                };
+                self.items.push(Item::Sys { text, err: !ok });
             }
             "awak_stderr" => {
                 self.items.push(Item::Sys { text: clip(ev["text"].as_str().unwrap_or("")), err: true });

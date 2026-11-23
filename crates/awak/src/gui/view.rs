@@ -496,6 +496,7 @@ impl Gui {
             .on_scroll(|v| Msg::LogScrolled(v.absolute_offset_reversed().y < 48.0))
             .height(Length::Fill);
 
+        let suggesting = !self.sugg.is_empty();
         let editor = text_editor(&self.composer)
             .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)" })
             .on_action(Msg::Composer)
@@ -504,8 +505,20 @@ impl Gui {
             .max_height(260)
             .padding(10)
             .style(editor_style)
-            .key_binding(|kp| {
+            .key_binding(move |kp| {
                 let focused = matches!(kp.status, text_editor::Status::Focused { .. });
+                if focused && suggesting {
+                    use keyboard::key::Named;
+                    match kp.key {
+                        keyboard::Key::Named(Named::ArrowDown) => return Some(text_editor::Binding::Custom(Msg::SuggMove(1))),
+                        keyboard::Key::Named(Named::ArrowUp) => return Some(text_editor::Binding::Custom(Msg::SuggMove(-1))),
+                        keyboard::Key::Named(Named::Tab | Named::Enter) if !kp.modifiers.shift() => {
+                            return Some(text_editor::Binding::Custom(Msg::SuggPick(usize::MAX)));
+                        }
+                        keyboard::Key::Named(Named::Escape) => return Some(text_editor::Binding::Custom(Msg::SuggClose)),
+                        _ => {}
+                    }
+                }
                 if focused && kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
                     Some(text_editor::Binding::Custom(Msg::Send))
                 } else if super::is_paste(&kp) {
@@ -516,7 +529,8 @@ impl Gui {
             });
         let send = button(text("Send").font(BOLD)).padding([10, 18]).style(btn("primary")).on_press(Msg::Send);
         let composer = container(
-            container(container(row![editor, send].spacing(8).align_y(Alignment::End)).max_width(900)).center_x(Length::Fill),
+            container(container(column![self.suggestions(), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
+                .center_x(Length::Fill),
         )
         .padding([10, 16])
         .style(|_| container::Style {
@@ -529,6 +543,19 @@ impl Gui {
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// The completion list above the composer (empty when closed).
+    fn suggestions(&self) -> Element<'_, Msg> {
+        if self.sugg.is_empty() {
+            return space::vertical().height(0).into();
+        }
+        let mut col = Column::new().spacing(2);
+        for (i, s) in self.sugg.iter().enumerate() {
+            let kind = if i == self.sugg_sel { "primary" } else { "ghost" };
+            col = col.push(button(text(s.as_str()).font(MONO).size(13)).padding([4, 10]).width(Length::Fill).style(btn(kind)).on_press(Msg::SuggPick(i)));
+        }
+        col.push(muted("↑↓ to choose · Tab or Enter to insert · Esc to close").size(11.5)).into()
     }
 
     /// A chat item with its right-click menu, or as selectable text.

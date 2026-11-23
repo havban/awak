@@ -236,6 +236,8 @@ pub struct App {
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
     pub jobs: Mutex<Vec<crate::crew::Job>>,
+    /// Slash commands per folder, for completion (complete.rs).
+    pub commands: Mutex<crate::complete::Commands>,
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
@@ -260,6 +262,7 @@ impl App {
         let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
         let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
         let usages: HashMap<String, Usage> = read_json(&data.join("usage.json")).unwrap_or_default();
+        let commands = crate::complete::load(&data);
         let (tx, _) = broadcast::channel(1024);
         Ok(App {
             socket: crate::ipc::socket_path(&data),
@@ -277,6 +280,7 @@ impl App {
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
             jobs: Mutex::new(jobs),
+            commands: Mutex::new(commands),
             seq: Mutex::new(0),
         })
     }

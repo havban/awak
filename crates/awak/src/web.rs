@@ -92,6 +92,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/ask", post(ask))
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
         .route("/api/workspaces/{id}/send", post(send))
+        .route("/api/workspaces/{id}/complete", post(complete))
         .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)))
         .route("/api/workspaces/{id}/perm", post(perm))
         .route("/api/workspaces/{id}/do/{action}", post(action))
@@ -334,6 +335,19 @@ async fn send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<Send
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
     ops::send(&web.app, &w.id, &b.text, None, false, None).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct CompleteBody {
+    token: String,
+}
+
+/// Suggestions for the `/command` or `@path` being typed (complete.rs).
+async fn complete(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CompleteBody>) -> Res<Json<Value>> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    let app = web.app.clone();
+    let items = tokio::task::spawn_blocking(move || crate::complete::suggest(&app, &w.cwd, &b.token)).await.map_err(bad)?;
+    Ok(Json(json!({ "items": items })))
 }
 
 /// Largest file the web app may attach (pasted, dropped or picked).
