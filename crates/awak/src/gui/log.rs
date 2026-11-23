@@ -29,6 +29,9 @@ pub struct Sub {
     pub uses: u64,
     pub task_id: Option<String>,
     pub items: Vec<Item>,
+    /// Its progress lines, in order. An agent started by a sub-agent sends
+    /// no messages of its own, only these.
+    pub history: Vec<String>,
 }
 
 /// The answer to one of Claude's questions: options picked, plus anything
@@ -342,6 +345,9 @@ impl ChatLog {
                     }
                     "task_progress" => {
                         s.progress = ev["description"].as_str().unwrap_or("").to_string();
+                        if !s.progress.is_empty() && s.history.last() != Some(&s.progress) {
+                            s.history.push(s.progress.clone());
+                        }
                         s.tokens = ev["usage"]["total_tokens"].as_u64().unwrap_or(s.tokens);
                         s.uses = ev["usage"]["tool_uses"].as_u64().unwrap_or(s.uses);
                     }

@@ -66,6 +66,8 @@
     tokens?: number
     uses?: number
     children: Item[]
+    /** Progress lines in order: an agent a sub-agent started has no messages of its own. */
+    history: string[]
   }
 
   const items = $derived.by(() => {
@@ -87,7 +89,7 @@
             if (b.type === 'text' && b.text?.trim()) into.push({ k: 'text', text: b.text })
             else if (b.type === 'thinking' && b.thinking?.trim()) into.push({ k: 'thinking', text: b.thinking })
             else if (b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task')) {
-              const a: Agent = { k: 'agent', block: b, desc: b.input?.description ?? 'sub-agent', kind: b.input?.subagent_type ?? '', status: 'running', children: [] }
+              const a: Agent = { k: 'agent', block: b, desc: b.input?.description ?? 'sub-agent', kind: b.input?.subagent_type ?? '', status: 'running', children: [], history: [] }
               agents.set(b.id, a)
               tools.set(b.id, a)
               into.push(a)
@@ -109,7 +111,7 @@
           // A task started some other way (e.g. a multi-agent step, as a code
           // review runs): its own card, in the main list.
           if (!a && ev.subtype === 'task_started' && ev.task_id) {
-            a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? ev.task_type ?? 'Task', status: 'running', children: [] }
+            a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? ev.task_type ?? 'Task', status: 'running', children: [], history: [] }
             out.push(a)
           }
           if (!a) break
@@ -120,6 +122,7 @@
           if (ev.subtype === 'task_started') a.desc = ev.description || a.desc
           if (ev.subtype === 'task_progress') {
             a.progress = ev.description
+            if (ev.description && a.history.at(-1) !== ev.description) a.history.push(ev.description)
             a.tokens = ev.usage?.total_tokens
             a.uses = ev.usage?.tool_uses
           }
@@ -374,7 +377,9 @@
         </summary>
         <div class="children">
           {#each it.children as c, j (j)}{@render entry(c, i * 1000 + j + 1)}{/each}
-          {#if !it.children.length}<div class="sys">No steps yet.</div>{/if}
+          {#if !it.children.length}
+            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">No steps yet.</div>{/each}
+          {/if}
         </div>
         {#if it.status === 'running' && !readonly}
           <div class="tell">
@@ -644,6 +649,7 @@
   .agent .astate { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agent .ameta { color: var(--muted); font-size: 11.5px; }
   .agent .children { padding: 4px 10px 8px 18px; border-top: 1px solid var(--border); }
+  .agent .hist { color: var(--muted); font-size: 12.5px; padding: 1px 0; }
   .agent .tell { display: flex; gap: 6px; padding: 0 10px 10px 18px; }
   .agent .tell input { flex: 1; }
   .attach {

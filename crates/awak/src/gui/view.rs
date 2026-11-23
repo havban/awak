@@ -753,7 +753,14 @@ impl Gui {
                 });
             }
             if s.items.is_empty() {
-                steps = steps.push(muted("No steps yet.").size(12));
+                // No messages of its own (an agent a sub-agent started): its
+                // progress lines are its steps.
+                if s.history.is_empty() {
+                    steps = steps.push(muted("No steps yet.").size(12));
+                }
+                for h in &s.history {
+                    steps = steps.push(muted(format!("· {}", crate::app::shorten(h, 140))).size(12.5));
+                }
             }
             col = col.push(steps);
         }

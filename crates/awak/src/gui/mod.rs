@@ -2104,6 +2104,23 @@ mod tests {
         assert!(!log.sub_open(agents[0]), "a finished sub-agent starts folded");
     }
 
+    /// A sub-agent that starts its own (real recording, two levels): the
+    /// inner one nests in the outer card, with its progress lines as steps.
+    #[test]
+    fn subagent_of_a_subagent() {
+        let evs: Vec<serde_json::Value> = include_str!("testdata/subagent2.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let log = ChatLog::from_events(&evs);
+        let top: Vec<&str> = log.items.iter().filter_map(|i| if let log::Item::Agent { id } = i { Some(id.as_str()) } else { None }).collect();
+        assert_eq!(top.len(), 1, "one card in the main chat");
+        let outer = &log.subs[top[0]];
+        let inner: Vec<&str> = outer.items.iter().filter_map(|i| if let log::Item::Agent { id } = i { Some(id.as_str()) } else { None }).collect();
+        assert_eq!(inner.len(), 1, "the inner agent's card is inside the outer one");
+        let i = &log.subs[inner[0]];
+        assert_eq!((i.kind.as_str(), i.status.as_str()), ("Explore", "completed"));
+        assert!(i.history.iter().any(|h| h.starts_with("Running Count regular files")), "{:?}", i.history);
+        assert_eq!(outer.status, "completed");
+    }
+
     /// Agents started by something other than an Agent call (a multi-agent
     /// step, as a code review runs) get cards too, with their progress.
     #[test]
