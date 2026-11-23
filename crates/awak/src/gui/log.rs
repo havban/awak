@@ -305,10 +305,32 @@ impl ChatLog {
                 }
             }
             "system" => {
-                let key = ev["tool_use_id"].as_str().map(str::to_string).or_else(|| ev["task_id"].as_str().and_then(|t| self.tasks.get(t).cloned()));
+                let task = ev["task_id"].as_str().map(str::to_string);
+                let tool = ev["tool_use_id"].as_str().map(str::to_string);
+                // The card: the Agent call's, or (a task started some other way,
+                // e.g. by a multi-agent step) its own, under the call that
+                // started it or in the main list.
+                let mut key = task.as_ref().and_then(|t| self.tasks.get(t).cloned()).or_else(|| tool.clone().filter(|t| self.subs.contains_key(t)));
+                if key.is_none() && ev["subtype"] == "task_started" {
+                    if let Some(t) = &task {
+                        let k = format!("task:{t}");
+                        self.subs.insert(
+                            k.clone(),
+                            Sub {
+                                desc: ev["description"].as_str().unwrap_or("task").to_string(),
+                                kind: ev["subagent_type"].as_str().or(ev["task_type"].as_str()).unwrap_or("Task").to_string(),
+                                status: "running".into(),
+                                ..Sub::default()
+                            },
+                        );
+                        let at = tool.as_ref().and_then(|t| self.tools.get(t)).map(|(c, _)| c.clone()).unwrap_or(None);
+                        self.list(&at).push(Item::Agent { id: k.clone() });
+                        key = Some(k);
+                    }
+                }
                 let Some(key) = key else { return };
-                if let Some(t) = ev["task_id"].as_str() {
-                    self.tasks.insert(t.to_string(), key.clone());
+                if let Some(t) = &task {
+                    self.tasks.insert(t.clone(), key.clone());
                 }
                 let Some(s) = self.subs.get_mut(&key) else { return };
                 match ev["subtype"].as_str().unwrap_or("") {

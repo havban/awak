@@ -2104,6 +2104,25 @@ mod tests {
         assert!(!log.sub_open(agents[0]), "a finished sub-agent starts folded");
     }
 
+    /// Agents started by something other than an Agent call (a multi-agent
+    /// step, as a code review runs) get cards too, with their progress.
+    #[test]
+    fn tasks_from_a_multi_agent_step() {
+        let evs = vec![
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_W", "name": "Workflow", "input": {"name": "review"}}]}}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "toolu_W", "description": "Review correctness", "subagent_type": "general-purpose", "task_type": "local_agent"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "t2", "tool_use_id": "toolu_W", "description": "Review security", "subagent_type": "general-purpose", "task_type": "local_agent"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "t2", "tool_use_id": "toolu_W", "description": "Reading auth.rs", "usage": {"total_tokens": 9000, "tool_uses": 2}}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": "toolu_W", "status": "completed"}),
+        ];
+        let log = ChatLog::from_events(&evs);
+        let cards: Vec<&log::Sub> = log.items.iter().filter_map(|i| if let log::Item::Agent { id } = i { log.subs.get(id) } else { None }).collect();
+        let got: Vec<(&str, &str, &str)> = cards.iter().map(|s| (s.desc.as_str(), s.status.as_str(), s.progress.as_str())).collect();
+        assert_eq!(got, [("Review correctness", "completed", ""), ("Review security", "running", "Reading auth.rs")]);
+        assert_eq!(cards[1].uses, 2);
+        assert!(matches!(&log.items[0], log::Item::Tool { name, .. } if name == "Workflow"), "the step itself stays, cards after it");
+    }
+
     /// The update button's states; after an install the restart waits for
     /// busy chats (a restart would cut their reply short).
     #[test]

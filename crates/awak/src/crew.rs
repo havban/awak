@@ -1058,6 +1058,7 @@ while IFS= read -r line; do
   echo "${CLAUDE_CONFIG_DIR:-default} $line" >> "$LOG"
   case "$line" in
     *'"/compact"'*)
+      sleep 1
       echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":'$ctx',"post_tokens":6000}}'
       ctx=6000
       echo '{"type":"result","subtype":"success","result":"","is_error":false}' ;;
@@ -1226,6 +1227,23 @@ done
         assert_eq!(dones, 2, "the compaction is not a reply of its own");
         let notes: Vec<String> = app.events(&w.id, 100).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
         assert!(notes.iter().any(|n| n == "Compacted: 200k → 6k context"), "{notes:?}");
+
+        // Two messages close together over the limit: one /compact, not two
+        // (the second waits behind the first one's compaction).
+        app.update(&w.id, |x| x.context_tokens = 180_000);
+        ops::deliver(&app, &w.id, "third", None).await.unwrap();
+        ops::deliver(&app, &w.id, "fourth", None).await.unwrap();
+        wait_for("both replies", || std::fs::read_to_string(&log).unwrap().contains("fourth") && get(&app).status == Status::Idle).await;
+        let compacts = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("/compact")).count();
+        assert_eq!(compacts, 2, "one for 'second', one for 'third'; none more for 'fourth'");
+        assert!(!app.events(&w.id, 200).iter().any(|e| e["type"] == "assistant" && e.to_string().contains("Not enough messages")));
+
+        // A sub-agent's context is not the conversation's.
+        let before = get(&app).context_tokens;
+        crate::chat::handle_for_test(&app, &w.id, json!({"type": "assistant", "parent_tool_use_id": "toolu_x",
+            "message": {"content": [{"type": "text", "text": "diff read"}], "usage": {"input_tokens": 400000, "output_tokens": 10}}}));
+        assert_eq!(get(&app).context_tokens, before);
+        app.update(&w.id, |x| x.status = Status::Idle);
 
         // Grow it again, then move to "home": /compact runs on work first.
         app.update(&w.id, |x| x.context_tokens = 90_000);

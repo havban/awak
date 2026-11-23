@@ -105,7 +105,13 @@
           }
           break
         case 'system': {
-          const a = (ev.tool_use_id && agents.get(ev.tool_use_id)) || byTask.get(ev.task_id)
+          let a = byTask.get(ev.task_id) || (ev.tool_use_id && agents.get(ev.tool_use_id))
+          // A task started some other way (e.g. a multi-agent step, as a code
+          // review runs): its own card, in the main list.
+          if (!a && ev.subtype === 'task_started' && ev.task_id) {
+            a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? ev.task_type ?? 'Task', status: 'running', children: [] }
+            out.push(a)
+          }
           if (!a) break
           if (ev.task_id) {
             a.taskId = ev.task_id

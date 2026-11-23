@@ -209,7 +209,10 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
 /// Sends a user message, starting Claude if needed. A chat grown past the
 /// compaction limit is compacted first (the message waits behind it).
 pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
-    if too_big(app, w) {
+    // Not while a compaction is still on its way (a message sent right
+    // after another): that one already covers it.
+    let pending = app.procs.lock().unwrap().get(&w.id).is_some_and(|p| p.compacting);
+    if too_big(app, w) && !pending {
         compact(app, w, None)?;
     }
     ensure(app, w)?;
@@ -502,7 +505,11 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 if w.status != Status::Waiting {
                     w.status = Status::Working;
                 }
-                if context > 0 {
+                // The conversation's own context: a sub-agent's (often big:
+                // a code review reads whole diffs) is not what the next
+                // message carries, and counting it made awak compact again
+                // and again.
+                if context > 0 && !sub {
                     w.context_tokens = context;
                 }
                 w.search_calls += searches;
@@ -675,6 +682,11 @@ fn handle(app: &Shared, id: &str, v: Value) {
         }
         _ => {}
     }
+}
+
+#[cfg(test)]
+pub fn handle_for_test(app: &Shared, id: &str, v: Value) {
+    handle(app, id, v)
 }
 
 #[cfg(test)]
