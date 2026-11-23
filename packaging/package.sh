@@ -8,7 +8,8 @@ version=$(grep -m1 '^version' crates/awak/Cargo.toml | cut -d'"' -f2)
 rm -rf dist && mkdir -p dist
 case "$1" in
 macos)
-  cp target/aarch64-apple-darwin/release/awak "dist/awak-$version-macos"
+  # PROFILE: the cargo profile it was built with (release, or mac).
+  cp "target/aarch64-apple-darwin/${PROFILE:-release}/awak" "dist/awak-$version-macos"
   # Ad-hoc signature (Apple Silicon refuses unsigned code); not notarized.
   codesign --force --sign - "dist/awak-$version-macos"
   lipo -info "dist/awak-$version-macos"
