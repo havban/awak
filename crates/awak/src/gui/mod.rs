@@ -487,6 +487,21 @@ pub struct Gui {
     pub crew_folder: Option<String>,
 }
 
+/// Tells macOS which app sends awak's notifications, before the first one.
+/// Without it, mac-notification-sys asks AppleScript for the id of an app
+/// named "use_default", and macOS shows a "Where is use_default?" picker.
+/// awak.app (from `awak install`) when it is there, so notifications carry
+/// awak's icon; otherwise Finder, the library's own fallback.
+#[cfg(target_os = "macos")]
+fn notify_as_awak() {
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let installed = [home.join("Applications/awak.app"), "/Applications/awak.app".into()].iter().any(|p| p.exists());
+    let _ = notify_rust::set_application(if installed { "dev.awak.app" } else { "com.apple.Finder" });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn notify_as_awak() {}
+
 /// Remembers the selected workspace and last folder between runs.
 fn ui_state_path(app: &Shared) -> std::path::PathBuf {
     app.data.join("ui.json")
@@ -496,6 +511,7 @@ impl Gui {
     pub fn new(app: Shared) -> (Self, Task<Msg>) {
         let usages = app.usages.lock().unwrap().clone();
         crate::icon::set_dock_icon();
+        notify_as_awak();
         let ui: serde_json::Value = std::fs::read_to_string(ui_state_path(&app))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
