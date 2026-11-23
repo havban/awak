@@ -1286,6 +1286,10 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            iced::widget::checkbox(s.auto_approve_readonly)
+                .label("Allow read-only commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks")
+                .on_toggle(|on| Msg::SetField(SettingsField::AutoReadonly(on)))
+                .text_size(14),
             iced::widget::checkbox(s.rag)
                 .label("Give agents the search tool over their folder and your knowledge folders, so they read less to find things")
                 .on_toggle(|on| Msg::SetField(SettingsField::Rag(on)))

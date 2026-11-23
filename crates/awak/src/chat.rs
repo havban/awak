@@ -511,6 +511,19 @@ fn handle(app: &Shared, id: &str, v: Value) {
         "control_request" => {
             let r = &v["request"];
             if r["subtype"] == "can_use_tool" {
+                // Read-only actions, if the user asked awak to allow those.
+                let tool = r["tool_name"].as_str().unwrap_or("");
+                if tool != "AskUserQuestion" && app.settings().auto_approve_readonly && crate::readonly::safe(tool, &r["input"]) {
+                    let response = json!({"behavior": "allow", "updatedInput": r["input"]});
+                    write(app, id, json!({"type": "control_response",
+                        "response": {"subtype": "success", "request_id": v["request_id"], "response": response}}));
+                    let desc = match tool {
+                        "Bash" => r["input"]["command"].as_str().unwrap_or("").to_string(),
+                        _ => r["input"]["file_path"].as_str().or(r["input"]["pattern"].as_str()).unwrap_or("").to_string(),
+                    };
+                    app.record(id, json!({"type": "awak_note", "text": format!("Auto-allowed (read-only) {tool}: {}", shorten(&desc, 160))}));
+                    return;
+                }
                 let pending = json!({
                     "request_id": v["request_id"],
                     "tool_name": r["tool_name"],

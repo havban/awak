@@ -22,6 +22,7 @@ mod ipc;
 mod ops;
 mod push;
 mod rag;
+mod readonly;
 mod sched;
 mod stats;
 mod term;

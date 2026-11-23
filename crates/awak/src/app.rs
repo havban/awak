@@ -170,6 +170,9 @@ pub struct Settings {
     /// Compact a chat (on its old account) before it moves to another one,
     /// so the new account starts from the summary.
     pub compact_on_switch: bool,
+    /// Allow read-only actions without asking (readonly.rs): for accounts
+    /// that ask before every command. Off unless turned on.
+    pub auto_approve_readonly: bool,
 }
 
 impl Default for Settings {
@@ -193,6 +196,7 @@ impl Default for Settings {
             knowledge: vec![],
             compact_at_tokens: 150_000,
             compact_on_switch: true,
+            auto_approve_readonly: false,
         }
     }
 }

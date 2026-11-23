@@ -429,6 +429,7 @@ pub enum SettingsField {
     IdleStop(u32),
     CompactAt(u64),
     CompactOnSwitch(bool),
+    AutoReadonly(bool),
     Rag(bool),
     CrewLimit(u8),
     Folder(String),
@@ -1197,6 +1198,7 @@ impl Gui {
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
+                    SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
                     SettingsField::Rag(on) => s.rag = on,
                 }
             }

@@ -1055,6 +1055,51 @@ done
         p.display().to_string()
     }
 
+    /// With auto-approval on, a read-only command is allowed by awak and
+    /// noted; a write still waits for the user.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn read_only_commands_are_allowed() {
+        let dir = std::env::temp_dir().join("awak-readonly-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let log = dir.join("stdin.log");
+        let p = dir.join("fake-claude-perm");
+        std::fs::write(
+            &p,
+            format!(
+                r#"#!/bin/sh
+echo '{{"type":"system","subtype":"init","session_id":"s1","model":"fake"}}'
+while IFS= read -r line; do
+  echo "$line" >> {log}
+  case "$line" in
+    *'"type":"user"'*)
+      echo '{{"type":"control_request","request_id":"r1","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"git log --oneline | head -3"}}}}}}'
+      echo '{{"type":"control_request","request_id":"r2","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"rm -rf build"}}}}}}' ;;
+  esac
+done
+"#,
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), p.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        app.save_settings(crate::app::Settings { auto_approve_readonly: true, ..Default::default() });
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..NewWs::default() }).await.unwrap();
+        ops::deliver(&app, &w.id, "look around", None).await.unwrap();
+        wait_for("the write to wait", || app.get(&w.id).is_some_and(|w| w.pending.len() == 1)).await;
+        let w2 = app.get(&w.id).unwrap();
+        assert_eq!(w2.pending[0]["request_id"], "r2", "rm still asks");
+        wait_for("the allow to reach claude", || std::fs::read_to_string(&log).is_ok_and(|s| s.contains("control_response"))).await;
+        let sent = std::fs::read_to_string(&log).unwrap();
+        assert!(sent.contains(r#""request_id":"r1""#) && sent.contains(r#""behavior":"allow""#), "{sent}");
+        assert!(!sent.contains(r#""request_id":"r2""#), "nothing answered for rm");
+        let notes: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (read-only) Bash: git log")), "{notes:?}");
+        ops::stop(&app, &w.id);
+    }
+
     /// Over the limit, the next message is preceded by /compact, which is
     /// not a reply of its own; moving a big chat compacts on the old account.
     #[tokio::test(flavor = "multi_thread")]

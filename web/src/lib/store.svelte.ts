@@ -115,6 +115,7 @@ export interface Settings {
   rag: boolean
   compact_at_tokens: number
   compact_on_switch: boolean
+  auto_approve_readonly: boolean
   knowledge: string[]
 }
 
