@@ -421,3 +421,104 @@ mod tests {
         assert_eq!(r.link_at_cursor(), None);
     }
 }
+
+/// Shows the hand pointer over a link in a reply. The text editor always
+/// asks for the text cursor; this wrapper asks for the hand instead while
+/// `on` (the view sets it when the pointer is over a link, see
+/// `Rich::link_under`), and passes everything else through.
+pub struct Hand<'a, Message> {
+    content: iced::Element<'a, Message>,
+    on: bool,
+}
+
+impl<'a, Message> Hand<'a, Message> {
+    pub fn new(content: impl Into<iced::Element<'a, Message>>, on: bool) -> Self {
+        Hand { content: content.into(), on }
+    }
+}
+
+mod hand_widget {
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
+    use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+
+    use super::Hand;
+
+    impl<Message> Widget<Message, Theme, Renderer> for Hand<'_, Message> {
+        fn children(&self) -> Vec<Tree> {
+            vec![Tree::new(&self.content)]
+        }
+        fn diff(&self, tree: &mut Tree) {
+            tree.diff_children(std::slice::from_ref(&self.content));
+        }
+        fn size(&self) -> Size<Length> {
+            self.content.as_widget().size()
+        }
+        fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+            self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+        }
+        fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        }
+        fn update(
+            &mut self,
+            tree: &mut Tree,
+            event: &Event,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            renderer: &Renderer,
+            clipboard: &mut dyn Clipboard,
+            shell: &mut Shell<'_, Message>,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        }
+        fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+            if self.on && cursor.is_over(layout.bounds()) {
+                return mouse::Interaction::Pointer;
+            }
+            self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        }
+        fn draw(
+            &self,
+            tree: &Tree,
+            renderer: &mut Renderer,
+            theme: &Theme,
+            style: &renderer::Style,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        }
+        fn overlay<'b>(
+            &'b mut self,
+            tree: &'b mut Tree,
+            layout: Layout<'b>,
+            renderer: &Renderer,
+            viewport: &Rectangle,
+            translation: Vector,
+        ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+            self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        }
+    }
+
+    impl<'a, Message: 'a> From<Hand<'a, Message>> for Element<'a, Message> {
+        fn from(h: Hand<'a, Message>) -> Self {
+            Element::new(h)
+        }
+    }
+}
+
+impl Rich {
+    /// The link at a point of the reply (relative to its text), if any,
+    /// leaving the cursor and selection as they were: the editor has no
+    /// hit test of its own, so this clicks there and puts the cursor back.
+    pub fn link_under(&mut self, at: iced::Point) -> Option<String> {
+        let saved = self.content.cursor();
+        self.content.perform(text_editor::Action::Click(at));
+        let link = self.link_at_cursor();
+        self.content.move_to(saved);
+        link
+    }
+}

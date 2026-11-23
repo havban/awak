@@ -185,6 +185,8 @@ pub enum Msg {
     RichAction(usize, text_editor::Action),
     /// The mouse let go over a reply: open the link pressed, if no drag.
     RichRelease,
+    /// The pointer moved over reply `i` (or left it): is it over a link?
+    RichHover(usize, Option<iced::Point>),
     /// Sub-agent cards: fold open/shut, type to one, send it.
     ToggleSub(String),
     /// Plugins (plugin_view.rs).
@@ -560,6 +562,8 @@ pub struct Gui {
     restart_when_idle: bool,
     /// A link pressed in a reply; opened on release unless a drag follows.
     pending_link: Option<String>,
+    /// The reply whose link the pointer is over (hand pointer).
+    pub hover_link: Option<usize>,
     /// Text typed to running sub-agents, by Agent call id.
     pub sub_msgs: HashMap<String, String>,
     /// The Done column's search (all dates while set).
@@ -698,6 +702,7 @@ impl Gui {
             last_check: Instant::now(),
             restart_when_idle: true,
             pending_link: None,
+            hover_link: None,
             sub_msgs: HashMap::new(),
             done_query: String::new(),
             confirm_trust: false,
@@ -1567,6 +1572,13 @@ impl Gui {
                 let app = self.app.clone();
                 return Task::perform(async move { ops::deliver(&app, &ws, &text, None).await.map(|_| ()).map_err(|e| e.to_string()) }, Msg::Done);
             }
+            Msg::RichHover(i, at) => {
+                let over = at.and_then(|p| match self.current_log_mut().and_then(|l| l.items.get_mut(i)) {
+                    Some(log::Item::Text { rich, .. }) => rich.link_under(p),
+                    _ => None,
+                });
+                self.hover_link = over.map(|_| i);
+            }
             Msg::RichRelease => {
                 if let Some(url) = self.pending_link.take() {
                     let _ = open::that_detached(url);
@@ -2346,6 +2358,49 @@ mod tests {
                 let _ = gui.update(m);
             }
         }
+    }
+
+    /// Over a link in a reply the pointer is the hand; over plain text, the
+    /// text cursor. Real frames: move the mouse, apply the messages, ask the
+    /// interface which pointer it wants.
+    #[test]
+    fn hand_pointer_over_links() {
+        use iced::advanced::renderer::Headless;
+        use iced::mouse::Interaction;
+        use iced_runtime::user_interface::{Cache, State, UserInterface};
+        let app = sample_app(&std::env::temp_dir().join("awak-hand-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        let md = "See [acme-ops/jive#3](https://github.com/acme-ops/jive/pull/3) and plain words after it";
+        gui.logs.insert("a1".into(), ChatLog::from_events(&[json!({"type": "assistant", "message": {"content": [{"type": "text", "text": md}]}})]));
+        let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(iced::Font::with_name("Fira Sans"), iced::Pixels(16.0), None)).unwrap();
+        let mut cache = Cache::default();
+        let size = iced::Size::new(1280.0, 800.0);
+        let mut pointer_at = |gui: &mut Gui, p: iced::Point| -> Interaction {
+            // Move there; apply what it sends; ask again with the new state.
+            let mut msgs = vec![];
+            let mut ui = UserInterface::build(gui.view(), size, std::mem::take(&mut cache), &mut renderer);
+            let _ = ui.update(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: p })], iced::mouse::Cursor::Available(p), &mut renderer, &mut iced::advanced::clipboard::Null, &mut msgs);
+            cache = ui.into_cache();
+            for m in msgs {
+                let _ = gui.update(m);
+            }
+            let mut ui = UserInterface::build(gui.view(), size, std::mem::take(&mut cache), &mut renderer);
+            let (state, _) = ui.update(&[], iced::mouse::Cursor::Available(p), &mut renderer, &mut iced::advanced::clipboard::Null, &mut vec![]);
+            cache = ui.into_cache();
+            match state {
+                State::Updated { mouse_interaction, .. } => mouse_interaction,
+                State::Outdated => Interaction::None,
+            }
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for y in (90..200).step_by(6) {
+            for x in (480..1200).step_by(10) {
+                seen.insert(format!("{:?}", pointer_at(&mut gui, iced::Point::new(x as f32, y as f32))));
+            }
+        }
+        assert!(seen.contains("Pointer"), "no hand over the link: {seen:?}");
+        assert!(seen.contains("Text"), "text cursor over plain words: {seen:?}");
     }
 
     /// Typing "/" opens the command list; what is typed next still goes in

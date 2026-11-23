@@ -800,7 +800,7 @@ impl Gui {
             }
             // Selectable as it is: drag, then Cmd/Ctrl+C (rich.rs).
             Item::Text { raw, rich, .. } => column![
-                mouse_area(text_editor(&rich.content)
+                super::rich::Hand::new(mouse_area(text_editor(&rich.content)
                     .on_action(move |a| Msg::RichAction(i, a))
                     .highlight_with::<super::rich::Hl>(rich.spans.clone(), super::rich::format)
                     .height(Length::Shrink)
@@ -814,7 +814,9 @@ impl Gui {
                         value: FG,
                         selection: Color { a: 0.35, ..ACCENT },
                     }))
-                .on_release(Msg::RichRelease),
+                .on_release(Msg::RichRelease)
+                .on_move(move |p| Msg::RichHover(i, Some(p)))
+                .on_exit(Msg::RichHover(i, None)), self.hover_link == Some(i)),
                 button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
             ]
             .spacing(2)
