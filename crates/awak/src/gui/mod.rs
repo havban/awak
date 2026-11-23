@@ -1339,6 +1339,9 @@ impl Gui {
                         } else {
                             a.picked.push(label);
                         }
+                    } else if a.picked == [label.clone()] {
+                        // Clicking the picked option again unpicks it.
+                        a.picked.clear();
                     } else {
                         // One choice: an option replaces any typed answer.
                         a.picked = vec![label];
@@ -2114,6 +2117,20 @@ mod tests {
         gui.composer = text_editor::Content::with_text("see a/");
         let _ = gui.update(Msg::Composer(text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
         assert!(gui.sugg.is_empty());
+    }
+
+    /// A one-choice option clicked again is unpicked.
+    #[test]
+    fn one_choice_unpicks() {
+        let app = sample_app(&std::env::temp_dir().join("awak-unpick-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        let pick = |gui: &mut Gui| gui.update(Msg::Choose("r1".into(), "How?".into(), "Merge as is now".into(), false));
+        let picked = |gui: &mut Gui| gui.current_log_mut().unwrap().answers["r1"]["How?"].picked.clone();
+        let _ = pick(&mut gui);
+        assert_eq!(picked(&mut gui), ["Merge as is now"]);
+        let _ = pick(&mut gui);
+        assert!(picked(&mut gui).is_empty(), "clicked again: unpicked");
     }
 
     /// Claude's questions: options, multi-select and typed answers.
