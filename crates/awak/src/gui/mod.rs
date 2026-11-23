@@ -1430,16 +1430,20 @@ impl Gui {
                     let click = matches!(a, text_editor::Action::Click(_));
                     let drag = matches!(a, text_editor::Action::Drag(_));
                     let mut link = None;
+                    let mut selected = false;
                     if let Some(log::Item::Text { rich, .. }) = self.current_log_mut().and_then(|l| l.items.get_mut(i)) {
                         rich.content.perform(a);
                         if click {
                             link = rich.link_at_cursor();
                         }
+                        selected = rich.content.selection().is_some_and(|s| !s.is_empty());
                     }
                     if click {
                         self.pending_link = link;
-                    } else if drag {
+                    } else if drag && selected {
                         // Selecting text that starts on a link, not opening it.
+                        // (A click on a trackpad moves a little too: that alone
+                        // selects nothing and still opens the link.)
                         self.pending_link = None;
                     }
                 }
@@ -2148,6 +2152,51 @@ mod tests {
         gui.composer = text_editor::Content::with_text("see a/");
         let _ = gui.update(Msg::Composer(text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
         assert!(gui.sugg.is_empty());
+    }
+
+    /// A click on a link in a reply (real mouse events through the widgets)
+    /// makes it the link to open on release.
+    #[test]
+    fn clicking_a_link_in_a_reply() {
+        use iced_test::simulator::Simulator;
+        let app = sample_app(&std::env::temp_dir().join("awak-linkclick-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        let md = "- **Jive:** [acme-ops/jive#3](https://github.com/acme-ops/jive/pull/3) and more text here";
+        let log = ChatLog::from_events(&[json!({"type": "assistant", "message": {"content": [{"type": "text", "text": md}]}})]);
+        gui.logs.insert("a1".into(), log);
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut hit = None;
+        'scan: for y in (90..260).step_by(8) {
+            for x in (480..1100).step_by(12) {
+                let msgs: Vec<Msg> = {
+                    let mut sim = Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+                    // Press, a one-pixel wobble (as on a trackpad), release.
+                    sim.point_at((x as f32, y as f32));
+                    sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))]);
+                    sim.point_at((x as f32 + 1.0, y as f32));
+                    sim.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: iced::Point::new(x as f32 + 1.0, y as f32) })]);
+                    sim.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))]);
+                    sim.into_messages().collect()
+                };
+                for m in msgs {
+                    let name = format!("{m:?}");
+                    // e.g. "RichAction(0, Drag(…" → "RichAction Drag"
+                    let mut words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !w.chars().all(|c| c.is_ascii_digit()));
+                    kinds.insert(format!("{} {}", words.next().unwrap_or(""), words.next().unwrap_or("")).trim().to_string());
+                    if matches!(m, Msg::RichRelease) {
+                        if let Some(u) = gui.pending_link.clone() {
+                            hit = Some((x, y, u));
+                            break 'scan;
+                        }
+                    } else if matches!(m, Msg::RichAction(..)) {
+                        let _ = gui.update(m);
+                    }
+                }
+            }
+        }
+        eprintln!("messages seen: {kinds:?}");
+        assert_eq!(hit.map(|h| h.2).as_deref(), Some("https://github.com/acme-ops/jive/pull/3"), "no click reached the link");
     }
 
     /// A one-choice option clicked again is unpicked.
