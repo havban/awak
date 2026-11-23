@@ -831,7 +831,15 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 .iter()
                 .copied()
                 .filter(|j| j.column == col || (col == Col::Done && j.column == Col::Review))
-                .filter(|j| col != Col::Done || self.done_range.keeps(j.finished_at))
+                .filter(|j| {
+                    col != Col::Done
+                        || if self.done_query.trim().is_empty() {
+                            self.done_range.keeps(j.finished_at)
+                        } else {
+                            // A search looks through every finished job, any date.
+                            crew::job_matches(j, &self.done_query)
+                        }
+                })
                 .collect();
             list.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
             if col == Col::Backlog {
@@ -850,14 +858,16 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 container(
                     column![
                         if col == Col::Done {
-                            Element::from(
+                            Element::from(column![
                                 row![
                                     text(title).font(BOLD).size(13.5).color(MUTED),
                                     space().width(Length::Fill),
                                     pick_list(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(12).padding([2, 6]),
                                 ]
                                 .align_y(Alignment::Center),
-                            )
+                                text_input("Search done jobs (any date)…", &self.done_query).on_input(Msg::DoneQuery).size(12.5).padding([4, 8]).style(input_style),
+                            ]
+                            .spacing(6))
                         } else {
                             text(title).font(BOLD).size(13.5).color(MUTED).into()
                         },

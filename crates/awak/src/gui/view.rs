@@ -303,20 +303,34 @@ impl Gui {
     fn usage_view(&self) -> Element<'_, Msg> {
         let accounts = self.app.accounts();
         if accounts.len() > 1 {
-            // One 5-hour bar per account, so "Auto" choices make sense.
-            let mut col = column![].spacing(5);
+            // Per account: the 5-hour window, then the week, each with when it
+            // resets, so "Auto" choices (and switches) make sense.
+            let mut col = column![].spacing(8);
             for a in accounts {
-                let w = self.usages.get(&a.id).and_then(|u| u.five_hour);
-                let pct = w.map(|(u, _)| (u * 100.0).round().clamp(0.0, 100.0)).unwrap_or(0.0);
-                let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
-                col = col.push(column![
-                    row![muted(a.name.clone()).size(11.5), space().width(Length::Fill), muted(if w.is_some() { format!("{pct:.0}% of 5 h") } else { "–".into() }).size(11.5)],
-                    progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
-                        background: PANEL2.into(),
-                        bar: color.into(),
-                        border: Border { radius: Radius::new(2), ..Border::default() },
-                    }),
-                ].spacing(3));
+                let u = self.usages.get(&a.id);
+                let five = window(u.and_then(|u| u.five_hour));
+                let week = window(u.and_then(|u| u.seven_day));
+                let line = |label: String, w: &Option<(f64, String)>, big: bool| -> Element<'_, Msg> {
+                    let pct = w.as_ref().map(|(p, _)| *p).unwrap_or(0.0);
+                    let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
+                    let right = match w {
+                        Some((p, r)) if r.is_empty() => format!("{p:.0}%"),
+                        Some((p, r)) => format!("{p:.0}% · resets {r}"),
+                        None => "–".into(),
+                    };
+                    let size = if big { 11.5 } else { 10.5 };
+                    column![
+                        row![muted(label).size(size), space().width(Length::Fill), muted(right).size(size)],
+                        progress_bar(0.0..=100.0, pct as f32).girth(if big { 4 } else { 3 }).style(move |_| progress_bar::Style {
+                            background: PANEL2.into(),
+                            bar: color.into(),
+                            border: Border { radius: Radius::new(2), ..Border::default() },
+                        }),
+                    ]
+                    .spacing(2)
+                    .into()
+                };
+                col = col.push(column![line(format!("{} · 5 h", a.name), &five, true), line("week".into(), &week, false)].spacing(3));
             }
             return container(col).padding([6, 12]).into();
         }
@@ -1415,6 +1429,22 @@ impl Gui {
         // they never cover what is being typed.
         container(col).align_right(Length::Fill).align_top(Length::Fill).padding(Padding { top: 72.0, right: 14.0, bottom: 14.0, left: 14.0 }).into()
     }
+}
+
+/// A usage window as (percent, "resets …"): a window whose reset time has
+/// passed is empty again (Claude reports it again with the next reply).
+fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
+    let (used, reset) = w?;
+    let now = chrono::Utc::now().timestamp();
+    if reset > 0 && reset <= now {
+        return Some((0.0, String::new()));
+    }
+    let when = chrono::DateTime::from_timestamp(reset, 0).filter(|_| reset > 0).map(|t| {
+        let t = t.with_timezone(&chrono::Local);
+        // Today: just the time; later: the day too.
+        if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %H:%M").to_string() }
+    });
+    Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
 }
 
 fn ops_expand(p: &str) -> String {

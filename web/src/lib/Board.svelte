@@ -5,6 +5,12 @@
   /** One crew member's board, or everyone's (team board) when empty. */
   let { crew = '' }: { crew?: string } = $props()
   let filter = $state('')
+  /** Search in Done: every word in the title, instructions, result or feedback; any date. */
+  let q = $state('')
+  const matches = (j: Job) => {
+    const hay = [j.title, j.prompt, j.result, ...(j.feedback ?? [])].join('\n').toLowerCase()
+    return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))
+  }
 
   const cols: [Column, string][] = [
     ['backlog', 'Backlog'],
@@ -17,7 +23,7 @@
     // Old files may still hold "review": that is finished too.
     const list = jobs
       .filter((j) => j.column === c || (c === 'done' && j.column === 'review'))
-      .filter((j) => c !== 'done' || inDoneRange(j.finished_at))
+      .filter((j) => c !== 'done' || (q.trim() ? matches(j) : inDoneRange(j.finished_at)))
     // Newest finished work first; queues in order.
     return c === 'done' || c === 'review' ? list.slice().reverse() : list
   }
@@ -44,7 +50,8 @@
           </select>
         {/if}
       </div>
-      {#each c === 'done' ? list.slice(0, 30) : list as j (j.id)}
+      {#if c === 'done'}<input class="search" type="search" bind:value={q} placeholder="Search done jobs (any date)…" aria-label="Search done jobs" />{/if}
+      {#each c === 'done' ? list.slice(0, q.trim() ? 100 : 30) : list as j (j.id)}
         <JobCard job={j} showCrew={!crew ? (crewById(j.crew)?.name ?? '') : ''} />
       {:else}
         <p class="muted none">Nothing here.</p>
@@ -94,6 +101,11 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .search {
+    width: 100%;
+    margin-bottom: 8px;
+    font-size: 13px;
   }
   .range {
     margin-left: auto;

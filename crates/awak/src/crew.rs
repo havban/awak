@@ -759,6 +759,13 @@ fn job_ws_name(crew: &str, title: &str) -> String {
     if slug.is_empty() { format!("{crew}-job") } else { format!("{crew}-{slug}") }
 }
 
+/// Whether a job matches a search: every word of `q` is in its title,
+/// instructions, result or feedback (any case).
+pub fn job_matches(j: &Job, q: &str) -> bool {
+    let hay = format!("{}\n{}\n{}\n{}", j.title, j.prompt, j.result, j.feedback.join("\n")).to_lowercase();
+    q.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+
 /// Gives a job a new title; its chat is renamed to match.
 pub fn rename_job(app: &Shared, job: &str, title: &str) -> anyhow::Result<Job> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1053,6 +1060,21 @@ done
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.display().to_string()
+    }
+
+    #[test]
+    fn search_matches_every_word_anywhere() {
+        let j = Job {
+            id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
+            column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
+            feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
+            account: None, pinned: false,
+        };
+        assert!(job_matches(&j, "gcp"));
+        assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
+        assert!(job_matches(&j, "IPs"), "feedback too");
+        assert!(!job_matches(&j, "gcp jenkins"), "every word must match");
+        assert!(job_matches(&j, "  "), "an empty search keeps everything");
     }
 
     /// With auto-approval on, a read-only command is allowed by awak and

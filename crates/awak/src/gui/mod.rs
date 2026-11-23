@@ -186,6 +186,8 @@ pub enum Msg {
     RichRelease,
     /// Sub-agent cards: fold open/shut, type to one, send it.
     ToggleSub(String),
+    /// Search in the board's Done column.
+    DoneQuery(String),
     SubInput(String, String),
     SubSend(String),
     CopyItem(usize),
@@ -532,6 +534,8 @@ pub struct Gui {
     pending_link: Option<String>,
     /// Text typed to running sub-agents, by Agent call id.
     pub sub_msgs: HashMap<String, String>,
+    /// The Done column's search (all dates while set).
+    pub done_query: String,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -657,6 +661,7 @@ impl Gui {
             restart_when_idle: true,
             pending_link: None,
             sub_msgs: HashMap::new(),
+            done_query: String::new(),
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -1434,6 +1439,7 @@ impl Gui {
                     }
                 }
             }
+            Msg::DoneQuery(q) => self.done_query = q,
             Msg::ToggleSub(id) => {
                 if let Some(log) = self.current_log_mut() {
                     if !log.toggled.remove(&id) {

@@ -21,14 +21,18 @@
   let showArchived = $state(false)
   const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
 
+  /** A window whose reset time has passed is empty again. */
+  const passed = (v: [number, number] | null | undefined) => !!v && v[1] > 0 && v[1] * 1000 <= Date.now()
   function pct(v: [number, number] | null | undefined) {
-    return v ? Math.round(v[0] * 100) : null
+    return v ? (passed(v) ? 0 : Math.round(v[0] * 100)) : null
   }
   function resets(v: [number, number] | null | undefined) {
-    if (!v) return ''
+    if (!v || !v[1] || passed(v)) return ''
     const d = new Date(v[1] * 1000)
-    return `resets ${d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+    const today = d.toDateString() === new Date().toDateString()
+    return `resets ${d.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
   }
+  const level = (p: number | null) => ((p ?? 0) >= 90 ? 'red' : (p ?? 0) >= 70 ? 'orange' : '')
 </script>
 
 <aside>
@@ -148,11 +152,15 @@
 
   <footer>
     {#if s.accounts.length > 1}
-      <div class="usage" title="Plan used in the 5-hour window, per account">
+      <div class="usage" title="Plan used per account: the 5-hour window and the week">
         {#each s.accounts as a}
           {@const u = s.usages[a.id]?.five_hour}
-          <div class="meter acct" title={resets(u)}>
-            <span>{a.name}</span><div class="bar"><i style="width: {pct(u) ?? 0}%"></i></div><span>{u ? pct(u) + '%' : '–'}</span>
+          {@const wk = s.usages[a.id]?.seven_day}
+          <div class="acct-usage">
+            <div class="line"><span class="who">{a.name} · 5 h</span><span>{u ? `${pct(u)}%${resets(u) ? ' · ' + resets(u) : ''}` : '–'}</span></div>
+            <div class="bar"><i class={level(pct(u))} style="width: {pct(u) ?? 0}%"></i></div>
+            <div class="line small"><span>week</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
+            <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
           </div>
         {/each}
       </div>
@@ -160,12 +168,12 @@
       <div class="usage" title="How much of your Claude plan is used">
         {#if s.usage?.five_hour}
           <div class="meter" title={resets(s.usage.five_hour)}>
-            <span>5 h</span><div class="bar"><i style="width: {pct(s.usage.five_hour)}%"></i></div><span>{pct(s.usage.five_hour)}%</span>
+            <span>5 h</span><div class="bar"><i class={level(pct(s.usage.five_hour))} style="width: {pct(s.usage.five_hour)}%"></i></div><span>{pct(s.usage.five_hour)}%</span>
           </div>
         {/if}
         {#if s.usage?.seven_day}
           <div class="meter" title={resets(s.usage.seven_day)}>
-            <span>week</span><div class="bar"><i style="width: {pct(s.usage.seven_day)}%"></i></div><span>{pct(s.usage.seven_day)}%</span>
+            <span>week</span><div class="bar"><i class={level(pct(s.usage.seven_day))} style="width: {pct(s.usage.seven_day)}%"></i></div><span>{pct(s.usage.seven_day)}%</span>
           </div>
         {/if}
       </div>
@@ -389,13 +397,35 @@
     font-size: 11px;
     color: var(--muted);
   }
-  .meter.acct {
-    grid-template-columns: 64px 1fr 34px;
+  .acct-usage {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 4px;
   }
-  .meter.acct span:first-child {
+  .acct-usage .line {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .acct-usage .line.small {
+    font-size: 10.5px;
+  }
+  .acct-usage .who {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .bar.thin {
+    height: 3px;
+  }
+  .bar i.orange {
+    background: var(--orange, #f0a04b);
+  }
+  .bar i.red {
+    background: var(--red, #f07272);
   }
   .bar {
     height: 5px;
