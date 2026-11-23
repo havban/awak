@@ -302,6 +302,8 @@ struct Patch {
     permission_mode: Option<String>,
     /// Another Claude account: an id, "default" or "auto".
     account: Option<String>,
+    /// Forget an "Always allow … here" rule.
+    remove_rule: Option<String>,
 }
 
 async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Patch>) -> Res<StatusCode> {
@@ -314,6 +316,9 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
     }
     if let Some(a) = p.account {
         ops::set_account(&web.app, &w.id, &a).map_err(bad)?;
+    }
+    if let Some(r) = p.remove_rule {
+        ops::remove_rule(&web.app, &w.id, &r);
     }
     if let Some(m) = p.permission_mode {
         if !ops::MODES.iter().any(|(x, _)| *x == m) {
@@ -398,6 +403,8 @@ async fn action(State(web): State<Web>, Path((id, action)): Path<(String, String
         "seen" => ops::seen(app, &w.id),
         "keep" => ops::keep(app, &w.id),
         "archive" => ops::archive(app, &w.id, true),
+        "trust" => ops::trust(app, &w.id, true),
+        "untrust" => ops::trust(app, &w.id, false),
         "phone" => ops::to_phone(app, &w.id).await.map_err(bad)?,
         "unarchive" => ops::archive(app, &w.id, false),
         "start" if w.kind == Kind::Terminal => {

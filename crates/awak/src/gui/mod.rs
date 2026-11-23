@@ -188,6 +188,10 @@ pub enum Msg {
     ToggleSub(String),
     /// Reopen this chat with Remote Control (the Claude app on a phone).
     ToPhone,
+    /// Trust this workspace (true asks first), stop trusting, or confirm.
+    Trust(bool),
+    TrustConfirm,
+    RemoveRule(String),
     OpenUrl(String),
     /// Search in the board's Done column.
     DoneQuery(String),
@@ -540,6 +544,8 @@ pub struct Gui {
     pub sub_msgs: HashMap<String, String>,
     /// The Done column's search (all dates while set).
     pub done_query: String,
+    /// "Trust this workspace?" is showing.
+    pub confirm_trust: bool,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -666,6 +672,7 @@ impl Gui {
             pending_link: None,
             sub_msgs: HashMap::new(),
             done_query: String::new(),
+            confirm_trust: false,
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -1449,6 +1456,20 @@ impl Gui {
                 }
             }
             Msg::DoneQuery(q) => self.done_query = q,
+            Msg::Trust(on) => {
+                if on {
+                    self.confirm_trust = true;
+                } else {
+                    self.confirm_trust = false;
+                    self.with_ws(|app, id| ops::trust(app, id, false));
+                }
+            }
+            Msg::TrustConfirm => {
+                self.confirm_trust = false;
+                self.menu = false;
+                self.with_ws(|app, id| ops::trust(app, id, true));
+            }
+            Msg::RemoveRule(r) => self.with_ws(|app, id| ops::remove_rule(app, id, &r)),
             Msg::OpenUrl(u) => {
                 let _ = open::that_detached(u);
             }
@@ -1914,7 +1935,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, remote_control: false, remote_url: None,
+            context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

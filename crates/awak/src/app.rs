@@ -94,6 +94,14 @@ pub struct Workspace {
     /// The session's Remote Control address, as Claude printed it.
     #[serde(default)]
     pub remote_url: Option<String>,
+    /// The user trusts this workspace: awak allows every action without
+    /// asking (Claude's questions and plan approvals still wait).
+    #[serde(default)]
+    pub trusted: bool,
+    /// What the user allowed here for good ("Always allow … here"): see
+    /// readonly::allowed_by.
+    #[serde(default)]
+    pub allow: Vec<String>,
     /// Tokens used, summed over every turn (from Claude's own reports):
     /// input (including newly cached), output, and input read from cache
     /// (much cheaper).

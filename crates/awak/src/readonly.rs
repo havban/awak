@@ -91,14 +91,18 @@ fn part(p: &str) -> bool {
     let w = words(p);
     // Redirects: only away from files (stderr into stdout, or to /dev/null).
     for x in &w {
+        // A here-document's marker (its body is checked apart, see above).
+        if x.starts_with("<<") {
+            continue;
+        }
         if x.contains('>') && !matches!(x.as_str(), "2>&1" | ">/dev/null" | "2>/dev/null" | "&>/dev/null" | "1>&2") {
             return false;
         }
-        if x.starts_with('<') {
+        if x.starts_with('<') && !x.starts_with("<<") {
             return false;
         }
     }
-    let w: Vec<&str> = w.iter().map(String::as_str).filter(|x| !matches!(*x, "2>&1" | ">/dev/null" | "2>/dev/null" | "&>/dev/null" | "1>&2")).collect();
+    let w: Vec<&str> = w.iter().map(String::as_str).filter(|x| !matches!(*x, "2>&1" | ">/dev/null" | "2>/dev/null" | "&>/dev/null" | "1>&2") && !x.starts_with("<<")).collect();
     let Some((&prog, args)) = w.split_first() else { return true };
     // VAR=value before a command could change what runs (PATH, LD_*).
     if prog.contains('=') {
@@ -176,6 +180,85 @@ fn gh(args: &[&str]) -> bool {
     }
 }
 
+/// Rules the user saved for a workspace ("Always allow … here"): `Bash:<words>`
+/// allows shell commands starting with those words; any other entry is a
+/// tool name (Edit, Write, WebFetch…). A shell command passes if every part
+/// is read-only or starts with a saved command.
+pub fn allowed_by(rules: &[String], tool: &str, input: &Value) -> bool {
+    if rules.is_empty() {
+        return false;
+    }
+    if tool != "Bash" {
+        return rules.iter().any(|r| r == tool);
+    }
+    let prefixes: Vec<Vec<&str>> = rules.iter().filter_map(|r| r.strip_prefix("Bash:")).map(|r| r.split_whitespace().collect()).collect();
+    let Some(parts) = input["command"].as_str().and_then(|c| split(&strip_heredocs(c))) else { return false };
+    !parts.is_empty()
+        && parts.iter().all(|p| {
+            part(p) || {
+                let w = words(p);
+                prefixes.iter().any(|pre| !pre.is_empty() && w.len() >= pre.len() && w.iter().zip(pre).all(|(a, b)| a == b))
+            }
+        })
+}
+
+/// What "Always allow … here" would save for this request: the tool, or
+/// for a shell command each part that is not read-only, as its program and
+/// subcommands (`gh pr merge`, `python3`, `export`).
+pub fn rules_for(tool: &str, input: &Value) -> Vec<String> {
+    if tool != "Bash" {
+        return if matches!(tool, "AskUserQuestion" | "ExitPlanMode") { vec![] } else { vec![tool.to_string()] };
+    }
+    let Some(parts) = input["command"].as_str().and_then(|c| split(&strip_heredocs(c))) else { return vec![] };
+    let mut rules: Vec<String> = vec![];
+    for p in parts.iter().filter(|p| !part(p)) {
+        let w = words(p);
+        let Some(prog) = w.first() else { continue };
+        // A program, then words naming what it does (no flags, paths, values).
+        let mut key = vec![prog.as_str()];
+        if matches!(prog.as_str(), "gh" | "git" | "npm" | "bun" | "cargo" | "docker" | "kubectl" | "gcloud" | "aws" | "make" | "go") {
+            for x in w.iter().skip(1).take(2) {
+                if x.starts_with('-') || x.contains(['/', '=', '.', '$', '~']) || x.chars().all(|c| c.is_ascii_digit()) {
+                    break;
+                }
+                key.push(x);
+            }
+        }
+        let r = format!("Bash:{}", key.join(" "));
+        if !rules.contains(&r) {
+            rules.push(r);
+        }
+    }
+    rules
+}
+
+/// "gh pr merge, python3, Edit": rules as people read them.
+pub fn describe(rules: &[String]) -> String {
+    rules.iter().map(|r| r.strip_prefix("Bash:").unwrap_or(r)).collect::<Vec<_>>().join(", ")
+}
+
+/// A command without its here-document bodies (`<<'EOF' … EOF`): those
+/// are input to a program, not commands to check.
+fn strip_heredocs(cmd: &str) -> String {
+    let mut out = String::new();
+    let mut lines = cmd.lines();
+    while let Some(line) = lines.next() {
+        out.push_str(line);
+        out.push('\n');
+        if let Some(i) = line.find("<<") {
+            let tag: String = line[i + 2..].trim_start_matches('-').trim().trim_matches(|c| c == '\'' || c == '"').chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if !tag.is_empty() {
+                for body in lines.by_ref() {
+                    if body.trim() == tag {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +325,29 @@ mod tests {
         ] {
             assert!(!command(c), "should ask: {c}");
         }
+    }
+
+    #[test]
+    fn saved_rules() {
+        let py = json!({"command": "cd ~/projects/jive && export PATH=\"$HOME/.bun/bin:$PATH\" && python3 - <<'EOF'\nimport os\nos.remove('x')\nEOF"});
+        assert_eq!(rules_for("Bash", &py), ["Bash:export", "Bash:python3"]);
+        let rules = rules_for("Bash", &py);
+        assert!(allowed_by(&rules, "Bash", &py), "the same command next time");
+        assert!(allowed_by(&rules, "Bash", &json!({"command": "python3 - <<'EOF'\nprint(1)\nEOF"})));
+        assert!(!allowed_by(&rules, "Bash", &json!({"command": "rm -rf build"})), "other commands still ask");
+        assert!(!allowed_by(&rules, "Bash", &json!({"command": "python3 x.py && git push"})), "every part must pass");
+
+        let merge = json!({"command": "cd ~/projects/jive && gh pr merge 3 --squash --auto 2>&1 | tail -3; gh pr view 3 --json autoMergeRequest,reviewDecision | cat"});
+        assert_eq!(rules_for("Bash", &merge), ["Bash:gh pr merge"]);
+        let r = rules_for("Bash", &merge);
+        assert!(allowed_by(&r, "Bash", &json!({"command": "gh pr merge 7 --squash"})));
+        assert!(!allowed_by(&r, "Bash", &json!({"command": "gh pr close 7"})), "only that subcommand");
+
+        assert_eq!(rules_for("Edit", &json!({})), ["Edit"]);
+        assert!(allowed_by(&["Edit".into()], "Edit", &json!({})));
+        assert!(!allowed_by(&["Edit".into()], "Write", &json!({})));
+        assert!(rules_for("AskUserQuestion", &json!({})).is_empty());
+        assert!(!allowed_by(&[], "Bash", &json!({"command": "ls"})), "no rules: not this path");
     }
 
     #[test]

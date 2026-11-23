@@ -10,6 +10,10 @@ export interface Ws {
   archived?: boolean
   /** Remote Control address (terminal workspaces started with it). */
   remote_url?: string | null
+  /** awak allows every action here without asking. */
+  trusted?: boolean
+  /** "Always allow … here" rules (Bash:<command> or a tool name). */
+  allow?: string[]
   name: string
   cwd: string
   kind: 'chat' | 'terminal'

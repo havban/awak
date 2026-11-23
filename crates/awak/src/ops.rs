@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, remote_control: false, remote_url: None,
+        context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -365,6 +365,19 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     let a = app.clone();
     tokio::task::spawn_blocking(move || term::start(&a, &w)).await??;
     Ok(())
+}
+
+/// Trusts a workspace (awak allows every action there without asking), or
+/// stops trusting it.
+pub fn trust(app: &Shared, id: &str, on: bool) {
+    app.update(id, |w| w.trusted = on);
+    let note = if on { "Trusted: awak now allows every action here without asking (questions and plans still wait for you)." } else { "No longer trusted: actions ask again." };
+    app.record(id, json!({"type": "awak_note", "text": note}));
+}
+
+/// Forgets one "Always allow … here" rule.
+pub fn remove_rule(app: &Shared, id: &str, rule: &str) {
+    app.update(id, |w| w.allow.retain(|r| r != rule));
 }
 
 /// Archives (hides) a workspace, stopping its Claude, or brings it back.

@@ -11,7 +11,11 @@
   let typed: Record<string, string> = $state({})
 
   const questions: any[] = $derived(req.tool_name === 'AskUserQuestion' ? (req.input?.questions ?? []) : [])
-  const canAlways = $derived(Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0)
+  /** What awak would remember for good here (its own rules; some accounts
+   * ignore Claude's saved ones). */
+  const rules: string[] = $derived(Array.isArray(req.awak_rules) ? req.awak_rules : [])
+  const canAlways = $derived(rules.length > 0 || (Array.isArray(req.permission_suggestions) && req.permission_suggestions.length > 0))
+  const alwaysLabel = $derived(rules.length ? `Always allow ${rules.map((r) => r.replace(/^Bash:/, '')).join(', ')} here` : 'Always allow')
 
   function answerOf(q: any): string {
     const parts = [...(picked[q.question] ?? [])]
@@ -105,7 +109,7 @@
         <button class="primary" disabled={busy} onclick={() => answer('allow')}>
           {req.tool_name === 'ExitPlanMode' ? 'Approve plan' : 'Allow'}
         </button>
-        {#if canAlways}<button disabled={busy} onclick={() => answer('always')}>Always allow</button>{/if}
+        {#if canAlways}<button disabled={busy} onclick={() => answer('always')}>{alwaysLabel}</button>{/if}
       {/if}
       {#if !denying}<button class="danger" disabled={busy} onclick={() => (denying = true)}>{questions.length ? 'Skip' : 'Deny'}</button>{/if}
     </div>

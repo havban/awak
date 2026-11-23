@@ -62,6 +62,7 @@
     <div class="sub">
       {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
       <span>{shortPath(ws.cwd)}</span>
+      {#if ws.trusted}<span class="trusted" title="awak allows every action here without asking">· trusted: allows everything</span>{/if}
       <span>· {ws.model || 'default model'}</span>
       <span>· {accountName(ws.account)}</span>
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
@@ -87,6 +88,11 @@
         <button onclick={setModel}>Model…</button>
         <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
         <button onclick={clear}>New conversation</button>
+        {#if ws.kind === 'chat'}<button onclick={() => {
+            if (ws.trusted) act('untrust')
+            else if (confirm("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.")) act('trust')
+          }}>{ws.trusted ? 'Stop trusting' : 'Trust this workspace…'}</button>{/if}
+        {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r })) }}>Always allowed: {r.replace(/^Bash:/, '')} ✕</button>{/each}
         {#if ws.kind === 'chat'}<button onclick={() => act('phone')} title="Reopens this conversation in an interactive Claude with Remote Control, for the Claude app">Continue on phone (Remote Control)</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
@@ -200,5 +206,8 @@
     padding: 4px 8px;
     border: 1px solid var(--border);
     border-radius: 6px;
+  }
+  .trusted {
+    color: var(--orange, #f0a04b);
   }
 </style>

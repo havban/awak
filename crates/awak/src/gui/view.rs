@@ -445,6 +445,9 @@ impl Gui {
             sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE));
         }
         sub = sub.push(muted(self.short_path(&w.cwd)).size(12));
+        if w.trusted {
+            sub = sub.push(text("· trusted: allows everything").size(12).color(ORANGE));
+        }
         // The model and the account, always: which plan pays for this chat.
         sub = sub.push(muted(format!("· {}", w.model.as_deref().unwrap_or("default model"))).size(12));
         sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12));
@@ -514,6 +517,7 @@ impl Gui {
             }
             if w.kind == Kind::Chat {
                 actions = actions.push(small("Continue on phone", "", Msg::ToPhone));
+                actions = actions.push(if w.trusted { small("Stop trusting", "", Msg::Trust(false)) } else { small("Trust this workspace…", "", Msg::Trust(true)) });
             }
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
@@ -527,6 +531,26 @@ impl Gui {
                 small("Delete", "danger", Msg::AskDelete)
             });
             col = col.push(scrollable(actions).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))));
+            if self.confirm_trust {
+                col = col.push(
+                    row![
+                        text("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.").size(12.5).color(ORANGE).width(Length::Fill),
+                        small("Yes, trust it", "danger", Msg::TrustConfirm),
+                        small("Cancel", "", Msg::Trust(false)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            // What "Always allow … here" remembered, each removable.
+            if !w.allow.is_empty() {
+                let mut rules = row![muted("Always allowed here:").size(12)].spacing(6).align_y(Alignment::Center);
+                for r in &w.allow {
+                    let label = format!("{} ✕", crate::readonly::describe(std::slice::from_ref(r)));
+                    rules = rules.push(button(text(label).size(12.5)).padding([3, 8]).style(btn("ghost")).on_press(Msg::RemoveRule(r.clone())));
+                }
+                col = col.push(rules.wrap());
+            }
         }
         container(col)
             .padding([8, 14])
@@ -930,8 +954,16 @@ impl Gui {
             } else {
                 let label = if tool == "ExitPlanMode" { "Approve plan" } else { "Allow" };
                 actions = actions.push(button(text(label).font(BOLD)).padding([6, 14]).style(btn("primary")).on_press(Msg::Perm(rid.clone(), "allow")));
-                if req["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty()) {
-                    actions = actions.push(button(text("Always allow")).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")));
+                // awak remembers "always" itself (some accounts ignore Claude's
+                // own saved rules); the button says what it will allow.
+                let rules: Vec<String> = req["awak_rules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                if !rules.is_empty() || req["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty()) {
+                    let label = if rules.is_empty() {
+                        "Always allow".to_string()
+                    } else {
+                        format!("Always allow {} here", crate::app::shorten(&crate::readonly::describe(&rules), 48))
+                    };
+                    actions = actions.push(button(text(label)).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")));
                 }
             }
             // Like the web app: optionally tell Claude why, or what to do instead.

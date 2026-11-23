@@ -670,11 +670,17 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     )
     .await?;
     let persona = worker_prompt(app, &c, j);
+    // A crew member whose chat is trusted has trusted jobs too.
+    let desk = app.get(&c.desk);
+    let trusted = desk.as_ref().is_some_and(|d| d.trusted);
+    let allow = desk.map(|d| d.allow).unwrap_or_default();
     app.update(&w.id, |x| {
         x.crew = Some(c.id.clone());
         x.job = Some(j.id.clone());
         x.oneshot = true;
         x.persona = persona;
+        x.trusted = trusted;
+        x.allow = allow;
     });
     // Attach to the job only if it is still running for this crew member
     // and nobody else took it: it may have been stopped, handed over or
@@ -1119,6 +1125,63 @@ done
         assert!(!sent.contains(r#""request_id":"r2""#), "nothing answered for rm");
         let notes: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
         assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (read-only) Bash: git log")), "{notes:?}");
+        ops::stop(&app, &w.id);
+    }
+
+    /// "Always allow … here" remembers the command for this workspace; a
+    /// trusted workspace allows everything but still asks the user questions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn always_allow_rules_and_trust() {
+        let dir = std::env::temp_dir().join("awak-trust-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let log = dir.join("stdin.log");
+        let p = dir.join("fake-claude-ask");
+        let req = |id: &str, tool: &str, input: &str| format!(r#"echo '{{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input}}}}}'"#);
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"fake\"}}'\nwhile IFS= read -r line; do\n  echo \"$line\" >> {log}\n  case \"$line\" in\n    *'\"content\":\"A'*) {a} ;;\n    *'\"content\":\"B'*) {b1}; {b2} ;;\n    *'\"content\":\"C'*) {c1}; {c2} ;;\n  esac\ndone\n",
+                log = log.display(),
+                a = req("r1", "Bash", r#"{"command":"cd x && gh pr merge 3 --squash"}"#),
+                b1 = req("r2", "Bash", r#"{"command":"gh pr merge 5 --squash"}"#),
+                b2 = req("r3", "Bash", r#"{"command":"rm -rf build"}"#),
+                c1 = req("r4", "Bash", r#"{"command":"rm -rf build"}"#),
+                c2 = req("r5", "AskUserQuestion", r#"{"questions":[{"question":"Which?","options":[{"label":"x"}]}]}"#),
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), p.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..NewWs::default() }).await.unwrap();
+        let pending = |app: &Shared| app.get(&w.id).unwrap().pending.iter().map(|p| p["request_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let answered = |id: &str| std::fs::read_to_string(&log).unwrap_or_default().contains(&format!(r#""request_id":"{id}""#));
+
+        // Asks; "Always allow" remembers `gh pr merge` here.
+        ops::deliver(&app, &w.id, "A", None).await.unwrap();
+        wait_for("r1 to ask", || pending(&app) == ["r1"]).await;
+        assert_eq!(app.get(&w.id).unwrap().pending[0]["awak_rules"], json!(["Bash:gh pr merge"]));
+        crate::chat::answer(&app, &w.id, "r1", "always", None, None).unwrap();
+        assert_eq!(app.get(&w.id).unwrap().allow, ["Bash:gh pr merge"]);
+
+        // Another merge goes through by itself; rm still asks.
+        ops::deliver(&app, &w.id, "B", None).await.unwrap();
+        wait_for("rm to ask", || pending(&app) == ["r3"]).await;
+        wait_for("r2 allowed", || answered("r2")).await;
+        assert!(!answered("r3"));
+        crate::chat::answer(&app, &w.id, "r3", "deny", None, None).unwrap();
+
+        // Trusted: rm goes through; a question still waits.
+        ops::trust(&app, &w.id, true);
+        ops::deliver(&app, &w.id, "C", None).await.unwrap();
+        wait_for("the question to wait", || pending(&app) == ["r5"]).await;
+        wait_for("r4 allowed", || answered("r4")).await;
+        let notes: Vec<String> = app.events(&w.id, 80).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (allowed here) Bash: gh pr merge 5")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (trusted workspace) Bash: rm -rf build")), "{notes:?}");
+        ops::remove_rule(&app, &w.id, "Bash:gh pr merge");
+        assert!(app.get(&w.id).unwrap().allow.is_empty());
         ops::stop(&app, &w.id);
     }
 

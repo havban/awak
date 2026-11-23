@@ -270,8 +270,21 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
         _ => {
             let mut r = json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| req["input"].clone())});
             if decision == "always" {
-                if let Some(s) = req.get("permission_suggestions").filter(|s| s.is_array()) {
+                if let Some(s) = req.get("permission_suggestions").filter(|s| s.is_array() && !s.as_array().unwrap().is_empty()) {
                     r["updatedPermissions"] = s.clone();
+                }
+                // Remembered by awak too: some accounts ignore Claude's own
+                // saved rules.
+                let add: Vec<String> = req["awak_rules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                if !add.is_empty() {
+                    app.update(id, |w| {
+                        for a in &add {
+                            if !w.allow.contains(a) {
+                                w.allow.push(a.clone());
+                            }
+                        }
+                    });
+                    app.record(id, json!({"type": "awak_note", "text": format!("Always allowed here: {}", crate::readonly::describe(&add))}));
                 }
             }
             r
@@ -511,9 +524,24 @@ fn handle(app: &Shared, id: &str, v: Value) {
         "control_request" => {
             let r = &v["request"];
             if r["subtype"] == "can_use_tool" {
-                // Read-only actions, if the user asked awak to allow those.
+                // A trusted workspace: everything; else read-only actions, if
+                // the user asked awak to allow those. Questions and plans are
+                // the user's to answer either way.
                 let tool = r["tool_name"].as_str().unwrap_or("");
-                if tool != "AskUserQuestion" && app.settings().auto_approve_readonly && crate::readonly::safe(tool, &r["input"]) {
+                let decision = !matches!(tool, "AskUserQuestion" | "ExitPlanMode");
+                let ws = app.get(id);
+                let trusted = ws.as_ref().is_some_and(|w| w.trusted);
+                let rules = ws.map(|w| w.allow).unwrap_or_default();
+                let why = if decision && trusted {
+                    Some("trusted workspace")
+                } else if decision && crate::readonly::allowed_by(&rules, tool, &r["input"]) {
+                    Some("allowed here")
+                } else if decision && app.settings().auto_approve_readonly && crate::readonly::safe(tool, &r["input"]) {
+                    Some("read-only")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
                     let response = json!({"behavior": "allow", "updatedInput": r["input"]});
                     write(app, id, json!({"type": "control_response",
                         "response": {"subtype": "success", "request_id": v["request_id"], "response": response}}));
@@ -521,7 +549,8 @@ fn handle(app: &Shared, id: &str, v: Value) {
                         "Bash" => r["input"]["command"].as_str().unwrap_or("").to_string(),
                         _ => r["input"]["file_path"].as_str().or(r["input"]["pattern"].as_str()).unwrap_or("").to_string(),
                     };
-                    app.record(id, json!({"type": "awak_note", "text": format!("Auto-allowed (read-only) {tool}: {}", shorten(&desc, 160))}));
+                    let desc = if desc.is_empty() { shorten(&r["input"].to_string(), 160) } else { shorten(&desc, 160) };
+                    app.record(id, json!({"type": "awak_note", "text": format!("Auto-allowed ({why}) {tool}: {desc}")}));
                     return;
                 }
                 let pending = json!({
@@ -530,6 +559,8 @@ fn handle(app: &Shared, id: &str, v: Value) {
                     "input": r["input"],
                     "description": r["description"],
                     "permission_suggestions": r["permission_suggestions"],
+                    // What "Always allow … here" would remember (awak's own).
+                    "awak_rules": crate::readonly::rules_for(tool, &r["input"]),
                 });
                 app.record(id, json!({"type": "awak_perm", "request": pending.clone()}));
                 let tool = r["tool_name"].as_str().unwrap_or("a tool").to_string();
@@ -664,7 +695,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -694,7 +725,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None,
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
