@@ -784,8 +784,15 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 .spacing(8)
                 .align_y(Alignment::Center),
                 text_editor(&self.job_prompt)
-                    .placeholder(format!("Instructions for the sub-agent (optional). Or just tell {} in Chat.", c.name))
+                    .placeholder(format!("Instructions for the sub-agent (optional; paste or drop files to attach). Or just tell {} in Chat.", c.name))
                     .on_action(Msg::JobPrompt)
+                    .key_binding(|kp| {
+                        if super::is_paste(&kp) {
+                            Some(text_editor::Binding::Custom(Msg::Paste(super::Field::JobPrompt)))
+                        } else {
+                            text_editor::Binding::from_key_press(kp)
+                        }
+                    })
                     .height(64)
                     .padding(8)
                     .style(editor_style),

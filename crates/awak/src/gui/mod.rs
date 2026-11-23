@@ -1,11 +1,14 @@
 //! The app window (iced): a sidebar of workspaces and a chat or terminal view.
 
+mod clip;
 mod crew_view;
 mod log;
 mod view;
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::{SinkExt, StreamExt};
@@ -203,6 +206,11 @@ pub enum Msg {
     Updated(Result<String, String>),
     Restart,
     Keyboard(keyboard::Event),
+    /// A file dropped on the window: its path goes in the open message box.
+    Dropped(PathBuf),
+    /// Cmd/Ctrl+V in a message box: copied files attach, anything else pastes.
+    Paste(Field),
+    Pasted(Field, Option<String>),
     Focus(bool),
     Tick,
     Toast(String),
@@ -229,6 +237,21 @@ impl std::fmt::Display for HandoverChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)
     }
+}
+
+/// The message boxes that take files (pasted or dropped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Composer,
+    JobPrompt,
+}
+
+/// Cmd+V (Ctrl+V elsewhere) in a focused text editor.
+pub(super) fn is_paste(kp: &text_editor::KeyPress) -> bool {
+    matches!(kp.status, text_editor::Status::Focused { .. })
+        && kp.modifiers.command()
+        && !kp.modifiers.alt()
+        && kp.key.to_latin(kp.physical_key) == Some('v')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -814,6 +837,22 @@ impl Gui {
         }
     }
 
+    fn field(&mut self, f: Field) -> &mut text_editor::Content {
+        match f {
+            Field::Composer => &mut self.composer,
+            Field::JobPrompt => &mut self.job_prompt,
+        }
+    }
+
+    /// Inserts file paths at the cursor, on a line of their own.
+    fn attach_files(&mut self, f: Field, paths: &[PathBuf]) {
+        let c = self.field(f);
+        let cur = c.text();
+        let sep = if cur.trim().is_empty() || cur.ends_with(char::is_whitespace) { "" } else { "\n" };
+        let add = format!("{sep}{}\n", crate::uploads::mention(paths));
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(add))));
+    }
+
     fn with_ws(&self, f: impl FnOnce(&Shared, &str)) {
         if let Some(id) = &self.selected {
             f(&self.app, id);
@@ -1345,6 +1384,26 @@ impl Gui {
             }
             Msg::Restart => crate::update::restart(&self.app.socket),
             Msg::Keyboard(e) => return self.on_key(e),
+            Msg::Dropped(path) => {
+                let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+                if chat_open {
+                    self.attach_files(Field::Composer, &[path]);
+                } else if self.page == Page::Crew && self.crew_tab == CrewTab::Board {
+                    self.attach_files(Field::JobPrompt, &[path]);
+                }
+            }
+            Msg::Paste(f) => {
+                if let Some(paths) = clip::files(&self.app.data) {
+                    self.attach_files(f, &paths);
+                    return Task::none();
+                }
+                return iced::clipboard::read().map(move |t| Msg::Pasted(f, t));
+            }
+            Msg::Pasted(f, Some(t)) => match crate::uploads::file_urls(&t) {
+                Some(paths) => self.attach_files(f, &paths),
+                None => self.field(f).perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(t)))),
+            },
+            Msg::Pasted(_, None) => {}
             m @ (Msg::ShowHire
             | Msg::HireName(_)
             | Msg::HireRandomName
@@ -1446,6 +1505,7 @@ impl Gui {
             event::listen_with(|e, _, _| match e {
                 iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
+                iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
                 _ => None,
             }),
         ];

@@ -92,6 +92,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/ask", post(ask))
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
         .route("/api/workspaces/{id}/send", post(send))
+        .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)))
         .route("/api/workspaces/{id}/perm", post(perm))
         .route("/api/workspaces/{id}/do/{action}", post(action))
         .route("/api/schedules", post(sched_save))
@@ -333,6 +334,20 @@ async fn send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<Send
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
     ops::send(&web.app, &w.id, &b.text, None, false, None).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Largest file the web app may attach (pasted, dropped or picked).
+const UPLOAD_MAX: usize = 50 * 1024 * 1024;
+
+/// A file attached in the web app: the body is the file, `X-File-Name` its
+/// name (URL-encoded). Answers the saved file's path, which goes in the message.
+async fn upload(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Res<Json<Value>> {
+    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).map(crate::uploads::percent_decode).unwrap_or_default();
+    if body.is_empty() {
+        return Err(bad("the file is empty"));
+    }
+    let path = crate::uploads::save(&web.app.data, &name, &body).map_err(bad)?;
+    Ok(Json(json!({ "path": path })))
 }
 
 #[derive(Deserialize)]

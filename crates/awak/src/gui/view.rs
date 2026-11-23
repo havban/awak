@@ -497,7 +497,7 @@ impl Gui {
             .height(Length::Fill);
 
         let editor = text_editor(&self.composer)
-            .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line)" })
+            .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)" })
             .on_action(Msg::Composer)
             .height(Length::Shrink)
             .min_height(44)
@@ -508,6 +508,8 @@ impl Gui {
                 let focused = matches!(kp.status, text_editor::Status::Focused { .. });
                 if focused && kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
                     Some(text_editor::Binding::Custom(Msg::Send))
+                } else if super::is_paste(&kp) {
+                    Some(text_editor::Binding::Custom(Msg::Paste(super::Field::Composer)))
                 } else {
                     text_editor::Binding::from_key_press(kp)
                 }

@@ -25,6 +25,7 @@ mod sched;
 mod stats;
 mod term;
 mod update;
+mod uploads;
 mod web;
 
 use std::io::{IsTerminal, Read};

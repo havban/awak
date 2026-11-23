@@ -254,3 +254,13 @@ body {
 #app {
   height: 100%;
 }
+
+/* Message boxes that take files (lib/attach.ts). */
+textarea.dropping {
+  outline: 2px dashed var(--accent, #e8a33d);
+  outline-offset: -2px;
+}
+textarea.uploading {
+  opacity: 0.6;
+  cursor: progress;
+}

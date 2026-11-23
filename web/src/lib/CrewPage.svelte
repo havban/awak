@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
   import { md } from './format'
+  import { attachable } from './attach'
   import TopBar from './TopBar.svelte'
   import Chat from './Chat.svelte'
   import Board from './Board.svelte'
@@ -152,7 +153,7 @@
       {#if !archived}
         <form class="card add" onsubmit={addJob}>
           <input bind:value={title} placeholder={`New job for ${crew.name}`} />
-          {#if title.trim()}<textarea bind:value={details} rows="3" placeholder="Instructions (optional; the title is used if empty)"></textarea>{/if}
+          {#if title.trim()}<textarea bind:value={details} use:attachable rows="3" placeholder="Instructions (optional; the title is used if empty). Paste or drop files to attach them."></textarea>{/if}
           <div><button class="primary small" disabled={!title.trim()}>Add to backlog</button></div>
         </form>
       {/if}

@@ -1,6 +1,6 @@
 [package]
 name = "awak"
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 description = "Native desktop app for running Claude Code agents in workspaces"
 
@@ -40,8 +40,8 @@ uuid = { version = "1", features = ["v4"] }
 # Sets the Dock icon at run time (the bare binary has no bundle icon).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { optional = true, version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { optional = true, version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
+objc2-foundation = { optional = true, version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString", "NSURL"] }
 
 [dev-dependencies]
 iced_test = "0.14"

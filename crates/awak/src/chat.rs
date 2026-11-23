@@ -79,6 +79,10 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     for a in app.mcp_args(w) {
         cmd.arg(a);
     }
+    // Files attached to messages (see uploads.rs), readable without a prompt.
+    let up = crate::uploads::dir(&app.data);
+    let _ = std::fs::create_dir_all(&up);
+    cmd.arg("--add-dir").arg(up);
     if w.crew.is_some() {
         // Crew members keep their memory there and read each other's.
         let dir = crate::crew::memory_dir(app);

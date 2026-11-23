@@ -4,6 +4,7 @@
   import { md, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
+  import { attachable, pickFiles } from './attach'
 
   let { ws, header = true, readonly = false }: { ws: Ws; header?: boolean; readonly?: boolean } = $props()
 
@@ -121,6 +122,7 @@
     }
   }
   let sendBtn: HTMLButtonElement | undefined = $state()
+  let box: HTMLTextAreaElement | undefined = $state()
 
   let copied = $state(-1)
   /** Copies a reply as Markdown (the clipboard API needs HTTPS; fall back). */
@@ -214,8 +216,11 @@
      AutoFill bar (passwords, cards, addresses) over form fields, covering
      the message box. -->
 <div class="composer" role="group" aria-label="Message">
+  <button type="button" class="ghost attach" onclick={() => pickFiles(box)} title="Attach files (or paste / drop them in the message)" aria-label="Attach files">📎</button>
   <textarea
     bind:value={text}
+    bind:this={box}
+    use:attachable
     onkeydown={onKey}
     enterkeyhint="send"
     name="awak-message"
@@ -385,6 +390,12 @@
   .composer button:focus-visible {
     outline: 2px solid var(--fg);
     outline-offset: 2px;
+  }
+  .attach {
+    align-self: flex-end;
+    padding: 8px 6px;
+    font-size: 18px;
+    line-height: 1;
   }
   textarea {
     flex: 1;
