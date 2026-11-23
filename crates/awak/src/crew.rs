@@ -1258,6 +1258,86 @@ done
         assert!(get(&app).archived);
     }
 
+    /// A finished job moved to the phone (Remote Control) is still a job:
+    /// writing there puts it in progress, finishing there makes it done
+    /// again with the new result, with one notification.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_continued_on_phone() {
+        let dir = std::env::temp_dir().join("awak-jobphone-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        add_job(&app, "Rina", "Merge PR 4", "", None).unwrap();
+        wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
+
+        ops::to_phone(&app, &wid).await.unwrap();
+        let w = app.get(&wid).unwrap();
+        assert!(w.kind == Kind::Terminal && w.remote_control, "a terminal with Remote Control");
+        let mut bus = app.tx.subscribe();
+        ops::hook(&app, &wid, "prompt", &json!({"prompt": "merge it now"})).unwrap();
+        wait_for("in progress again", || jobs_of(&app, &c.id)[0].column == Column::Doing).await;
+        ops::hook(&app, &wid, "stop", &json!({"last_assistant_message": "Merged PR 4 from the phone."})).unwrap();
+        wait_for("done again", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        assert_eq!(jobs_of(&app, &c.id)[0].result, "Merged PR 4 from the phone.");
+        let mut notes = vec![];
+        while let Ok(o) = bus.try_recv() {
+            if let Out::Notify { title, .. } = o {
+                notes.push(title);
+            }
+        }
+        assert_eq!(notes, ["Rina finished: Merge PR 4"], "one notification");
+        ops::stop(&app, &wid);
+    }
+
+    /// A running job moved to the phone: its step is cut short, it goes on
+    /// in a Remote Control session told to continue, and stays in progress.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn running_job_continued_on_phone() {
+        let dir = std::env::temp_dir().join("awak-busyphone-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let log = dir.join("typed.log");
+        let p = dir.join("fake-claude-both");
+        // `-p`: the chat (busy, never answers). Otherwise: the interactive
+        // Claude, which shows a Remote Control address and logs what is typed.
+        std::fs::write(
+            &p,
+            format!(
+                r#"#!/bin/sh
+case " $* " in
+  *" -p "*) echo '{{"type":"system","subtype":"init","session_id":"s9","model":"fake"}}'; while IFS= read -r l; do :; done ;;
+  *) echo "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_TESTPHONE1"
+     while IFS= read -r l; do echo "$l" >> {log}; done ;;
+esac
+"#,
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), p.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        add_job(&app, "Rina", "Long review", "", None).unwrap();
+        wait_for("job running", || jobs_of(&app, &c.id)[0].worker.as_ref().and_then(|w| app.get(w)).is_some_and(|w| w.status == Status::Working)).await;
+        let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
+
+        ops::to_phone(&app, &wid).await.unwrap();
+        let w = app.get(&wid).unwrap();
+        assert!(w.kind == Kind::Terminal && w.remote_control);
+        assert_eq!(w.remote_url.as_deref(), Some("https://claude.ai/code/session_TESTPHONE1"));
+        wait_for("told to go on", || std::fs::read_to_string(&log).is_ok_and(|s| s.contains("Go on with the task where you stopped"))).await;
+        assert_eq!(jobs_of(&app, &c.id)[0].column, Column::Doing, "still in progress");
+        ops::hook(&app, &wid, "stop", &json!({"last_assistant_message": "Review finished on the phone."})).unwrap();
+        wait_for("done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        assert_eq!(jobs_of(&app, &c.id)[0].result, "Review finished on the phone.");
+        ops::stop(&app, &wid);
+    }
+
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
     #[tokio::test(flavor = "multi_thread")]

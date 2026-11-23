@@ -120,6 +120,12 @@
     {#if !archived}
       <button class="small ghost" onclick={() => { const t = prompt('New job title', job.title); if (t?.trim()) run(api('POST', `/api/jobs/${job.id}/rename`, { title: t })) }}>Rename</button>
     {/if}
+    {#if worker?.remote_url}
+      <a class="small rc" href={worker.remote_url} target="_blank" rel="noopener" title="This job's session in the Claude app / claude.ai/code">📱 Remote Control</a>
+    {/if}
+    {#if (finished || running) && worker?.kind === 'chat' && !archived}
+      <button class="small ghost" title="Go on with this job's conversation in the Claude app (Remote Control)" onclick={() => run(api('POST', `/api/workspaces/${worker.id}/do/phone`))}>📱 Continue on phone</button>
+    {/if}
     {#if finished}
       <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
     {/if}
@@ -302,5 +308,12 @@
   }
   textarea {
     width: 100%;
+  }
+  .rc {
+    font-size: 12.5px;
+    text-decoration: none;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
   }
 </style>

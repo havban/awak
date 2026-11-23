@@ -188,6 +188,8 @@ pub enum Msg {
     ToggleSub(String),
     /// Reopen this chat with Remote Control (the Claude app on a phone).
     ToPhone,
+    /// Continue a job's conversation on the phone (from its board card).
+    JobToPhone(String),
     /// Trust this workspace (true asks first), stop trusting, or confirm.
     Trust(bool),
     TrustConfirm,
@@ -1473,6 +1475,11 @@ impl Gui {
             Msg::OpenUrl(u) => {
                 let _ = open::that_detached(u);
             }
+            Msg::JobToPhone(ws) => {
+                let app = self.app.clone();
+                return Task::perform(async move { ops::to_phone(&app, &ws).await.map_err(|e| e.to_string()) }, Msg::Done)
+                    .chain(Task::done(Msg::Toast("The job's conversation goes on in the Claude app (Code), as \"awak · <its name>\". When it finishes there, the job is done again here.".into())));
+            }
             Msg::ToPhone => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 self.menu = false;
@@ -2084,6 +2091,11 @@ mod tests {
         assert_eq!(user_items(&gui, "d4"), 2, "a new event was dropped");
     }
 
+    fn app_rc(gui: &mut Gui, id: &str) {
+        gui.app.update(id, |w| w.remote_url = Some("https://claude.ai/code/session_01TXpgbm9d9PEKEMDc1M716G".into()));
+        gui.workspaces = gui.app.list();
+    }
+
     fn subagent_events() -> Vec<serde_json::Value> {
         include_str!("testdata/subagent.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
@@ -2422,6 +2434,9 @@ mod tests {
         sub.toggled.insert(id);
         let saved = gui.logs.insert("a1".into(), sub);
         shot(&gui, &out, "subagent");
+        // A session on the phone: the header's Remote Control link.
+        app_rc(&mut gui, "a1");
+        shot(&gui, &out, "remote-control");
         if let Some(l) = saved {
             gui.logs.insert("a1".into(), l);
         }

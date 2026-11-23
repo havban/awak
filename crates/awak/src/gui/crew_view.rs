@@ -652,7 +652,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .spacing(4);
             if let Some(w) = w {
                 let label = if w.status == Status::Waiting { "Answer" } else { "Open session" };
-                card = card.push(small(label, if w.status == Status::Waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone())));
+                let mut buttons = row![small(label, if w.status == Status::Waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone()))].spacing(6);
+                buttons = match (&w.kind, &w.remote_url) {
+                    (crate::app::Kind::Chat, _) => buttons.push(small("📱 Continue on phone", "ghost", Msg::JobToPhone(w.id.clone()))),
+                    // Already there: the link to its Remote Control session.
+                    (_, Some(url)) => buttons.push(small("📱 Remote Control", "ghost", Msg::OpenUrl(url.clone()))),
+                    _ => buttons,
+                };
+                card = card.push(buttons);
             }
             cards = cards.push(
                 container(card).padding(10).width(300).style(panel(PANEL2, if color == ORANGE { ORANGE } else { BORDER })),
@@ -732,24 +739,43 @@ Include the results of finished jobs. Use `awak job list` for your board."
             c = c.push(muted(format!("sent back {}×", j.feedback.len())).size(11.5));
         }
         let waiting = j.worker.as_ref().is_some_and(|w| self.workspaces.iter().any(|x| &x.id == w && x.status == Status::Waiting));
-        let with_open = |r: Row<'a, Msg>| match j.worker.clone() {
-            Some(w) if waiting => r.push(small("Answer", "primary", Msg::OpenJob(w))),
-            Some(w) => r.push(small("Open", "ghost", Msg::OpenJob(w))),
-            None => r,
+        // On the phone already: its Remote Control session's link.
+        let rc = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).and_then(|x| x.remote_url.clone());
+        let with_open = move |r: Row<'a, Msg>| {
+            let r = match j.worker.clone() {
+                Some(w) if waiting => r.push(small("Answer", "primary", Msg::OpenJob(w))),
+                Some(w) => r.push(small("Open", "ghost", Msg::OpenJob(w))),
+                None => r,
+            };
+            match rc.clone() {
+                Some(url) => r.push(small("📱 Remote Control", "ghost", Msg::OpenUrl(url))),
+                None => r,
+            }
         };
         let actions: Element<Msg> = match (j.column, editable) {
             (_, false) => with_open(row![]).into(),
             (Col::Backlog, true) => row![small("Remove", "ghost", Msg::DeleteJob(j.id.clone()))].into(),
             (Col::Doing, true) => {
-                with_open(row![].spacing(4)).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into()
+                // A running job can go on in the Claude app too (its current
+                // step is cut short and Claude goes on there).
+                let phone = j.worker.clone().filter(|w| self.workspaces.iter().any(|x| &x.id == w && x.kind == crate::app::Kind::Chat));
+                let mut r = with_open(row![].spacing(4));
+                if let Some(w) = phone {
+                    r = r.push(small("📱 Continue on phone", "ghost", Msg::JobToPhone(w)));
+                }
+                r.push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into()
             }
             // Finished: the result, and a way to send it back with feedback.
             (Col::Review | Col::Done, true) => {
                 let fb = self.feedback.get(&j.id).map(String::as_str).unwrap_or("");
                 let id = j.id.clone();
+                let phone = j.worker.clone().filter(|w| self.workspaces.iter().any(|x| &x.id == w && x.kind == crate::app::Kind::Chat)).map(|w| small("📱 Continue on phone", "ghost", Msg::JobToPhone(w)));
                 let pin = if j.pinned { small("Unpin from sidebar", "ghost", Msg::PinJob(j.id.clone(), false)) } else { small("Pin to sidebar", "ghost", Msg::PinJob(j.id.clone(), true)) };
                 column![
-                    with_open(row![].spacing(4)).push(pin),
+                    match phone {
+                        Some(p) => with_open(row![].spacing(4)).push(pin).push(p),
+                        None => with_open(row![].spacing(4)).push(pin),
+                    },
                     text_input("Not right? Say what should change", fb)
                         .on_input(move |s| Msg::Feedback(id.clone(), s))
                         .on_submit(Msg::SendBack(j.id.clone()))

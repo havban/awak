@@ -349,8 +349,14 @@ fn copy_session(from: &std::path::Path, to: &std::path::Path, sid: &str) -> bool
 /// interactive Claude, which Remote Control needs.
 pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
-    if matches!(w.status, Status::Working | Status::Waiting) {
-        bail!("{} is busy; wait for it to finish, then continue it on the phone", w.name);
+    // At work: a turn cannot move between processes, so it is cut short here
+    // and Claude is told to go on there (its conversation has everything so
+    // far). Background sub-agents stop with it; Claude starts what it needs.
+    let busy = w.kind == Kind::Chat && matches!(w.status, Status::Working | Status::Waiting);
+    if busy {
+        chat::interrupt(app, id);
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        app.record(id, json!({"type": "awak_note", "text": "Moved to the phone while working: the current step was stopped, and Claude goes on there."}));
     }
     if w.kind == Kind::Chat {
         chat::stop(app, id);
@@ -363,7 +369,24 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     })
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
-    tokio::task::spawn_blocking(move || term::start(&a, &w)).await??;
+    let w2 = w.clone();
+    tokio::task::spawn_blocking(move || term::start(&a, &w2)).await??;
+    if busy {
+        let a = app.clone();
+        tokio::task::spawn_blocking(move || {
+            // Once Claude's input box is up (its Remote Control address shows
+            // then), tell it to go on.
+            for _ in 0..40 {
+                if a.get(&w.id).is_some_and(|x| x.remote_url.is_some()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            term::send(&a, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in Remote Control.")
+        })
+        .await??;
+    }
     Ok(())
 }
 
@@ -504,7 +527,10 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
                 }
                 w.branch = git_branch(&w.cwd);
             });
-            app.notify(Some(&w.id), format!("{} finished", w.name), shorten(&text, 200));
+            // A job's crew member says it (crew::finish), so not twice.
+            if w.job.is_none() {
+                app.notify(Some(&w.id), format!("{} finished", w.name), shorten(&text, 200));
+            }
             app.emit(Out::Done { id: w.id.clone(), text });
         }
         _ => {}
