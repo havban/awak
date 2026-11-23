@@ -8,7 +8,7 @@ description = "Native desktop app for running Claude Code agents in workspaces"
 default = ["gui"]
 # The desktop window. `--no-default-features` builds only the server
 # (`awak serve`) and the CLI, for a headless machine.
-gui = ["dep:iced", "dep:iced_term", "dep:notify-rust", "dep:open", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+gui = ["dep:pulldown-cmark", "dep:iced", "dep:iced_term", "dep:notify-rust", "dep:open", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [dependencies]
 anyhow = "1"
@@ -25,6 +25,8 @@ clap = { version = "4.6", features = ["derive", "env"] }
 croner = "2"
 iced = { optional = true, version = "0.14", features = ["tokio", "advanced", "canvas", "markdown", "svg"] }
 iced_term = { version = "0.8", optional = true }
+# Same version as iced's markdown widget; turns replies into selectable text (gui/rich.rs).
+pulldown-cmark = { version = "0.12", optional = true, default-features = false }
 libc = "0.2"
 notify-rust = { version = "4", optional = true }
 open = { version = "5", optional = true }

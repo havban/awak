@@ -13,6 +13,8 @@ use super::{Choice, Gui, Msg, Page, SettingsField, WsChoice, modes};
 use crate::app::{Kind, Status, Workspace};
 
 pub const LOG_ID: &str = "chat-log";
+/// The message box, focused again after a completion is picked.
+pub(super) const COMPOSER_ID: &str = "composer";
 
 pub(super) const BG: Color = color!(0x16181d);
 pub(super) const PANEL: Color = color!(0x1c1f26);
@@ -541,6 +543,7 @@ impl Gui {
 
         let suggesting = !self.sugg.is_empty();
         let editor = text_editor(&self.composer)
+            .id(COMPOSER_ID)
             .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)" })
             .on_action(Msg::Composer)
             .height(Length::Shrink)
@@ -661,8 +664,22 @@ impl Gui {
                 c = c.push(container(text(t).size(14)).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
                 container(c).align_right(Length::Fill).into()
             }
-            Item::Text { raw, md } => column![
-                markdown::view(md.items(), &self.theme).map(Msg::Link),
+            // Selectable as it is: drag, then Cmd/Ctrl+C (rich.rs).
+            Item::Text { raw, rich, .. } => column![
+                text_editor(&rich.content)
+                    .on_action(move |a| Msg::RichAction(i, a))
+                    .highlight_with::<super::rich::Hl>(rich.spans.clone(), super::rich::format)
+                    .height(Length::Shrink)
+                    .padding(0)
+                    .size(15)
+                    .line_height(1.45)
+                    .style(|_, _| text_editor::Style {
+                        background: Color::TRANSPARENT.into(),
+                        border: Border::default(),
+                        placeholder: MUTED,
+                        value: FG,
+                        selection: Color { a: 0.35, ..ACCENT },
+                    }),
                 button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
             ]
             .spacing(2)
@@ -1312,8 +1329,9 @@ impl Gui {
                 None => Element::from(card),
             });
         }
-        // Above the composer, so the Send button stays reachable.
-        container(col).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 14.0, right: 14.0, bottom: 84.0, left: 14.0 }).into()
+        // Top right, under the chat's header (its menus stay reachable), so
+        // they never cover what is being typed.
+        container(col).align_right(Length::Fill).align_top(Length::Fill).padding(Padding { top: 72.0, right: 14.0, bottom: 14.0, left: 14.0 }).into()
     }
 }
 

@@ -3,6 +3,7 @@
 mod clip;
 mod crew_view;
 mod log;
+mod rich;
 mod view;
 
 use std::collections::HashMap;
@@ -179,6 +180,8 @@ pub enum Msg {
     EndSelect(usize),
     /// Selection and cursor actions in a selectable item (edits are ignored).
     SelAction(usize, text_editor::Action),
+    /// Selecting in a reply (read-only: edits are ignored).
+    RichAction(usize, text_editor::Action),
     CopyItem(usize),
     /// The chat log was scrolled; true when it is at (or near) the bottom.
     LogScrolled(bool),
@@ -1233,7 +1236,11 @@ impl Gui {
                 let n = self.sugg.len().max(1) as i32;
                 self.sugg_sel = (self.sugg_sel as i32 + d).rem_euclid(n) as usize;
             }
-            Msg::SuggPick(i) => self.pick_sugg(if i == usize::MAX { self.sugg_sel } else { i }),
+            Msg::SuggPick(i) => {
+                self.pick_sugg(if i == usize::MAX { self.sugg_sel } else { i });
+                // A click on the list took the focus; give it back to the box.
+                return iced::widget::operation::focus(view::COMPOSER_ID);
+            }
             Msg::SuggClose => self.sugg.clear(),
             Msg::Send => {
                 let text = self.composer.text().trim().to_string();
@@ -1381,6 +1388,13 @@ impl Gui {
             Msg::EndSelect(i) => {
                 if let Some(log) = self.current_log_mut() {
                     log.selecting.remove(&i);
+                }
+            }
+            Msg::RichAction(i, a) => {
+                if !a.is_edit() {
+                    if let Some(log::Item::Text { rich, .. }) = self.current_log_mut().and_then(|l| l.items.get_mut(i)) {
+                        rich.content.perform(a);
+                    }
                 }
             }
             Msg::SelAction(i, a) => {
@@ -2115,8 +2129,16 @@ mod tests {
         let app = sample_app(&std::env::temp_dir().join("awak-snapshot-data"));
         let (mut gui, _) = Gui::new(app);
         shot(&gui, &out, "empty");
-        let _ = gui.select("a1".into());
+        let _ = gui.update(Msg::Select("a1".into()));
         shot(&gui, &out, "chat");
+        // A notification while typing: top right, the message box stays clear.
+        for c in "Half-typed message".chars() {
+            let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+        gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into());
+        shot(&gui, &out, "toast");
+        gui.toasts.clear();
+        gui.composer = text_editor::Content::new();
         let _ = gui.update(Msg::Menu(2));
         shot(&gui, &out, "menu");
         let _ = gui.update(Msg::SelectItem(2));

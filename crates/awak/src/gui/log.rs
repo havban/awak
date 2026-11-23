@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub enum Item {
     User { text: String, from: Option<String> },
-    Text { raw: String, md: markdown::Content },
+    Text { raw: String, rich: super::rich::Rich },
     Thinking(String),
     Tool { name: String, summary: String, input: Value, result: Option<(String, bool)> },
     Perm { req: Value, plan: Option<markdown::Content>, decision: Option<String> },
@@ -218,7 +218,7 @@ impl ChatLog {
                         "text" => {
                             let t = b["text"].as_str().unwrap_or("");
                             if !t.trim().is_empty() {
-                                self.items.push(Item::Text { raw: t.to_string(), md: markdown::Content::parse(t) });
+                                self.items.push(Item::Text { raw: t.to_string(), rich: super::rich::Rich::new(t) });
                             }
                         }
                         "thinking" => {
