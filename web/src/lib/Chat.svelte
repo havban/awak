@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { api, s, toast, wsTitle, type Ws } from './store.svelte'
-  import { md, toolSummary } from './format'
+  import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
   import Attachment from './Attachment.svelte'
@@ -359,7 +359,10 @@
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
-        {#if a.rest || !a.files.length}<div class="bubble">{a.rest}</div>{/if}
+        {#if a.rest || !a.files.length}
+          <!-- Commands, @-files and links stand out; links open. -->
+          <div class="bubble">{#each messageParts(a.rest) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
+        {/if}
       </div>
     {:else if it.k === 'text'}
       <div class="reply">
@@ -517,6 +520,16 @@
     color: var(--purple);
     text-align: right;
     margin-bottom: 2px;
+  }
+  .bubble .command {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .bubble .mention {
+    color: var(--purple);
+  }
+  .bubble a {
+    color: var(--blue);
   }
   .bubble {
     background: var(--panel2);

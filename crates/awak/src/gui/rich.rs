@@ -378,9 +378,85 @@ impl Out {
     }
 }
 
+/// A piece of a message you sent, for its colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Plain,
+    /// `/code-review` at the start of a line: a command or skill.
+    Command,
+    /// `@src/main.rs`: a file.
+    Mention,
+    Link,
+}
+
+/// Splits a message into plain text, commands, @-mentions and links.
+pub fn message_parts(text: &str) -> Vec<(String, Part)> {
+    let mut out: Vec<(String, Part)> = vec![];
+    let mut push = |s: &str, p: Part| {
+        if s.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((t, q)) if *q == p && p == Part::Plain => t.push_str(s),
+            _ => out.push((s.to_string(), p)),
+        }
+    };
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            push("\n", Part::Plain);
+        }
+        let mut rest = line;
+        // A command: "/name" first on the line ("/Users/…" is a path).
+        let lead = rest.len() - rest.trim_start().len();
+        let word = rest[lead..].split_whitespace().next().unwrap_or("");
+        if word.len() > 1 && word.starts_with('/') && !word[1..].contains('/') && word[1..].chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')) {
+            push(&rest[..lead], Part::Plain);
+            push(word, Part::Command);
+            rest = &rest[lead + word.len()..];
+        }
+        // Links and @-mentions, word by word (whitespace kept).
+        let mut i = 0;
+        while i < rest.len() {
+            let tail = &rest[i..];
+            let at_word = i == 0 || rest[..i].ends_with(char::is_whitespace);
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+            let w = &tail[..end];
+            if at_word && (w.starts_with("https://") || w.starts_with("http://")) {
+                // Trailing punctuation is the sentence's, not the link's.
+                let link = w.trim_end_matches(['.', ',', ';', ':', ')', ']', '>', '!', '?', '"', '\'']);
+                push(link, Part::Link);
+                push(&w[link.len()..], Part::Plain);
+                i += end;
+            } else if at_word && w.len() > 1 && w.starts_with('@') {
+                push(w, Part::Mention);
+                i += end;
+            } else {
+                let step = if end == 0 { tail.chars().next().map_or(1, char::len_utf8) } else { end };
+                push(&tail[..step], Part::Plain);
+                i += step;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_a_message() {
+        use Part::*;
+        let p = |t: &str| message_parts(t).into_iter().map(|(s, k)| (s, k)).collect::<Vec<_>>();
+        let s = |x: &str, k| (x.to_string(), k);
+        assert_eq!(p("/code-review https://github.com/acme-ops/jive/pull/8/changes"),
+                   [s("/code-review", Command), s(" ", Plain), s("https://github.com/acme-ops/jive/pull/8/changes", Link)]);
+        assert_eq!(p("look at @src/main.rs (see https://x.dev/a)."),
+                   [s("look at ", Plain), s("@src/main.rs", Mention), s(" (see ", Plain), s("https://x.dev/a", Link), s(").", Plain)]);
+        assert_eq!(p("/Users/me/file.png is a path"), [s("/Users/me/file.png is a path", Plain)]);
+        assert_eq!(p("first line\n  /compact now"), [s("first line\n  ", Plain), s("/compact", Command), s(" now", Plain)]);
+        assert_eq!(p("mail me@x.dev, not a mention; café ✓"), [s("mail me@x.dev, not a mention; café ✓", Plain)]);
+    }
 
     fn styled<'a>(text: &'a str, spans: &Spans, sty: Sty) -> Vec<&'a str> {
         text.split('\n').zip(spans).flat_map(|(l, s)| s.iter().filter(|(_, x)| *x == sty).map(move |(r, _)| &l[r.clone()])).collect()

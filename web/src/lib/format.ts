@@ -36,3 +36,38 @@ export function toolSummary(b: any): string {
     }
   }
 }
+
+/** A piece of a message you sent, for its colors. */
+export type Part = { text: string; kind: 'plain' | 'command' | 'mention' | 'link' }
+
+/** Splits a message into plain text, commands ("/code-review" first on a
+ *  line), @-mentions and links (same rules as the desktop app, rich.rs). */
+export function messageParts(text: string): Part[] {
+  const out: Part[] = []
+  const push = (t: string, kind: Part['kind']) => {
+    if (!t) return
+    const last = out[out.length - 1]
+    if (last && kind === 'plain' && last.kind === 'plain') last.text += t
+    else out.push({ text: t, kind })
+  }
+  text.split('\n').forEach((line, n) => {
+    if (n > 0) push('\n', 'plain')
+    let rest = line
+    const cmd = /^(\s*)(\/[\p{L}\p{N}_:.-]+)(?=\s|$)/u.exec(rest)
+    if (cmd) {
+      push(cmd[1], 'plain')
+      push(cmd[2], 'command')
+      rest = rest.slice(cmd[0].length)
+    }
+    // Words, whitespace kept: links and @-mentions start a word.
+    for (const w of rest.split(/(\s+)/)) {
+      if (/^https?:\/\//.test(w)) {
+        const link = w.replace(/[.,;:)\]>!?"']+$/, '')
+        push(link, 'link')
+        push(w.slice(link.length), 'plain')
+      } else if (w.length > 1 && w.startsWith('@')) push(w, 'mention')
+      else push(w, 'plain')
+    }
+  })
+  return out
+}

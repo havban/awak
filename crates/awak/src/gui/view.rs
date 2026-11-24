@@ -877,7 +877,22 @@ impl Gui {
                     c = c.push(r.wrap().vertical_spacing(6));
                 }
                 if !shown.is_empty() || files.is_empty() {
-                    c = c.push(container(text(shown).size(14)).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
+                    // Commands, @-files and links stand out; links open.
+                    let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::message_parts(shown)
+                        .into_iter()
+                        .map(|(t, part)| {
+                            use super::rich::Part;
+                            let s = iced::widget::span(t.clone());
+                            match part {
+                                Part::Plain => s,
+                                Part::Command => s.color(ACCENT).font(BOLD),
+                                Part::Mention => s.color(PURPLE),
+                                Part::Link => s.color(BLUE).underline(true).link(t),
+                            }
+                        })
+                        .collect();
+                    let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14);
+                    c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
                 }
                 container(c).align_right(Length::Fill).into()
             }
