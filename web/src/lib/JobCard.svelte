@@ -126,7 +126,8 @@
     {#if (finished || running) && worker?.kind === 'chat' && !archived}
       <button class="small ghost" title="Go on with this job's conversation in the Claude app (Remote Control)" onclick={() => run(api('POST', `/api/workspaces/${worker.id}/do/phone`))}>📱 Continue on phone</button>
     {/if}
-    {#if finished}
+    {#if !archived}
+      <!-- Pinned jobs stay in the sidebar, queued, running or finished. -->
       <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
     {/if}
     <!-- Finished jobs stay: no Remove. Queued ones can be removed, running ones stopped. -->

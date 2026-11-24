@@ -102,6 +102,8 @@ pub enum Msg {
     ToggleArchivedWs,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
+    /// A crew member's board (a pinned queued job in the sidebar).
+    OpenCrewBoard(String),
     JobPrompt(text_editor::Action),
     AddJob,
     Feedback(String, String),
@@ -1846,6 +1848,7 @@ impl Gui {
             | Msg::Hire
             | Msg::Hired(_)
             | Msg::OpenCrew(_)
+            | Msg::OpenCrewBoard(_)
             | Msg::CrewTab(_)
             | Msg::JobTitle(_)
             | Msg::JobAccount(_)
@@ -2732,6 +2735,12 @@ mod tests {
         shot(&gui, &out, "crew-chat");
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         shot(&gui, &out, "crew-board");
+        // Pinned while queued and while running: both stay in the sidebar.
+        for j in gui.jobs.clone().iter().filter(|j| j.crew == "c1" && matches!(j.column, crate::crew::Column::Backlog | crate::crew::Column::Doing)) {
+            let _ = gui.update(Msg::PinJob(j.id.clone(), true));
+        }
+        gui.jobs = gui.app.jobs.lock().unwrap().clone();
+        shot(&gui, &out, "crew-pinned");
         let _ = gui.update(Msg::AskFire);
         shot(&gui, &out, "crew-letgo");
         let _ = gui.update(Msg::CancelFire);

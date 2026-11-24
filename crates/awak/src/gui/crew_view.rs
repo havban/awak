@@ -265,6 +265,7 @@ impl Gui {
                     Err(e) => self.hire.error = Some(e),
                 }
             }
+            Msg::OpenCrewBoard(id) => return self.open_crew(id, CrewTab::Board),
             Msg::OpenCrew(id) => {
                 // From a job's chat, go back to the board.
                 let from_job = self.current().is_some_and(|w| w.job.is_some());
@@ -752,9 +753,11 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 None => r,
             }
         };
+        // Pinned jobs stay in the sidebar, queued, running or finished.
+        let pin = if j.pinned { small("Unpin from sidebar", "ghost", Msg::PinJob(j.id.clone(), false)) } else { small("📌 Pin to sidebar", "ghost", Msg::PinJob(j.id.clone(), true)) };
         let actions: Element<Msg> = match (j.column, editable) {
             (_, false) => with_open(row![]).into(),
-            (Col::Backlog, true) => row![small("Remove", "ghost", Msg::DeleteJob(j.id.clone()))].into(),
+            (Col::Backlog, true) => row![pin, small("Remove", "ghost", Msg::DeleteJob(j.id.clone()))].spacing(4).into(),
             (Col::Doing, true) => {
                 // A running job can go on in the Claude app too (its current
                 // step is cut short and Claude goes on there).
@@ -763,14 +766,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 if let Some(w) = phone {
                     r = r.push(small("📱 Continue on phone", "ghost", Msg::JobToPhone(w)));
                 }
-                r.push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).into()
+                // Up to four buttons: they wrap rather than squeeze out Stop.
+                r.push(pin).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).wrap().vertical_spacing(4).into()
             }
             // Finished: the result, and a way to send it back with feedback.
             (Col::Review | Col::Done, true) => {
                 let fb = self.feedback.get(&j.id).map(String::as_str).unwrap_or("");
                 let id = j.id.clone();
                 let phone = j.worker.clone().filter(|w| self.workspaces.iter().any(|x| &x.id == w && x.kind == crate::app::Kind::Chat)).map(|w| small("📱 Continue on phone", "ghost", Msg::JobToPhone(w)));
-                let pin = if j.pinned { small("Unpin from sidebar", "ghost", Msg::PinJob(j.id.clone(), false)) } else { small("Pin to sidebar", "ghost", Msg::PinJob(j.id.clone(), true)) };
                 column![
                     match phone {
                         Some(p) => with_open(row![].spacing(4)).push(pin).push(p),
@@ -1087,24 +1090,31 @@ Include the results of finished jobs. Use `awak job list` for your board."
             let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
             let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&s, 38)).size(11.5).color(color)].spacing(1);
             col = col.push(
-                button(row![text("↳").size(12).color(MUTED), line].spacing(6))
+                button(row![if j.pinned { text("📌").size(11) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
                     .width(Length::Fill)
                     .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
                     .style(btn("ghost"))
                     .on_press(Msg::OpenJob(w)),
             );
         }
-        // Finished jobs pinned to the sidebar.
-        for j in self.crew_jobs(&c.id).filter(|j| j.pinned && matches!(j.column, Col::Review | Col::Done)) {
-            let Some(w) = j.worker.clone() else { continue };
-            let state = if j.column == Col::Review { "to review" } else { "done" };
-            let line = column![text(shorten(&j.title, 34)).size(12.5), text(state).size(11.5).color(GREEN)].spacing(1);
+        // Pinned jobs not running: queued ones (they open the board), then
+        // finished ones (they open their chat).
+        let pinned = self.crew_jobs(&c.id).filter(|j| j.pinned && j.column != Col::Doing);
+        let (queued, finished): (Vec<&Job>, Vec<&Job>) = pinned.partition(|j| j.column == Col::Backlog);
+        for j in queued.into_iter().chain(finished) {
+            let (state, color, open) = match (j.column, j.worker.clone()) {
+                (Col::Backlog, _) => ("queued", MUTED, Msg::OpenCrewBoard(c.id.clone())),
+                (Col::Review, Some(w)) => ("to review", GREEN, Msg::OpenJob(w)),
+                (_, Some(w)) => ("done", GREEN, Msg::OpenJob(w)),
+                (_, None) => continue,
+            };
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(state).size(11.5).color(color)].spacing(1);
             col = col.push(
                 button(row![text("📌").size(11), line].spacing(6))
                     .width(Length::Fill)
                     .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
                     .style(btn("ghost"))
-                    .on_press(Msg::OpenJob(w)),
+                    .on_press(open),
             );
         }
         col.into()
