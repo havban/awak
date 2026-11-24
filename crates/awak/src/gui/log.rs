@@ -34,6 +34,9 @@ pub struct Sub {
     /// Its progress lines, in order. An agent started by a sub-agent sends
     /// no messages of its own, only these.
     pub history: Vec<String>,
+    /// A forked command (a skill like /code-review): Claude sends its
+    /// steps only when it is done.
+    pub fork: bool,
 }
 
 /// The answer to one of Claude's questions: options picked, plus anything
@@ -81,6 +84,8 @@ pub struct ChatLog {
     pub subs: HashMap<String, Sub>,
     /// Sub-agent task id → Agent call id.
     tasks: HashMap<String, String>,
+    /// A forked command's messages carry "forked-command-<name>": its card.
+    forks: HashMap<String, String>,
     /// Sub-agents folded open (or shut, when running).
     pub toggled: HashSet<String>,
     perms: HashMap<String, usize>,
@@ -227,6 +232,15 @@ impl ChatLog {
     }
 
     /// The main list, or a sub-agent's.
+    /// The card a sub-agent's message goes in: its Agent call's, or a
+    /// forked command's.
+    fn card_of(&self, parent: &str) -> Option<String> {
+        if self.subs.contains_key(parent) {
+            return Some(parent.to_string());
+        }
+        self.forks.get(parent).cloned()
+    }
+
     fn list(&mut self, at: &Option<String>) -> &mut Vec<Item> {
         match at.as_ref().and_then(|id| self.subs.get_mut(id)) {
             Some(s) => &mut s.items,
@@ -324,7 +338,7 @@ impl ChatLog {
             "assistant" => {
                 // A sub-agent's messages carry the id of the Agent call that
                 // started it: they go in its card, not the main chat.
-                let into = ev["parent_tool_use_id"].as_str().filter(|p| self.subs.contains_key(*p)).map(str::to_string);
+                let into = ev["parent_tool_use_id"].as_str().and_then(|p| self.card_of(p));
                 if into.is_none() {
                     self.draft = None;
                 }
@@ -393,6 +407,15 @@ impl ChatLog {
                                 ..Sub::default()
                             },
                         );
+                        // A forked command ("/code-review"): its messages come
+                        // as "forked-command-code-review", when it is done.
+                        if let Some(name) = ev["description"].as_str().and_then(|d| d.strip_prefix('/')).filter(|_| tool.is_none()) {
+                            let name = name.split_whitespace().next().unwrap_or(name);
+                            self.forks.insert(format!("forked-command-{name}"), k.clone());
+                            if let Some(s) = self.subs.get_mut(&k) {
+                                s.fork = true;
+                            }
+                        }
                         let at = tool.as_ref().and_then(|t| self.tools.get(t)).map(|(c, _)| c.clone()).unwrap_or(None);
                         self.list(&at).push(Item::Agent { id: k.clone() });
                         key = Some(k);

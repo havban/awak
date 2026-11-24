@@ -2446,6 +2446,30 @@ mod tests {
         assert_eq!(log.subs["task:b1"].status, "stopped");
     }
 
+    /// A forked command (a skill like /code-review), as real Claude sends it:
+    /// its card from the start, its steps (all at the end) inside the card,
+    /// not in the main chat.
+    #[test]
+    fn forked_command_steps_go_in_its_card() {
+        let p = "forked-command-countfiles";
+        let log = ChatLog::from_events(&[
+            json!({"type": "awak_user", "text": "/countfiles", "uuid": "u1"}),
+            json!({"type": "awak_taken", "uuid": "u1"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "a1", "description": "/countfiles", "task_type": "local_agent", "subagent_type": "general-purpose"}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed"}),
+            json!({"type": "user", "parent_tool_use_id": p, "message": {"content": [{"type": "text", "text": "Base directory for this skill: …"}]}}),
+            json!({"type": "assistant", "parent_tool_use_id": p, "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls -1 | wc -l"}}]}}),
+            json!({"type": "user", "parent_tool_use_id": p, "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "4"}]}}),
+            json!({"type": "assistant", "parent_tool_use_id": p, "message": {"content": [{"type": "text", "text": "4"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "There are 4 files."}]}}),
+        ]);
+        let card = &log.subs["task:a1"];
+        assert!(card.fork && card.status == "completed");
+        assert!(matches!(&card.items[..], [log::Item::Tool { name, result: Some(_), .. }, log::Item::Text { .. }] if name == "Bash"), "{:?}", card.items.len());
+        assert!(!log.items.iter().any(|i| matches!(i, log::Item::Tool { .. })), "no fork step in the main chat");
+        assert!(matches!(log.items.last(), Some(log::Item::Text { raw, .. }) if raw == "There are 4 files."));
+    }
+
     /// Agents started by something other than an Agent call (a multi-agent
     /// step, as a code review runs) get cards too, with their progress.
     #[test]

@@ -69,6 +69,8 @@
     children: Item[]
     /** Progress lines in order: an agent a sub-agent started has no messages of its own. */
     history: string[]
+    /** A forked command (a skill like /code-review): Claude sends its steps when it is done. */
+    fork?: boolean
   }
 
   /** "Running now": the running sub-agents, each after its parent and one
@@ -192,6 +194,13 @@
           // review runs): its own card, in the main list.
           if (!a && ev.subtype === 'task_started' && ev.task_id) {
             a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? ev.task_type ?? 'Task', status: 'running', children: [], history: [] }
+            // A forked command ("/code-review"): its messages come as
+            // "forked-command-code-review", when it is done.
+            const name = !ev.tool_use_id && typeof ev.description === 'string' && ev.description.startsWith('/') ? ev.description.slice(1).split(/\s/)[0] : ''
+            if (name) {
+              a.fork = true
+              agents.set(`forked-command-${name}`, a)
+            }
             out.push(a)
           }
           if (!a) break
@@ -507,7 +516,7 @@
         <div class="children">
           {#each it.children as c, j (j)}{@render entry(c, i * 1000 + j + 1)}{/each}
           {#if !it.children.length}
-            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">No steps yet.</div>{/each}
+            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">{it.fork ? "Claude shows a forked command's steps when it finishes." : 'No steps yet.'}</div>{/each}
           {/if}
         </div>
         {#if it.status === 'running' && !readonly}

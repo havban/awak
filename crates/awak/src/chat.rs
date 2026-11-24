@@ -81,6 +81,8 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         // Claude says when it takes each message (a queued one waits for the
         // current step): the chat shows which are still queued.
         "--replay-user-messages",
+        // Sub-agents' own text and thinking, for their cards.
+        "--forward-subagent-text",
         "--permission-prompt-tool",
         "stdio",
         "--permission-mode",
@@ -671,6 +673,16 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                         });
                     }
                 }
+                // A forked command (a skill like /code-review) starts: Claude
+                // read the message that asked for it, though it says so only
+                // when the fork is done.
+                let desc = v["description"].as_str().unwrap_or("");
+                if v["subtype"] == "task_started" && v["tool_use_id"].is_null() && desc.starts_with('/') {
+                    let asked = undelivered(app, id).into_iter().find(|(_, t, _)| t.trim_start().split_whitespace().next() == Some(desc));
+                    if let Some((u, _, _)) = asked {
+                        app.record(id, json!({"type": "awak_taken", "uuid": u}));
+                    }
+                }
                 let mut e = v.clone();
                 if let Some(o) = e.as_object_mut() {
                     o.remove("uuid");
@@ -1053,6 +1065,11 @@ mod tests {
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!((last["type"].as_str(), last["uuid"].as_str()), (Some("awak_taken"), Some("u-1")));
+        // A forked command starting (/code-review): the message that asked
+        // for it is read, though Claude says so only when the fork is done.
+        app.record("w1", json!({"type": "awak_user", "text": "/code-review https://github.com/x/y/pull/9", "uuid": "cr"}));
+        handle(&app, "w1", json!({"type": "system", "subtype": "task_started", "task_id": "f1", "description": "/code-review", "task_type": "local_agent"}));
+        assert!(undelivered(&app, "w1").iter().all(|(u, _, _)| u != "cr"), "read when its fork starts");
         // An error result without a message says so too.
         app.update("w1", |w| w.problem = None);
         handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "", "is_error": true}));
