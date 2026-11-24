@@ -15,6 +15,7 @@ use crate::app::{Kind, Status, Workspace};
 pub const LOG_ID: &str = "chat-log";
 /// The message box, focused again after a completion is picked.
 pub(super) const COMPOSER_ID: &str = "composer";
+pub(super) const JOB_PROMPT_ID: &str = "job-prompt";
 
 pub(super) const BG: Color = color!(0x16181d);
 pub(super) const PANEL: Color = color!(0x1c1f26);
@@ -159,7 +160,21 @@ impl Gui {
                 ..container::Style::default()
             }),
         ];
-        stack![body, self.toasts_view()].into()
+        let mut layers = stack![body];
+        if self.job_dialog && self.page == Page::Crew {
+            if let Some(d) = self.job_dialog_view() {
+                // Over everything; a click outside closes it (what was typed stays).
+                let card = iced::widget::opaque(d);
+                layers = layers.push(iced::widget::opaque(
+                    mouse_area(container(card).center(Length::Fill).padding(24).style(|_| container::Style {
+                        background: Some(Color { a: 0.55, ..Color::BLACK }.into()),
+                        ..container::Style::default()
+                    }))
+                    .on_press(Msg::JobDialog(false)),
+                ));
+            }
+        }
+        layers.push(self.toasts_view()).into()
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {

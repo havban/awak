@@ -105,6 +105,8 @@ pub enum Msg {
     /// A crew member's board (a pinned queued job in the sidebar).
     OpenCrewBoard(String),
     JobPrompt(text_editor::Action),
+    /// Open or close the new job's dialog.
+    JobDialog(bool),
     AddJob,
     Feedback(String, String),
     SendBack(String),
@@ -546,6 +548,8 @@ pub struct Gui {
     pub hire: HireForm,
     pub job_title: String,
     pub job_prompt: text_editor::Content,
+    /// The new job's dialog (instructions in a large box) is open.
+    pub job_dialog: bool,
     /// Account for the next job added (None: the crew member's).
     pub job_account: Option<String>,
     /// Unsent text per chat, swapped in when another chat is shown.
@@ -696,6 +700,7 @@ impl Gui {
             },
             job_title: String::new(),
             job_prompt: text_editor::Content::new(),
+            job_dialog: false,
             job_account: None,
             drafts: ui["drafts"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             draft_for: None,
@@ -1853,6 +1858,7 @@ impl Gui {
             | Msg::JobTitle(_)
             | Msg::JobAccount(_)
             | Msg::JobPrompt(_)
+            | Msg::JobDialog(_)
             | Msg::AddJob
             | Msg::Feedback(..)
             | Msg::SendBack(_)
@@ -1902,6 +1908,7 @@ impl Gui {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = e else { return Task::none() };
         use keyboard::key::Named;
         if key == keyboard::Key::Named(Named::Escape) {
+            self.job_dialog = false;
             if let Some(log) = self.current_log_mut() {
                 log.menu = None;
                 log.selecting.clear();
@@ -2743,9 +2750,13 @@ mod tests {
         shot(&gui, &out, "crew-chat");
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         shot(&gui, &out, "crew-board");
-        // Long instructions: the box grows to show them.
+        // Long instructions: written in the job dialog; closed, the board
+        // keeps them (the button counts their lines).
         let _ = gui.update(Msg::JobTitle("security-scan JIRA tickets".into()));
+        let _ = gui.update(Msg::JobDialog(true));
         gui.job_prompt = text_editor::Content::with_text("Go through the security scan results and create a JIRA ticket for each finding.\n\nGroup them by service, and decide which channel we should share JIRA tickets in this epic.\n\nList first the assignment list here before real posting. And in the post, mention that this is related to security scan and ask confirmation from @channel if the tickets are confirmed as bug or not.");
+        shot(&gui, &out, "crew-job-dialog");
+        let _ = gui.update(Msg::JobDialog(false));
         shot(&gui, &out, "crew-board-instructions");
         gui.job_prompt = text_editor::Content::new();
         let _ = gui.update(Msg::JobTitle(String::new()));

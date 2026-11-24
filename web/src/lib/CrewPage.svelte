@@ -17,6 +17,9 @@
   let title = $state('')
   let jobAccount = $state('')
   let details = $state('')
+  /** The new job's dialog, for instructions longer than a title. */
+  let dlg = $state<HTMLDialogElement>()
+  const lines = $derived(details.trim() ? details.trim().split('\n').length : 0)
   let memory = $state<string | null>(null)
   let handTo = $state('')
   let letting = $state(false)
@@ -77,6 +80,7 @@
     if (j) {
       title = ''
       details = ''
+      dlg?.close()
     }
   }
 
@@ -154,11 +158,26 @@
     <div class="page-body wide">
       {#if !archived}
         <form class="card add" onsubmit={addJob}>
-          <input bind:value={title} placeholder={`New job for ${crew.name}`} />
-          {#if title.trim()}<textarea class="instructions" bind:value={details} use:attachable rows="3" placeholder="Instructions (optional; the title is used if empty). Paste or drop files to attach them."></textarea>{/if}
+          <div class="addrow">
+            <input bind:value={title} placeholder={`New job for ${crew.name}`} />
+            <button type="button" class="small" title="Write the instructions in a larger box" onclick={() => dlg?.showModal()}>✎ {lines ? `Instructions · ${lines} line${lines === 1 ? '' : 's'}` : 'Instructions…'}</button>
+            <button class="primary small" disabled={!title.trim()}>Add to backlog</button>
+          </div>
           {#if title.trim()}<AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />{/if}
-          <div><button class="primary small" disabled={!title.trim()}>Add to backlog</button></div>
         </form>
+        <!-- Instructions in a large box. Closing keeps what was typed. -->
+        <dialog class="jobdlg" bind:this={dlg} onclick={(e) => e.target === dlg && dlg?.close()}>
+          <form class="add" onsubmit={addJob}>
+            <h3>New job for {crew.name}</h3>
+            <input bind:value={title} placeholder="A short title" />
+            <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
+            <textarea bind:value={details} use:attachable placeholder={`Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell ${crew.name} in Chat.`}></textarea>
+            <div class="btns">
+              <button type="button" class="small ghost" onclick={() => dlg?.close()}>Close</button>
+              <button class="primary small" disabled={!title.trim()}>Add to backlog</button>
+            </div>
+          </form>
+        </dialog>
       {/if}
       <Board crew={crew.id} />
     </div>
@@ -288,11 +307,39 @@
 {/if}
 
 <style>
-  /* Grows with the instructions (up to 40% of the screen), like the message box. */
-  .instructions {
-    min-height: 4.5em;
-    max-height: 40vh;
-    field-sizing: content;
+  .addrow {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .addrow input {
+    flex: 1;
+    min-width: 0;
+  }
+  .jobdlg {
+    width: min(860px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    background: var(--panel);
+    color: inherit;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .jobdlg::backdrop {
+    background: rgb(0 0 0 / 0.55);
+  }
+  .jobdlg h3 {
+    margin: 0;
+    font-size: 16px;
+  }
+  .jobdlg textarea {
+    height: 55vh;
+    resize: vertical;
+  }
+  .jobdlg .btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
   .tabs {
     display: flex;

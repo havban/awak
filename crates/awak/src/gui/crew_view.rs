@@ -293,12 +293,19 @@ impl Gui {
             Msg::JobTitle(s) => self.job_title = s,
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
             Msg::JobPrompt(a) => self.job_prompt.perform(a),
+            Msg::JobDialog(open) => {
+                self.job_dialog = open;
+                if open {
+                    return iced::widget::operation::focus(super::view::JOB_PROMPT_ID);
+                }
+            }
             Msg::AddJob => {
                 let Some(c) = self.crew().cloned() else { return Task::none() };
                 match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone()) {
                     Ok(_) => {
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
+                        self.job_dialog = false;
                     }
                     Err(e) => return Task::done(Msg::Toast(e.to_string())),
                 }
@@ -825,31 +832,56 @@ Include the results of finished jobs. Use `awak job list` for your board."
                         .on_submit(Msg::AddJob)
                         .size(14)
                         .style(input_style),
+                    button(text(self.instructions_label()).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::JobDialog(true)),
                     small("Add to backlog", "primary", Msg::AddJob),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
                 self.job_account_picker(c),
-                text_editor(&self.job_prompt)
-                    .placeholder(format!("Instructions for the sub-agent (optional; paste or drop files to attach). Or just tell {} in Chat.", c.name))
-                    .on_action(Msg::JobPrompt)
-                    .key_binding(|kp| {
-                        if super::is_paste(&kp) {
-                            Some(text_editor::Binding::Custom(Msg::Paste(super::Field::JobPrompt)))
-                        } else {
-                            text_editor::Binding::from_key_press(kp)
-                        }
-                    })
-                    .height(Length::Shrink)
-                    .min_height(64)
-                    .max_height(320)
-                    .padding(8)
-                    .style(editor_style),
             ]
             .spacing(6),
         )
         .padding([10, 14])
         .into()
+    }
+
+    fn instructions_label(&self) -> String {
+        let n = self.job_prompt.text().trim().lines().count();
+        match n {
+            0 => "✎ Instructions…".into(),
+            1 => "✎ Instructions · 1 line".into(),
+            n => format!("✎ Instructions · {n} lines"),
+        }
+    }
+
+    /// The new job in a dialog: title, account and the instructions in a
+    /// large box. Closing it keeps what was typed.
+    pub(super) fn job_dialog_view(&self) -> Option<Element<'_, Msg>> {
+        let c = self.crew()?;
+        let editor = text_editor(&self.job_prompt)
+            .id(super::view::JOB_PROMPT_ID)
+            .placeholder(format!("Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell {} in Chat.", c.name))
+            .on_action(Msg::JobPrompt)
+            .key_binding(|kp| {
+                if super::is_paste(&kp) {
+                    Some(text_editor::Binding::Custom(Msg::Paste(super::Field::JobPrompt)))
+                } else {
+                    text_editor::Binding::from_key_press(kp)
+                }
+            })
+            .height(Length::Fill)
+            .padding(10)
+            .size(14.5)
+            .style(editor_style);
+        let body = column![
+            text(format!("New job for {}", c.name)).font(BOLD).size(17),
+            text_input("A short title", &self.job_title).on_input(Msg::JobTitle).size(14).style(input_style),
+            self.job_account_picker(c),
+            editor,
+            row![space().width(Length::Fill), small("Close", "ghost", Msg::JobDialog(false)), small("Add to backlog", "primary", Msg::AddJob)].spacing(8),
+        ]
+        .spacing(10);
+        Some(container(body).padding(16).width(Length::Fill).max_width(860).height(Length::Fill).max_height(620).style(panel(PANEL, BORDER)).into())
     }
 
     /// Backlog / Doing / Done columns for the given jobs.
