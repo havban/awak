@@ -104,6 +104,12 @@ impl Gui {
         if waiting_perm {
             return ("needs your permission".into(), ORANGE);
         }
+        // Their chat could not go on (the usage limit, an error).
+        if let Some(p) = self.workspaces.iter().find(|x| x.id == c.desk).filter(|x| !matches!(x.status, Status::Working | Status::Waiting)).and_then(|x| x.problem.clone()) {
+            if n(Col::Doing) == 0 {
+                return (p, RED);
+            }
+        }
         let (doing, backlog) = (n(Col::Doing), n(Col::Backlog));
         let mut parts = vec![];
         if doing > 0 {
@@ -686,6 +692,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
 
     fn job_status(&self, j: &Job) -> Option<(String, Color)> {
         let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w))?;
+        if let Some(p) = w.problem.as_ref().filter(|_| !matches!(w.status, Status::Working | Status::Waiting)) {
+            return Some((p.clone(), RED));
+        }
         Some(match w.status {
             // Still in progress: it waits for your answer or permission.
             Status::Waiting => match w.pending.first() {
@@ -1137,12 +1146,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let (queued, finished): (Vec<&Job>, Vec<&Job>) = pinned.partition(|j| j.column == Col::Backlog);
         for j in queued.into_iter().chain(finished) {
             let (state, color, open) = match (j.column, j.worker.clone()) {
-                (Col::Backlog, _) => ("queued", MUTED, Msg::OpenCrewBoard(c.id.clone())),
-                (Col::Review, Some(w)) => ("to review", GREEN, Msg::OpenJob(w)),
-                (_, Some(w)) => ("done", GREEN, Msg::OpenJob(w)),
+                (Col::Backlog, _) => ("queued".to_string(), MUTED, Msg::OpenCrewBoard(c.id.clone())),
+                // Finished, but Claude could not go on (the usage limit, an error).
+                (_, Some(w)) if self.job_status(j).is_some_and(|(_, c)| c == RED) => (self.job_status(j).unwrap().0, RED, Msg::OpenJob(w)),
+                (Col::Review, Some(w)) => ("to review".into(), GREEN, Msg::OpenJob(w)),
+                (_, Some(w)) => ("done".into(), GREEN, Msg::OpenJob(w)),
                 (_, None) => continue,
             };
-            let line = column![text(shorten(&j.title, 34)).size(12.5), text(state).size(11.5).color(color)].spacing(1);
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&state, 38)).size(11.5).color(color)].spacing(1);
             col = col.push(
                 button(row![text("📌").size(11), line].spacing(6))
                     .width(Length::Fill)

@@ -87,6 +87,10 @@ pub struct Workspace {
     /// Hidden from the lists (folded under "Archived"); not deleted.
     #[serde(default)]
     pub archived: bool,
+    /// Why Claude could not go on (the usage limit, sign-in, billing, an API
+    /// error, a crash), for the sidebar; cleared by the next message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// Started with Claude's Remote Control (terminal workspaces): it shows
     /// in the Claude app and at claude.ai/code.
     #[serde(default)]

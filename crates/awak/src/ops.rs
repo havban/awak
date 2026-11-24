@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -309,6 +309,8 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     let moved = w.session_id.as_deref().is_some_and(|sid| copy_session(&config_dir(app, &from), &config_dir(app, &to), sid));
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
+        // The old account's limit or sign-in is not this one's.
+        x.problem = None;
         if !moved {
             x.session_id = None;
         }

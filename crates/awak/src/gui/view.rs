@@ -411,10 +411,14 @@ impl Gui {
                 let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
                 text(t).size(12.5).color(status_color(w.status))
             }
-            _ => muted(crate::app::shorten(&w.preview, 110)),
+            // Why it stopped (the usage limit, an error), not its last words.
+            _ => match &w.problem {
+                Some(p) => text(crate::app::shorten(p, 110)).size(12.5).color(RED),
+                None => muted(crate::app::shorten(&w.preview, 110)),
+            },
         };
         let mut content = column![top, container(meta).padding(Padding::ZERO.left(17))].spacing(3);
-        if matches!(w.status, Status::Working | Status::Waiting) || !w.preview.trim().is_empty() {
+        if matches!(w.status, Status::Working | Status::Waiting) || !w.preview.trim().is_empty() || w.problem.is_some() {
             content = content.push(container(detail).padding(Padding::ZERO.left(17)));
         }
         button(content)

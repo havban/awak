@@ -33,6 +33,9 @@
     return `resets ${d.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
   }
   const level = (p: number | null) => ((p ?? 0) >= 90 ? 'red' : (p ?? 0) >= 70 ? 'orange' : '')
+  /** Why a chat could not go on, unless it is at work again. */
+  const problemOf = (w: { status: string; problem?: string | null } | undefined | null) =>
+    w && w.status !== 'working' && w.status !== 'waiting' ? (w.problem ?? '') : ''
 </script>
 
 <aside>
@@ -66,16 +69,18 @@
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
         {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => j.pinned && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="sub pinned" title={j.column === 'backlog' ? 'Pinned: open the board' : 'Pinned: open its chat'}
+          <div class="sub pinned" class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board' : 'Pinned: open its chat'}
             onclick={(e) => { e.stopPropagation(); if (j.column === 'backlog') go({ k: 'crew', id: c.id, tab: 'board' }); else if (j.worker) go({ k: 'ws', id: j.worker }) }}
-          >📌 {j.title} · {j.column === 'backlog' ? 'queued' : j.column === 'review' ? 'to review' : 'done'}</div>
+          >📌 {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.column === 'review' ? 'to review' : 'done')}</div>
         {/each}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
-          <div class="sub {w?.status ?? ''}">{j.pinned ? '📌' : '↳'} {j.title}{w?.activity ? ' · ' + w.activity : ''}</div>
+          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}">{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
         {:else}
           {#if desk?.status === 'working' || desk?.status === 'waiting'}
             <div class="sub {desk.status}">{desk.activity || statusLabel(desk)}</div>
+          {:else if problemOf(desk)}
+            <div class="sub error">{problemOf(desk)}</div>
           {:else if desk?.preview}
             <div class="preview">{desk.preview}</div>
           {/if}
@@ -116,6 +121,8 @@
         </div>
         {#if w.status === 'waiting' || w.status === 'working'}
           <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
+        {:else if w.problem}
+          <div class="sub error">{w.problem}</div>
         {:else if w.preview}
           <div class="preview">{w.preview}</div>
         {/if}
@@ -364,6 +371,9 @@
   }
   .sub.waiting {
     color: var(--orange);
+  }
+  .sub.error {
+    color: var(--red, #f07272);
   }
   .none {
     color: var(--muted);

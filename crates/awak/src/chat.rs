@@ -154,15 +154,39 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         // signal: that is "stopped", not an error.
         let stopped = a.get(&id).is_some_and(|w| w.status == Status::Stopped);
         let ok = stopped || status.is_some_and(|s| s.success());
+        let detail = if ok { None } else { status.map(exit_detail) };
         a.update(&id, |w| {
             w.pending.clear();
             w.activity.clear();
             w.status = if ok { Status::Stopped } else { Status::Error };
+            if !ok && w.problem.is_none() {
+                w.problem = Some(match &detail {
+                    Some(d) => format!("Claude exited with an error ({d})"),
+                    None => "Claude exited with an error".into(),
+                });
+            }
         });
-        let detail = if ok { None } else { status.map(exit_detail) };
         a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
     });
     Ok(())
+}
+
+/// Why Claude cannot go on, when an assistant message is an API error (the
+/// usage limit, sign-in, billing): a short line for the sidebar.
+pub fn problem_of(v: &Value) -> Option<String> {
+    let text = text_of(&v["message"]["content"]);
+    let line = text.trim().trim_start_matches("Error during compaction:").trim_start_matches("API Error:").trim();
+    let low = line.to_lowercase();
+    let kind = v["error"].as_str().unwrap_or("");
+    let limit = kind == "rate_limit" || (low.contains("hit your") && low.contains("limit")) || low.contains("usage limit reached");
+    let say = |fallback: &str| Some(if line.is_empty() { fallback.to_string() } else { shorten(line, 120) });
+    match kind {
+        _ if limit => say("Usage limit reached"),
+        "billing_error" => say("Billing problem with this account"),
+        "authentication_failed" => say("Not signed in: log in to this account again"),
+        "" | "unknown" => None,
+        _ => say("Claude's API returned an error"),
+    }
 }
 
 /// "exit code 1" or "killed by signal 9", for the chat's error line.
@@ -214,6 +238,8 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
 /// Sends a user message, starting Claude if needed. A chat grown past the
 /// compaction limit is compacted first (the message waits behind it).
 pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
+    // A new try: the last problem is the last turn's.
+    app.update(&w.id, |w| w.problem = None);
     // Not while a compaction is still on its way (a message sent right
     // after another): that one already covers it.
     let pending = app.procs.lock().unwrap().get(&w.id).is_some_and(|p| p.compacting);
@@ -477,6 +503,9 @@ fn handle(app: &Shared, id: &str, v: Value) {
             }
         }
         "assistant" => {
+            if let Some(p) = problem_of(&v) {
+                app.update(id, |w| w.problem = Some(p));
+            }
             let text = text_of(&v["message"]["content"]);
             // Everything Claude read for this reply: its context size.
             let u = &v["message"]["usage"];
@@ -664,7 +693,11 @@ fn handle(app: &Shared, id: &str, v: Value) {
             );
             let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
             let w = app.update(id, |w| {
-                w.status = if is_error { Status::Error } else { Status::Idle };
+                if is_error && w.problem.is_none() {
+                    w.problem = Some(if text.trim().is_empty() { "Claude stopped with an error".into() } else { shorten(text.trim(), 120) });
+                }
+                // A reply that is only "You've hit your limit" is no answer.
+                w.status = if is_error || w.problem.is_some() { Status::Error } else { Status::Idle };
                 w.activity.clear();
                 w.pending.clear();
                 w.unread += 1;
@@ -714,7 +747,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -734,6 +767,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The usage limit (or another API error) ends a turn as an error with
+    /// its reason, for the sidebar, not as done; the next message clears it.
+    #[test]
+    fn limit_hit_is_a_problem_not_done() {
+        let dir = std::env::temp_dir().join(format!("awak-limit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            created_at: now, updated_at: now,
+        });
+        let say = |t: &str, err: Option<&str>| {
+            let mut v = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}});
+            if let Some(e) = err {
+                v["error"] = json!(e);
+            }
+            v
+        };
+        assert_eq!(problem_of(&say("Error during compaction: You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)", None)).as_deref(),
+                   Some("You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)"));
+        assert_eq!(problem_of(&say("Claude AI usage limit reached|1795519359", Some("rate_limit"))).as_deref(), Some("Claude AI usage limit reached|1795519359"));
+        assert!(problem_of(&say("", Some("authentication_failed"))).unwrap().starts_with("Not signed in"));
+        assert_eq!(problem_of(&say("All done, the limit check passes.", None)), None, "a normal reply");
+
+        handle(&app, "w1", say("You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)", Some("rate_limit")));
+        handle(&app, "w1", json!({"type": "result", "result": "You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)", "is_error": false}));
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Error, "not done");
+        assert_eq!(w.problem.as_deref(), Some("You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)"));
+
+        // An error result without a message says so too.
+        app.update("w1", |w| w.problem = None);
+        handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "", "is_error": true}));
+        assert_eq!(app.get("w1").unwrap().problem.as_deref(), Some("Claude stopped with an error"));
+        // A good turn after it: no problem left once a message is sent.
+        app.update("w1", |w| w.problem = None);
+        handle(&app, "w1", json!({"type": "result", "result": "Fixed.", "is_error": false}));
+        assert_eq!(app.get("w1").unwrap().status, Status::Idle);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn background_tasks_keep_the_turn_open() {
         let dir = std::env::temp_dir().join(format!("awak-bg-test-{}", std::process::id()));
@@ -744,7 +823,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

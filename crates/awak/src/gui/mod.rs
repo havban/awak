@@ -2027,7 +2027,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -2680,6 +2680,13 @@ mod tests {
         // A session on the phone: the header's Remote Control link.
         app_rc(&mut gui, "a1");
         shot(&gui, &out, "remote-control");
+        // A chat stopped by the usage limit: the reason in the sidebar.
+        gui.app.update("d4", |w| {
+            w.status = Status::Error;
+            w.problem = Some("You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)".into());
+        });
+        gui.workspaces = gui.app.list();
+        shot(&gui, &out, "problem");
         // A message with a pasted image and a file: a thumbnail and a chip,
         // not their paths.
         let png = crate::uploads::save(&gui.app.data, "pasted-20261124-160027.png", include_bytes!("../../../../assets/icon-512.png")).unwrap();

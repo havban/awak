@@ -24,6 +24,8 @@ export interface Ws {
   unread: number
   preview: string
   activity: string
+  /** Why Claude could not go on (the usage limit, an error); cleared by the next message. */
+  problem?: string | null
   pending: any[]
   branch: string | null
   cost_usd: number
