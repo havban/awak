@@ -16,6 +16,7 @@ pub const LOG_ID: &str = "chat-log";
 /// The message box, focused again after a completion is picked.
 pub(super) const COMPOSER_ID: &str = "composer";
 pub(super) const JOB_PROMPT_ID: &str = "job-prompt";
+pub(super) const TITLE_ID: &str = "chat-title";
 
 pub(super) const BG: Color = color!(0x16181d);
 pub(super) const PANEL: Color = color!(0x1c1f26);
@@ -460,6 +461,28 @@ impl Gui {
         w.job.as_ref().and_then(|id| self.jobs.iter().find(|j| &j.id == id)).map(|j| j.title.clone()).unwrap_or_else(|| w.name.clone())
     }
 
+    /// The chat's title: a click edits it in place (Enter saves, Esc
+    /// cancels); a job's chat renames its job.
+    fn title_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        if self.title_edit {
+            return text_input(if w.job.is_some() { "Job title" } else { "Name" }, &self.rename)
+                .id(TITLE_ID)
+                .on_input(Msg::RenameInput)
+                .on_submit(Msg::RenameSave)
+                .font(BOLD)
+                .size(15)
+                .width(Length::Fixed(420.0))
+                .padding([2, 6])
+                .style(input_style)
+                .into();
+        }
+        button(text(self.ws_title(w)).font(BOLD).size(15))
+            .padding([0, 4])
+            .style(btn("ghost"))
+            .on_press(Msg::EditTitle(true))
+            .into()
+    }
+
     fn header<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let mut sub = row![].spacing(6);
         if let Some(b) = &w.branch {
@@ -484,7 +507,7 @@ impl Gui {
             sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
         }
         let title = column![
-            row![dot(w.status), text(self.ws_title(w)).font(BOLD).size(15), text(status_label(w)).size(11.5).color(
+            row![dot(w.status), self.title_view(w), text(status_label(w)).size(11.5).color(
                 if matches!(w.status, Status::Idle | Status::Stopped) { MUTED } else { status_color(w.status) }
             )]
             .spacing(8)

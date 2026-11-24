@@ -170,6 +170,8 @@ pub enum Msg {
     Mode(Mode),
     ToggleMenu,
     RenameInput(String),
+    /// Edit the chat's title in its header (a click on it).
+    EditTitle(bool),
     RenameSave,
     ModelInput(String),
     ModelSave,
@@ -517,6 +519,8 @@ pub struct Gui {
     pub quick: String,
     pub menu: bool,
     pub rename: String,
+    /// The header's title is being edited (into `rename`).
+    pub title_edit: bool,
     pub model: String,
     pub confirm_delete: bool,
     pub terms: HashMap<String, TermView>,
@@ -648,6 +652,7 @@ impl Gui {
             quick: String::new(),
             menu: false,
             rename: String::new(),
+            title_edit: false,
             model: String::new(),
             confirm_delete: false,
             terms: HashMap::new(),
@@ -831,6 +836,7 @@ impl Gui {
 
     fn select(&mut self, id: String) -> Task<Msg> {
         self.page = Page::Workspace;
+        self.title_edit = false;
         self.crew_sel = None;
         self.menu = false;
         self.confirm_delete = false;
@@ -1389,8 +1395,19 @@ impl Gui {
                 }
             }
             Msg::RenameInput(s) => self.rename = s,
+            Msg::EditTitle(on) => {
+                self.title_edit = on;
+                if on {
+                    self.rename = self.current().map(|w| self.ws_title(&w)).unwrap_or_default();
+                    return iced::widget::operation::focus(view::TITLE_ID).chain(iced::widget::operation::select_all(view::TITLE_ID));
+                }
+            }
             Msg::RenameSave => {
+                self.title_edit = false;
                 let n = self.rename.clone();
+                if n.trim().is_empty() || self.current().is_some_and(|w| self.ws_title(&w) == n.trim()) {
+                    return Task::none();
+                }
                 match self.current().and_then(|w| w.job.clone()) {
                     Some(job) => {
                         if let Err(e) = crate::crew::rename_job(&self.app, &job, &n) {
@@ -1909,6 +1926,7 @@ impl Gui {
         use keyboard::key::Named;
         if key == keyboard::Key::Named(Named::Escape) {
             self.job_dialog = false;
+            self.title_edit = false;
             if let Some(log) = self.current_log_mut() {
                 log.menu = None;
                 log.selecting.clear();
@@ -2220,6 +2238,42 @@ mod tests {
         assert_eq!((i.kind.as_str(), i.status.as_str()), ("Explore", "completed"));
         assert!(i.history.iter().any(|h| h.starts_with("Running Count regular files")), "{:?}", i.history);
         assert_eq!(outer.status, "completed");
+    }
+
+    /// A click on a chat's title edits it in place: a job's chat renames
+    /// its job, another chat itself; Esc cancels.
+    #[test]
+    fn rename_from_the_title() {
+        let app = sample_app(&std::env::temp_dir().join("awak-title-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("g7".into()));
+        let before = gui.ws_title(&app.get("g7").unwrap());
+        let _ = gui.update(Msg::EditTitle(true));
+        assert!(gui.title_edit);
+        assert_eq!(gui.rename, before, "starts from the title");
+        let _ = gui.update(Msg::RenameInput("Discount field tests".into()));
+        let _ = gui.update(Msg::RenameSave);
+        assert!(!gui.title_edit);
+        assert_eq!(app.jobs.lock().unwrap().iter().find(|j| j.id == "j2").unwrap().title, "Discount field tests", "the job renamed");
+
+        let _ = gui.update(Msg::Select("a1".into()));
+        let _ = gui.update(Msg::EditTitle(true));
+        let _ = gui.update(Msg::RenameInput("checkout-api".into()));
+        let _ = gui.update(Msg::RenameSave);
+        assert_eq!(app.get("a1").unwrap().name, "checkout-api");
+        let _ = gui.update(Msg::EditTitle(true));
+        let _ = gui.update(Msg::RenameInput("never saved".into()));
+        let _ = gui.update(Msg::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }));
+        assert!(!gui.title_edit);
+        assert_eq!(app.get("a1").unwrap().name, "checkout-api", "Esc keeps the old name");
     }
 
     /// The window's side of `awak mcp-control`: what is on screen, going to
@@ -2680,6 +2734,10 @@ mod tests {
         // A session on the phone: the header's Remote Control link.
         app_rc(&mut gui, "a1");
         shot(&gui, &out, "remote-control");
+        // Renaming from the title.
+        let _ = gui.update(Msg::EditTitle(true));
+        shot(&gui, &out, "title-edit");
+        let _ = gui.update(Msg::EditTitle(false));
         // A chat stopped by the usage limit: the reason in the sidebar.
         gui.app.update("d4", |w| {
             w.status = Status::Error;

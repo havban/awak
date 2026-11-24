@@ -22,6 +22,20 @@
     await run(api('POST', `/api/workspaces/${ws.id}/do/${a}`))
   }
 
+  /** The title, edited in place (a click on it). */
+  let editing = $state<string | null>(null)
+  async function saveTitle() {
+    const t = editing?.trim()
+    editing = null
+    if (!t || t === wsTitle(ws)) return
+    if (ws.job) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title: t }))
+    else await run(api('PATCH', `/api/workspaces/${ws.id}`, { name: t }))
+  }
+  function focus(el: HTMLInputElement) {
+    el.focus()
+    el.select()
+  }
+
   async function rename() {
     menu = false
     // A job's chat renames its job (the title its page shows).
@@ -56,7 +70,13 @@
   <div class="title">
     <div class="name">
       <span class="dot {ws.status}"></span>
-      {wsTitle(ws)}
+      {#if editing !== null}
+        <input class="edit" bind:value={editing} use:focus onblur={saveTitle}
+          onkeydown={(e) => { if (e.key === 'Enter') saveTitle(); else if (e.key === 'Escape') editing = null }}
+          aria-label={ws.job ? 'Job title' : 'Name'} />
+      {:else}
+        <button class="ghost titlebtn" title={ws.job ? 'Rename the job' : 'Rename'} onclick={() => (editing = wsTitle(ws))}>{wsTitle(ws)}</button>
+      {/if}
       <span class="status {ws.status}">{statusLabel(ws)}</span>
     </div>
     <div class="sub">
@@ -129,6 +149,26 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .titlebtn {
+    font: inherit;
+    padding: 0 4px;
+    margin: 0 -4px;
+    border-radius: 4px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .titlebtn:hover {
+    background: var(--panel2);
+  }
+  .edit {
+    font: inherit;
+    padding: 2px 6px;
+    min-width: 0;
+    flex: 1;
+    max-width: 480px;
   }
   .status {
     font-size: 11px;
