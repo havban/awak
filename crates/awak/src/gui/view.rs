@@ -637,7 +637,12 @@ impl Gui {
             let gone = matches!(w.status, Status::Stopped | Status::Error);
             for (uuid, it) in &log.pending {
                 items = items.push(self.item(w, log, usize::MAX, it));
-                let mut acts = row![small("Edit", "ghost", Msg::EditQueued(Some(uuid.clone())))].spacing(4);
+                // Edit while it waits in awak (or Claude is not running); once
+                // with Claude, only Send now.
+                let mut acts = row![].spacing(4);
+                if gone || !log.with_claude.contains(uuid) {
+                    acts = acts.push(small("Edit", "ghost", Msg::EditQueued(Some(uuid.clone()))));
+                }
                 if !gone {
                     acts = acts.push(small("Send now", "ghost", Msg::SendNow(uuid.clone())));
                 }
@@ -929,23 +934,21 @@ impl Gui {
                 if let Some(f) = from {
                     c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
                 }
-                // Not taken by Claude yet, or never: said above it, and its
-                // border in that color.
-                // Waiting, but no Claude to read it (it stopped, or awak
-                // was closed): it will not be read.
+                // Where it is, as a messenger shows it, under the message:
+                // ⏳ waiting in awak, ✓ with Claude, ✓✓ read. Waiting with no
+                // Claude to read it (it stopped, awak was closed): not
+                // delivered (awak sends it when Claude starts again).
+                use super::log::Queue;
                 let gone = matches!(w.status, Status::Stopped | Status::Error);
-                let queue = if *queue == super::log::Queue::Queued && gone { super::log::Queue::Lost } else { *queue };
-                let border = match queue {
-                    super::log::Queue::Queued => {
-                        c = c.push(text("⏳ queued: not read by Claude yet").size(11.5).color(ORANGE));
-                        ORANGE
-                    }
-                    super::log::Queue::Lost => {
-                        c = c.push(text("not delivered yet: Claude is not running. awak sends it when Claude starts again").size(11.5).color(RED));
-                        RED
-                    }
-                    super::log::Queue::Taken => BORDER,
+                let queue = if matches!(queue, Queue::Queued | Queue::Sent) && gone { Queue::Lost } else { *queue };
+                let (mark, mark_color) = match queue {
+                    Queue::Queued => ("⏳", ORANGE),
+                    Queue::Sent => ("✓", MUTED),
+                    Queue::Taken => ("✓✓", BLUE),
+                    Queue::Lost => ("⚠ not delivered", RED),
+                    Queue::Old => ("", MUTED),
                 };
+                let border = if queue == Queue::Lost { RED } else { BORDER };
                 // Attached files: images as thumbnails, others as chips; a
                 // click opens the file.
                 if !files.is_empty() {
@@ -984,6 +987,9 @@ impl Gui {
                         .collect();
                     let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14);
                     c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, border)));
+                }
+                if !mark.is_empty() {
+                    c = c.push(text(mark).size(11.5).color(mark_color));
                 }
                 container(c).align_right(Length::Fill).into()
             }

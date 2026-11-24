@@ -2314,11 +2314,11 @@ mod tests {
         let s = |t: &str, q| (t.to_string(), q);
         let user = |t: &str, u: Option<&str>| json!({"type": "awak_user", "text": t, "uuid": u});
         let mut log = ChatLog::from_events(&[json!({"type": "awak_user", "text": "an old message"}), user("first", Some("u1")), user("second", Some("u2"))]);
-        assert_eq!(q(&log), (vec![s("an old message", log::Queue::Taken)], vec!["first".into(), "second".into()]));
+        assert_eq!(q(&log), (vec![s("an old message", log::Queue::Old)], vec!["first".into(), "second".into()]));
         log.push(&json!({"type": "awak_taken", "uuid": "u1"}));
         log.push(&json!({"type": "result", "result": "1 2 3", "is_error": false}));
         log.push(&json!({"type": "awak_taken", "uuid": "u2"}));
-        assert_eq!(q(&log).0, [s("an old message", log::Queue::Taken), s("first", log::Queue::Taken), s("second", log::Queue::Taken)]);
+        assert_eq!(q(&log).0, [s("an old message", log::Queue::Old), s("first", log::Queue::Taken), s("second", log::Queue::Taken)]);
         assert!(matches!(log.items[2], log::Item::Result { .. }), "the second joins the chat after the first reply, where Claude took it");
         log.push(&user("third", Some("u3")));
         log.push(&json!({"type": "awak_exit", "ok": true}));
@@ -2840,6 +2840,17 @@ mod tests {
         // A session on the phone: the header's Remote Control link.
         app_rc(&mut gui, "a1");
         shot(&gui, &out, "remote-control");
+        // Message marks: ✓✓ read, ✓ with Claude, ⏳ waiting (Edit, Send now).
+        gui.app.update("a1", |w| w.status = Status::Working);
+        gui.workspaces = gui.app.list();
+        gui.logs.insert("a1".into(), ChatLog::from_events(&[
+            json!({"type": "awak_user", "text": "Add a discount field to the cart", "uuid": "m1", "held": false}),
+            json!({"type": "awak_taken", "uuid": "m1"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "On it: reading the cart code."}]}}),
+            json!({"type": "awak_user", "text": "provide enough doc on how to use it", "uuid": "m2", "held": false}),
+            json!({"type": "awak_user", "text": "you can publish it to the site", "uuid": "m3", "held": true}),
+        ]));
+        shot(&gui, &out, "message-marks");
         // Renaming from the title.
         let _ = gui.update(Msg::EditTitle(true));
         shot(&gui, &out, "title-edit");

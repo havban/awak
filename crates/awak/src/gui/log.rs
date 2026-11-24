@@ -59,11 +59,16 @@ impl Answer {
 /// Where a message you sent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Queue {
-    /// Waiting for Claude to finish what it is doing.
+    /// Waiting in awak (editable) until Claude's next step or turn.
     Queued,
+    /// With Claude, not read yet (read when its current step ends).
+    Sent,
+    /// Read by Claude.
     Taken,
     /// Claude stopped before taking it: it was not delivered.
     Lost,
+    /// From before awak tracked this.
+    Old,
 }
 
 #[derive(Default)]
@@ -82,6 +87,9 @@ pub struct ChatLog {
     /// Messages Claude has not taken yet, oldest first: shown after the
     /// chat; each joins it where Claude takes it.
     pub pending: Vec<(String, Item)>,
+    /// Waiting ones already with Claude (sent during one of its steps): read
+    /// when the step ends, no longer editable.
+    pub with_claude: HashSet<String>,
     /// Streaming text of the reply being written.
     pub draft: Option<markdown::Content>,
     /// Expanded tool calls (by item index).
@@ -301,8 +309,16 @@ impl ChatLog {
                 // With an id, it waits until Claude says it took it (older
                 // messages have none: taken).
                 match ev["uuid"].as_str() {
-                    Some(u) => self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue: Queue::Queued })),
-                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Taken }),
+                    Some(u) => {
+                        let queue = if ev["held"] == false {
+                            self.with_claude.insert(u.to_string());
+                            Queue::Sent
+                        } else {
+                            Queue::Queued
+                        };
+                        self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue }));
+                    }
+                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Old }),
                 }
             }
             "assistant" => {
@@ -464,6 +480,14 @@ impl ChatLog {
                 };
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
                 self.items.push(Item::Result { label, err });
+            }
+            "awak_sent" => {
+                if let Some(u) = ev["uuid"].as_str() {
+                    self.with_claude.insert(u.to_string());
+                    if let Some((_, Item::User { queue, .. })) = self.pending.iter_mut().find(|(x, _)| x == u) {
+                        *queue = Queue::Sent;
+                    }
+                }
             }
             // Taken back to be edited: it was never sent.
             "awak_unqueued" => {

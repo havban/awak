@@ -45,7 +45,7 @@
   let stick = true
 
   type Item =
-    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string }
+    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean }
     | { k: 'text'; text: string }
     | { k: 'thinking'; text: string }
     | { k: 'tool'; block: any; result?: any }
@@ -138,10 +138,16 @@
       switch (ev.type) {
         case 'awak_user': {
           // With an id, it waits until Claude says it took it (older messages have none).
-          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid }
+          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false }
           // Until Claude takes it, it waits below the chat.
           if (ev.uuid) queued.set(ev.uuid, u)
           else out.push(u)
+          break
+        }
+        // Sent to Claude during one of its steps: read when it ends, no longer editable.
+        case 'awak_sent': {
+          const u = queued.get(ev.uuid)
+          if (u) u.withClaude = true
           break
         }
         // Taken back to be edited: it was never sent.
@@ -430,14 +436,19 @@
       {@const a = attachments(it.text)}
       <div class="user">
         {#if it.from}<div class="from">from {it.from}</div>{/if}
-        {#if it.queue === 'queued'}<div class="qstate queued">⏳ queued: not read by Claude yet</div>
-        {:else if it.queue === 'lost'}<div class="qstate lost">not delivered yet: Claude is not running. awak sends it when Claude starts again</div>{/if}
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
         {#if a.rest || !a.files.length}
           <!-- Commands, @-files and links stand out; links open. -->
           <div class="bubble {it.queue}">{#each messageParts(a.rest) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
+        {/if}
+        <!-- Where it is, as a messenger shows it: ⏳ waiting in awak, ✓ with Claude, ✓✓ read. -->
+        {#if it.uuid}
+          {#if it.queue === 'lost'}<div class="tick lost" title="Claude is not running; awak sends it when Claude starts again">⚠ not delivered</div>
+          {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title="With Claude; read when its current step ends">✓</div>
+          {:else if it.queue === 'queued'}<div class="tick waiting" title="Waiting for Claude's next step; you can still edit it">⏳</div>
+          {:else}<div class="tick read" title="Read by Claude">✓✓</div>{/if}
         {/if}
       </div>
     {:else if it.k === 'text'}
@@ -524,7 +535,7 @@
     {@render entry(gone ? { ...it, queue: 'lost' } : it, -1 - i)}
     {#if it.k === 'user' && it.uuid}
       <div class="qacts">
-        <button class="small ghost" onclick={() => editQueued(it.uuid)} title="Back into the message box (↑ in an empty box takes the last)">Edit</button>
+        {#if gone || !it.withClaude}<button class="small ghost" onclick={() => editQueued(it.uuid)} title="Back into the message box (↑ in an empty box takes the last)">Edit</button>{/if}
         {#if !gone}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title="Stop Claude's current step and send this now">Send now</button>{/if}
       </div>
     {/if}
@@ -636,19 +647,19 @@
     gap: 4px;
     margin-top: -6px;
   }
-  .qstate {
+  .tick {
     font-size: 11.5px;
-    margin-bottom: 3px;
+    margin-top: 2px;
+    color: var(--muted);
   }
-  .qstate.queued {
+  .tick.waiting {
     color: var(--orange);
   }
-  .qstate.lost {
-    color: var(--red, #f07272);
+  .tick.read {
+    color: var(--blue);
   }
-  .bubble.queued {
-    border-color: var(--orange);
-    border-style: dashed;
+  .tick.lost {
+    color: var(--red, #f07272);
   }
   .bubble.lost {
     border-color: var(--red, #f07272);
