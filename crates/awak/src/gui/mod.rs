@@ -2240,6 +2240,31 @@ mod tests {
         assert_eq!(outer.status, "completed");
     }
 
+    /// A message is queued until Claude takes it, and not delivered if
+    /// Claude stops first; older messages (no id) count as taken.
+    #[test]
+    fn queued_messages() {
+        // (text, state) in the chat, then the ones waiting below it.
+        let q = |log: &ChatLog| -> (Vec<(String, log::Queue)>, Vec<String>) {
+            let users = |items: Vec<&log::Item>| items.into_iter().filter_map(|i| if let log::Item::User { text, queue, .. } = i { Some((text.clone(), *queue)) } else { None }).collect::<Vec<_>>();
+            (users(log.items.iter().collect()), users(log.pending.iter().map(|(_, i)| i).collect()).into_iter().map(|(t, _)| t).collect())
+        };
+        let s = |t: &str, q| (t.to_string(), q);
+        let user = |t: &str, u: Option<&str>| json!({"type": "awak_user", "text": t, "uuid": u});
+        let mut log = ChatLog::from_events(&[json!({"type": "awak_user", "text": "an old message"}), user("first", Some("u1")), user("second", Some("u2"))]);
+        assert_eq!(q(&log), (vec![s("an old message", log::Queue::Taken)], vec!["first".into(), "second".into()]));
+        log.push(&json!({"type": "awak_taken", "uuid": "u1"}));
+        log.push(&json!({"type": "result", "result": "1 2 3", "is_error": false}));
+        log.push(&json!({"type": "awak_taken", "uuid": "u2"}));
+        assert_eq!(q(&log).0, [s("an old message", log::Queue::Taken), s("first", log::Queue::Taken), s("second", log::Queue::Taken)]);
+        assert!(matches!(log.items[2], log::Item::Result { .. }), "the second joins the chat after the first reply, where Claude took it");
+        log.push(&user("third", Some("u3")));
+        log.push(&json!({"type": "awak_exit", "ok": true}));
+        assert_eq!(q(&log).0.last(), Some(&s("third", log::Queue::Lost)), "Claude stopped before taking it");
+        assert!(log.pending.is_empty());
+        log.push(&json!({"type": "awak_taken", "uuid": "unknown"}));
+    }
+
     /// A click on a chat's title edits it in place: a job's chat renames
     /// its job, another chat itself; Esc cancels.
     #[test]

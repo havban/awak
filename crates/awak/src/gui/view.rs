@@ -623,13 +623,20 @@ impl Gui {
             if let Some(d) = &log.draft {
                 items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
             }
-            if log.items.is_empty() && log.draft.is_none() {
+            if log.items.is_empty() && log.draft.is_none() && log.pending.is_empty() {
                 items = items.push(muted(format!("Send a message to start Claude in {}.", w.cwd)));
             }
         }
         if w.status == Status::Working {
             let a = if w.activity.is_empty() { "Working…".to_string() } else { w.activity.clone() };
             items = items.push(text(a).size(13).color(BLUE));
+        }
+        // Messages Claude has not read yet, last: each joins the chat where
+        // Claude takes it.
+        if let Some(log) = log {
+            for (_, it) in &log.pending {
+                items = items.push(self.item(w, log, usize::MAX, it));
+            }
         }
         let log_view = scrollable(container(items).center_x(Length::Fill))
             .id(LOG_ID)
@@ -873,11 +880,28 @@ impl Gui {
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         match it {
             Item::Agent { id } => self.sub_card(log, id),
-            Item::User { from, shown, files, .. } => {
+            Item::User { from, shown, files, queue, .. } => {
                 let mut c = column![].spacing(4).align_x(Alignment::End);
                 if let Some(f) = from {
                     c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
                 }
+                // Not taken by Claude yet, or never: said above it, and its
+                // border in that color.
+                // Waiting, but no Claude to read it (it stopped, or awak
+                // was closed): it will not be read.
+                let gone = matches!(w.status, Status::Stopped | Status::Error);
+                let queue = if *queue == super::log::Queue::Queued && gone { super::log::Queue::Lost } else { *queue };
+                let border = match queue {
+                    super::log::Queue::Queued => {
+                        c = c.push(text("⏳ queued: not read by Claude yet").size(11.5).color(ORANGE));
+                        ORANGE
+                    }
+                    super::log::Queue::Lost => {
+                        c = c.push(text("not delivered: Claude stopped before taking it. Send it again").size(11.5).color(RED));
+                        RED
+                    }
+                    super::log::Queue::Taken => BORDER,
+                };
                 // Attached files: images as thumbnails, others as chips; a
                 // click opens the file.
                 if !files.is_empty() {
@@ -915,7 +939,7 @@ impl Gui {
                         })
                         .collect();
                     let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14);
-                    c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
+                    c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, border)));
                 }
                 container(c).align_right(Length::Fill).into()
             }

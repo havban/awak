@@ -8,7 +8,7 @@ use serde_json::Value;
 pub enum Item {
     /// `text` as sent; `shown` without the attached files' paths, which
     /// show as thumbnails or chips (`files`).
-    User { text: String, from: Option<String>, shown: String, files: Vec<std::path::PathBuf> },
+    User { text: String, from: Option<String>, shown: String, files: Vec<std::path::PathBuf>, queue: Queue },
     Text { raw: String, rich: super::rich::Rich },
     Thinking(String),
     Tool { name: String, summary: String, input: Value, result: Option<(String, bool)> },
@@ -56,6 +56,16 @@ impl Answer {
     }
 }
 
+/// Where a message you sent is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queue {
+    /// Waiting for Claude to finish what it is doing.
+    Queued,
+    Taken,
+    /// Claude stopped before taking it: it was not delivered.
+    Lost,
+}
+
 #[derive(Default)]
 pub struct ChatLog {
     pub items: Vec<Item>,
@@ -69,6 +79,9 @@ pub struct ChatLog {
     /// Sub-agents folded open (or shut, when running).
     pub toggled: HashSet<String>,
     perms: HashMap<String, usize>,
+    /// Messages Claude has not taken yet, oldest first: shown after the
+    /// chat; each joins it where Claude takes it.
+    pub pending: Vec<(String, Item)>,
     /// Streaming text of the reply being written.
     pub draft: Option<markdown::Content>,
     /// Expanded tool calls (by item index).
@@ -285,7 +298,12 @@ impl ChatLog {
                     }
                 }
                 let (shown, files) = crate::uploads::attachments(&text);
-                self.items.push(Item::User { text, from, shown, files });
+                // With an id, it waits until Claude says it took it (older
+                // messages have none: taken).
+                match ev["uuid"].as_str() {
+                    Some(u) => self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue: Queue::Queued })),
+                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Taken }),
+                }
             }
             "assistant" => {
                 // A sub-agent's messages carry the id of the Agent call that
@@ -445,6 +463,15 @@ impl ChatLog {
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
                 self.items.push(Item::Result { label, err });
             }
+            "awak_taken" => {
+                let at = ev["uuid"].as_str().and_then(|u| self.pending.iter().position(|(id, _)| id == u));
+                if let Some((_, mut it)) = at.map(|i| self.pending.remove(i)) {
+                    if let Item::User { queue, .. } = &mut it {
+                        *queue = Queue::Taken;
+                    }
+                    self.items.push(it);
+                }
+            }
             "awak_init" => {
                 self.stop_running();
                 let model = ev["model"].as_str().map(|m| format!(" · {m}")).unwrap_or_default();
@@ -452,6 +479,13 @@ impl ChatLog {
             }
             "awak_exit" => {
                 self.stop_running();
+                // Messages Claude had not taken went with it.
+                for (_, mut it) in std::mem::take(&mut self.pending) {
+                    if let Item::User { queue, .. } = &mut it {
+                        *queue = Queue::Lost;
+                    }
+                    self.items.push(it);
+                }
                 let ok = ev["ok"].as_bool().unwrap_or(false);
                 let text = match (ok, ev["detail"].as_str()) {
                     (true, _) => "Claude stopped".to_string(),

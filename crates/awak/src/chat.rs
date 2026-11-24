@@ -67,6 +67,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        // Claude says when it takes each message (a queued one waits for the
+        // current step): the chat shows which are still queued.
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
         "--permission-mode",
@@ -247,11 +250,12 @@ pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
         compact(app, w, None)?;
     }
     ensure(app, w)?;
-    let msg = json!({"type": "user", "message": {"role": "user", "content": text}});
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let msg = json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}});
     if !write(app, &w.id, msg) {
         anyhow::bail!("claude is not running");
     }
-    app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from}));
+    app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from, "uuid": uuid}));
     app.update(&w.id, |w| {
         w.status = Status::Working;
         w.activity.clear();
@@ -550,6 +554,13 @@ fn handle(app: &Shared, id: &str, v: Value) {
                 w.grep_calls += greps;
             });
         }
+        // Claude took a message (--replay-user-messages): it is no longer
+        // queued. The echo itself is not kept.
+        "user" if v["isReplay"] == true => {
+            if let Some(u) = v["uuid"].as_str() {
+                app.record(id, json!({"type": "awak_taken", "uuid": u}));
+            }
+        }
         "user" => app.record(id, trim(v)),
         "rate_limit_event" => {
             let win = |k: &str| {
@@ -802,6 +813,11 @@ mod tests {
         assert_eq!(w.status, Status::Error, "not done");
         assert_eq!(w.problem.as_deref(), Some("You've hit your 5-hour limit · resets 8:10pm (Asia/Jakarta)"));
 
+        // Claude's echo of a message it took is kept as "taken", not as a message.
+        handle(&app, "w1", json!({"type": "user", "isReplay": true, "uuid": "u-1", "message": {"role": "user", "content": "hi"}}));
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!((last["type"].as_str(), last["uuid"].as_str()), (Some("awak_taken"), Some("u-1")));
         // An error result without a message says so too.
         app.update("w1", |w| w.problem = None);
         handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "", "is_error": true}));

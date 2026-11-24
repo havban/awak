@@ -45,7 +45,7 @@
   let stick = true
 
   type Item =
-    | { k: 'user'; text: string; from?: string | null }
+    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost' }
     | { k: 'text'; text: string }
     | { k: 'thinking'; text: string }
     | { k: 'tool'; block: any; result?: any }
@@ -98,20 +98,38 @@
     return { rest: rest.join('\n').trim(), files }
   }
 
-  const items = $derived.by(() => {
+  /** The chat, and the messages Claude has not read yet (shown after it). */
+  const built = $derived.by(() => {
     const evs = s.events[ws.id] ?? []
     const out: Item[] = []
     const tools = new Map<string, { k: string; result?: any }>()
     const perms = new Map<string, Item & { k: 'perm' }>()
     const agents = new Map<string, Agent>()
     const byTask = new Map<string, Agent>()
+    /** Messages Claude has not taken yet, by id. */
+    const queued = new Map<string, Item & { k: 'user' }>()
     for (const ev of evs) {
       // A sub-agent's messages carry the id of the Agent call that started it.
       const into = (ev.parent_tool_use_id && agents.get(ev.parent_tool_use_id)?.children) || out
       switch (ev.type) {
-        case 'awak_user':
-          out.push({ k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from })
+        case 'awak_user': {
+          // With an id, it waits until Claude says it took it (older messages have none).
+          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken' }
+          // Until Claude takes it, it waits below the chat.
+          if (ev.uuid) queued.set(ev.uuid, u)
+          else out.push(u)
           break
+        }
+        case 'awak_taken': {
+          // It joins the chat where Claude took it.
+          const u = queued.get(ev.uuid)
+          if (u) {
+            u.queue = 'taken'
+            out.push(u)
+          }
+          queued.delete(ev.uuid)
+          break
+        }
         case 'assistant':
           for (const b of ev.message?.content ?? []) {
             if (b.type === 'text' && b.text?.trim()) into.push({ k: 'text', text: b.text })
@@ -178,6 +196,12 @@
           // background commands ended with it, though it never said so.
           for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = 'stopped'
           if (ev.type === 'awak_exit') {
+            // Messages Claude had not taken went with it.
+            for (const u of queued.values()) {
+              u.queue = 'lost'
+              out.push(u)
+            }
+            queued.clear()
             out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
             break
           }
@@ -194,8 +218,10 @@
           break
       }
     }
-    return out
+    return { out, waiting: [...queued.values()] }
   })
+  const items = $derived(built.out)
+  const waiting = $derived(built.waiting)
 
   const draft = $derived(s.drafts[ws.id] ?? '')
   const pendingIds = $derived(new Set(ws.pending.map((p) => p.request_id)))
@@ -356,12 +382,14 @@
       {@const a = attachments(it.text)}
       <div class="user">
         {#if it.from}<div class="from">from {it.from}</div>{/if}
+        {#if it.queue === 'queued'}<div class="qstate queued">⏳ queued: not read by Claude yet</div>
+        {:else if it.queue === 'lost'}<div class="qstate lost">not delivered: Claude stopped before taking it. Send it again</div>{/if}
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
         {#if a.rest || !a.files.length}
           <!-- Commands, @-files and links stand out; links open. -->
-          <div class="bubble">{#each messageParts(a.rest) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
+          <div class="bubble {it.queue}">{#each messageParts(a.rest) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
         {/if}
       </div>
     {:else if it.k === 'text'}
@@ -439,7 +467,9 @@
   {#if ws.status === 'working'}
     <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}</div>
   {/if}
-  {#if items.length === 0 && !draft}
+  <!-- Waiting, but no Claude to read it (it stopped, or awak was closed): not delivered. -->
+  {#each waiting as it, i (i)}{@render entry(ws.status === 'stopped' || ws.status === 'error' ? { ...it, queue: 'lost' } : it, -1 - i)}{/each}
+  {#if items.length === 0 && !draft && waiting.length === 0}
     <div class="sys">Send a message to start Claude in <code>{ws.cwd}</code>.</div>
   {/if}
 </div>
@@ -520,6 +550,23 @@
     color: var(--purple);
     text-align: right;
     margin-bottom: 2px;
+  }
+  .qstate {
+    font-size: 11.5px;
+    margin-bottom: 3px;
+  }
+  .qstate.queued {
+    color: var(--orange);
+  }
+  .qstate.lost {
+    color: var(--red, #f07272);
+  }
+  .bubble.queued {
+    border-color: var(--orange);
+    border-style: dashed;
+  }
+  .bubble.lost {
+    border-color: var(--red, #f07272);
   }
   .bubble .command {
     color: var(--accent);
