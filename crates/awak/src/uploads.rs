@@ -66,11 +66,49 @@ pub fn attachments(text: &str) -> (String, Vec<PathBuf>) {
         let p = Path::new(line.trim());
         if p.is_absolute() && p.is_file() {
             files.push(p.to_path_buf());
-        } else {
-            rest.push(line);
+            continue;
+        }
+        // An uploaded file inside a line ("how do I start the run? /Users/…/
+        // uploads/3ce567f9-pasted.png"); its folder may hold spaces
+        // ("Application Support").
+        let mut line = line.to_string();
+        while let Some((start, end)) = upload_in(&line) {
+            files.push(PathBuf::from(&line[start..end]));
+            line.replace_range(start..end, "");
+        }
+        if !line.trim().is_empty() || files.is_empty() {
+            rest.push(line.trim_end().to_string());
         }
     }
     (rest.join("\n").trim().to_string(), files)
+}
+
+/// Where an uploaded file's path is in a line: after `uploads/`, a saved
+/// name (`3ce567f9-…`); before it, the path from a `/` (or `C:\`) at the
+/// line's start or after a space, the first such that names a file.
+fn upload_in(line: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(i) = line[from..].find("uploads").map(|i| i + from) {
+        from = i + 1;
+        let after = &line[i + "uploads".len()..];
+        let Some(name) = after.strip_prefix('/').or_else(|| after.strip_prefix('\\')) else { continue };
+        let len = name.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))).unwrap_or(name.len());
+        let saved = &name[..len];
+        if saved.len() < 10 || !saved[..8].chars().all(|c| c.is_ascii_hexdigit()) || saved.as_bytes()[8] != b'-' {
+            continue;
+        }
+        let end = i + "uploads".len() + 1 + len;
+        let starts = line[..i].char_indices().filter(|&(p, c)| {
+            let begins = p == 0 || line[..p].ends_with(char::is_whitespace);
+            begins && (c == '/' || (c.is_ascii_alphabetic() && line[p..].get(1..3) == Some(":\\")))
+        });
+        for (p, _) in starts {
+            if Path::new(&line[p..end]).is_file() {
+                return Some((p, end));
+            }
+        }
+    }
+    None
 }
 
 pub fn is_image(p: &Path) -> bool {
@@ -135,6 +173,11 @@ mod tests {
         assert_eq!((shown_name(&shot).as_str(), shown_name(&notes).as_str()), ("Screen_Shot.png", "notes.txt"));
         assert_eq!(shown_name(Path::new("/home/me/abcdef12-report.pdf")), "abcdef12-report.pdf", "only uploads lose the prefix");
         assert_eq!(attachments(&shot.display().to_string()).0, "", "just a file");
+        // Inside a line, its folder with a space in it (macOS "Application Support").
+        let spaced = save(&data.join("Application Support/awak"), "pasted.png", b"png").unwrap();
+        let (rest, files) = attachments(&format!("how do I start the run? {} and/or this", spaced.display()));
+        assert_eq!((rest.as_str(), files), ("how do I start the run?  and/or this", vec![spaced.clone()]));
+        assert_eq!(attachments("see /tmp/uploads/12345678-gone.png").1, Vec::<PathBuf>::new(), "not a file: text");
         let _ = std::fs::remove_dir_all(&data);
     }
 

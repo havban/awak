@@ -30,8 +30,9 @@ function insert(el: HTMLTextAreaElement, add: string) {
   const b = el.selectionEnd ?? a
   const before = el.value.slice(0, a)
   const after = el.value.slice(b)
-  const pre = before && !/\s$/.test(before) ? '\n' : ''
-  const post = after && !/^\s/.test(after) ? '\n' : ''
+  // Each path on a line of its own (after "how do I start the run? " too).
+  const pre = before && !before.endsWith('\n') ? '\n' : ''
+  const post = after && !after.startsWith('\n') ? '\n' : ''
   el.value = before + pre + add + post + after
   const at = (before + pre + add).length
   el.setSelectionRange(at, at)

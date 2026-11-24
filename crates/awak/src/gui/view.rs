@@ -687,7 +687,7 @@ impl Gui {
             });
         let send = button(text("Send").font(BOLD)).padding([10, 18]).style(btn("primary")).on_press(Msg::Send);
         let composer = container(
-            container(container(column![self.suggestions(), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
+            container(container(column![self.attached_view(), self.suggestions(), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
                 .center_x(Length::Fill),
         )
         .padding([10, 16])
@@ -701,6 +701,40 @@ impl Gui {
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// The files in the message being written: thumbnails (images) or
+    /// chips, each with ✕ to take it out. Always a Column (empty when none):
+    /// a different widget here would take the focus from the message box.
+    fn attached_view(&self) -> Element<'_, Msg> {
+        let (_, files) = crate::uploads::attachments(&self.composer.text());
+        let mut col = Column::new();
+        if files.is_empty() {
+            return col.into();
+        }
+        let mut r = iced::widget::Row::new().spacing(6);
+        for p in files {
+            let name = crate::uploads::shown_name(&p);
+            let body: Element<Msg> = if crate::uploads::is_image(&p) {
+                iced::widget::image(iced::widget::image::Handle::from_path(&p)).height(64).content_fit(iced::ContentFit::Contain).into()
+            } else {
+                text(format!("📎 {}", crate::app::shorten(&name, 30))).size(12.5).into()
+            };
+            r = r.push(
+                container(
+                    row![
+                        button(body).padding(2).style(btn("ghost")).on_press(Msg::OpenUrl(p.display().to_string())),
+                        button(text("✕").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::Unattach(p.clone())),
+                    ]
+                    .spacing(2)
+                    .align_y(Alignment::Start),
+                )
+                .padding(4)
+                .style(panel(PANEL2, BORDER)),
+            );
+        }
+        col = col.push(r.wrap().vertical_spacing(6));
+        col.into()
     }
 
     /// "Running now": the sub-agents still at work, nested ones indented,

@@ -177,6 +177,8 @@ pub enum Msg {
     Mode(Mode),
     ToggleMenu,
     RenameInput(String),
+    /// Take an attached file out of the message being written.
+    Unattach(std::path::PathBuf),
     /// A queued message back into the message box (its id, or the last).
     EditQueued(Option<String>),
     /// Send a queued message now (Claude's current step is cut short).
@@ -1102,7 +1104,8 @@ impl Gui {
     fn attach_files(&mut self, f: Field, paths: &[PathBuf]) {
         let c = self.field(f);
         let cur = c.text();
-        let sep = if cur.trim().is_empty() || cur.ends_with(char::is_whitespace) { "" } else { "\n" };
+        // Each path on a line of its own (after "how do I start the run? " too).
+        let sep = if cur.trim().is_empty() || cur.ends_with('\n') { "" } else { "\n" };
         let add = format!("{sep}{}\n", crate::uploads::mention(paths));
         c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(add))));
     }
@@ -1417,6 +1420,18 @@ impl Gui {
                 }
             }
             Msg::RenameInput(s) => self.rename = s,
+            Msg::Unattach(p) => {
+                let path = p.display().to_string();
+                let text: Vec<String> = self
+                    .composer
+                    .text()
+                    .lines()
+                    .filter_map(|l| if l.contains(&path) { Some(l.replace(&path, "").trim_end().to_string()).filter(|l| !l.trim().is_empty()) } else { Some(l.to_string()) })
+                    .collect();
+                self.composer = text_editor::Content::with_text(&text.join("\n"));
+                self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                return iced::widget::operation::focus(view::COMPOSER_ID);
+            }
             Msg::EditQueued(uuid) => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 match crate::chat::unqueue(&self.app, &id, uuid.as_deref()) {
@@ -2311,6 +2326,24 @@ mod tests {
         log.push(&json!({"type": "awak_unqueued", "uuid": "u3"}));
         assert!(log.pending.is_empty(), "taken back to edit");
         log.push(&json!({"type": "awak_taken", "uuid": "unknown"}));
+    }
+
+    /// A file pasted after some text starts a line of its own; ✕ on its
+    /// thumbnail takes it out of the message, and the text stays.
+    #[test]
+    fn pasted_file_and_unattach() {
+        let app = sample_app(&std::env::temp_dir().join("awak-unattach-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        gui.composer = text_editor::Content::with_text("how do I start the run? ");
+        gui.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        let shot = crate::uploads::save(&app.data, "pasted.png", b"png").unwrap();
+        gui.attach_files(Field::Composer, std::slice::from_ref(&shot));
+        let typed = gui.composer.text();
+        assert!(typed.starts_with("how do I start the run? \n") && typed.contains(&shot.display().to_string()), "{typed:?}");
+        assert_eq!(crate::uploads::attachments(&typed).1, [shot.clone()]);
+        let _ = gui.update(Msg::Unattach(shot));
+        assert_eq!(gui.composer.text().trim_end(), "how do I start the run?");
     }
 
     /// A click on a chat's title edits it in place: a job's chat renames

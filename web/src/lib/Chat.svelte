@@ -90,12 +90,36 @@
 
   /** A message's attached files (lines that are a path in the uploads
    *  folder) and the rest of its text. */
-  const UPLOAD = /^(\/|[A-Za-z]:\\).*[\/\\]uploads[\/\\][0-9a-f]{8}-[A-Za-z0-9._-]+$/
+  /** An uploaded file's saved name: 8 hex digits, a dash, a clean name. */
+  const SAVED = /[\/\\]uploads[\/\\][0-9a-f]{8}-[A-Za-z0-9._-]+/g
+  /** A message's attached files and the rest of its text. A path may sit
+   *  inside a line ("how do I start the run? /Users/…/uploads/3ce567f9-x.png"),
+   *  its folder with spaces ("Application Support"): it starts at the last
+   *  "/" before the name that begins the line or follows a space. */
   function attachments(text: string): { rest: string; files: string[] } {
     const files: string[] = []
     const rest: string[] = []
-    for (const line of text.split('\n')) (UPLOAD.test(line.trim()) ? files : rest).push(line.trim() === line ? line : line.trim())
+    for (let line of text.split('\n')) {
+      let m: RegExpExecArray | null
+      const found: [number, number][] = []
+      SAVED.lastIndex = 0
+      while ((m = SAVED.exec(line))) {
+        let start = -1
+        for (let j = m.index; j >= 0; j--) if (line[j] === '/' && (j === 0 || /\s/.test(line[j - 1]))) { start = j; break }
+        if (start >= 0) found.push([start, m.index + m[0].length])
+      }
+      files.push(...found.map(([a, b]) => line.slice(a, b)))
+      for (const [a, b] of found.reverse()) line = line.slice(0, a) + line.slice(b)
+      if (line.trim() || !found.length) rest.push(line.trimEnd())
+    }
     return { rest: rest.join('\n').trim(), files }
+  }
+  /** The files in the message being written, shown above the box. */
+  const composing = $derived(attachments(text).files)
+  function unattach(path: string) {
+    // Its line goes if nothing else was on it.
+    text = text.split('\n').flatMap((l) => (l.includes(path) ? [l.replace(path, '').trimEnd()].filter((x) => x.trim()) : [l])).join('\n')
+    box?.focus()
   }
 
   /** The chat, and the messages Claude has not read yet (shown after it). */
@@ -539,6 +563,13 @@
     <li class="hint" aria-hidden="true">↑↓ to choose · Tab or Enter to insert · Esc to close</li>
   </ul>
 {/if}
+{#if composing.length}
+  <div class="composing">
+    {#each composing as f (f)}
+      <span class="att-wrap"><Attachment path={f} /><button type="button" class="small ghost" title="Take it out" onclick={() => unattach(f)}>✕</button></span>
+    {/each}
+  </div>
+{/if}
 <div class="composer" role="group" aria-label="Message">
   <button type="button" class="ghost attach" onclick={() => pickFiles(box)} title="Attach files (or paste / drop them in the message)" aria-label="Attach files">📎</button>
   <textarea
@@ -586,6 +617,18 @@
     color: var(--purple);
     text-align: right;
     margin-bottom: 2px;
+  }
+  .composing {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px max(16px, calc((100% - 860px) / 2)) 0;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  .att-wrap {
+    display: inline-flex;
+    align-items: flex-start;
   }
   .qacts {
     align-self: flex-end;
