@@ -88,6 +88,8 @@
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
+  <!-- On a phone these go on a second row, so the title keeps the first. -->
+  <div class="ctl">
   {#if ws.remote_url}<a class="rc" href={ws.remote_url} target="_blank" rel="noopener" title="Open this session in the Claude app or claude.ai/code">📱 Remote Control</a>{/if}
   {#if ws.kind === 'chat' && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} title="Claude account (the conversation moves with it)">
@@ -100,6 +102,7 @@
   {#if ws.status === 'working' || ws.status === 'waiting'}
     <button class="danger small" onclick={() => act('interrupt')}>Stop</button>
   {/if}
+  </div>
   <div class="menuwrap">
     <button class="ghost" onclick={() => (menu = !menu)} title="More">⋯</button>
     {#if menu}
@@ -231,12 +234,44 @@
   .red {
     color: var(--red);
   }
+  .ctl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   @media (max-width: 900px) {
     .back {
       display: block;
     }
     select {
       max-width: 175px;
+    }
+  }
+  /* A phone: back, title and ⋯ on the first row; the account, mode, Stop
+     and Remote Control on the second, sharing its width. */
+  @media (max-width: 640px) {
+    header {
+      flex-wrap: wrap;
+      row-gap: 6px;
+      padding: 6px 8px;
+    }
+    .back {
+      padding: 0 4px;
+    }
+    .menuwrap {
+      order: 2;
+    }
+    .ctl {
+      order: 3;
+      flex: 1 1 100%;
+      min-width: 0;
+    }
+    .ctl select {
+      flex: 1 1 0;
+      min-width: 0;
+      max-width: none;
+      padding: 4px 8px;
+      font-size: 14px;
     }
   }
   .rc {

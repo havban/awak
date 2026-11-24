@@ -358,6 +358,8 @@
 
   /** Text typed to a running sub-agent, by its Agent call id. */
   let toAgent: Record<string, string> = $state({})
+  /** Sub-agents whose message box is open (on a phone it opens on a tap). */
+  let telling = $state<Record<string, boolean>>({})
   /** Claude Code has no way in to a sub-agent's conversation from outside:
    * the main agent passes the message on (SendMessage), as in the CLI. */
   async function messageAgent(a: Agent) {
@@ -474,7 +476,8 @@
           {/if}
         </div>
         {#if it.status === 'running' && !readonly}
-          <div class="tell">
+          {#if !telling[it.block.id]}<button class="small ghost tellbtn" onclick={() => (telling[it.block.id] = true)}>✉ Message this sub-agent</button>{/if}
+          <div class="tell" class:open={telling[it.block.id]}>
             <input placeholder="Message this sub-agent…" bind:value={toAgent[it.block.id]} onkeydown={(e) => e.key === 'Enter' && messageAgent(it)} />
             <button class="small" onclick={() => messageAgent(it)}>Send</button>
           </div>
@@ -827,7 +830,22 @@
   .agent .children { padding: 4px 10px 8px 18px; border-top: 1px solid var(--border); }
   .agent .hist { color: var(--muted); font-size: 12.5px; padding: 1px 0; }
   .agent .tell { display: flex; gap: 6px; padding: 0 10px 10px 18px; }
-  .agent .tell input { flex: 1; }
+  .agent .tell input { flex: 1; min-width: 0; }
+  .agent .tellbtn { display: none; }
+  /* A phone: nested cards keep their width (smaller insets). */
+  @media (max-width: 640px) {
+    .agent > summary { padding: 6px 8px; gap: 6px; }
+    .agent .children { padding: 4px 4px 6px 6px; }
+    .agent .tell { padding: 0 6px 8px 6px; }
+    /* One box per running sub-agent is too much here: a tap opens it. */
+    .agent .tell:not(.open) { display: none; }
+    .agent .tellbtn { display: block; margin: 0 6px 6px 6px; }
+    .agent { margin: 4px 0; }
+    .running .rline { flex-wrap: wrap; row-gap: 0; }
+    .running .rdesc { max-width: none; flex: 1 1 0; min-width: 0; }
+    .running .rdoing { flex: 1 1 100%; padding-left: 1.3em; }
+    .running .rmeta { display: none; }
+  }
   .attach {
     align-self: flex-end;
     padding: 8px 6px;
