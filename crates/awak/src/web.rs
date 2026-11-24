@@ -130,10 +130,34 @@ pub fn router(web: Web) -> Router {
     Router::new()
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        // The Android app (android/): public, nothing secret in either.
+        .route("/.well-known/assetlinks.json", get(asset_links))
+        .route("/download/awak.apk", get(android_apk))
         .merge(api)
         .fallback(assets)
         .layer(middleware::from_fn(security_headers))
         .with_state(web)
+}
+
+/// The Android app's files, in `<data>/android/` (android/build.sh makes
+/// them): which app may open this site full screen (its key's
+/// fingerprint), and the app itself.
+async fn asset_links(State(web): State<Web>) -> Response {
+    match tokio::fs::read(web.app.data.join("android/assetlinks.json")).await {
+        Ok(b) => ([(header::CONTENT_TYPE, "application/json")], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn android_apk(State(web): State<Web>) -> Response {
+    match tokio::fs::read(web.app.data.join("android/awak.apk")).await {
+        Ok(b) => (
+            [(header::CONTENT_TYPE, "application/vnd.android.package-archive"), (header::CONTENT_DISPOSITION, "attachment; filename=\"awak.apk\"")],
+            b,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "No Android app on this server yet (android/build.sh, then copy it to <data>/android/awak.apk).").into_response(),
+    }
 }
 
 /// awak can be reached from the internet (behind a proxy), so: no framing by

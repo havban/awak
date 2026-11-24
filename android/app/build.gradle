@@ -1,0 +1,59 @@
+// awak for Android: a Trusted Web Activity, i.e. the web app (awak serve)
+// full screen in Chrome's engine, with its own icon, sign-in and web push.
+// The server proves the app is its own at /.well-known/assetlinks.json.
+//
+//   AWAK_HOST           the awak server (default awak-app.ployin.dev)
+//   AWAK_VERSION_NAME   e.g. 0.2.23 (the version code is made from it)
+//   AWAK_KEYSTORE, AWAK_KEYSTORE_PASSWORD   the release key (build.sh)
+plugins {
+    id "com.android.application"
+}
+
+def host = System.getenv("AWAK_HOST") ?: "awak-app.ployin.dev"
+def appVersion = System.getenv("AWAK_VERSION_NAME") ?: "0.0.1"
+def (major, minor, patch) = appVersion.tokenize(".").collect { it as int }
+
+android {
+    namespace "dev.ployin.awak"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "dev.ployin.awak"
+        minSdk 23
+        targetSdk 34
+        versionCode major * 10000 + minor * 100 + patch
+        versionName appVersion
+        resValue "string", "host", host
+        resValue "string", "launchUrl", "https://" + host + "/"
+        resValue "string", "assetStatements",
+            "[{\\\"relation\\\": [\\\"delegate_permission/common.handle_all_urls\\\"], \\\"target\\\": {\\\"namespace\\\": \\\"web\\\", \\\"site\\\": \\\"https://" + host + "\\\"}}]"
+        manifestPlaceholders = [host: host]
+    }
+
+    signingConfigs {
+        release {
+            if (System.getenv("AWAK_KEYSTORE")) {
+                storeFile file(System.getenv("AWAK_KEYSTORE"))
+                storePassword System.getenv("AWAK_KEYSTORE_PASSWORD")
+                keyAlias "awak"
+                keyPassword System.getenv("AWAK_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.5.0"
+}

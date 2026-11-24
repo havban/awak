@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The icon's ">" and list lines, in one color, for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.3,6.3a1,1 0,0 1,1.4 0l5,5a1,1 0,0 1,0 1.4l-5,5a1,1 0,1 1,-1.4 -1.4L8.6,12 4.3,7.7a1,1 0,0 1,0 -1.4zM13,7h7a1,1 0,1 1,0 2h-7a1,1 0,1 1,0 -2zM13,11h5a1,1 0,1 1,0 2h-5a1,1 0,1 1,0 -2zM13,15h6a1,1 0,1 1,0 2h-6a1,1 0,1 1,0 -2z" />
+</vector>
