@@ -930,7 +930,10 @@ pub async fn run(app: Shared) {
                 // A finished job's chat at work again (a message, or Claude
                 // carrying on when background sub-agents report back): the
                 // job is in progress again, and done again when that ends.
-                Ok(Out::Ws { ws }) if ws.job.is_some() && matches!(ws.status, Status::Working | Status::Waiting) => {
+                // Not for a compaction (e.g. before a move to another
+                // account): it ends without a Done, so the job would stay
+                // in progress with nothing running.
+                Ok(Out::Ws { ws }) if ws.job.is_some() && matches!(ws.status, Status::Working | Status::Waiting) && !crate::chat::compacting(&app, &ws.id) => {
                     reopen_for(&app, &ws.id);
                 }
                 Ok(Out::Ws { ws }) if ws.job.is_some() && ws.status == Status::Error => {
@@ -1397,9 +1400,14 @@ esac
         assert_eq!(moved.account.as_deref(), Some("home"));
         assert_eq!(moved.session_id.as_deref(), Some(sid.as_str()), "conversation kept");
         assert!(dir.join(format!("cfg-home/projects/-tmp-work/{sid}.jsonl")).is_file(), "copied to the new account");
+        // Compacting before a move back is not work on the job: it stays done
+        // (a compaction ends without a Done, so it would stay in progress).
+        crate::chat::compact(&app, &app.get(&w.id).unwrap(), Some("work".into())).unwrap();
+        wait_for("moved after compacting", || app.get(&w.id).unwrap().account.as_deref() == Some("work")).await;
+        assert_eq!(jobs_of(&app, &c.id)[0].column, Column::Done, "compacting reopened the job");
         // Busy chats do not move.
         app.update(&w.id, |x| x.status = crate::app::Status::Working);
-        assert!(ops::set_account(&app, &w.id, "work").is_err());
+        assert!(ops::set_account(&app, &w.id, "home").is_err());
     }
 
     /// Hire, queue three jobs with a limit of two, finish, review, fire.
@@ -1429,7 +1437,18 @@ esac
         wait_for("all jobs done", || columns(&app, &c.id).iter().all(|c| *c == Column::Done)).await;
         // One notification per finished job, from the crew member, not a
         // second one from the job's chat.
+        // A job shows done just before its notification goes out: wait for
+        // all three, then a moment more for any duplicate.
         let mut finished = vec![];
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        while finished.len() < 3 {
+            match tokio::time::timeout_at(until, bus.recv()).await {
+                Ok(Ok(Out::Notify { title, .. })) if title.contains("finished") => finished.push(title),
+                Ok(Ok(_)) => {}
+                _ => break,
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
         while let Ok(o) = bus.try_recv() {
             if let Out::Notify { title, .. } = o {
                 if title.contains("finished") {

@@ -181,6 +181,11 @@ fn too_big(app: &Shared, w: &Workspace) -> bool {
     limit > 0 && w.session_id.is_some() && w.context_tokens > limit
 }
 
+/// Whether a chat is compacting (not working on anything).
+pub fn compacting(app: &Shared, id: &str) -> bool {
+    app.procs.lock().unwrap().get(id).is_some_and(|p| p.compacting)
+}
+
 /// Sends Claude's /compact (starting Claude if needed). With `then_account`,
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
