@@ -24,6 +24,26 @@
   let handTo = $state('')
   let letting = $state(false)
 
+  /** Changing the character in words: what was asked, and Claude's proposal. */
+  type Character = { preset: string; traits: Record<string, number>; brief: string; why: string }
+  let charAsk = $state('')
+  let charBusy = $state(false)
+  let proposal = $state<Character | null>(null)
+  async function suggestCharacter(e: Event) {
+    e.preventDefault()
+    if (!charAsk.trim() || charBusy) return
+    charBusy = true
+    proposal = (await run(api<Character>('POST', `/api/crew/${crew.id}/character/suggest`, { ask: charAsk }))) ?? null
+    charBusy = false
+  }
+  async function applyCharacter() {
+    if (!proposal) return
+    if ((await run(api('POST', `/api/crew/${crew.id}/character`, proposal))) !== undefined) {
+      proposal = null
+      charAsk = ''
+    }
+  }
+
   function setTab(t: typeof tab) {
     go({ k: 'crew', id: crew.id, tab: t }, 'replace')
   }
@@ -276,12 +296,32 @@
         <p class="muted small">How {crew.name} talks to you. It never changes how well they work.</p>
         {#each s.traits as t, i}
           {@const v = Object.values(crew.traits)[i] as number}
+          {@const nv = proposal ? (Object.values(proposal.traits)[i] as number) : v}
           <div class="trait">
             <span>{t.name}</span>
-            <div class="bar"><i style="width: {v * 10}%"></i></div>
-            <span class="muted small">{v <= 3 ? t.low : v >= 7 ? t.high : 'in between'}</span>
+            <div class="bar"><i style="width: {v * 10}%"></i>{#if nv !== v}<i class="next" style="width: {nv * 10}%"></i>{/if}</div>
+            <span class="muted small">{#if nv !== v}<s>{v <= 3 ? t.low : v >= 7 ? t.high : 'in between'}</s> → <b class="changed">{nv <= 3 ? t.low : nv >= 7 ? t.high : 'in between'}</b>{:else}{v <= 3 ? t.low : v >= 7 ? t.high : 'in between'}{/if}</span>
           </div>
         {/each}
+        {#if !archived}
+          <!-- Changed in words; Claude proposes, you apply. -->
+          <form class="row" onsubmit={suggestCharacter}>
+            <input class="grow" bind:value={charAsk} placeholder={`Change ${crew.name}: e.g. "less formal, a bit of humor", "also reviews infra changes"`} />
+            <button class="small" disabled={!charAsk.trim() || charBusy}>{charBusy ? 'Asking Claude…' : 'Suggest'}</button>
+          </form>
+          {#if proposal}
+            <div class="proposal">
+              <p><b>{proposal.why || 'Proposed change'}</b></p>
+              {#if proposal.preset !== crew.preset}<p class="small">Preset: <s>{crew.preset}</s> → <b class="changed">{proposal.preset}</b></p>{/if}
+              {#if proposal.brief !== crew.brief}<p class="small">Role: <s>{crew.brief || '(none)'}</s> → <b class="changed">{proposal.brief}</b></p>{/if}
+              <div class="row">
+                <button class="primary small" onclick={applyCharacter}>Apply</button>
+                <button class="small ghost" onclick={() => (proposal = null)}>Discard</button>
+              </div>
+              <p class="muted small">{crew.name}'s chat picks it up when Claude next starts (now, if idle). New jobs use it; running ones keep theirs.</p>
+            </div>
+          {/if}
+        {/if}
       </div>
       {#if !archived && desk}
         <div class="row">
@@ -307,6 +347,29 @@
 {/if}
 
 <style>
+  .trait .bar {
+    position: relative;
+  }
+  .trait .bar i.next {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: var(--accent);
+    opacity: 0.45;
+  }
+  .changed {
+    color: var(--accent);
+  }
+  .proposal {
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-top: 8px;
+  }
+  .proposal p {
+    margin: 4px 0;
+  }
   .addrow {
     display: flex;
     gap: 8px;

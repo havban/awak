@@ -106,6 +106,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/suggest", post(suggest))
         .route("/api/crew/{id}/memory", post(memory))
         .route("/api/crew/{id}/look", post(new_look))
+        .route("/api/crew/{id}/character/suggest", post(character_suggest))
+        .route("/api/crew/{id}/character", post(character_set))
         .route("/api/crew/{id}/folder", post(crew_folder))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
@@ -585,6 +587,23 @@ async fn crew_folder(State(web): State<Web>, Path(id): Path<String>, Json(f): Js
 
 async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let c = crew::new_look(&web.app, &id).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct CharacterAsk {
+    ask: String,
+}
+
+/// A change to a crew member's character, asked in words: Claude's
+/// proposal (not saved).
+async fn character_suggest(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CharacterAsk>) -> Res<Json<Value>> {
+    let ch = crew::suggest_character(&web.app, &id, &b.ask).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(ch).unwrap_or_default()))
+}
+
+async fn character_set(State(web): State<Web>, Path(id): Path<String>, Json(ch): Json<crew::Character>) -> Res<Json<Value>> {
+    let c = crew::set_character(&web.app, &id, &ch).map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 

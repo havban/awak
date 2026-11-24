@@ -155,6 +155,13 @@ pub enum Msg {
     DoneRange(DoneRange),
     /// Change the open crew member's folder: start, type, save, cancel.
     CrewFolderEdit,
+    /// Change a crew member's character in words: open/close, the words,
+    /// ask Claude, its proposal, apply it.
+    CharEdit(bool),
+    CharAsk(String),
+    CharSuggest,
+    CharSuggested(Result<crate::crew::Character, String>),
+    CharApply,
     CrewFolderInput(String),
     CrewFolderSave,
     CrewFolderCancel,
@@ -303,6 +310,14 @@ pub enum Page {
     Team,
     /// A plugin's page (which: `Gui::plugin_page`).
     Plugin,
+}
+
+/// A crew member's character change, asked in words (crew page).
+#[derive(Default)]
+pub struct CharEdit {
+    pub ask: String,
+    pub busy: bool,
+    pub proposal: Option<crate::crew::Character>,
 }
 
 /// Who gets a leaving crew member's unfinished jobs (None: stop them).
@@ -606,6 +621,8 @@ pub struct Gui {
     pub done_range: DoneRange,
     /// The crew member's folder being edited, if the field is open.
     pub crew_folder: Option<String>,
+    /// The character change being written (crew page).
+    pub char_edit: Option<CharEdit>,
 }
 
 /// Tells macOS which app sends awak's notifications, before the first one.
@@ -736,6 +753,7 @@ impl Gui {
             steps: HashMap::new(),
             frame: 0,
             done_range: DoneRange::All,
+            char_edit: None,
             crew_folder: None,
             app,
         };
@@ -1887,6 +1905,11 @@ impl Gui {
             | Msg::CrewFolderInput(_)
             | Msg::CrewFolderSave
             | Msg::CrewFolderCancel
+            | Msg::CharEdit(_)
+            | Msg::CharAsk(_)
+            | Msg::CharSuggest
+            | Msg::CharSuggested(_)
+            | Msg::CharApply
             | Msg::HirePreset(_)
             | Msg::HireTrait(..)
             | Msg::HireModel(_)
@@ -2863,6 +2886,18 @@ mod tests {
         shot(&gui, &out, "hire");
         let _ = gui.update(Msg::OpenCrew("c1".into()));
         shot(&gui, &out, "crew-chat");
+        // A character change in words: Claude's proposal, old → new.
+        let mut traits = gui.crews[0].traits;
+        traits.formality = 4;
+        traits.humor = 4;
+        gui.char_edit = Some(CharEdit {
+            ask: "less formal, a bit of humor; she also reviews infra changes".into(),
+            busy: false,
+            proposal: Some(crate::crew::Character { preset: "Custom".into(), traits, brief: "Writes and reviews backend and infra changes".into(),
+                why: "Less formal with a little humor; infra reviews added to her role.".into() }),
+        });
+        shot(&gui, &out, "crew-character");
+        gui.char_edit = None;
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         shot(&gui, &out, "crew-board");
         // Long instructions: written in the job dialog; closed, the board

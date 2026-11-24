@@ -560,8 +560,15 @@ description implies one, else null), \"name\": a short first name (only if the d
 \"why\": one short sentence about the personality}}.",
         presets = presets.join(", ")
     );
+    let mut s: Suggestion = serde_json::from_str(&ask_json(app, &prompt).await?)?;
+    s.preset = fit_preset(&s.preset, &mut s.traits);
+    Ok(s)
+}
+
+/// A one-off question to Claude (haiku) whose answer is a JSON object.
+async fn ask_json(app: &Shared, prompt: &str) -> anyhow::Result<String> {
     let mut cmd = tokio::process::Command::new(&app.claude);
-    cmd.args(["-p", &prompt, "--output-format", "json", "--model", "haiku"])
+    cmd.args(["-p", prompt, "--output-format", "json", "--model", "haiku"])
         .env("PATH", &app.path)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -573,16 +580,87 @@ description implies one, else null), \"name\": a short first name (only if the d
     let out = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await??;
     let v: Value = serde_json::from_slice(&out.stdout)?;
     let text = v["result"].as_str().ok_or_else(|| anyhow!("no result"))?;
-    let json = &text[text.find('{').ok_or_else(|| anyhow!("no JSON"))?..=text.rfind('}').ok_or_else(|| anyhow!("no JSON"))?];
-    let mut s: Suggestion = serde_json::from_str(json)?;
+    Ok(text[text.find('{').ok_or_else(|| anyhow!("no JSON"))?..=text.rfind('}').ok_or_else(|| anyhow!("no JSON"))?].to_string())
+}
+
+/// Traits kept to 0-10, and the preset's name only when they are its
+/// traits (else the one they match, or Custom).
+fn fit_preset(name: &str, traits: &mut Traits) -> String {
     for i in 0..6 {
-        let v = s.traits.get(i);
-        s.traits.set(i, v);
+        let v = traits.get(i);
+        traits.set(i, v);
     }
-    if !PRESETS.iter().any(|p| p.name == s.preset && p.traits == s.traits) {
-        s.preset = PRESETS.iter().find(|p| p.traits == s.traits).map(|p| p.name.to_string()).unwrap_or_else(|| "Custom".into());
+    if PRESETS.iter().any(|p| p.name == name && p.traits == *traits) {
+        return name.to_string();
     }
-    Ok(s)
+    PRESETS.iter().find(|p| p.traits == *traits).map(|p| p.name.to_string()).unwrap_or_else(|| "Custom".into())
+}
+
+/// A crew member's character after a change asked in words: Claude's
+/// proposal, not saved (`set_character` saves it).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Character {
+    pub preset: String,
+    pub traits: Traits,
+    /// Their role (what they are for).
+    pub brief: String,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// Asks Claude to change a crew member's character as the user says
+/// ("less formal, more humor", "also reviews infra"): only how they talk
+/// and their role, never how well they work.
+pub async fn suggest_character(app: &Shared, id: &str, ask: &str) -> anyhow::Result<Character> {
+    let c = get(app, id).ok_or_else(|| anyhow!("no such crew member"))?;
+    let ask = ask.trim();
+    if ask.is_empty() {
+        bail!("say what should change");
+    }
+    let presets: Vec<String> = PRESETS.iter().map(|p| format!("{} ({})", p.name, p.blurb)).collect();
+    let prompt = format!(
+        "An AI coding agent named {name} has this character. Personality (how it communicates with the user, 0-10): \
+{traits}. Preset: {preset}. Role: \"{brief}\".\n\nThe user wants this change: \"{ask}\"\n\n\
+Change only what the user asks for and keep the rest. The personality is only how the agent communicates \
+(tone, length, warmth, directness, humor, how often it gives updates); every agent works to the same highest \
+standard, so never encode work quality or caution in it. The role says what the agent is for; change it only if \
+the user asks about its work or focus, and then keep it short, in the user's terms. Reply with only a JSON \
+object, no other text: {{\"preset\": one of [{presets}] or \"Custom\", \"traits\": {{\"verbosity\": 0-10, \
+\"formality\": 0-10, \"warmth\": 0-10, \"directness\": 0-10, \"humor\": 0-10, \"updates\": 0-10}}, \
+\"brief\": the role, \"why\": one short sentence on what changed}}.",
+        name = c.name,
+        traits = serde_json::to_string(&c.traits)?,
+        preset = c.preset,
+        brief = c.brief,
+        presets = presets.join(", ")
+    );
+    let mut ch: Character = serde_json::from_str(&ask_json(app, &prompt).await?)?;
+    ch.preset = fit_preset(&ch.preset, &mut ch.traits);
+    ch.brief = ch.brief.trim().to_string();
+    Ok(ch)
+}
+
+/// Saves a crew member's character. Their chat picks it up when Claude next
+/// starts (now, if it is idle); new jobs at once, running ones keep theirs.
+pub fn set_character(app: &Shared, id: &str, ch: &Character) -> anyhow::Result<Crew> {
+    let mut traits = ch.traits;
+    let preset = fit_preset(&ch.preset, &mut traits);
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.traits = traits;
+        c.preset = preset;
+        c.brief = ch.brief.trim().to_string();
+        c.clone()
+    };
+    let p = desk_prompt(app, &c);
+    app.update(&c.desk, |w| w.persona = p);
+    let idle = app.get(&c.desk).is_some_and(|w| !matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting));
+    if idle && app.procs.lock().unwrap().contains_key(&c.desk) {
+        crate::chat::stop(app, &c.desk);
+    }
+    broadcast(app);
+    Ok(c)
 }
 
 pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>) -> anyhow::Result<Job> {
@@ -1410,6 +1488,36 @@ esac
         assert!(ops::set_account(&app, &w.id, "home").is_err());
     }
 
+    /// A character change: Claude's proposal (the preset follows the
+    /// traits), then saved, and their chat's prompt says the new role.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn character_change_in_words() {
+        let dir = std::env::temp_dir().join(format!("awak-character-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        // A Claude answering one-off questions with a proposal.
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\necho '{\"type\":\"result\",\"result\":\"Here: {\\\"preset\\\": \\\"Professional\\\", \\\"traits\\\": {\\\"verbosity\\\": 4, \\\"formality\\\": 3, \\\"warmth\\\": 4, \\\"directness\\\": 6, \\\"humor\\\": 12, \\\"updates\\\": 5}, \\\"brief\\\": \\\" Reviews backend and infra PRs \\\", \\\"why\\\": \\\"Less formal, more humor.\\\"}\"}'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), preset: "Professional".into(),
+            traits: PRESETS[3].traits, brief: "Reviews backend PRs".into(), ..Hire::default() }).await.unwrap();
+        assert!(suggest_character(&app, &c.id, "  ").await.is_err(), "say what should change");
+        let ch = suggest_character(&app, &c.id, "less formal, more humor, also infra").await.unwrap();
+        assert_eq!((ch.traits.formality, ch.traits.humor), (3, 10), "kept to 0-10");
+        assert_eq!(ch.preset, "Custom", "no longer the Professional preset's traits");
+        assert_eq!((ch.brief.as_str(), ch.why.as_str()), ("Reviews backend and infra PRs", "Less formal, more humor."));
+        assert_eq!(get(&app, &c.id).unwrap().traits, PRESETS[3].traits, "a proposal is not saved");
+
+        let saved = set_character(&app, &c.id, &ch).unwrap();
+        assert_eq!((saved.preset.as_str(), saved.traits.humor, saved.brief.as_str()), ("Custom", 10, "Reviews backend and infra PRs"));
+        assert!(app.crews.lock().unwrap().iter().any(|x| x.id == c.id && x.traits.humor == 10));
+        assert!(std::fs::read_to_string(dir.join("crews.json")).unwrap().contains("Reviews backend and infra PRs"), "saved to disk");
+        assert!(app.get(&c.desk).unwrap().persona.contains("Reviews backend and infra PRs"), "their chat's prompt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Hire, queue three jobs with a limit of two, finish, review, fire.
     #[tokio::test(flavor = "multi_thread")]
     async fn crew_pipeline() {
@@ -1596,5 +1704,23 @@ mod suggest_real {
         assert!(s.traits.verbosity >= 6 && s.traits.warmth >= 6, "a patient mentor explains and is warm");
         assert_eq!(s.gender, Some(super::Gender::Female));
         assert_eq!(s.name.as_deref(), Some("Ayu"));
+    }
+
+    /// A character change in words, by real Claude: only what was asked.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn character_real() {
+        let dir = std::env::temp_dir().join("awak-character-real");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let home = std::env::var("HOME").unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), format!("{home}/.local/bin/claude"), std::env::var("PATH").unwrap()).unwrap());
+        let c = super::hire(&app, super::Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), preset: "Professional".into(),
+            traits: super::PRESETS[3].traits, brief: "Reviews our backend PRs".into(), ..super::Hire::default() }).await.unwrap();
+        let ch = super::suggest_character(&app, &c.id, "less formal and a bit of humor; she also reviews infra changes now").await.unwrap();
+        println!("{ch:#?}");
+        assert!(ch.traits.formality < c.traits.formality && ch.traits.humor > c.traits.humor, "what was asked");
+        assert_eq!((ch.traits.verbosity, ch.traits.warmth), (c.traits.verbosity, c.traits.warmth), "the rest kept");
+        assert!(ch.brief.to_lowercase().contains("infra") && ch.brief.to_lowercase().contains("backend"), "role widened, not replaced");
     }
 }

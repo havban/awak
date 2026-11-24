@@ -200,6 +200,43 @@ impl Gui {
             Msg::HireLook => self.hire.look = self.hire.look.wrapping_add(1),
             Msg::DoneRange(r) => self.done_range = r,
             Msg::CrewFolderEdit => self.crew_folder = self.crew().map(|c| c.cwd.clone()),
+            Msg::CharEdit(open) => self.char_edit = open.then(Default::default),
+            Msg::CharAsk(s) => {
+                if let Some(e) = self.char_edit.as_mut() {
+                    e.ask = s;
+                }
+            }
+            Msg::CharSuggest => {
+                let (Some(c), Some(e)) = (self.crew().cloned(), self.char_edit.as_mut()) else { return Task::none() };
+                if e.ask.trim().is_empty() || e.busy {
+                    return Task::none();
+                }
+                e.busy = true;
+                let (app, ask) = (self.app.clone(), e.ask.clone());
+                return Task::perform(
+                    async move { crew::suggest_character(&app, &c.id, &ask).await.map_err(|e| e.to_string()) },
+                    Msg::CharSuggested,
+                );
+            }
+            Msg::CharSuggested(r) => {
+                if let Some(e) = self.char_edit.as_mut() {
+                    e.busy = false;
+                    match r {
+                        Ok(p) => e.proposal = Some(p),
+                        Err(err) => return Task::done(Msg::Toast(format!("No suggestion: {err}"))),
+                    }
+                }
+            }
+            Msg::CharApply => {
+                let (Some(c), Some(p)) = (self.crew().cloned(), self.char_edit.as_ref().and_then(|e| e.proposal.clone())) else { return Task::none() };
+                match crew::set_character(&self.app, &c.id, &p) {
+                    Ok(_) => {
+                        self.char_edit = None;
+                        return Task::done(Msg::Toast(format!("{}'s character changed", c.name)));
+                    }
+                    Err(e) => return Task::done(Msg::Toast(e.to_string())),
+                }
+            }
             Msg::CrewFolderInput(v) => self.crew_folder = Some(v),
             Msg::CrewFolderCancel => self.crew_folder = None,
             Msg::CrewFolderSave => {
@@ -513,7 +550,10 @@ Include the results of finished jobs. Use `awak job list` for your board."
         .spacing(12)
         .align_y(Alignment::Center);
         if c.active() && !self.confirm_fire {
-            header = header.push(small("Folder…", "ghost", Msg::CrewFolderEdit)).push(small("Let go…", "ghost", Msg::AskFire));
+            header = header
+                .push(small("Character…", "ghost", Msg::CharEdit(self.char_edit.is_none())))
+                .push(small("Folder…", "ghost", Msg::CrewFolderEdit))
+                .push(small("Let go…", "ghost", Msg::AskFire));
         }
         let mut top = column![header].spacing(10);
         if let Some(dir) = &self.crew_folder {
@@ -530,6 +570,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 ]
                 .spacing(4),
             );
+        }
+        if let Some(e) = &self.char_edit {
+            top = top.push(self.char_edit_view(c, e));
         }
         if !c.brief.is_empty() {
             top = top.push(muted(format!("Role: {}", c.brief)).size(12.5));
@@ -830,6 +873,46 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .spacing(8)
             .align_y(Alignment::Center)
             .into()
+    }
+
+    /// Changing the character in words: Claude proposes, the change is
+    /// shown (old → new), then applied.
+    fn char_edit_view<'a>(&'a self, c: &'a Crew, e: &'a super::CharEdit) -> Element<'a, Msg> {
+        let mut col = column![
+            row![
+                text_input(&format!("Change {}: e.g. \"less formal, a bit of humor\", \"also reviews infra changes\"", c.name), &e.ask)
+                    .on_input(Msg::CharAsk)
+                    .on_submit(Msg::CharSuggest)
+                    .size(14)
+                    .style(input_style),
+                if e.busy { small("Asking Claude…", "", Msg::CharSuggest) } else { small("Suggest", "primary", Msg::CharSuggest) },
+                small("Cancel", "ghost", Msg::CharEdit(false)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6);
+        if let Some(p) = &e.proposal {
+            let word = |v: u8, low: &str, high: &str| if v <= 3 { low.to_string() } else if v >= 7 { high.to_string() } else { "in between".to_string() };
+            let mut changes = column![text(if p.why.is_empty() { "Proposed change".to_string() } else { p.why.clone() }).font(BOLD).size(13)].spacing(3);
+            if p.preset != c.preset {
+                changes = changes.push(text(format!("Preset: {} → {}", c.preset, p.preset)).size(12.5));
+            }
+            for (i, (name, low, high)) in TRAIT_LABELS.iter().enumerate() {
+                let (a, b) = (c.traits.get(i), p.traits.get(i));
+                if a != b {
+                    changes = changes.push(text(format!("{name}: {} → {} ({a} → {b})", word(a, low, high), word(b, low, high))).size(12.5));
+                }
+            }
+            if p.brief != c.brief {
+                changes = changes.push(text(format!("Role: {} → {}", if c.brief.is_empty() { "(none)" } else { &c.brief }, p.brief)).size(12.5));
+            }
+            changes = changes
+                .push(row![small("Apply", "primary", Msg::CharApply), small("Discard", "ghost", Msg::CharEdit(true))].spacing(6))
+                .push(muted(format!("{}'s chat picks it up when Claude next starts (now, if idle). New jobs use it; running ones keep theirs.", c.name)).size(11.5));
+            col = col.push(container(changes).padding([8, 12]).style(panel(PANEL2, ORANGE)));
+        }
+        col.into()
     }
 
     fn add_job_box<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
