@@ -4,6 +4,7 @@
   import { md, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
+  import Attachment from './Attachment.svelte'
   import { attachable, pickFiles } from './attach'
 
   let { ws, header = true, readonly = false }: { ws: Ws; header?: boolean; readonly?: boolean } = $props()
@@ -86,6 +87,16 @@
     walk(items, 0)
     return out
   })
+
+  /** A message's attached files (lines that are a path in the uploads
+   *  folder) and the rest of its text. */
+  const UPLOAD = /^(\/|[A-Za-z]:\\).*[\/\\]uploads[\/\\][0-9a-f]{8}-[A-Za-z0-9._-]+$/
+  function attachments(text: string): { rest: string; files: string[] } {
+    const files: string[] = []
+    const rest: string[] = []
+    for (const line of text.split('\n')) (UPLOAD.test(line.trim()) ? files : rest).push(line.trim() === line ? line : line.trim())
+    return { rest: rest.join('\n').trim(), files }
+  }
 
   const items = $derived.by(() => {
     const evs = s.events[ws.id] ?? []
@@ -342,9 +353,13 @@
 
 {#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
+      {@const a = attachments(it.text)}
       <div class="user">
         {#if it.from}<div class="from">from {it.from}</div>{/if}
-        <div class="bubble">{it.text}</div>
+        {#if a.files.length}
+          <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
+        {/if}
+        {#if a.rest || !a.files.length}<div class="bubble">{a.rest}</div>{/if}
       </div>
     {:else if it.k === 'text'}
       <div class="reply">
@@ -493,6 +508,9 @@
   .user {
     align-self: flex-end;
     max-width: 85%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
   }
   .from {
     font-size: 11px;
@@ -665,6 +683,14 @@
     font-family: inherit;
     font-size: 11.5px;
     padding-top: 6px;
+  }
+  .atts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 4px;
   }
   .running {
     border-top: 1px solid var(--border);

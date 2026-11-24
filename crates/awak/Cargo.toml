@@ -23,7 +23,7 @@ ignore = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 croner = "2"
-iced = { optional = true, version = "0.14", features = ["tokio", "advanced", "canvas", "markdown", "svg"] }
+iced = { optional = true, version = "0.14", features = ["tokio", "advanced", "canvas", "image", "markdown", "svg"] }
 iced_term = { version = "0.8", optional = true }
 # Same version as iced's markdown widget; turns replies into selectable text (gui/rich.rs).
 pulldown-cmark = { version = "0.12", optional = true, default-features = false }

@@ -2673,6 +2673,14 @@ mod tests {
         // A session on the phone: the header's Remote Control link.
         app_rc(&mut gui, "a1");
         shot(&gui, &out, "remote-control");
+        // A message with a pasted image and a file: a thumbnail and a chip,
+        // not their paths.
+        let png = crate::uploads::save(&gui.app.data, "pasted-20261124-160027.png", include_bytes!("../../../../assets/icon-512.png")).unwrap();
+        let pdf = crate::uploads::save(&gui.app.data, "GCP cost report.pdf", b"%PDF").unwrap();
+        let mut att = ChatLog::default();
+        att.push(&json!({"type": "awak_user", "text": format!("why do we still have this list\n{}\n{}", png.display(), pdf.display())}));
+        gui.logs.insert("a1".into(), att);
+        shot(&gui, &out, "attachments");
         if let Some(l) = saved {
             gui.logs.insert("a1".into(), l);
         }

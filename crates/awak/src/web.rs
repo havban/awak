@@ -94,6 +94,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}/send", post(send))
         .route("/api/workspaces/{id}/complete", post(complete))
         .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)))
+        .route("/api/uploads/file", post(upload_file))
         .route("/api/workspaces/{id}/perm", post(perm))
         .route("/api/workspaces/{id}/do/{action}", post(action))
         .route("/api/schedules", post(sched_save))
@@ -374,6 +375,27 @@ async fn upload(State(web): State<Web>, headers: HeaderMap, body: axum::body::By
     }
     let path = crate::uploads::save(&web.app.data, &name, &body).map_err(bad)?;
     Ok(Json(json!({ "path": path })))
+}
+
+#[derive(Deserialize)]
+struct FileBody {
+    name: String,
+}
+
+/// An attached file, for the message's thumbnail or chip: only from the
+/// uploads folder, by its name there.
+async fn upload_file(State(web): State<Web>, Json(b): Json<FileBody>) -> Res<Response> {
+    if b.name.is_empty() || crate::uploads::clean_name(&b.name) != b.name {
+        return Err(bad("not an uploaded file"));
+    }
+    let path = crate::uploads::dir(&web.app.data).join(&b.name);
+    let bytes = tokio::fs::read(&path).await.map_err(|_| (StatusCode::NOT_FOUND, "no such file".to_string()))?;
+    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+    // Shown inline only when it is an image; anything else downloads.
+    let image = crate::uploads::is_image(&path);
+    let disposition = if image { "inline".to_string() } else { format!("attachment; filename=\"{}\"", b.name) };
+    let ctype = if image { mime.essence_str().to_string() } else { "application/octet-stream".into() };
+    Ok(([(header::CONTENT_TYPE, ctype), (header::CONTENT_DISPOSITION, disposition)], bytes).into_response())
 }
 
 #[derive(Deserialize)]

@@ -56,6 +56,38 @@ pub fn mention(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n")
 }
 
+/// The files attached to a message: lines that are just the path of an
+/// existing file (what `mention` writes, or a path pasted on its own line).
+/// Returns the message without them, and the files.
+pub fn attachments(text: &str) -> (String, Vec<PathBuf>) {
+    let mut files = vec![];
+    let mut rest = vec![];
+    for line in text.lines() {
+        let p = Path::new(line.trim());
+        if p.is_absolute() && p.is_file() {
+            files.push(p.to_path_buf());
+        } else {
+            rest.push(line);
+        }
+    }
+    (rest.join("\n").trim().to_string(), files)
+}
+
+pub fn is_image(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
+}
+
+/// A file's name as shown: an upload's without the random prefix `save`
+/// added.
+pub fn shown_name(p: &Path) -> String {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let uploaded = p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "uploads");
+    match name.split_once('-') {
+        Some((id, rest)) if uploaded && id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()) && !rest.is_empty() => rest.to_string(),
+        _ => name,
+    }
+}
+
 /// Paths from clipboard text that is a list of `file://` URLs (what Linux
 /// file managers and Finder put there when files are copied); None if the
 /// text is anything else.
@@ -88,6 +120,23 @@ pub fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Attached files come out of the message text; other lines stay.
+    #[test]
+    fn attachments_in_a_message() {
+        let data = std::env::temp_dir().join(format!("awak-attach-test-{}", std::process::id()));
+        let shot = save(&data, "Screen Shot.png", b"png").unwrap();
+        let notes = save(&data, "notes.txt", b"hi").unwrap();
+        let text = format!("why do we still have this list\n{}\n{}\n/no/such/file.png", shot.display(), notes.display());
+        let (rest, files) = attachments(&text);
+        assert_eq!(rest, "why do we still have this list\n/no/such/file.png", "a missing file stays as text");
+        assert_eq!(files, [shot.clone(), notes.clone()]);
+        assert!(is_image(&shot) && !is_image(&notes));
+        assert_eq!((shown_name(&shot).as_str(), shown_name(&notes).as_str()), ("Screen_Shot.png", "notes.txt"));
+        assert_eq!(shown_name(Path::new("/home/me/abcdef12-report.pdf")), "abcdef12-report.pdf", "only uploads lose the prefix");
+        assert_eq!(attachments(&shot.display().to_string()).0, "", "just a file");
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn names() {

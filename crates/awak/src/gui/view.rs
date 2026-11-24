@@ -831,12 +831,35 @@ impl Gui {
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         match it {
             Item::Agent { id } => self.sub_card(log, id),
-            Item::User { text: t, from } => {
-                let mut c = column![].spacing(2).align_x(Alignment::End);
+            Item::User { from, shown, files, .. } => {
+                let mut c = column![].spacing(4).align_x(Alignment::End);
                 if let Some(f) = from {
                     c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
                 }
-                c = c.push(container(text(t).size(14)).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
+                // Attached files: images as thumbnails, others as chips; a
+                // click opens the file.
+                if !files.is_empty() {
+                    let mut r = iced::widget::Row::new().spacing(6);
+                    for p in files {
+                        let name = crate::uploads::shown_name(p);
+                        let body: Element<Msg> = if crate::uploads::is_image(p) {
+                            column![
+                                iced::widget::image(iced::widget::image::Handle::from_path(p)).height(120).content_fit(iced::ContentFit::Contain),
+                                muted(crate::app::shorten(&name, 28)).size(11),
+                            ]
+                            .spacing(3)
+                            .align_x(Alignment::Center)
+                            .into()
+                        } else {
+                            text(format!("📎 {}", crate::app::shorten(&name, 40))).size(13).into()
+                        };
+                        r = r.push(button(body).padding([6, 8]).style(btn("")).on_press(Msg::OpenUrl(p.display().to_string())));
+                    }
+                    c = c.push(r.wrap().vertical_spacing(6));
+                }
+                if !shown.is_empty() || files.is_empty() {
+                    c = c.push(container(text(shown).size(14)).padding([8, 12]).max_width(640).style(panel(PANEL2, BORDER)));
+                }
                 container(c).align_right(Length::Fill).into()
             }
             // Selectable as it is: drag, then Cmd/Ctrl+C (rich.rs).

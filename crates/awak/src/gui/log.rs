@@ -6,7 +6,9 @@ use iced::widget::{markdown, text_editor};
 use serde_json::Value;
 
 pub enum Item {
-    User { text: String, from: Option<String> },
+    /// `text` as sent; `shown` without the attached files' paths, which
+    /// show as thumbnails or chips (`files`).
+    User { text: String, from: Option<String>, shown: String, files: Vec<std::path::PathBuf> },
     Text { raw: String, rich: super::rich::Rich },
     Thinking(String),
     Tool { name: String, summary: String, input: Value, result: Option<(String, bool)> },
@@ -282,7 +284,8 @@ impl ChatLog {
                         text = rest.to_string();
                     }
                 }
-                self.items.push(Item::User { text, from });
+                let (shown, files) = crate::uploads::attachments(&text);
+                self.items.push(Item::User { text, from, shown, files });
             }
             "assistant" => {
                 // A sub-agent's messages carry the id of the Agent call that
