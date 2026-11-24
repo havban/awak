@@ -2743,6 +2743,12 @@ mod tests {
         shot(&gui, &out, "crew-chat");
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         shot(&gui, &out, "crew-board");
+        // Long instructions: the box grows to show them.
+        let _ = gui.update(Msg::JobTitle("security-scan JIRA tickets".into()));
+        gui.job_prompt = text_editor::Content::with_text("Go through the security scan results and create a JIRA ticket for each finding.\n\nGroup them by service, and decide which channel we should share JIRA tickets in this epic.\n\nList first the assignment list here before real posting. And in the post, mention that this is related to security scan and ask confirmation from @channel if the tickets are confirmed as bug or not.");
+        shot(&gui, &out, "crew-board-instructions");
+        gui.job_prompt = text_editor::Content::new();
+        let _ = gui.update(Msg::JobTitle(String::new()));
         // Pinned while queued and while running: both stay in the sidebar.
         for j in gui.jobs.clone().iter().filter(|j| j.crew == "c1" && matches!(j.column, crate::crew::Column::Backlog | crate::crew::Column::Doing)) {
             let _ = gui.update(Msg::PinJob(j.id.clone(), true));

@@ -155,7 +155,7 @@
       {#if !archived}
         <form class="card add" onsubmit={addJob}>
           <input bind:value={title} placeholder={`New job for ${crew.name}`} />
-          {#if title.trim()}<textarea bind:value={details} use:attachable rows="3" placeholder="Instructions (optional; the title is used if empty). Paste or drop files to attach them."></textarea>{/if}
+          {#if title.trim()}<textarea class="instructions" bind:value={details} use:attachable rows="3" placeholder="Instructions (optional; the title is used if empty). Paste or drop files to attach them."></textarea>{/if}
           {#if title.trim()}<AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />{/if}
           <div><button class="primary small" disabled={!title.trim()}>Add to backlog</button></div>
         </form>
@@ -288,6 +288,12 @@
 {/if}
 
 <style>
+  /* Grows with the instructions (up to 40% of the screen), like the message box. */
+  .instructions {
+    min-height: 4.5em;
+    max-height: 40vh;
+    field-sizing: content;
+  }
   .tabs {
     display: flex;
     gap: 4px;

@@ -840,7 +840,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
                             text_editor::Binding::from_key_press(kp)
                         }
                     })
-                    .height(64)
+                    .height(Length::Shrink)
+                    .min_height(64)
+                    .max_height(320)
                     .padding(8)
                     .style(editor_style),
             ]
