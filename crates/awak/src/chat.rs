@@ -406,22 +406,19 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
     Some(text)
 }
 
-/// Sends a waiting message now: Claude's current step is cut short, and this
-/// message goes before any other waiting one.
+/// Gives a waiting message to Claude now, without stopping anything: Claude
+/// reads it at its next chance (when its current step ends). Interrupting
+/// would also stop its background work. False if Claude has it already.
 pub fn send_now(app: &Shared, id: &str, uuid: &str) -> bool {
-    {
+    let msg = {
         let mut procs = app.procs.lock().unwrap();
         let Some(p) = procs.get_mut(id) else { return false };
-        // With Claude already (sent during a step): cutting the step short is
-        // enough, Claude reads it next.
-        if let Some(i) = p.held.iter().position(|(x, _)| x == uuid) {
-            let m = p.held.remove(i).unwrap();
-            p.held.push_front(m);
-        } else if !undelivered(app, id).iter().any(|(x, _, _)| x == uuid) {
-            return false;
-        }
-    }
-    interrupt(app, id)
+        let Some(i) = p.held.iter().position(|(x, _)| x == uuid) else { return false };
+        p.held.remove(i).map(|(_, m)| m)
+    };
+    let Some(msg) = msg else { return false };
+    app.record(id, json!({"type": "awak_sent", "uuid": uuid}));
+    write(app, id, msg)
 }
 
 /// One of Claude's steps started: every waiting message goes to Claude now,
@@ -1119,15 +1116,15 @@ mod tests {
         assert!(log.contains("awak_unqueued"));
         send(&app, &w, "third, edited", None).unwrap();
 
-        // Send now: the current step is cut short, and it goes first.
+        // Send now: to Claude at once, nothing stopped (an interrupt would
+        // stop its background work too); not twice.
         let edited = log_uuid(&app, "third, edited");
         assert!(send_now(&app, "w1", &edited));
-        assert_eq!(to_claude(&mut rx), ["interrupt"]);
-        handle(&app, "w1", json!({"type": "result", "result": "stopped", "is_error": false}));
-        assert_eq!(to_claude(&mut rx), ["third, edited"]);
-        assert_eq!(app.get("w1").unwrap().status, Status::Working, "on the next message");
+        assert_eq!(to_claude(&mut rx), ["third, edited"], "no interrupt");
+        assert!(!send_now(&app, "w1", &edited), "Claude has it already");
         handle(&app, "w1", json!({"type": "result", "result": "ok", "is_error": false}));
         assert_eq!(to_claude(&mut rx), ["second"]);
+        assert_eq!(app.get("w1").unwrap().status, Status::Working, "on the next message");
         handle(&app, "w1", json!({"type": "result", "result": "ok", "is_error": false}));
         assert!(to_claude(&mut rx).is_empty());
         assert_eq!(unqueue(&app, "w1", None), None, "nothing waits");

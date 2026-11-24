@@ -194,6 +194,9 @@ pub struct Settings {
     pub auto_approve_readonly: bool,
     /// Start every terminal workspace with Claude's Remote Control.
     pub remote_control: bool,
+    /// Ask agents to run long or possibly hanging shell work in the
+    /// background (or in a sub-agent), so they stay free to answer.
+    pub keep_free: bool,
 }
 
 impl Default for Settings {
@@ -219,6 +222,7 @@ impl Default for Settings {
             compact_on_switch: true,
             auto_approve_readonly: false,
             remote_control: false,
+            keep_free: true,
         }
     }
 }
@@ -570,7 +574,16 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id
-        ) + if self.settings.lock().unwrap().rag {
+        ) + if self.settings.lock().unwrap().keep_free {
+            "\n\nThe user can write to you while you work, and must not wait on a long command. So: start every shell \
+command that may take more than about 5 seconds or might hang (builds, tests, installs, deploys, servers, sleep, polling \
+or waiting loops, long scripts, osascript or anything that drives a browser or another app) with the Bash tool's \
+run_in_background: true, never in the foreground; check its output later with BashOutput (or by reading its output \
+file), and answer the user's messages meanwhile. Give a longer stretch of shell work (many commands, trial and error) \
+to a sub-agent. Quick commands (ls, cat, git status, grep) run as usual."
+        } else {
+            ""
+        } + if self.settings.lock().unwrap().rag {
             "\n\nSearching code and notes: use the awak search tool, `mcp__awak__search` (if it is not loaded yet, load it \
 with ToolSearch `select:mcp__awak__search`). It is a keyword index over this workspace's folder and the user's \
 knowledge folders and returns the best matching chunks with file paths and line numbers. Whenever you need to find \

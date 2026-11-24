@@ -123,6 +123,7 @@ export interface Settings {
   rag: boolean
   compact_at_tokens: number
   compact_on_switch: boolean
+  keep_free: boolean
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

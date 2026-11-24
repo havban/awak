@@ -639,11 +639,13 @@ impl Gui {
                 items = items.push(self.item(w, log, usize::MAX, it));
                 // Edit while it waits in awak (or Claude is not running); once
                 // with Claude, only Send now.
+                // Once with Claude, nothing more to do: it reads it at its
+                // next chance.
                 let mut acts = row![].spacing(4);
                 if gone || !log.with_claude.contains(uuid) {
                     acts = acts.push(small("Edit", "ghost", Msg::EditQueued(Some(uuid.clone()))));
                 }
-                if !gone {
+                if !gone && !log.with_claude.contains(uuid) {
                     acts = acts.push(small("Send now", "ghost", Msg::SendNow(uuid.clone())));
                 }
                 items = items.push(container(acts).align_right(Length::Fill));
@@ -1549,6 +1551,10 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            iced::widget::checkbox(s.keep_free)
+                .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
+                .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))
+                .text_size(14),
             iced::widget::checkbox(s.remote_control)
                 .label("Remote Control for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code")
                 .on_toggle(|on| Msg::SetField(SettingsField::RemoteControl(on)))

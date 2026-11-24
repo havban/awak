@@ -545,7 +545,7 @@
     {#if it.k === 'user' && it.uuid}
       <div class="qacts">
         {#if gone || !it.withClaude}<button class="small ghost" onclick={() => editQueued(it.uuid)} title="Back into the message box (↑ in an empty box takes the last)">Edit</button>{/if}
-        {#if !gone}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title="Stop Claude's current step and send this now">Send now</button>{/if}
+        {#if !gone && !it.withClaude}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title="Give it to Claude now; it reads it at its next chance, nothing is stopped">Send now</button>{/if}
       </div>
     {/if}
   {/each}
