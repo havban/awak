@@ -2266,6 +2266,14 @@ mod tests {
         assert_eq!((r[0].0, r[1].0), (0, 1));
         assert_eq!(mid.subs[&r[1].1].kind, "Explore");
         assert!(ChatLog::from_events(&all).running().is_empty());
+        // A background command Claude never reported finished: it ends when
+        // Claude stops.
+        let mut evs = vec![json!({"type": "system", "subtype": "task_started", "task_id": "b1", "description": "Wait for AIVA's reply", "task_type": "local_bash"})];
+        assert_eq!(ChatLog::from_events(&evs).running().len(), 1);
+        evs.push(json!({"type": "awak_exit", "ok": true}));
+        let log = ChatLog::from_events(&evs);
+        assert!(log.running().is_empty());
+        assert_eq!(log.subs["task:b1"].status, "stopped");
     }
 
     /// Agents started by something other than an Agent call (a multi-agent

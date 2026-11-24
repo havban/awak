@@ -233,6 +233,14 @@ impl ChatLog {
         out
     }
 
+    /// Claude's process ended (or a new one started): its sub-agents and
+    /// background commands ended with it, though it never said so.
+    fn stop_running(&mut self) {
+        for s in self.subs.values_mut().filter(|s| s.status == "running") {
+            s.status = "stopped".into();
+        }
+    }
+
     /// Whether a sub-agent's card is open: running ones open, finished ones
     /// shut, unless toggled.
     pub fn sub_open(&self, id: &str) -> bool {
@@ -435,10 +443,12 @@ impl ChatLog {
                 self.items.push(Item::Result { label, err });
             }
             "awak_init" => {
+                self.stop_running();
                 let model = ev["model"].as_str().map(|m| format!(" · {m}")).unwrap_or_default();
                 self.items.push(Item::Sys { text: format!("Claude started{model}"), err: false });
             }
             "awak_exit" => {
+                self.stop_running();
                 let ok = ev["ok"].as_bool().unwrap_or(false);
                 let text = match (ok, ev["detail"].as_str()) {
                     (true, _) => "Claude stopped".to_string(),

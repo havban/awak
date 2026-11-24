@@ -162,10 +162,15 @@
           out.push({ k: 'result', ev })
           break
         case 'awak_init':
-          out.push({ k: 'sys', text: `Claude started${ev.model ? ' · ' + ev.model : ''}` })
-          break
         case 'awak_exit':
-          out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
+          // Claude's process ended (or a new one started): its sub-agents and
+          // background commands ended with it, though it never said so.
+          for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = 'stopped'
+          if (ev.type === 'awak_exit') {
+            out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
+            break
+          }
+          out.push({ k: 'sys', text: `Claude started${ev.model ? ' · ' + ev.model : ''}` })
           break
         case 'awak_note':
           out.push({ k: 'sys', text: ev.text ?? '' })
