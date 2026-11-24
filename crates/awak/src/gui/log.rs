@@ -453,6 +453,8 @@ impl ChatLog {
                 let err = ev["is_error"].as_bool().unwrap_or(false);
                 let mut label = if err {
                     format!("stopped ({})", ev["subtype"].as_str().unwrap_or("error"))
+                } else if ev["subtype"] == "interrupted" {
+                    "stopped".to_string()
                 } else if ev["subtype"] == "interim" {
                     // The turn ended, but sub-agents still run in the background.
                     let n = ev["background"].as_u64().unwrap_or(1);
@@ -462,6 +464,11 @@ impl ChatLog {
                 };
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
                 self.items.push(Item::Result { label, err });
+            }
+            // Taken back to be edited: it was never sent.
+            "awak_unqueued" => {
+                let u = ev["uuid"].as_str().unwrap_or("");
+                self.pending.retain(|(id, _)| id != u);
             }
             "awak_taken" => {
                 let at = ev["uuid"].as_str().and_then(|u| self.pending.iter().position(|(id, _)| id == u));
@@ -479,13 +486,8 @@ impl ChatLog {
             }
             "awak_exit" => {
                 self.stop_running();
-                // Messages Claude had not taken went with it.
-                for (_, mut it) in std::mem::take(&mut self.pending) {
-                    if let Item::User { queue, .. } = &mut it {
-                        *queue = Queue::Lost;
-                    }
-                    self.items.push(it);
-                }
+                // Messages Claude had not read stay waiting: awak sends them
+                // to the next Claude (chat::redeliver), or they are edited.
                 let ok = ev["ok"].as_bool().unwrap_or(false);
                 let text = match (ok, ev["detail"].as_str()) {
                     (true, _) => "Claude stopped".to_string(),

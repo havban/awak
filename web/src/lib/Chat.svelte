@@ -45,7 +45,7 @@
   let stick = true
 
   type Item =
-    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost' }
+    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string }
     | { k: 'text'; text: string }
     | { k: 'thinking'; text: string }
     | { k: 'tool'; block: any; result?: any }
@@ -114,12 +114,16 @@
       switch (ev.type) {
         case 'awak_user': {
           // With an id, it waits until Claude says it took it (older messages have none).
-          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken' }
+          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid }
           // Until Claude takes it, it waits below the chat.
           if (ev.uuid) queued.set(ev.uuid, u)
           else out.push(u)
           break
         }
+        // Taken back to be edited: it was never sent.
+        case 'awak_unqueued':
+          queued.delete(ev.uuid)
+          break
         case 'awak_taken': {
           // It joins the chat where Claude took it.
           const u = queued.get(ev.uuid)
@@ -196,12 +200,8 @@
           // background commands ended with it, though it never said so.
           for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = 'stopped'
           if (ev.type === 'awak_exit') {
-            // Messages Claude had not taken went with it.
-            for (const u of queued.values()) {
-              u.queue = 'lost'
-              out.push(u)
-            }
-            queued.clear()
+            // Messages Claude had not read stay waiting: awak sends them to
+            // the next Claude, or they are edited.
             out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
             break
           }
@@ -253,6 +253,24 @@
     }
   }
 
+  /** A queued message back into the box to edit (its id, or the last). */
+  async function editQueued(uuid?: string) {
+    try {
+      const r = await api<{ text: string }>('POST', `/api/workspaces/${ws.id}/queued`, { action: 'edit', uuid })
+      text = text.trim() ? `${r.text}\n${text.trimEnd()}` : r.text
+      box?.focus()
+    } catch (err: any) {
+      toast({ ws: null, title: 'Not changed', body: err.message })
+    }
+  }
+  async function sendNow(uuid: string) {
+    try {
+      await api('POST', `/api/workspaces/${ws.id}/queued`, { action: 'send-now', uuid })
+    } catch (err: any) {
+      toast({ ws: null, title: 'Not sent', body: err.message })
+    }
+  }
+
   /** Enter sends (also on the iPad); Shift+Enter starts a new line. Not while
    * an input method (Japanese, Chinese…) is composing: its Enter picks a word. */
   function onKey(e: KeyboardEvent) {
@@ -273,7 +291,11 @@
         return
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) send(e)
+    // ↑ in an empty box: the last queued message back, to edit it.
+    if (e.key === 'ArrowUp' && !text.trim() && waiting.length && !e.isComposing) {
+      e.preventDefault()
+      editQueued()
+    } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) send(e)
     // Tab goes to Send. Safari (iPad, Mac) leaves buttons out of the Tab
     // order unless a setting is on, so move the focus explicitly.
     else if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
@@ -383,7 +405,7 @@
       <div class="user">
         {#if it.from}<div class="from">from {it.from}</div>{/if}
         {#if it.queue === 'queued'}<div class="qstate queued">⏳ queued: not read by Claude yet</div>
-        {:else if it.queue === 'lost'}<div class="qstate lost">not delivered: Claude stopped before taking it. Send it again</div>{/if}
+        {:else if it.queue === 'lost'}<div class="qstate lost">not delivered yet: Claude is not running. awak sends it when Claude starts again</div>{/if}
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
@@ -426,7 +448,9 @@
       <div class="result" class:err={it.ev.is_error}>
         {it.ev.is_error
           ? `stopped (${it.ev.subtype})`
-          : it.ev.subtype === 'interim'
+          : it.ev.subtype === 'interrupted'
+            ? 'stopped'
+            : it.ev.subtype === 'interim'
             ? `still working: waiting for ${it.ev.background ?? 1} background task${(it.ev.background ?? 1) === 1 ? '' : 's'}`
             : 'done'}
         {#if it.ev.duration_ms}· {ago(it.ev.duration_ms)}{/if}
@@ -468,7 +492,16 @@
     <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}</div>
   {/if}
   <!-- Waiting, but no Claude to read it (it stopped, or awak was closed): not delivered. -->
-  {#each waiting as it, i (i)}{@render entry(ws.status === 'stopped' || ws.status === 'error' ? { ...it, queue: 'lost' } : it, -1 - i)}{/each}
+  {#each waiting as it, i (i)}
+    {@const gone = ws.status === 'stopped' || ws.status === 'error'}
+    {@render entry(gone ? { ...it, queue: 'lost' } : it, -1 - i)}
+    {#if it.k === 'user' && it.uuid}
+      <div class="qacts">
+        <button class="small ghost" onclick={() => editQueued(it.uuid)} title="Back into the message box (↑ in an empty box takes the last)">Edit</button>
+        {#if !gone}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title="Stop Claude's current step and send this now">Send now</button>{/if}
+      </div>
+    {/if}
+  {/each}
   {#if items.length === 0 && !draft && waiting.length === 0}
     <div class="sys">Send a message to start Claude in <code>{ws.cwd}</code>.</div>
   {/if}
@@ -550,6 +583,12 @@
     color: var(--purple);
     text-align: right;
     margin-bottom: 2px;
+  }
+  .qacts {
+    align-self: flex-end;
+    display: flex;
+    gap: 4px;
+    margin-top: -6px;
   }
   .qstate {
     font-size: 11.5px;

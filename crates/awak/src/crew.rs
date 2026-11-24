@@ -1151,7 +1151,7 @@ done
         std::fs::write(
             &p,
             format!(
-                "#!/bin/sh\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"fake\"}}'\nwhile IFS= read -r line; do\n  echo \"$line\" >> {log}\n  case \"$line\" in\n    *'\"content\":\"A'*) {a} ;;\n    *'\"content\":\"B'*) {b1}; {b2} ;;\n    *'\"content\":\"C'*) {c1}; {c2} ;;\n  esac\ndone\n",
+                "#!/bin/sh\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"fake\"}}'\nwhile IFS= read -r line; do\n  echo \"$line\" >> {log}\n  case \"$line\" in\n    *'\"content\":\"A'*) {a} ;;\n    *'\"content\":\"B'*) {b1}; {b2} ;;\n    *'\"content\":\"C'*) {c1}; {c2} ;;\n    *'\"request_id\":\"r1\"'*|*'\"request_id\":\"r3\"'*) echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}' ;;\n  esac\ndone\n",
                 log = log.display(),
                 a = req("r1", "Bash", r#"{"command":"cd x && gh pr merge 3 --squash"}"#),
                 b1 = req("r2", "Bash", r#"{"command":"gh pr merge 5 --squash"}"#),

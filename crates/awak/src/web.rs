@@ -97,6 +97,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/uploads/file", post(upload_file))
         .route("/api/workspaces/{id}/perm", post(perm))
         .route("/api/workspaces/{id}/do/{action}", post(action))
+        .route("/api/workspaces/{id}/queued", post(queued))
         .route("/api/schedules", post(sched_save))
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
@@ -348,6 +349,32 @@ async fn send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<Send
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
     ops::send(&web.app, &w.id, &b.text, None, false, None).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct QueuedBody {
+    /// edit (take it back into the message box) or send-now.
+    action: String,
+    /// Which queued message; edit without one takes the last.
+    uuid: Option<String>,
+}
+
+/// A message waiting for Claude's current turn: back to be edited (its text
+/// is the answer), or sent now.
+async fn queued(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<QueuedBody>) -> Res<Json<Value>> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    let gone = || (StatusCode::CONFLICT, "Claude has already read it.".to_string());
+    match b.action.as_str() {
+        "edit" => Ok(Json(json!({"text": crate::chat::unqueue(&web.app, &w.id, b.uuid.as_deref()).ok_or_else(gone)?}))),
+        "send-now" => {
+            let u = b.uuid.ok_or_else(|| bad("which message"))?;
+            if !crate::chat::send_now(&web.app, &w.id, &u) {
+                return Err(gone());
+            }
+            Ok(Json(json!({})))
+        }
+        a => Err(bad(format!("unknown action {a}"))),
+    }
 }
 
 #[derive(Deserialize)]

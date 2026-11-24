@@ -170,6 +170,10 @@ pub enum Msg {
     Mode(Mode),
     ToggleMenu,
     RenameInput(String),
+    /// A queued message back into the message box (its id, or the last).
+    EditQueued(Option<String>),
+    /// Send a queued message now (Claude's current step is cut short).
+    SendNow(String),
     /// Edit the chat's title in its header (a click on it).
     EditTitle(bool),
     RenameSave,
@@ -1395,6 +1399,26 @@ impl Gui {
                 }
             }
             Msg::RenameInput(s) => self.rename = s,
+            Msg::EditQueued(uuid) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                match crate::chat::unqueue(&self.app, &id, uuid.as_deref()) {
+                    Some(t) => {
+                        // What was typed stays, after it.
+                        let typed = self.composer.text();
+                        let text = if typed.trim().is_empty() { t } else { format!("{t}\n{}", typed.trim_end()) };
+                        self.composer = text_editor::Content::with_text(&text);
+                        self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                        return iced::widget::operation::focus(view::COMPOSER_ID);
+                    }
+                    None => return Task::done(Msg::Toast("Claude has already read it.".into())),
+                }
+            }
+            Msg::SendNow(uuid) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                if !crate::chat::send_now(&self.app, &id, &uuid) {
+                    return Task::done(Msg::Toast("Claude has already read it.".into()));
+                }
+            }
             Msg::EditTitle(on) => {
                 self.title_edit = on;
                 if on {
@@ -2260,8 +2284,9 @@ mod tests {
         assert!(matches!(log.items[2], log::Item::Result { .. }), "the second joins the chat after the first reply, where Claude took it");
         log.push(&user("third", Some("u3")));
         log.push(&json!({"type": "awak_exit", "ok": true}));
-        assert_eq!(q(&log).0.last(), Some(&s("third", log::Queue::Lost)), "Claude stopped before taking it");
-        assert!(log.pending.is_empty());
+        assert_eq!(q(&log).1, ["third"], "Claude stopped before taking it: it still waits (awak sends it again)");
+        log.push(&json!({"type": "awak_unqueued", "uuid": "u3"}));
+        assert!(log.pending.is_empty(), "taken back to edit");
         log.push(&json!({"type": "awak_taken", "uuid": "unknown"}));
     }
 

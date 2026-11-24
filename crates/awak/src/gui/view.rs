@@ -634,8 +634,14 @@ impl Gui {
         // Messages Claude has not read yet, last: each joins the chat where
         // Claude takes it.
         if let Some(log) = log {
-            for (_, it) in &log.pending {
+            let gone = matches!(w.status, Status::Stopped | Status::Error);
+            for (uuid, it) in &log.pending {
                 items = items.push(self.item(w, log, usize::MAX, it));
+                let mut acts = row![small("Edit", "ghost", Msg::EditQueued(Some(uuid.clone())))].spacing(4);
+                if !gone {
+                    acts = acts.push(small("Send now", "ghost", Msg::SendNow(uuid.clone())));
+                }
+                items = items.push(container(acts).align_right(Length::Fill));
             }
         }
         let log_view = scrollable(container(items).center_x(Length::Fill))
@@ -644,6 +650,8 @@ impl Gui {
             .height(Length::Fill);
 
         let suggesting = !self.sugg.is_empty();
+        // ↑ in an empty box: the last queued message back, to edit it.
+        let recall = self.composer.text().trim().is_empty() && log.is_some_and(|l| !l.pending.is_empty());
         let editor = text_editor(&self.composer)
             .id(COMPOSER_ID)
             .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)" })
@@ -667,7 +675,9 @@ impl Gui {
                         _ => {}
                     }
                 }
-                if focused && kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
+                if focused && recall && kp.key == keyboard::Key::Named(keyboard::key::Named::ArrowUp) {
+                    Some(text_editor::Binding::Custom(Msg::EditQueued(None)))
+                } else if focused && kp.key == keyboard::Key::Named(keyboard::key::Named::Enter) && !kp.modifiers.shift() {
                     Some(text_editor::Binding::Custom(Msg::Send))
                 } else if super::is_paste(&kp) {
                     Some(text_editor::Binding::Custom(Msg::Paste(super::Field::Composer)))
@@ -897,7 +907,7 @@ impl Gui {
                         ORANGE
                     }
                     super::log::Queue::Lost => {
-                        c = c.push(text("not delivered: Claude stopped before taking it. Send it again").size(11.5).color(RED));
+                        c = c.push(text("not delivered yet: Claude is not running. awak sends it when Claude starts again").size(11.5).color(RED));
                         RED
                     }
                     super::log::Queue::Taken => BORDER,

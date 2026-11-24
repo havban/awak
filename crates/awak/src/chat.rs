@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::app::{Out, Shared, Status, Workspace, shorten};
+use crate::app::{Kind, Out, Shared, Status, Workspace, shorten};
 
 pub struct ChatProc {
     stdin: mpsc::UnboundedSender<String>,
@@ -23,6 +23,14 @@ pub struct ChatProc {
     compacting: bool,
     /// Move to this account once the compaction is done (ops::set_account).
     then_account: Option<String>,
+    /// Claude is on a turn awak gave it (a message or /compact), until its
+    /// result: new messages wait in `held` meanwhile.
+    busy: bool,
+    /// awak asked Claude to stop the turn: its error result is a stop.
+    interrupted: bool,
+    /// Messages waiting for the current turn to end, oldest first (id, the
+    /// message): editable until then (`unqueue`), each sent when a turn ends.
+    held: std::collections::VecDeque<(String, Value)>,
 }
 
 /// A shell command that searches files (grep, rg, ag, ack, find), also
@@ -114,7 +122,8 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, held: Default::default() });
+    let born = std::time::Instant::now();
 
     tokio::spawn(async move {
         while let Some(line) = rx.recv().await {
@@ -170,8 +179,74 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             }
         });
         a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
+        // Messages it never read go to the next Claude (an account move, a
+        // crash). Not after a Claude that failed at once: no loop.
+        let keep = a.get(&id).is_some_and(|w| !w.archived);
+        if keep && (ok || born.elapsed() > std::time::Duration::from_secs(10)) && !undelivered(&a, &id).is_empty() {
+            let (a, id) = (a.clone(), id.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                redeliver(&a, &id);
+            });
+        }
     });
     Ok(())
+}
+
+/// Messages sent but never read by Claude, from the log (so they survive a
+/// restart or a crash): (id, text, from), oldest first. Taken back ones
+/// (`unqueue`) are not.
+pub fn undelivered(app: &Shared, id: &str) -> Vec<(String, String, Option<String>)> {
+    let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return vec![] };
+    let mut out: Vec<(String, String, Option<String>)> = vec![];
+    // A Claude that never says what it took (older ones): only messages after
+    // its last answer count as unread.
+    let mut any_taken = false;
+    let mut after_answer = 0;
+    for v in log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        match (v["type"].as_str(), v["uuid"].as_str()) {
+            (Some("awak_user"), Some(u)) => out.push((u.into(), v["text"].as_str().unwrap_or("").into(), v["from"].as_str().map(str::to_string))),
+            (Some("awak_taken"), Some(u)) => {
+                any_taken = true;
+                out.retain(|(x, _, _)| x != u);
+            }
+            (Some("awak_unqueued"), Some(u)) => out.retain(|(x, _, _)| x != u),
+            (Some("result"), _) => after_answer = out.len(),
+            _ => {}
+        }
+    }
+    if !any_taken {
+        out.drain(..after_answer.min(out.len()));
+    }
+    out
+}
+
+/// Sends the messages Claude never read again (each is taken back, then
+/// sent anew), starting Claude. Their number.
+pub fn redeliver(app: &Shared, id: &str) -> usize {
+    let Some(w) = app.get(id) else { return 0 };
+    if w.kind != Kind::Chat || running(app, id) {
+        return 0;
+    }
+    let lost = undelivered(app, id);
+    for (u, text, from) in &lost {
+        app.record(id, json!({"type": "awak_unqueued", "uuid": u}));
+        if let Err(e) = send_one(app, &w, text, from.as_deref()) {
+            tracing::warn!("{}: a queued message not sent again: {e}", w.name);
+        }
+    }
+    if !lost.is_empty() {
+        app.record(id, json!({"type": "awak_note", "text": format!("Sent again: {} message{} Claude had not read", lost.len(), if lost.len() == 1 { "" } else { "s" })}));
+    }
+    lost.len()
+}
+
+/// At start: every chat's unread messages (awak was closed or crashed
+/// while they waited).
+pub async fn redeliver_all(app: Shared) {
+    for w in app.list().into_iter().filter(|w| w.kind == Kind::Chat && !w.archived) {
+        redeliver(&app, &w.id);
+    }
 }
 
 /// Why Claude cannot go on, when an assistant message is an API error (the
@@ -223,6 +298,7 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
     }
     if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
         p.compacting = true;
+        p.busy = true;
         p.then_account = then_account.clone();
     }
     let k = w.context_tokens / 1000;
@@ -241,6 +317,14 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
 /// Sends a user message, starting Claude if needed. A chat grown past the
 /// compaction limit is compacted first (the message waits behind it).
 pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
+    // Claude is starting: messages the last one never read go first.
+    if !running(app, &w.id) {
+        redeliver(app, &w.id);
+    }
+    send_one(app, w, text, from)
+}
+
+fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
     // A new try: the last problem is the last turn's.
     app.update(&w.id, |w| w.problem = None);
     // Not while a compaction is still on its way (a message sent right
@@ -252,7 +336,23 @@ pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     ensure(app, w)?;
     let uuid = uuid::Uuid::new_v4().to_string();
     let msg = json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}});
-    if !write(app, &w.id, msg) {
+    // While Claude is on a turn, the message waits here (so it can still be
+    // edited or sent now); it goes when the turn ends.
+    let held = {
+        let mut procs = app.procs.lock().unwrap();
+        match procs.get_mut(&w.id) {
+            Some(p) if p.busy => {
+                p.held.push_back((uuid.clone(), msg.clone()));
+                true
+            }
+            Some(p) => {
+                p.busy = true;
+                false
+            }
+            None => anyhow::bail!("claude is not running"),
+        }
+    };
+    if !held && !write(app, &w.id, msg) {
         anyhow::bail!("claude is not running");
     }
     app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from, "uuid": uuid}));
@@ -263,7 +363,80 @@ pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     Ok(())
 }
 
+/// Takes a message that waits for the current turn back (to edit it): the
+/// one with this id, or the last. Its text, or None if Claude has it already.
+pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
+    let taken = {
+        let mut procs = app.procs.lock().unwrap();
+        match procs.get_mut(id) {
+            Some(p) => {
+                let i = match uuid {
+                    Some(u) => p.held.iter().position(|(x, _)| x == u)?,
+                    None => p.held.len().checked_sub(1)?,
+                };
+                let (u, msg) = p.held.remove(i)?;
+                Some((u, msg["message"]["content"].as_str().unwrap_or("").to_string()))
+            }
+            None => None,
+        }
+    };
+    // Claude is not running: one it never read (not delivered).
+    let (u, text) = match taken {
+        Some(t) => t,
+        None if !running(app, id) => {
+            let lost = undelivered(app, id);
+            let (u, text, _) = match uuid {
+                Some(u) => lost.into_iter().find(|(x, _, _)| x == u)?,
+                None => lost.into_iter().last()?,
+            };
+            (u, text)
+        }
+        None => return None,
+    };
+    app.record(id, json!({"type": "awak_unqueued", "uuid": u}));
+    Some(text)
+}
+
+/// Sends a waiting message now: Claude's current step is cut short, and this
+/// message goes before any other waiting one.
+pub fn send_now(app: &Shared, id: &str, uuid: &str) -> bool {
+    {
+        let mut procs = app.procs.lock().unwrap();
+        let Some(p) = procs.get_mut(id) else { return false };
+        let Some(i) = p.held.iter().position(|(x, _)| x == uuid) else { return false };
+        let m = p.held.remove(i).unwrap();
+        p.held.push_front(m);
+    }
+    interrupt(app, id)
+}
+
+/// A turn ended: the next waiting message goes to Claude.
+fn send_held(app: &Shared, id: &str) {
+    let next = {
+        let mut procs = app.procs.lock().unwrap();
+        let Some(p) = procs.get_mut(id) else { return };
+        p.busy = false;
+        let next = p.held.pop_front();
+        if next.is_some() {
+            p.busy = true;
+        }
+        next
+    };
+    if let Some((_, msg)) = next {
+        if write(app, id, msg) {
+            app.update(id, |w| {
+                w.status = Status::Working;
+                w.problem = None;
+                w.activity.clear();
+            });
+        }
+    }
+}
+
 pub fn interrupt(app: &Shared, id: &str) -> bool {
+    if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+        p.interrupted = true;
+    }
     write(
         app,
         id,
@@ -402,6 +575,16 @@ fn trim(mut v: Value) -> Value {
 }
 
 fn handle(app: &Shared, id: &str, v: Value) {
+    let ended = v["type"] == "result";
+    handle_event(app, id, v);
+    // However the turn ended (a reply, a compaction, background work left),
+    // a message waiting for it goes now.
+    if ended {
+        send_held(app, id);
+    }
+}
+
+fn handle_event(app: &Shared, id: &str, v: Value) {
     let ty = v["type"].as_str().unwrap_or("");
     match ty {
         "system" => match v["subtype"].as_str().unwrap_or("") {
@@ -641,7 +824,17 @@ fn handle(app: &Shared, id: &str, v: Value) {
         }
         "result" => {
             let text = v["result"].as_str().unwrap_or("").to_string();
-            let is_error = v["is_error"].as_bool().unwrap_or(false);
+            // Claude ends a turn awak interrupted (Stop, Send now) with an
+            // error: it is a stop, not a problem.
+            let interrupted = app.procs.lock().unwrap().get_mut(id).map(|p| std::mem::take(&mut p.interrupted)).unwrap_or(false);
+            let is_error = v["is_error"].as_bool().unwrap_or(false) && !interrupted;
+            let v = if interrupted {
+                let mut v = v;
+                v["subtype"] = json!("interrupted");
+                v
+            } else {
+                v
+            };
             // Tokens of this turn, as Claude reports them.
             let u = &v["usage"];
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
@@ -829,6 +1022,125 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// While Claude is on a turn, messages wait in awak: one can be taken
+    /// back to edit, or sent now (the current step is cut short); each goes
+    /// to Claude when a turn ends.
+    #[test]
+    fn queued_messages_wait_and_can_be_edited_or_sent_now() {
+        let dir = std::env::temp_dir().join(format!("awak-queue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            created_at: now, updated_at: now,
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, held: Default::default() });
+        let w = app.get("w1").unwrap();
+        let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
+            std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
+                let v: Value = serde_json::from_str(&l).unwrap();
+                v["message"]["content"].as_str().map(str::to_string).unwrap_or_else(|| v["request"]["subtype"].as_str().unwrap_or("?").to_string())
+            }).collect()
+        };
+
+        send(&app, &w, "first", None).unwrap();
+        send(&app, &w, "second", None).unwrap();
+        send(&app, &w, "third", None).unwrap();
+        assert_eq!(to_claude(&mut rx), ["first"], "the others wait for the turn");
+
+        // ↑: the last one back, to edit; Claude never gets it.
+        assert_eq!(unqueue(&app, "w1", None).as_deref(), Some("third"));
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert!(log.contains("awak_unqueued"));
+        send(&app, &w, "third, edited", None).unwrap();
+
+        // Send now: the current step is cut short, and it goes first.
+        let edited = log_uuid(&app, "third, edited");
+        assert!(send_now(&app, "w1", &edited));
+        assert_eq!(to_claude(&mut rx), ["interrupt"]);
+        handle(&app, "w1", json!({"type": "result", "result": "stopped", "is_error": false}));
+        assert_eq!(to_claude(&mut rx), ["third, edited"]);
+        assert_eq!(app.get("w1").unwrap().status, Status::Working, "on the next message");
+        handle(&app, "w1", json!({"type": "result", "result": "ok", "is_error": false}));
+        assert_eq!(to_claude(&mut rx), ["second"]);
+        handle(&app, "w1", json!({"type": "result", "result": "ok", "is_error": false}));
+        assert!(to_claude(&mut rx).is_empty());
+        assert_eq!(unqueue(&app, "w1", None), None, "nothing waits");
+        send(&app, &w, "fourth", None).unwrap();
+        assert_eq!(to_claude(&mut rx), ["fourth"], "idle: straight to Claude");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message Claude never read (awak closed or crashed while it
+    /// waited) is sent again when awak starts; while Claude is not running,
+    /// it can still be taken back to edit. A stop awak asked for is no error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unread_messages_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("awak-redeliver-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // A Claude that says when it takes a message, then answers it.
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\n\
+            echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"fake\"}'\n\
+            while IFS= read -r line; do u=$(printf '%s' \"$line\" | sed -n 's/.*\"uuid\":\"\\([^\"]*\\)\".*/\\1/p'); \
+            [ -n \"$u\" ] && echo '{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"'$u'\"}'; \
+            echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Got it.\",\"is_error\":false}'; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            created_at: now, updated_at: now,
+        });
+        // Before the crash: one read, two not.
+        for v in [json!({"type": "awak_user", "text": "read", "uuid": "a"}), json!({"type": "awak_taken", "uuid": "a"}),
+                  json!({"type": "awak_user", "text": "update the jira table", "uuid": "b"}), json!({"type": "awak_user", "text": "drop this one", "uuid": "c"})] {
+            app.record("w1", v);
+        }
+        assert_eq!(undelivered(&app, "w1").iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["update the jira table", "drop this one"]);
+        assert_eq!(unqueue(&app, "w1", Some("c")).as_deref(), Some("drop this one"), "editable while Claude is not running");
+
+        redeliver_all(app.clone()).await;
+        for _ in 0..100 {
+            if undelivered(&app, "w1").is_empty() && app.get("w1").unwrap().status == Status::Idle {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(undelivered(&app, "w1").is_empty(), "Claude read it");
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert_eq!(log.matches("\"text\":\"update the jira table\"").count(), 2, "sent again once");
+        assert!(!log.contains("\"text\":\"drop this one\",\"from\""), "the edited one is not sent");
+        assert!(log.contains("Sent again: 1 message"));
+
+        // Stop (or Send now): Claude's error result is a stop.
+        interrupt(&app, "w1");
+        handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "", "is_error": true}));
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.status, w.problem), (Status::Idle, None));
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn log_uuid(app: &Shared, text: &str) -> String {
+        std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["type"] == "awak_user" && v["text"] == text)
+            .and_then(|v| v["uuid"].as_str().map(str::to_string)).unwrap()
+    }
+
     #[test]
     fn background_tasks_keep_the_turn_open() {
         let dir = std::env::temp_dir().join(format!("awak-bg-test-{}", std::process::id()));
@@ -844,7 +1156,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, held: Default::default() });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;

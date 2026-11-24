@@ -302,6 +302,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
+            rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
@@ -347,6 +348,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
+    tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
     tokio::spawn(ops::idle_reaper(app.clone()));
