@@ -89,12 +89,13 @@
           {#if desk && desk.unread > 0}<span class="badge">{desk.unread}</span>{/if}
         </div>
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
-        {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => j.pinned && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
+        <!-- Pinned jobs, and a failed one until its chat is opened. -->
+        {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => (j.pinned || (j.failed && j.error_seen === false)) && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="sub pinned" class:open={!!j.worker && isWs(j.worker)} class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
+          <div class="sub pinned" class:open={!!j.worker && isWs(j.worker)} class:error={!!problemOf(wsById(j.worker)) || j.failed} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
             oncontextmenu={(e) => openMenu(e, j, c.id)}
             onclick={(e) => { e.stopPropagation(); if (j.column === 'backlog') go({ k: 'crew', id: c.id, tab: 'board' }); else if (j.worker) go({ k: 'ws', id: j.worker }) }}
-          >📌 {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.column === 'review' ? 'to review' : 'done')}</div>
+          >{j.pinned ? '📌' : '⚠'} {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.failed ? 'did not finish' : j.column === 'review' ? 'to review' : 'done')}</div>
         {/each}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}

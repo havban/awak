@@ -240,6 +240,10 @@ pub struct Job {
     /// Kept in the sidebar after it is done, like a running job.
     #[serde(default)]
     pub pinned: bool,
+    /// Its failure was seen (its chat opened); until then it stays in the
+    /// sidebar. Jobs from before this was kept count as seen.
+    #[serde(default = "seen_by_default")]
+    pub error_seen: bool,
 }
 
 /// What the hire form sends.
@@ -728,6 +732,7 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
         finished_at: None,
         account: account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
         pinned: false,
+        error_seen: true,
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
@@ -826,11 +831,26 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
 
 /// A job's worker finished (or failed): the job goes to Done with its
 /// result. (There is no review step; the user can send a job back.)
+fn seen_by_default() -> bool {
+    true
+}
+
+/// A job's chat was opened: its failure (if any) has been seen, so it
+/// leaves the sidebar (unless pinned).
+pub fn error_seen(app: &Shared, worker: &str) {
+    let job = app.jobs.lock().unwrap().iter().find(|j| j.worker.as_deref() == Some(worker) && j.failed && !j.error_seen).map(|j| j.id.clone());
+    if let Some(job) = job {
+        update_job(app, &job, |j| j.error_seen = true);
+    }
+}
+
 fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     let Some(j) = update_job(app, job, |j| {
         j.column = Column::Done;
         j.result = result;
         j.failed = failed;
+        // A failure stays in the sidebar until its chat is opened.
+        j.error_seen = !failed;
         j.finished_at = Some(Utc::now());
     }) else {
         return;
@@ -1205,7 +1225,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false,
+            account: None, pinned: false, error_seen: true,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -1529,6 +1549,29 @@ esac
         // Busy chats do not move.
         app.update(&w.id, |x| x.status = crate::app::Status::Working);
         assert!(ops::set_account(&app, &w.id, "home").is_err());
+    }
+
+    /// A failed job stays in the sidebar until its chat is opened; a job
+    /// that failed before this was kept counts as seen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_job_stays_until_opened() {
+        let dir = std::env::temp_dir().join(format!("awak-failseen-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let j = add_job(&app, "Rina", "Deploy it", "", None).unwrap();
+        wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        assert!(jobs_of(&app, &c.id)[0].error_seen, "a job that finished well has nothing to see");
+        finish(&app, &j.id, "Claude stopped with an error before finishing.".into(), true);
+        assert!(!jobs_of(&app, &c.id)[0].error_seen, "failed: stays in the sidebar");
+        let worker = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
+        ops::seen(&app, &worker);
+        assert!(jobs_of(&app, &c.id)[0].error_seen, "its chat opened: seen");
+        let old: Job = serde_json::from_value(json!({"id": "o", "crew": "c", "title": "t", "prompt": "", "column": "done", "failed": true, "created_at": Utc::now()})).unwrap();
+        assert!(old.error_seen, "an old failure is not brought back");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A character change: Claude's proposal (the preset follows the

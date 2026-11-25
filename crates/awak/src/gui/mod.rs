@@ -3091,6 +3091,13 @@ mod tests {
         gui.job_menu = first;
         shot(&gui, &out, "crew-job-menu");
         gui.job_menu = None;
+        // A job that failed: in the sidebar (⚠, red) until its chat is opened.
+        if let Some(j) = gui.app.jobs.lock().unwrap().iter_mut().find(|j| j.crew == "c1" && j.column == crate::crew::Column::Done) {
+            j.failed = true;
+            j.error_seen = false;
+        }
+        gui.jobs = gui.app.jobs.lock().unwrap().clone();
+        shot(&gui, &out, "job-failed");
         // A job's chat open: its line in the sidebar is highlighted.
         let _ = gui.update(Msg::OpenJob("g7".into()));
         shot(&gui, &out, "job-open");

@@ -1246,8 +1246,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
             col = col.push(self.job_line(j, b, Msg::OpenJob(w)));
         }
         // Pinned jobs not running: queued ones (they open the board), then
-        // finished ones (they open their chat).
-        let pinned = self.crew_jobs(&c.id).filter(|j| j.pinned && j.column != Col::Doing);
+        // finished ones (they open their chat). A failed job stays too,
+        // pinned or not, until its chat is opened.
+        let pinned = self.crew_jobs(&c.id).filter(|j| (j.pinned || (j.failed && !j.error_seen)) && j.column != Col::Doing);
         let (queued, finished): (Vec<&Job>, Vec<&Job>) = pinned.partition(|j| j.column == Col::Backlog);
         for j in queued.into_iter().chain(finished) {
             let (state, color, open) = match (j.column, j.worker.clone()) {
@@ -1256,10 +1257,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 (_, Some(w)) if self.job_status(j).is_some_and(|(_, c)| c == RED) => (self.job_status(j).unwrap().0, RED, Msg::OpenJob(w)),
                 (Col::Review, Some(w)) => ("to review".into(), GREEN, Msg::OpenJob(w)),
                 (_, Some(w)) => ("done".into(), GREEN, Msg::OpenJob(w)),
-                (_, None) => continue,
+                // No chat of its own (it never started): its board.
+                (_, None) => ("done".into(), GREEN, Msg::OpenCrewBoard(c.id.clone())),
             };
+            let (state, color) = if j.failed && state == "done" { ("did not finish".to_string(), RED) } else { (state, color) };
             let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&state, 38)).size(11.5).color(color)].spacing(1);
-            let b = button(row![text("📌").size(11), line].spacing(6))
+            let b = button(row![if j.pinned { text("📌").size(11) } else { text("⚠").size(12).color(RED) }, line].spacing(6))
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
                 .style(btn(if self.job_open(j) { "" } else { "ghost" }))

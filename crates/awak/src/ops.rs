@@ -417,6 +417,7 @@ pub fn seen(app: &Shared, id: &str) {
     if app.get(id).is_some_and(|w| w.unread > 0) {
         app.update(id, |w| w.unread = 0);
     }
+    crate::crew::error_seen(app, id);
 }
 
 pub fn interrupt(app: &Shared, id: &str) {

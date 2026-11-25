@@ -103,6 +103,8 @@ export interface Job {
   account: string | null
   /** Kept in the sidebar after it is done. */
   pinned: boolean
+  /** Its failure was seen (its chat opened); until then it stays in the sidebar. */
+  error_seen?: boolean
 }
 
 export interface Settings {
