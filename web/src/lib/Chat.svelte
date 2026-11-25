@@ -568,8 +568,14 @@
   <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
   <div class="outputs" role="complementary" aria-label="Outputs">
     <div class="ohead"><span>OUTPUTS</span><button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button></div>
-    {#if !outputs.links.length && !outputs.files.length}
-      <p class="muted small">Links and files this chat makes show here: pull requests, tickets, builds, artifacts, pages, edited files.</p>
+    {#if !outputs.asked.length && !outputs.links.length && !outputs.files.length}
+      <p class="muted small">Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.</p>
+    {/if}
+    <!-- The links you gave, then what the chat made or found. -->
+    {#if outputs.asked.length}
+      <div class="ogroup">FROM YOU</div>
+      {#each outputs.asked as l (l.url)}<a class="out" href={l.url} target="_blank" rel="noopener noreferrer"><b>{l.label}</b><span>{l.url}</span></a>{/each}
+      {#if outputs.links.length || outputs.files.length}<div class="ogroup">FROM THIS CHAT</div>{/if}
     {/if}
     {#each KINDS as [kind, title]}
       {@const links = outputs.links.filter((l) => l.kind === kind)}
@@ -587,7 +593,7 @@
 <!-- Tabs on the right edge, each opening a panel beside them (Outputs for now). -->
 <div class="sidetabs" role="tablist" aria-label="Panels">
   <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
-    Outputs{outputs.links.length + outputs.files.length ? ` · ${outputs.links.length + outputs.files.length}` : ''}
+    Outputs{outputs.asked.length + outputs.links.length + outputs.files.length ? ` · ${outputs.asked.length + outputs.links.length + outputs.files.length}` : ''}
   </button>
 </div>
 </div>
@@ -676,6 +682,12 @@
     align-items: center;
     color: var(--muted);
     font-size: 11.5px;
+  }
+  .ogroup {
+    margin: 12px 0 2px;
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.04em;
   }
   .outputs h4 {
     margin: 12px 0 4px;

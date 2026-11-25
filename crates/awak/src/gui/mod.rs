@@ -2969,7 +2969,7 @@ mod tests {
         shot(&gui, &out, "message-marks");
         // The Outputs panel: the links and files a job made.
         gui.logs.insert("a1".into(), ChatLog::from_events(&[
-            json!({"type": "awak_user", "text": "Build the instore android app in jenkins"}),
+            json!({"type": "awak_user", "text": "Build the instore android app in jenkins. Repo: https://github.com/acme/Instore, ticket https://acme.atlassian.net/browse/PROJ-5669"}),
             json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/home/dev/projects/Instore/Jenkinsfile", "content": "…"}}]}}),
             json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "gh pr create -R acme/Instore --draft"}}]}}),
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "https://github.com/acme/Instore/pull/755"}]}}),

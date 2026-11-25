@@ -749,7 +749,25 @@ impl Gui {
         let o = &log.outputs;
         let mut col = column![row![text("OUTPUTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleOutputs)].align_y(Alignment::Center)].spacing(10);
         if o.is_empty() {
-            col = col.push(muted("Links and files this chat makes show here: pull requests, tickets, builds, artifacts, pages, edited files.").size(12.5));
+            col = col.push(muted("Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.").size(12.5));
+        }
+        let link = |l: &'a crate::outputs::Link| {
+            button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(10.5)].spacing(1))
+                .width(Length::Fill)
+                .padding([3, 6])
+                .style(btn("ghost"))
+                .on_press(Msg::OpenUrl(l.url.clone()))
+        };
+        // The links you gave, then what the chat made or found.
+        if !o.asked.is_empty() {
+            let mut group = column![text("FROM YOU").size(11).color(MUTED)].spacing(2);
+            for l in &o.asked {
+                group = group.push(link(l));
+            }
+            col = col.push(group);
+            if !o.links.is_empty() || !o.files.is_empty() {
+                col = col.push(text("FROM THIS CHAT").size(11).color(MUTED));
+            }
         }
         for kind in [Kind::Pr, Kind::Ticket, Kind::Build, Kind::Artifact, Kind::Web] {
             let links: Vec<_> = o.links.iter().filter(|l| l.kind == kind).collect();

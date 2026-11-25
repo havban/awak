@@ -321,6 +321,7 @@ impl ChatLog {
                         text = rest.to_string();
                     }
                 }
+                self.outputs.add_asked(&text);
                 let (shown, files) = crate::uploads::attachments(&text);
                 // With an id, it waits until Claude says it took it (older
                 // messages have none: taken).

@@ -562,7 +562,10 @@ impl App {
     pub fn system_prompt(&self, w: &Workspace) -> String {
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
         crew + &format!(
-            "You are running inside awak, a workspace manager for Claude Code agents. \
+            "When you mention something you created or found that has a web page (a ticket, pull request, build, \
+document, deployment), write it as a Markdown link to that page, e.g. [PROJ-5670](https://acme.atlassian.net/browse/PROJ-5670), \
+not a bare ID: awak lists the links in its Outputs panel.\n\n\
+You are running inside awak, a workspace manager for Claude Code agents. \
 This workspace is named \"{name}\" (id {id}). Other agents run in other workspaces. \
 The `awak` command lets you coordinate with them:\n\
 - `awak list` shows all workspaces with status and last reply.\n\

@@ -5,7 +5,8 @@
 
 export type Kind = 'pr' | 'ticket' | 'build' | 'artifact' | 'web'
 export type Link = { url: string; kind: Kind; label: string }
-export type Outputs = { links: Link[]; files: string[] }
+/** `asked`: the links the user gave; `links`, `files`: what the chat made or found. */
+export type Outputs = { asked: Link[]; links: Link[]; files: string[] }
 
 export const KINDS: [Kind, string][] = [
   ['pr', 'Pull requests and issues'],
@@ -15,8 +16,19 @@ export const KINDS: [Kind, string][] = [
   ['web', 'Links'],
 ]
 
+/** Words shaped like ticket keys that are not tickets. */
+const NOT_TICKETS = ['UTF', 'SHA', 'ISO', 'RFC', 'AES', 'PR', 'HTTP', 'TLS', 'SSL', 'MD', 'CVE', 'GPT', 'ES', 'COVID', 'IPV', 'X']
+
 /** The http(s) links in text, leaving out API calls and this machine. */
 export function linksIn(text: string): string[] {
+  return allLinksIn(text).filter((url) => {
+    const host = url.split('://')[1]?.split(/[/?#]/)[0] ?? ''
+    return host.includes('.') && !host.startsWith('api.') && !host.startsWith('localhost') && !host.startsWith('127.') && !url.includes('/api/')
+  })
+}
+
+/** Every http(s) link in text, API calls included. */
+function allLinksIn(text: string): string[] {
   const out: string[] = []
   for (const m of text.matchAll(/https?:\/\/[^\s"'`<>|\\{}]+/g)) {
     let url = m[0]
@@ -26,9 +38,7 @@ export function linksIn(text: string): string[] {
       if (t === url) break
       url = t
     }
-    const host = url.split('://')[1]?.split(/[/?#]/)[0] ?? ''
-    const noise = !host.includes('.') || host.startsWith('api.') || host.startsWith('localhost') || host.startsWith('127.') || url.includes('/api/')
-    if (!noise && !out.includes(url)) out.push(url)
+    if (!out.includes(url)) out.push(url)
   }
   return out
 }
@@ -54,10 +64,48 @@ export function label(url: string): [Kind, string] {
 
 /** The outputs of a chat's events, most recent first, each once. */
 export function outputsOf(events: any[]): Outputs {
+  const asked: Link[] = []
   const links: Link[] = []
   const files: string[] = []
+  // Jira sites the chat used: bare ticket keys ("PROJ-5670") link to them.
+  const jira: string[] = []
+  const learnJira = (t: string) => {
+    for (const url of allLinksIn(t)) {
+      const [scheme, after = ''] = url.split('://')
+      const host = after.split(/[/?#]/)[0]
+      const isJira = host.endsWith('.atlassian.net') || host.startsWith('jira.') || (url.includes('/browse/') && host.includes('jira'))
+      const base = `${scheme}://${host}`
+      if (isJira && !jira.includes(base)) jira.push(base)
+    }
+  }
+  const tickets = (t: string): string[] => {
+    if (!jira.length) return []
+    const out: string[] = []
+    for (const w of t.split(/[^A-Za-z0-9\-/]/)) {
+      const m = /^([A-Z][A-Z0-9]{1,9})-(\d{1,7})$/.exec(w)
+      if (m && !NOT_TICKETS.includes(m[1])) {
+        const url = `${jira[0]}/browse/${w}`
+        if (!out.includes(url)) out.push(url)
+      }
+    }
+    return out
+  }
+  // Whoever mentioned a link first owns it: the user's stay theirs, and one
+  // the chat made stays the chat's when the user pastes it back.
+  const addAsked = (t: string) => {
+    learnJira(t)
+    for (const url of [...linksIn(t), ...tickets(t)]) {
+      if (links.some((l) => l.url === url)) continue
+      const i = asked.findIndex((l) => l.url === url)
+      if (i >= 0) asked.splice(i, 1)
+      const [kind, lbl] = label(url)
+      asked.unshift({ url, kind, label: lbl })
+    }
+  }
   const addText = (t: string) => {
-    for (const url of linksIn(t)) {
+    learnJira(t)
+    for (const url of [...linksIn(t), ...tickets(t)]) {
+      if (asked.some((l) => l.url === url)) continue
       const i = links.findIndex((l) => l.url === url)
       if (i >= 0) links.splice(i, 1)
       const [kind, lbl] = label(url)
@@ -70,6 +118,7 @@ export function outputsOf(events: any[]): Outputs {
     files.unshift(f)
   }
   for (const ev of events) {
+    if (ev.type === 'awak_user' && typeof ev.text === 'string') addAsked(ev.text)
     for (const b of ev.message?.content instanceof Array ? ev.message.content : []) {
       if (ev.type === 'assistant' && b.type === 'text') addText(b.text ?? '')
       else if (ev.type === 'assistant' && b.type === 'tool_use') {
@@ -80,5 +129,5 @@ export function outputsOf(events: any[]): Outputs {
         addText(typeof b.content === 'string' ? b.content : (b.content ?? []).map((p: any) => p.text ?? '').join('\n'))
     }
   }
-  return { links: links.slice(0, 300), files: files.slice(0, 300) }
+  return { asked: asked.slice(0, 300), links: links.slice(0, 300), files: files.slice(0, 300) }
 }
