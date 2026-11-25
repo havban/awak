@@ -335,6 +335,7 @@ impl Gui {
             Msg::JobTitle(s) => self.job_title = s,
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
             Msg::JobPrompt(a) => self.job_prompt.perform(a),
+            Msg::JobPin(on) => self.job_pin = on,
             Msg::JobDialog(open) => {
                 self.job_dialog = open;
                 if open {
@@ -344,7 +345,10 @@ impl Gui {
             Msg::AddJob => {
                 let Some(c) = self.crew().cloned() else { return Task::none() };
                 match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone()) {
-                    Ok(_) => {
+                    Ok(j) => {
+                        if self.job_pin {
+                            let _ = crew::set_pinned(&self.app, &j.id, true);
+                        }
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
                         self.job_dialog = false;
@@ -860,15 +864,18 @@ Include the results of finished jobs. Use `awak job list` for your board."
     }
 
     /// Which account the next job runs on: the crew member's, or another.
+    /// The new job's options: its account (with more than one) and
+    /// whether it starts pinned to the sidebar.
     fn job_account_picker<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
+        let pin = iced::widget::checkbox(self.job_pin).label("📌 Pin to sidebar").on_toggle(Msg::JobPin).text_size(13);
         if self.app.accounts().len() < 2 {
-            return space().height(0).into();
+            return row![pin].into();
         }
         let mut choices = self.account_choices(true);
         choices[0].1 = format!("{}'s account ({})", c.name, self.account_name(c.account.as_deref()));
         let current = self.job_account.clone().unwrap_or_default();
         let selected = choices.iter().find(|x| x.0 == current).cloned();
-        row![muted("Runs on").size(12.5), pick_list(choices, selected, Msg::JobAccount).text_size(13).padding([4, 8])]
+        row![muted("Runs on").size(12.5), pick_list(choices, selected, Msg::JobAccount).text_size(13).padding([4, 8]), space().width(12), pin]
             .spacing(8)
             .align_y(Alignment::Center)
             .into()

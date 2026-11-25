@@ -111,6 +111,8 @@ pub enum Msg {
     JobPrompt(text_editor::Action),
     /// Open or close the new job's dialog.
     JobDialog(bool),
+    /// The new job's "Pin to sidebar" box.
+    JobPin(bool),
     AddJob,
     Feedback(String, String),
     SendBack(String),
@@ -582,6 +584,8 @@ pub struct Gui {
     pub job_dialog: bool,
     /// Account for the next job added (None: the crew member's).
     pub job_account: Option<String>,
+    /// New jobs start pinned to the sidebar (the last choice).
+    pub job_pin: bool,
     /// Unsent text per chat, swapped in when another chat is shown.
     drafts: HashMap<String, String>,
     draft_for: Option<String>,
@@ -762,6 +766,7 @@ impl Gui {
             steps: HashMap::new(),
             frame: 0,
             done_range: DoneRange::All,
+            job_pin: false,
             job_menu: None,
             char_edit: None,
             crew_folder: None,
@@ -1953,6 +1958,7 @@ impl Gui {
             | Msg::JobAccount(_)
             | Msg::JobPrompt(_)
             | Msg::JobDialog(_)
+            | Msg::JobPin(_)
             | Msg::AddJob
             | Msg::Feedback(..)
             | Msg::SendBack(_)
@@ -2360,6 +2366,28 @@ mod tests {
         assert_eq!(crate::uploads::attachments(&typed).1, [shot.clone()]);
         let _ = gui.update(Msg::Unattach(shot));
         assert_eq!(gui.composer.text().trim_end(), "how do I start the run?");
+    }
+
+    /// "Pin to sidebar" on the new-job form: the job starts pinned; off,
+    /// it does not.
+    #[test]
+    fn new_job_can_start_pinned() {
+        // Adding a job may start it (a task on the runtime).
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let app = sample_app(&std::env::temp_dir().join("awak-pinnew-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::OpenCrew("c2".into()));
+        let pinned = |gui: &Gui, t: &str| gui.app.jobs.lock().unwrap().iter().find(|j| j.title == t).map(|j| j.pinned);
+        let _ = gui.update(Msg::JobPin(true));
+        let _ = gui.update(Msg::JobTitle("Pinned from the start".into()));
+        let _ = gui.update(Msg::AddJob);
+        assert_eq!(pinned(&gui, "Pinned from the start"), Some(true));
+        assert!(gui.job_pin, "the choice stays for the next job");
+        let _ = gui.update(Msg::JobPin(false));
+        let _ = gui.update(Msg::JobTitle("Not pinned".into()));
+        let _ = gui.update(Msg::AddJob);
+        assert_eq!(pinned(&gui, "Not pinned"), Some(false));
     }
 
     /// A right click on a job in the sidebar opens its menu; Unpin closes

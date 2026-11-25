@@ -17,6 +17,9 @@
   let title = $state('')
   let jobAccount = $state('')
   let details = $state('')
+  /** New jobs start pinned to the sidebar: the last choice, kept in this browser. */
+  let pinNew = $state((() => { try { return localStorage.getItem('awak.pinNewJobs') === '1' } catch { return false } })())
+  $effect(() => { try { localStorage.setItem('awak.pinNewJobs', pinNew ? '1' : '0') } catch { /* private mode */ } })
   /** The new job's dialog, for instructions longer than a title. */
   let dlg = $state<HTMLDialogElement>()
   const lines = $derived(details.trim() ? details.trim().split('\n').length : 0)
@@ -96,7 +99,7 @@
   async function addJob(e: Event) {
     e.preventDefault()
     if (!title.trim()) return
-    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null }))
+    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew }))
     if (j) {
       title = ''
       details = ''
@@ -183,14 +186,22 @@
             <button type="button" class="small" title="Write the instructions in a larger box" onclick={() => dlg?.showModal()}>✎ {lines ? `Instructions · ${lines} line${lines === 1 ? '' : 's'}` : 'Instructions…'}</button>
             <button class="primary small" disabled={!title.trim()}>Add to backlog</button>
           </div>
-          {#if title.trim()}<AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />{/if}
+          {#if title.trim()}
+            <div class="addrow">
+              <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
+              <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
+            </div>
+          {/if}
         </form>
         <!-- Instructions in a large box. Closing keeps what was typed. -->
         <dialog class="jobdlg" bind:this={dlg} onclick={(e) => e.target === dlg && dlg?.close()}>
           <form class="add" onsubmit={addJob}>
             <h3>New job for {crew.name}</h3>
             <input bind:value={title} placeholder="A short title" />
-            <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
+            <div class="addrow">
+              <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
+              <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
+            </div>
             <textarea bind:value={details} use:attachable placeholder={`Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell ${crew.name} in Chat.`}></textarea>
             <div class="btns">
               <button type="button" class="small ghost" onclick={() => dlg?.close()}>Close</button>
@@ -375,7 +386,14 @@
     gap: 8px;
     align-items: center;
   }
-  .addrow input {
+  .addrow .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .addrow input:not([type='checkbox']) {
     flex: 1;
     min-width: 0;
   }
