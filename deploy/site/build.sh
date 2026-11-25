@@ -23,6 +23,12 @@ cp img/*.png "$OUT/img/"
 # Docs pages (made by docs.py from docs/*.md), without their templates.
 cp -r docs "$OUT/" && find "$OUT/docs" -name '*.template.html' -delete
 sed "s/__VERSION__/$VERSION/g" index.html > "$OUT/index.html"
+# Images are cached for hours: each link gets its content's hash, so a new
+# screenshot loads at once and an unchanged one stays cached.
+for f in img/*.png; do
+  h=$(sha256sum "$f" | cut -c1-10)
+  sed -i "s|/$f\"|/$f?h=$h\"|g" "$OUT/index.html"
+done
 printf '{"version":"%s","url":"https://awak.ployin.dev/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
 echo "built $OUT for v$VERSION"
 [ "${2:-}" = "--no-deploy" ] || "$PLOYIN" deploy "$OUT" --project awak
