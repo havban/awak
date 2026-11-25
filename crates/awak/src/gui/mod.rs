@@ -3231,6 +3231,9 @@ mod tests {
         gui.page = Page::Schedules;
         shot(&gui, &out, "schedules");
         let _ = gui.update(Msg::ShowQuick);
+        // The shot is for people: a plain folder, not the test's temp one.
+        gui.new.cwd = "/home/dev/projects".into();
+        gui.new.prompt = text_editor::Content::with_text("Why does the nightly build fail on the date tests? Look at the last CI log and parse_date.");
         shot(&gui, &out, "quick");
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
