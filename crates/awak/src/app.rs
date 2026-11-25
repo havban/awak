@@ -200,6 +200,16 @@ pub struct Settings {
     /// When a chat's account hits its usage limit, move the chat to the
     /// account with the most plan left and carry on.
     pub auto_switch_account: bool,
+    /// Jira project key used by default (crew jobs' tickets, the review
+    /// log); empty: none.
+    pub jira_project: String,
+    /// Every new crew job finds (or creates) its Jira ticket, unless the
+    /// job says otherwise.
+    pub jira_for_jobs: bool,
+    /// Log the day's code reviews in a Jira ticket (in `jira_project`).
+    pub review_log: bool,
+    /// When the daily review log runs on weekdays (HH:MM, local).
+    pub review_log_time: String,
 }
 
 impl Default for Settings {
@@ -227,6 +237,10 @@ impl Default for Settings {
             remote_control: false,
             keep_free: true,
             auto_switch_account: true,
+            jira_project: String::new(),
+            jira_for_jobs: false,
+            review_log: false,
+            review_log_time: "17:30".into(),
         }
     }
 }

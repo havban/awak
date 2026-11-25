@@ -244,6 +244,9 @@ pub struct Job {
     /// sidebar. Jobs from before this was kept count as seen.
     #[serde(default = "seen_by_default")]
     pub error_seen: bool,
+    /// Jira project whose ticket for this job the worker finds or creates.
+    #[serde(default)]
+    pub jira: Option<String>,
 }
 
 /// What the hire form sends.
@@ -709,7 +712,9 @@ pub fn set_character(app: &Shared, id: &str, ch: &Character) -> anyhow::Result<C
     Ok(c)
 }
 
-pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>) -> anyhow::Result<Job> {
+/// `jira`: the Jira project for the job's ticket; "" for none; None: the
+/// setting (a ticket for every job, or none).
+pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>) -> anyhow::Result<Job> {
     let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
@@ -733,11 +738,39 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
         account: account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
         pinned: false,
         error_seen: true,
+        jira: jira_of(app, jira),
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
     dispatch(app);
     Ok(j)
+}
+
+fn jira_of(app: &Shared, asked: Option<String>) -> Option<String> {
+    let s = app.settings();
+    let key = match asked {
+        Some(k) => k,
+        None if s.jira_for_jobs => s.jira_project,
+        None => String::new(),
+    };
+    Some(key.trim().to_uppercase()).filter(|k| !k.is_empty())
+}
+
+/// What a worker is sent: the job, and for a job with a Jira project, how
+/// to find or make its ticket first.
+fn work_prompt(j: &Job) -> String {
+    match &j.jira {
+        None => j.prompt.clone(),
+        Some(p) => format!(
+            "{}\n\n[Jira] Before you start, find this job's ticket in Jira project {p}: a ticket key or link in the job \
+above is it; else search {p} for an open ticket about the same work (by the title's key words). If none fits, create \
+one: a Task, the job's title as summary, the job as description, assigned to me. Give the ticket as a link in your \
+first reply. When you finish, comment on it with what you did (with links to pull requests, builds and the like). Use \
+the Jira access you have (a Jira skill, tool or command line, else Jira's REST API with credentials from your \
+environment); with none, say so once and do the job anyway.",
+            j.prompt
+        ),
+    }
 }
 
 /// Starts backlog jobs while each crew member has free sub-agent slots.
@@ -825,7 +858,7 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         return Ok(());
     }
     broadcast(app);
-    ops::deliver(app, &w.id, &j.prompt, None).await?;
+    ops::deliver(app, &w.id, &work_prompt(&j), None).await?;
     Ok(())
 }
 
@@ -1225,7 +1258,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false, error_seen: true,
+            account: None, pinned: false, error_seen: true, jira: None,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -1413,7 +1446,7 @@ done
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        add_job(&app, "Rina", "Merge PR 4", "", None).unwrap();
+        add_job(&app, "Rina", "Merge PR 4", "", None, None).unwrap();
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
 
@@ -1466,7 +1499,7 @@ esac
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), p.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        add_job(&app, "Rina", "Long review", "", None).unwrap();
+        add_job(&app, "Rina", "Long review", "", None, None).unwrap();
         wait_for("job running", || jobs_of(&app, &c.id)[0].worker.as_ref().and_then(|w| app.get(w)).is_some_and(|w| w.status == Status::Working)).await;
         let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
 
@@ -1496,7 +1529,7 @@ esac
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
 
-        let j = add_job(&app, "Rina", "Check  the GCP cost", "", Some("work".into())).unwrap();
+        let j = add_job(&app, "Rina", "Check  the GCP cost", "", Some("work".into()), None).unwrap();
         assert_eq!(j.account.as_deref(), Some("work"));
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let w = app.get(jobs_of(&app, &c.id)[0].worker.as_ref().unwrap()).unwrap();
@@ -1561,7 +1594,7 @@ esac
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        let j = add_job(&app, "Rina", "Deploy it", "", None).unwrap();
+        let j = add_job(&app, "Rina", "Deploy it", "", None, None).unwrap();
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         assert!(jobs_of(&app, &c.id)[0].error_seen, "a job that finished well has nothing to see");
         finish(&app, &j.id, "Claude stopped with an error before finishing.".into(), true);
@@ -1633,7 +1666,7 @@ esac
 
         let mut bus = app.tx.subscribe();
         for t in ["one", "two", "three"] {
-            add_job(&app, "Rina", t, "", None).unwrap();
+            add_job(&app, "Rina", t, "", None, None).unwrap();
         }
         assert_eq!(columns(&app, &c.id), [Column::Doing, Column::Doing, Column::Backlog], "at most two at once");
 
@@ -1706,7 +1739,7 @@ esac
             assert_eq!(j.crew, kai.id, "handed over");
             assert!(j.notes.iter().any(|n| n.contains("Handed over from Rina to Kai")));
         }
-        assert!(add_job(&app, "Rina", "late", "", None).is_err(), "no new jobs for an archived crew member");
+        assert!(add_job(&app, "Rina", "late", "", None, None).is_err(), "no new jobs for an archived crew member");
         wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Done)).await;
         assert!(hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.is_ok(), "the name is free again");
 
@@ -1818,4 +1851,30 @@ mod suggest_real {
         assert_eq!((ch.traits.verbosity, ch.traits.warmth), (c.traits.verbosity, c.traits.warmth), "the rest kept");
         assert!(ch.brief.to_lowercase().contains("infra") && ch.brief.to_lowercase().contains("backend"), "role widened, not replaced");
     }
+
+    /// A job's Jira project: the setting by default, the job's own choice
+    /// over it; the worker is told to find or create the ticket.
+    #[test]
+    fn jobs_find_their_jira_ticket() {
+        let dir = std::env::temp_dir().join(format!("awak-jira-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        assert_eq!(super::jira_of(&app, None), None, "off by default");
+        assert_eq!(super::jira_of(&app, Some("ops ".into())).as_deref(), Some("OPS"));
+        app.save_settings(crate::app::Settings { jira_project: "PROJ".into(), jira_for_jobs: true, ..Default::default() });
+        assert_eq!(super::jira_of(&app, None).as_deref(), Some("PROJ"));
+        assert_eq!(super::jira_of(&app, Some(String::new())), None, "a job can turn it off");
+        let mut j = super::Job {
+            id: "j".into(), crew: "c".into(), title: "Fix login".into(), prompt: "Fix the login page".into(), column: super::Column::Backlog,
+            failed: false, worker: None, result: String::new(), feedback: vec![], notes: vec![], created_at: chrono::Utc::now(),
+            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None,
+        };
+        assert_eq!(super::work_prompt(&j), "Fix the login page");
+        j.jira = Some("PROJ".into());
+        let p = super::work_prompt(&j);
+        assert!(p.starts_with("Fix the login page\n\n[Jira]") && p.contains("Jira project PROJ") && p.contains("create"), "{p}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

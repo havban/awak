@@ -669,13 +669,16 @@ struct JobBody {
     /// Pin it to the sidebar from the start.
     #[serde(default)]
     pinned: bool,
+    /// Jira project for its ticket; "" none; absent: the setting.
+    #[serde(default)]
+    jira: Option<String>,
 }
 
 async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
     if b.title.trim().is_empty() {
         return Err(bad("a job needs a title"));
     }
-    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account).map_err(bad)?;
+    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account, b.jira).map_err(bad)?;
     if b.pinned {
         crew::set_pinned(&web.app, &j.id, true).map_err(bad)?;
         j.pinned = true;

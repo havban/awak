@@ -169,6 +169,11 @@
       </div>
       <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} /> <span>Compact before a chat moves to another account, so the new account starts from the summary</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.auto_switch_account} /> <span><b>Switch account on a usage limit</b>: the chat moves to the account with the most plan left and carries on</span></label>
+      <div class="row">
+        <label>Jira project <input bind:value={f.jira_project} placeholder="its key, e.g. PROJ" autocomplete="off" /></label>
+      </div>
+      <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} /> <span><b>A Jira ticket for every crew job</b>: the sub-agent finds the job's ticket in that project, or creates one (each job can turn it off)</span></label>
+      <label class="check"><input type="checkbox" bind:checked={f.review_log} /> <span><b>Daily review log</b>: on weekdays at <input class="time" bind:value={f.review_log_time} placeholder="17:30" />, the day's code reviews (review-approve skill) go in a Jira ticket in that project, marked Done; a skipped day's go in the next</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.keep_free} /> <span><b>Keep agents free</b>: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.remote_control} /> <span><b>Remote Control</b> for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code. A chat can move there with ⋯ → Continue on phone</span></label>
       <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} /> <span>Allow <b>read-only</b> commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks, and each one shows in the chat as auto-allowed</span></label>
@@ -271,4 +276,5 @@
     border-top: 1px solid var(--border);
     padding-top: 10px;
   }
+  .time { width: 4.5em; padding: 2px 6px; }
 </style>

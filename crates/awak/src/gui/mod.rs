@@ -115,6 +115,8 @@ pub enum Msg {
     JobDialog(bool),
     /// The new job's "Pin to sidebar" box.
     JobPin(bool),
+    JobJira(bool),
+    JobJiraProject(String),
     AddJob,
     Feedback(String, String),
     SendBack(String),
@@ -515,6 +517,10 @@ pub enum SettingsField {
     CompactOnSwitch(bool),
     KeepFree(bool),
     AutoSwitch(bool),
+    JiraProject(String),
+    JiraForJobs(bool),
+    ReviewLog(bool),
+    ReviewLogTime(String),
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
@@ -606,6 +612,10 @@ pub struct Gui {
     pub job_account: Option<String>,
     /// New jobs start pinned to the sidebar (the last choice).
     pub job_pin: bool,
+    /// The next job finds or creates its Jira ticket, in this project
+    /// (from Settings until changed).
+    pub job_jira: bool,
+    pub job_jira_project: String,
     /// Unsent text per chat, swapped in when another chat is shown.
     drafts: HashMap<String, String>,
     draft_for: Option<String>,
@@ -792,6 +802,8 @@ impl Gui {
             frame: 0,
             done_range: DoneRange::All,
             job_pin: false,
+            job_jira: app.settings().jira_for_jobs,
+            job_jira_project: app.settings().jira_project,
             pointer: iced::Point::ORIGIN,
             menu_at: iced::Point::ORIGIN,
             job_menu: None,
@@ -1386,6 +1398,10 @@ impl Gui {
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
                     SettingsField::KeepFree(on) => s.keep_free = on,
                     SettingsField::AutoSwitch(on) => s.auto_switch_account = on,
+                    SettingsField::JiraProject(v) => s.jira_project = v.trim().to_uppercase(),
+                    SettingsField::JiraForJobs(on) => s.jira_for_jobs = on,
+                    SettingsField::ReviewLog(on) => s.review_log = on,
+                    SettingsField::ReviewLogTime(v) => s.review_log_time = v,
                     SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
@@ -1412,6 +1428,8 @@ impl Gui {
                 }
                 self.settings_error = None;
                 self.app.save_settings(s.clone());
+                self.job_jira = s.jira_for_jobs;
+                self.job_jira_project = s.jira_project.clone();
                 self.settings = s;
                 crate::crew::dispatch(&self.app);
                 // New accounts got ids and folders: check their sign-in.
@@ -2031,6 +2049,8 @@ impl Gui {
             | Msg::JobPrompt(_)
             | Msg::JobDialog(_)
             | Msg::JobPin(_)
+            | Msg::JobJira(_)
+            | Msg::JobJiraProject(_)
             | Msg::AddJob
             | Msg::Feedback(..)
             | Msg::SendBack(_)
@@ -2473,9 +2493,9 @@ mod tests {
         gui.steps.insert("g7".into(), vec!["Bash: ls".into(), "Read: src/cart.rs".into()]);
         let short = stop_at(&gui);
         gui.steps.insert("g7".into(), vec![
-            "Bash: S=~/.claude/skills/jenkins-ci-job; cd /Users/dev.dev/projects; gh api 'repos/acme/Instore/branches?per_page=100'".into(),
-            "Bash: gh repo view acme/app-gdn-jenkinsci-mobileapps-cbe --json description,defaultBranchRef,visibility".into(),
-            "Bash: gh api 'repos/acme/Instore/contents/Jenkinsfile' --jq '.content' | base64 -d | head -200".into(),
+            "Bash: S=~/.claude/skills/ci-job; cd /Users/me/projects; gh api 'repos/acme/shop-app/branches?per_page=100'".into(),
+            "Bash: gh repo view acme/mobile-ci-jobs --json description,defaultBranchRef,visibility".into(),
+            "Bash: gh api 'repos/acme/shop-app/contents/Jenkinsfile' --jq '.content' | base64 -d | head -200".into(),
         ]);
         assert_eq!(stop_at(&gui), short, "the buttons moved");
     }
@@ -2769,7 +2789,7 @@ mod tests {
         let app = sample_app(&std::env::temp_dir().join("awak-linkclick-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
-        let md = "- **Jive:** [acme-ops/jive#3](https://github.com/acme-ops/jive/pull/3) and more text here";
+        let md = "- **Tools:** [acme-ops/tools#3](https://github.com/acme-ops/tools/pull/3) and more text here";
         let log = ChatLog::from_events(&[json!({"type": "assistant", "message": {"content": [{"type": "text", "text": md}]}})]);
         gui.logs.insert("a1".into(), log);
         let mut kinds = std::collections::BTreeSet::new();
@@ -2803,7 +2823,7 @@ mod tests {
             }
         }
         eprintln!("messages seen: {kinds:?}");
-        assert_eq!(hit.map(|h| h.2).as_deref(), Some("https://github.com/acme-ops/jive/pull/3"), "no click reached the link");
+        assert_eq!(hit.map(|h| h.2).as_deref(), Some("https://github.com/acme-ops/tools/pull/3"), "no click reached the link");
     }
 
     /// Runs frames like the real app: the widget tree (focus included) is
@@ -2842,7 +2862,7 @@ mod tests {
         let app = sample_app(&std::env::temp_dir().join("awak-hand-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
-        let md = "See [acme-ops/jive#3](https://github.com/acme-ops/jive/pull/3) and plain words after it";
+        let md = "See [acme-ops/tools#3](https://github.com/acme-ops/tools/pull/3) and plain words after it";
         gui.logs.insert("a1".into(), ChatLog::from_events(&[json!({"type": "assistant", "message": {"content": [{"type": "text", "text": md}]}})]));
         let mut renderer = iced::futures::executor::block_on(iced::Renderer::new(iced::Font::with_name("Fira Sans"), iced::Pixels(16.0), None)).unwrap();
         let mut cache = Cache::default();
@@ -3078,11 +3098,11 @@ mod tests {
         shot(&gui, &out, "message-marks");
         // The Outputs panel: the links and files a job made.
         gui.logs.insert("a1".into(), ChatLog::from_events(&[
-            json!({"type": "awak_user", "text": "Build the instore android app in jenkins. Repo: https://github.com/acme/Instore, ticket https://acme.atlassian.net/browse/PROJ-5669"}),
-            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/home/dev/projects/Instore/Jenkinsfile", "content": "…"}}]}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "gh pr create -R acme/Instore --draft"}}]}}),
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "https://github.com/acme/Instore/pull/755"}]}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n- [PR-755 #1](https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/1/): failed on Sonar.\n- [PR-755 #2](https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2/): SUCCESS, 6m 38s.\n\nFix for the AI agent: https://github.com/acme/jenkins-ci-jobs-automation/pull/221\nTicket: https://acme.atlassian.net/browse/PROJ-5669\nReport: https://claude.ai/artifact/WcT2PHwW4pSxb1k3i2o3Bw"}]}}),
+            json!({"type": "awak_user", "text": "Build the shop android app in jenkins. Repo: https://github.com/acme/shop-app, ticket https://acme.atlassian.net/browse/PROJ-5669"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/home/dev/projects/shop-app/Jenkinsfile", "content": "…"}}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "gh pr create -R acme/shop-app --draft"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "https://github.com/acme/shop-app/pull/755"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n- [PR-755 #1](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/1/): failed on Sonar.\n- [PR-755 #2](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/2/): SUCCESS, 6m 38s.\n\nFix for the AI agent: https://github.com/acme/ci-jobs/pull/221\nTicket: https://acme.atlassian.net/browse/PROJ-5669\nReport: https://claude.ai/artifact/WcT2PHwW4pSxb1k3i2o3Bw"}]}}),
         ]));
         gui.outputs_open = true;
         shot(&gui, &out, "outputs");

@@ -460,8 +460,8 @@ mod tests {
         use Part::*;
         let p = |t: &str| message_parts(t).into_iter().map(|(s, k)| (s, k)).collect::<Vec<_>>();
         let s = |x: &str, k| (x.to_string(), k);
-        assert_eq!(p("/code-review https://github.com/acme-ops/jive/pull/8/changes"),
-                   [s("/code-review", Command), s(" ", Plain), s("https://github.com/acme-ops/jive/pull/8/changes", Link)]);
+        assert_eq!(p("/code-review https://github.com/acme-ops/tools/pull/8/changes"),
+                   [s("/code-review", Command), s(" ", Plain), s("https://github.com/acme-ops/tools/pull/8/changes", Link)]);
         assert_eq!(p("look at @src/main.rs (see https://x.dev/a)."),
                    [s("look at ", Plain), s("@src/main.rs", Mention), s(" (see ", Plain), s("https://x.dev/a", Link), s(").", Plain)]);
         assert_eq!(p("/Users/me/file.png is a path"), [s("/Users/me/file.png is a path", Plain)]);

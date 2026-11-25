@@ -584,7 +584,8 @@ async fn from_plugin(app: &Shared, p: &Arc<Running>, method: &str, params: &Valu
         "awak/addJob" => {
             let crew = crate::crew::resolve(app, &s("crew")).ok_or_else(|| anyhow!("no crew member {}", s("crew")))?;
             let account = params["account"].as_str().map(str::to_string);
-            let j = crate::crew::add_job(app, &crew.id, &s("title"), &s("prompt"), account)?;
+            let jira = params["jira"].as_str().map(str::to_string);
+            let j = crate::crew::add_job(app, &crew.id, &s("title"), &s("prompt"), account, jira)?;
             Ok(serde_json::to_value(j)?)
         }
         "awak/send" => {

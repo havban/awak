@@ -26,6 +26,7 @@ mod plugins;
 mod push;
 mod rag;
 mod readonly;
+mod review;
 mod sched;
 mod stats;
 mod term;
@@ -124,6 +125,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: JobCmd,
     },
+    /// Code reviews that approve once the author fixes the findings (used by
+    /// the review-approve skill): start, result, list, report, logged.
+    Review {
+        #[command(subcommand)]
+        cmd: ReviewCmd,
+    },
     /// Plugins: `awak plugin install <folder>`, `list`, `restart`, `remove`.
     Plugin {
         #[command(subcommand)]
@@ -188,6 +195,36 @@ enum PluginCmd {
     Restart { name: String },
     /// Stop and delete a plugin.
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum ReviewCmd {
+    /// Register a pull request being reviewed by this chat.
+    Start { url: String },
+    /// Record a round: approved, changes (awak then watches for the
+    /// author's fixes and asks this chat to review again), commented, own.
+    Result {
+        url: String,
+        #[arg(long)]
+        verdict: String,
+        #[arg(long, default_value_t = 0)]
+        findings: u32,
+        #[arg(long, default_value = "")]
+        summary: String,
+    },
+    /// The reviews and their state.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The rounds not logged in Jira yet, as a report (ends with their ids).
+    Report,
+    /// Mark rounds as logged in a Jira ticket: `awak review logged PROJ-1 id1,id2`.
+    Logged {
+        ticket: String,
+        #[arg(value_delimiter = ',')]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -304,6 +341,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
+            rt.spawn(review::run(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
@@ -350,6 +388,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
+    tokio::spawn(review::run(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
     tokio::spawn(ops::idle_reaper(app.clone()));
@@ -549,6 +588,37 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Review { cmd } => match cmd {
+            ReviewCmd::Start { url } => {
+                let r = call(json!({"op": "review", "do": "start", "url": url, "workspace": me()})).await?;
+                println!("Reviewing {} ({}, by {}).", r["url"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["author"].as_str().unwrap_or("?"));
+            }
+            ReviewCmd::Result { url, verdict, findings, summary } => {
+                let r = call(json!({"op": "review", "do": "result", "url": url, "verdict": verdict, "findings": findings, "summary": summary})).await?;
+                match r["state"].as_str() {
+                    Some("waiting_fix") => println!("Recorded. awak watches {} and asks you to review again when the author pushes.", r["url"].as_str().unwrap_or("")),
+                    _ => println!("Recorded."),
+                }
+            }
+            ReviewCmd::List { json } => {
+                let list = call(json!({"op": "review", "do": "list"})).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for r in list.as_array().into_iter().flatten() {
+                        println!("{:<11} {}  {}  ({} rounds)", r["state"].as_str().unwrap_or(""), r["url"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["rounds"].as_array().map_or(0, |a| a.len()));
+                    }
+                }
+            }
+            ReviewCmd::Report => {
+                let r = call(json!({"op": "review", "do": "report"})).await?;
+                println!("{}", r.as_str().unwrap_or("Nothing to log: every review round is already in a Jira ticket."));
+            }
+            ReviewCmd::Logged { ticket, ids } => {
+                let n = call(json!({"op": "review", "do": "logged", "ticket": ticket, "ids": ids})).await?;
+                println!("{} rounds marked as logged in {ticket}.", n);
+            }
+        },
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;
             call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;

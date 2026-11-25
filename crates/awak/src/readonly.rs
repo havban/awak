@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn saved_rules() {
-        let py = json!({"command": "cd ~/projects/jive && export PATH=\"$HOME/.bun/bin:$PATH\" && python3 - <<'EOF'\nimport os\nos.remove('x')\nEOF"});
+        let py = json!({"command": "cd ~/projects/tools && export PATH=\"$HOME/.bun/bin:$PATH\" && python3 - <<'EOF'\nimport os\nos.remove('x')\nEOF"});
         assert_eq!(rules_for("Bash", &py), ["Bash:export", "Bash:python3"]);
         let rules = rules_for("Bash", &py);
         assert!(allowed_by(&rules, "Bash", &py), "the same command next time");
@@ -337,7 +337,7 @@ mod tests {
         assert!(!allowed_by(&rules, "Bash", &json!({"command": "rm -rf build"})), "other commands still ask");
         assert!(!allowed_by(&rules, "Bash", &json!({"command": "python3 x.py && git push"})), "every part must pass");
 
-        let merge = json!({"command": "cd ~/projects/jive && gh pr merge 3 --squash --auto 2>&1 | tail -3; gh pr view 3 --json autoMergeRequest,reviewDecision | cat"});
+        let merge = json!({"command": "cd ~/projects/tools && gh pr merge 3 --squash --auto 2>&1 | tail -3; gh pr view 3 --json autoMergeRequest,reviewDecision | cat"});
         assert_eq!(rules_for("Bash", &merge), ["Bash:gh pr merge"]);
         let r = rules_for("Bash", &merge);
         assert!(allowed_by(&r, "Bash", &json!({"command": "gh pr merge 7 --squash"})));

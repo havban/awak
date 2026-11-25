@@ -127,6 +127,10 @@ export interface Settings {
   compact_on_switch: boolean
   keep_free: boolean
   auto_switch_account: boolean
+  jira_project: string
+  jira_for_jobs: boolean
+  review_log: boolean
+  review_log_time: string
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

@@ -354,6 +354,8 @@ impl Gui {
                 self.refresh_sugg(super::SuggFor::JobPrompt);
             }
             Msg::JobPin(on) => self.job_pin = on,
+            Msg::JobJira(on) => self.job_jira = on,
+            Msg::JobJiraProject(p) => self.job_jira_project = p.trim().to_uppercase(),
             Msg::JobDialog(open) => {
                 self.job_dialog = open;
                 if open {
@@ -366,7 +368,10 @@ impl Gui {
                     return self.update(Msg::SuggPick(usize::MAX));
                 }
                 let Some(c) = self.crew().cloned() else { return Task::none() };
-                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone()) {
+                if self.job_jira && self.job_jira_project.trim().is_empty() {
+                    return Task::done(Msg::Toast("Name the Jira project for the job's ticket (its key, e.g. PROJ)".into()));
+                }
+                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone(), Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() })) {
                     Ok(j) => {
                         if self.job_pin {
                             let _ = crew::set_pinned(&self.app, &j.id, true);
@@ -895,8 +900,21 @@ Include the results of finished jobs. Use `awak job list` for your board."
     /// whether it starts pinned to the sidebar.
     fn job_account_picker<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
         let pin = iced::widget::checkbox(self.job_pin).label("📌 Pin to sidebar").on_toggle(Msg::JobPin).text_size(13);
+        let jira = iced::widget::checkbox(self.job_jira).label("🎫 Jira ticket").on_toggle(Msg::JobJira).text_size(13);
+        let jira: Element<'a, Msg> = if self.job_jira {
+            row![
+                jira,
+                iced::widget::text_input("Project key", &self.job_jira_project).on_input(Msg::JobJiraProject).size(13).padding([3, 6]).width(110),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            jira.into()
+        };
+        let pin = row![pin, space().width(12), jira].align_y(Alignment::Center);
         if self.app.accounts().len() < 2 {
-            return row![pin].into();
+            return pin.into();
         }
         let mut choices = self.account_choices(true);
         choices[0].1 = format!("{}'s account ({})", c.name, self.account_name(c.account.as_deref()));

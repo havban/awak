@@ -241,7 +241,7 @@ fn all_links_in(text: &str) -> Vec<String> {
     out
 }
 
-/// A short name for a link: "PR Instore#755", "PROJ-5669", "Jenkins ·
+/// A short name for a link: "PR shop-app#755", "PROJ-5669", "Jenkins ·
 /// PR-755 #2", or the host and the end of its path.
 pub fn label(url: &str) -> (Kind, String) {
     let after = url.split("://").nth(1).unwrap_or(url);
@@ -284,21 +284,21 @@ mod tests {
 
     #[test]
     fn links_and_labels() {
-        let text = "Pushed: [PR-755 #2](https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2/), \
-                    PR https://github.com/acme/Instore/pull/755. Ticket: https://acme.atlassian.net/browse/PROJ-5669\n\
+        let text = "Pushed: [PR-755 #2](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/2/), \
+                    PR https://github.com/acme/shop-app/pull/755. Ticket: https://acme.atlassian.net/browse/PROJ-5669\n\
                     curl -s 'https://api.github.com/repos/x/y' http://localhost:3000/ https://jira.x.com/rest/api/3/issue/A-1 \
                     see (https://docs.gradle.org/current/userguide/x.html).";
         let urls = links_in(text);
         assert_eq!(urls, [
-            "https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2",
-            "https://github.com/acme/Instore/pull/755",
+            "https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/2",
+            "https://github.com/acme/shop-app/pull/755",
             "https://acme.atlassian.net/browse/PROJ-5669",
             "https://docs.gradle.org/current/userguide/x.html",
         ]);
         let labels: Vec<(Kind, String)> = urls.iter().map(|u| label(u)).collect();
         assert_eq!(labels, [
             (Kind::Build, "Jenkins · PR-755 #2".into()),
-            (Kind::Pr, "PR Instore#755".into()),
+            (Kind::Pr, "PR shop-app#755".into()),
             (Kind::Ticket, "PROJ-5669".into()),
             (Kind::Web, "docs.gradle.org · userguide/x.html".into()),
         ]);
@@ -307,14 +307,14 @@ mod tests {
     /// The same PR or ticket by another address is one link; noise is left out.
     #[test]
     fn one_link_per_thing_and_no_noise() {
-        let text = "https://github.com/acme/jenkins-ci-jobs-automation/pull/219 \
-                    https://github.com/acme/jenkins-ci-jobs-automation/pull/219/files#diff-1 \
-                    https://github.com/acme/jenkins-ci-jobs-automation/pull/new/PROJ-5666 \
+        let text = "https://github.com/acme/ci-jobs/pull/219 \
+                    https://github.com/acme/ci-jobs/pull/219/files#diff-1 \
+                    https://github.com/acme/ci-jobs/pull/new/proj-5666 \
                     https://acme.atlassian.net/browse/PROJ-5666 https://acme.atlassian.net/browse/PROJ-5666?atlOrigin=eyJ \
-                    xmlns=\"http://www.w3.org/2000/svg&quot; https://jenkins-build-ci-2.gdn-app.com https://acme.atlassian.net/ \
+                    xmlns=\"http://www.w3.org/2000/svg&quot; https://ci.example.com https://acme.atlassian.net/ \
                     🤖 Generated with [Claude Code](https://claude.com/claude-code) https://teams.cloud.microsoft/l/chat/";
         assert_eq!(links_in(text), [
-            "https://github.com/acme/jenkins-ci-jobs-automation/pull/219",
+            "https://github.com/acme/ci-jobs/pull/219",
             "https://acme.atlassian.net/browse/PROJ-5666",
             "https://teams.cloud.microsoft/l/chat",
         ]);
@@ -358,7 +358,7 @@ mod tests {
         let mut o = Outputs::default();
         o.add_text("PROJ-5670 is created");
         assert!(o.links.is_empty(), "no Jira site yet");
-        o.add_text(r#"curl -s https://acme.atlassian.net/rest/api/3/issue -d '{"project":"GOTH"}'"#);
+        o.add_text(r#"curl -s https://acme.atlassian.net/rest/api/3/issue -d '{"project":"PROJ"}'"#);
         o.add_text("PROJ-5670 is created. Uses UTF-8, SHA-256 and the PR-755 job; see https://acme.atlassian.net/browse/PROJ-5669.");
         assert_eq!(o.links.iter().map(|l| (l.kind, l.label.as_str())).collect::<Vec<_>>(), [(Kind::Ticket, "PROJ-5670"), (Kind::Ticket, "PROJ-5669")]);
         assert_eq!(o.links[0].url, "https://acme.atlassian.net/browse/PROJ-5670");

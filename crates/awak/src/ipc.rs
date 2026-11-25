@@ -168,12 +168,28 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         }
         "job_add" => {
             let crew = crew_of(app, req)?;
-            let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string))?;
+            let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
             Ok(serde_json::to_value(j)?)
         }
         "job_list" => {
             let crew = crew_of(app, req)?;
             Ok(json!({"crew": crate::crew::summary(app, &crew), "jobs": crate::crew::jobs_of(app, &crew.id)}))
+        }
+        "review" => {
+            let url = || need("url");
+            match need("do")? {
+                "start" => Ok(serde_json::to_value(crate::review::start(app, url()?, s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.id)).await?)?),
+                "result" => Ok(serde_json::to_value(
+                    crate::review::result(app, url()?, need("verdict")?, req["findings"].as_u64().unwrap_or(0) as u32, s(req, "summary").unwrap_or("")).await?,
+                )?),
+                "list" => Ok(serde_json::to_value(crate::review::load(app))?),
+                "report" => Ok(json!(crate::review::report(app))),
+                "logged" => {
+                    let ids: Vec<String> = req["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                    Ok(json!(crate::review::logged(app, need("ticket")?, &ids)?))
+                }
+                d => Err(anyhow!("review: unknown {d}")),
+            }
         }
         "notify" => {
             let w = s(req, "workspace").and_then(|k| app.resolve(k));

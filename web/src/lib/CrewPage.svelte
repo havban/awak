@@ -22,6 +22,17 @@
   /** New jobs start pinned to the sidebar: the last choice, kept in this browser. */
   let pinNew = $state((() => { try { return localStorage.getItem('awak.pinNewJobs') === '1' } catch { return false } })())
   $effect(() => { try { localStorage.setItem('awak.pinNewJobs', pinNew ? '1' : '0') } catch { /* private mode */ } })
+  /** The job finds or creates its Jira ticket: from Settings until changed here. */
+  let jiraOn = $state(false)
+  let jiraProject = $state('')
+  let jiraTouched = false
+  $effect(() => {
+    const st = s.settings
+    if (st && !jiraTouched) {
+      jiraOn = st.jira_for_jobs
+      jiraProject = st.jira_project
+    }
+  })
   // `/` and `@` completion in the job's title and instructions, from the crew member's folder.
   let titleBox = $state<HTMLInputElement>()
   let detailsBox = $state<HTMLTextAreaElement>()
@@ -107,7 +118,9 @@
   async function addJob(e: Event) {
     e.preventDefault()
     if (!title.trim()) return
-    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew }))
+    if (jiraOn && !jiraProject.trim()) return alert("Name the Jira project for the job's ticket (its key, e.g. PROJ)")
+    const jira = jiraOn ? jiraProject.trim().toUpperCase() : ''
+    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew, jira }))
     if (j) {
       title = ''
       details = ''
@@ -200,6 +213,8 @@
             <div class="addrow">
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
               <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
+              <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
+              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />{/if}
             </div>
           {/if}
         </form>
@@ -212,6 +227,8 @@
             <div class="addrow">
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
               <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
+              <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
+              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />{/if}
             </div>
             <Suggestions c={detailsC} onpick={(i) => detailsC.pick(i, detailsBox)} />
             <textarea bind:value={details} bind:this={detailsBox} use:attachable autocomplete="off"
@@ -653,4 +670,5 @@
     height: 100%;
     background: var(--accent);
   }
+  .jirakey { width: 7.5em; text-transform: uppercase; }
 </style>

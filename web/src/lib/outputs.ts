@@ -86,7 +86,7 @@ function allLinksIn(text: string): string[] {
   return out
 }
 
-/** A short name: "PR Instore#755", "PROJ-5669", "Jenkins · PR-755 #2", or the host and the end of the path. */
+/** A short name: "PR shop-app#755", "PROJ-5669", "Jenkins · PR-755 #2", or the host and the end of the path. */
 export function label(url: string): [Kind, string] {
   const after = url.split('://')[1] ?? url
   const [host, ...rest] = after.split(/[?#]/)[0].replace(/\/+$/, '').split('/')

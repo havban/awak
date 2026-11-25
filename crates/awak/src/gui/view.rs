@@ -1664,6 +1664,33 @@ impl Gui {
                 .label("When an account hits its usage limit, move the chat to the account with the most plan left and carry on")
                 .on_toggle(|on| Msg::SetField(SettingsField::AutoSwitch(on)))
                 .text_size(14),
+            row![
+                column![
+                    muted("Jira project (its key, e.g. PROJ)").size(13),
+                    iced::widget::text_input("none", &s.jira_project).on_input(|v| Msg::SetField(SettingsField::JiraProject(v))).size(14).padding([5, 8]),
+                ]
+                .spacing(4)
+                .width(220),
+                column![
+                    iced::widget::checkbox(s.jira_for_jobs)
+                        .label("Every new crew job finds its Jira ticket, or creates one (each job can turn it off)")
+                        .on_toggle(|on| Msg::SetField(SettingsField::JiraForJobs(on)))
+                        .text_size(13.5),
+                    row![
+                        iced::widget::checkbox(s.review_log)
+                            .label("Log the day's code reviews (review-approve skill) in a Jira ticket, marked Done, on weekdays at")
+                            .on_toggle(|on| Msg::SetField(SettingsField::ReviewLog(on)))
+                            .text_size(13.5),
+                        iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::End),
             iced::widget::checkbox(s.keep_free)
                 .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
                 .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))
