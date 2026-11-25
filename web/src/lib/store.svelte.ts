@@ -8,6 +8,8 @@ export interface Ws {
   id: string
   /** Hidden from the lists (folded under Archived). */
   archived?: boolean
+  /** A review's chat (or the daily review log): listed under Reviews. */
+  review?: boolean
   /** Remote Control address (terminal workspaces started with it). */
   remote_url?: string | null
   /** awak allows every action here without asking. */
@@ -136,6 +138,23 @@ export interface Settings {
   knowledge: string[]
 }
 
+/** A pull request under review (Reviews section). */
+export interface Review {
+  url: string
+  repo: string
+  number: number
+  title: string
+  author: string
+  workspace: string | null
+  state: 'reviewing' | 'waiting_fix' | 'approved' | 'commented' | 'closed'
+  updated_at: string
+  dismissed: boolean
+  reply_to: string | null
+  /** Blocking comments still unresolved, of how many. */
+  blockers: [number, number] | null
+  rounds: { id: string; verdict: string; findings: number; summary: string; logged_in: string | null }[]
+}
+
 export interface Account {
   id: string
   name: string
@@ -184,6 +203,7 @@ export const s = $state({
   version: '',
   terminal: false,
   workspaces: [] as Ws[],
+  reviews: [] as Review[],
   schedules: [] as Schedule[],
   crews: [] as Crew[],
   jobs: [] as Job[],
@@ -308,6 +328,7 @@ export const crewById = (id: string | null | undefined) => (id ? (s.crews.find((
 export async function loadState() {
   const st = await api('POST', '/api/state')
   s.workspaces = st.workspaces
+  s.reviews = st.reviews ?? []
   s.schedules = st.schedules
   s.crews = st.crews
   s.jobs = st.jobs
@@ -393,6 +414,9 @@ function onMessage(m: any) {
       break
     case 'notify':
       onNotify(m)
+      break
+    case 'reviews':
+      s.reviews = m.list
       break
     case 'scheds':
       s.schedules = m.list

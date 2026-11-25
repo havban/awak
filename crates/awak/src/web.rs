@@ -115,6 +115,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
         .route("/api/crew/{id}/jobs", post(job_add))
+        .route("/api/reviews", post(review_open))
+        .route("/api/reviews/dismiss", post(review_dismiss))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
@@ -282,7 +284,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -684,6 +686,25 @@ async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<J
         j.pinned = true;
     }
     Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct ReviewBody {
+    url: String,
+    /// Where the result is posted too (Slack, Teams).
+    #[serde(default)]
+    reply_to: Option<String>,
+}
+
+/// A new review (or back to a PR's review chat): its workspace.
+async fn review_open(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let w = crate::review::open(&web.app, &b.url, b.reply_to).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+async fn review_dismiss(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review::dismiss(&web.app, &b.url).map_err(bad)?;
+    Ok(Json(Value::Null))
 }
 
 #[derive(Deserialize)]

@@ -111,6 +111,8 @@ pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> butt
     }
 }
 
+pub(super) const REVIEW_BOX_ID: &str = "review-box";
+
 pub(super) fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
     button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
 }
@@ -215,7 +217,8 @@ impl Gui {
                 )
                 .push(self.crew_cards());
         }
-        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && !w.archived).collect();
+        list = list.push(self.reviews_section());
+        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && !w.archived && !w.review).collect();
         if !self.crews.is_empty() && !plain.is_empty() {
             list = list.push(section("WORKSPACES"));
         }
@@ -223,7 +226,7 @@ impl Gui {
             list = list.push(self.ws_card(w));
         }
         // Archived workspaces: folded, out of the way.
-        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived).collect();
+        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived && !w.review).collect();
         if !archived.is_empty() {
             let arrow = if self.show_archived_ws { "▾" } else { "▸" };
             list = list.push(
@@ -272,6 +275,97 @@ impl Gui {
             ..container::Style::default()
         })
         .into()
+    }
+
+    /// Code reviews, apart from the crew and the workspaces: each PR with
+    /// where it stands (a click opens the chat reviewing it), a box for a new
+    /// one, and the daily log's chat. Finished ones over three days old fold.
+    fn reviews_section(&self) -> Element<'_, Msg> {
+        use crate::review::State as R;
+        let head = row![
+            container(muted("REVIEWS").size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 }),
+            space().width(Length::Fill),
+            button(text("+ Review").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ReviewBox(if self.review_box.is_some() { None } else { Some(String::new()) })),
+        ]
+        .align_y(Alignment::End);
+        let mut col = Column::new().spacing(3).push(head);
+        if let Some(url) = &self.review_box {
+            col = col.push(
+                column![
+                    iced::widget::text_input("Pull request link", url)
+                        .id(REVIEW_BOX_ID)
+                        .on_input(|v| Msg::ReviewBox(Some(v)))
+                        .on_submit(Msg::ReviewOpen)
+                        .size(13)
+                        .padding([5, 8]),
+                    row![
+                        iced::widget::text_input("Post result to: Slack/Teams link (optional)", &self.review_reply)
+                            .on_input(Msg::ReviewReply)
+                            .on_submit(Msg::ReviewOpen)
+                            .size(12.5)
+                            .padding([5, 8]),
+                        small("Review", "primary", Msg::ReviewOpen),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4)
+                .padding([0, 6]),
+            );
+        }
+        let recent = chrono::Utc::now() - chrono::Duration::days(3);
+        let shown: Vec<&crate::review::Review> = self.reviews.iter().filter(|r| !r.dismissed).rev().collect();
+        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix) || r.updated_at > recent);
+        let line = |r: &crate::review::Review| -> Element<'_, Msg> {
+            let (mark, label, color) = match r.state {
+                R::Reviewing => ("●", "reviewing", BLUE),
+                R::WaitingFix => ("◌", "waiting for fixes", ORANGE),
+                R::Approved => ("✓", "approved", GREEN),
+                R::Commented => ("✎", "commented", MUTED),
+                R::Closed => ("×", "closed", MUTED),
+            };
+            let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
+            let label = match (r.state, r.blockers) {
+                (R::WaitingFix, Some((open, total))) if total > 0 => format!("{open} of {total} open"),
+                _ => label.to_string(),
+            };
+            let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
+            let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 60) };
+            let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
+            let body = column![
+                row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5), space().width(Length::Fill), text(label).size(11.5).color(color)].spacing(7).align_y(Alignment::Center),
+                muted(format!("{title}{by}")).size(11.5).wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(2);
+            let card = button(body).width(Length::Fill).padding([6, 10]).style(btn(if active { "" } else { "ghost" }));
+            let card = match &r.workspace {
+                Some(w) if self.workspaces.iter().any(|x| &x.id == w) => card.on_press(Msg::Select(w.clone())),
+                _ => card.on_press(Msg::OpenUrl(r.url.clone())),
+            };
+            row![card, button(muted("×").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewDismiss(r.url.clone()))]
+                .align_y(Alignment::Center)
+                .into()
+        };
+        if current.is_empty() && old.is_empty() && self.review_box.is_none() {
+            col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(11.5)).padding([0, 10]));
+        }
+        for r in current {
+            col = col.push(line(r));
+        }
+        if !old.is_empty() {
+            let arrow = if self.show_old_reviews { "▾" } else { "▸" };
+            col = col.push(button(muted(format!("{arrow} Older ({})", old.len())).size(11.5)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ToggleOldReviews));
+            if self.show_old_reviews {
+                for r in old {
+                    col = col.push(line(r));
+                }
+            }
+        }
+        // The chats under Reviews that are not one review's: the daily log.
+        for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id))) {
+            col = col.push(self.ws_card(w));
+        }
+        col.into()
     }
 
     /// New version available / installing / ready to restart.
@@ -1678,7 +1772,7 @@ impl Gui {
                         .text_size(13.5),
                     row![
                         iced::widget::checkbox(s.review_log)
-                            .label("Log the day's code reviews (review-approve skill) in a Jira ticket, marked Done, on weekdays at")
+                            .label("Log the day's code reviews (Reviews section) in a Jira ticket, marked Done, on weekdays at")
                             .on_toggle(|on| Msg::SetField(SettingsField::ReviewLog(on)))
                             .text_size(13.5),
                         iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),

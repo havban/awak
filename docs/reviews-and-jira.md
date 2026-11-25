@@ -2,20 +2,29 @@
 
 ## Reviews that approve once the author fixes them
 
-awak installs the `review-approve` skill for every Claude account. Ask any
-chat (or crew member) to use it on a pull request, e.g.
-`/review-approve https://github.com/owner/repo/pull/12`:
+Reviews have their own sidebar section, apart from the crew and the
+workspaces. Press **+ Review** and paste the pull request link. Optionally
+add a Slack or Teams link where the result should be posted too.
 
-1. It reviews the PR with `/code-review`.
-2. Nothing blocking: it approves (`gh pr review --approve`).
-3. Blocking findings: it posts them and records the round. awak then
-   checks the PR every five minutes. When the author pushes, awak tells
-   that chat to review again; it approves once nothing blocking is left.
-   Merged or closed PRs end the watch.
-4. On your own PR it only comments (GitHub does not let authors approve).
+1. awak opens a chat for it (`review <repo>#<n>`) and sends it
+   `/code-review <link>`, once, then what to do with the result:
+   - **Nothing blocking:** it approves (`gh pr review --approve`).
+   - **Blocking findings:** it requests changes, with each blocking
+     finding as its own inline comment (nits go in the review's body).
+   - **Your own PR:** it only comments (GitHub does not let authors approve).
+   With a Slack or Teams link, it posts the verdict there.
+2. While the PR waits for fixes, awak only reads GitHub, every five
+   minutes. It never runs the review again, so nothing can loop. Once the
+   author has resolved every blocking comment from that review, awak
+   approves the PR. The chat then posts that to the Slack or Teams link,
+   once. The sidebar shows how many comments are still open.
+   A merged or closed PR ends the watch.
+3. If the findings were not posted as comments, awak cannot tell when they
+   are fixed, and it tells you instead.
 
 Every round is kept in `reviews.json` in awak's data folder:
-`awak review list` shows them.
+`awak review list` shows them. **×** takes a review off the list (its
+rounds still go in the daily log).
 
 ## The daily review log
 

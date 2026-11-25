@@ -1,10 +1,12 @@
-//! Reviews that approve once the author has fixed what they found: the
-//! `review-approve` skill reviews a pull request; with nothing blocking it
-//! approves, else it posts the findings and awak watches the PR, telling
-//! the chat that reviewed it when the author pushes, until it is approved,
-//! merged or closed. Every round is kept (data/reviews.json) with the Jira
-//! ticket that logged it, so the daily log (a schedule) reports each round
-//! once, a skipped day's in the next.
+//! Reviews that approve once the author has fixed what they found: a review
+//! (Reviews section, `+ Review`) is a chat sent `/code-review <link>` once,
+//! then what to do with the result: with nothing blocking, approve; else
+//! post each blocking finding as its own review comment. awak then only
+//! watches GitHub: when the author has resolved every one of those comments,
+//! awak approves the PR itself. No review runs again, so nothing loops.
+//! Every round is kept (data/reviews.json) with the Jira ticket that logged
+//! it, so the daily log (a schedule) reports each round once, a skipped
+//! day's in the next.
 
 use std::time::Duration;
 
@@ -58,10 +60,19 @@ pub struct Review {
     /// The PR's head commit when the findings were posted.
     #[serde(default)]
     pub head: Option<String>,
+    /// Where the result is posted too (a Slack or Teams thread link).
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    /// Blocking review comments still unresolved, of how many (last check).
+    #[serde(default)]
+    pub blockers: Option<(u32, u32)>,
     pub started_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub rounds: Vec<Round>,
+    /// Taken off the Reviews list.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -76,6 +87,7 @@ fn save(app: &Shared, list: &[Review]) -> anyhow::Result<()> {
     let tmp = path(app).with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(list)?)?;
     std::fs::rename(tmp, path(app))?;
+    app.emit(crate::app::Out::Reviews { list: list.to_vec() });
     Ok(())
 }
 
@@ -115,6 +127,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
         Some(r) => {
             r.state = State::Reviewing;
             r.updated_at = now;
+            r.dismissed = false;
             if workspace.is_some() {
                 r.workspace = workspace;
             }
@@ -133,6 +146,9 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 started_at: now,
                 updated_at: now,
                 rounds: vec![],
+                dismissed: false,
+                reply_to: None,
+                blockers: None,
             };
             list.push(r.clone());
             r
@@ -140,6 +156,87 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
     };
     save(app, &list)?;
     Ok(r)
+}
+
+/// A review from the Reviews section: its own chat (named after the PR,
+/// in the home folder) is sent `/code-review <link>`. A PR already reviewed
+/// there goes back to its chat.
+pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::Result<crate::app::Workspace> {
+    let reply_to = reply_to.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(l) = &reply_to
+        && !l.starts_with("https://")
+    {
+        bail!("the link to post the result to should start with https://");
+    }
+    let (repo, number) = parse_pr(url.trim()).ok_or_else(|| anyhow!("not a GitHub pull request link: {url}"))?;
+    let canonical = format!("https://github.com/{repo}/pull/{number}");
+    let known = load(app).into_iter().find(|r| r.url == canonical).and_then(|r| r.workspace).and_then(|w| app.get(&w));
+    let ws = match known {
+        Some(w) => w,
+        None => {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            let w = crate::ops::create(app, crate::ops::NewWs {
+                name: Some(format!("review {}#{number}", repo.rsplit('/').next().unwrap_or(&repo))),
+                cwd: home,
+                kind: Some(crate::app::Kind::Chat),
+                ..Default::default()
+            })
+            .await?;
+            app.update(&w.id, |x| x.review = true).unwrap_or(w)
+        }
+    };
+    start(app, &canonical, Some(ws.id.clone())).await?;
+    update(app, &canonical, |r| {
+        r.reply_to = reply_to.clone();
+        r.blockers = None;
+    });
+    crate::ops::deliver(app, &ws.id, &format!("/code-review {canonical}"), None).await?;
+    crate::ops::deliver(app, &ws.id, &after_review(&canonical, reply_to.as_deref()), Some("awak review")).await?;
+    Ok(ws)
+}
+
+/// What the reviewing chat does once `/code-review` has finished (sent
+/// right after it, so it waits in the queue).
+fn after_review(url: &str, reply_to: Option<&str>) -> String {
+    let post = match reply_to {
+        Some(l) => format!(
+            "\nThen post the verdict, in a few lines with the PR link, to {l} (use the Slack or Teams access you have: a tool, \
+skill or command line; with none, say so)."
+        ),
+        None => String::new(),
+    };
+    format!(
+        "When the code review of {url} above has finished, act on it.\n\
+- Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. Post the findings as a \
+comment if there are any, then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
+- Nothing blocking (no correctness bugs, security problems or broken behaviour; nits do not block): approve with \
+`gh pr review {url} --approve --body \"<short summary, nits if any>\"`, then \
+`awak review result {url} --verdict approved --findings <nits> --summary \"<one line>\"`.\n\
+- Blocking findings: post them as one review that requests changes, with each blocking finding as its own inline comment \
+on the line it is about (`gh api repos/<owner>/<repo>/pulls/<n>/reviews` with event REQUEST_CHANGES and comments), and \
+nits only in the review's body, never as inline comments. Then run \
+`awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
+approves the PR when the author has resolved all of them; do not wait or poll.\n\
+Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}"
+    )
+}
+
+/// Takes a review off the Reviews list (its rounds still go in the log;
+/// its chat goes back to the workspaces). Reviewing it again brings it back.
+pub fn dismiss(app: &Shared, url: &str) -> anyhow::Result<()> {
+    let mut list = load(app);
+    let mut chats = vec![];
+    for r in list.iter_mut().filter(|r| r.url == url) {
+        r.dismissed = true;
+        chats.extend(r.workspace.clone());
+    }
+    save(app, &list)?;
+    for w in chats {
+        if !list.iter().any(|r| !r.dismissed && r.workspace.as_deref() == Some(&w)) {
+            app.update(&w, |x| x.review = false);
+        }
+    }
+    Ok(())
 }
 
 /// A review round's outcome. `changes` leaves the PR watched for the
@@ -241,10 +338,10 @@ pub fn logged(app: &Shared, ticket: &str, ids: &[String]) -> anyhow::Result<usiz
     Ok(n)
 }
 
-/// Watches the PRs waiting for fixes: when the author pushes, the chat that
-/// reviewed it is told to review again; merged or closed ends the watch.
+/// Watches the PRs waiting for fixes: once the author has resolved every
+/// blocking comment, awak approves; merged or closed ends the watch. It
+/// only reads the PR, so it never starts another review.
 pub async fn run(app: Shared) {
-    install_skill(&app);
     // Each minute the daily log follows Settings; every five, the PRs.
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     for n in 0u64.. {
@@ -261,36 +358,105 @@ pub async fn run(app: Shared) {
 pub async fn check(app: &Shared) {
     let waiting: Vec<Review> = load(app).into_iter().filter(|r| r.state == State::WaitingFix).collect();
     for r in waiting {
-        let Ok(f) = pr_view(app, &r.repo, r.number).await else { continue };
-        let head = f["headRefOid"].as_str().map(str::to_string);
-        let state = f["state"].as_str().unwrap_or("");
+        let pr = match threads(app, &r.repo, r.number).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("review watch {}: {e:#}", r.url);
+                continue;
+            }
+        };
+        let state = pr["state"].as_str().unwrap_or("");
         if state == "MERGED" || state == "CLOSED" {
             update(app, &r.url, |x| x.state = State::Closed);
             app.notify(r.workspace.as_deref(), "Review closed".into(), format!("{} was {} before approval", r.url, state.to_lowercase()));
             continue;
         }
-        if head.is_none() || head == r.head {
+        let (open, total) = blockers(&pr);
+        if r.blockers != Some((open, total)) {
+            update(app, &r.url, |x| x.blockers = Some((open, total)));
+        }
+        // No comments to resolve (the findings went in the review's body):
+        // nothing to go by, so the user decides.
+        if total == 0 {
+            if r.blockers.is_none() {
+                app.notify(
+                    r.workspace.as_deref(),
+                    "Review needs you".into(),
+                    format!("{}: the findings are not review comments, so awak cannot tell when they are fixed", r.url),
+                );
+            }
             continue;
         }
-        update(app, &r.url, |x| {
-            x.state = State::Reviewing;
-            x.head = head.clone();
-        });
-        let text = format!(
-            "[awak review] {} has new commits ({} → {}). Review it again with the review-approve skill: check whether your \
-open findings are fixed and whether the new changes add problems; approve if nothing blocking is left, else post what \
-is still open; then record it with `awak review result`.",
-            r.url,
-            r.head.as_deref().map(|h| &h[..h.len().min(7)]).unwrap_or("?"),
-            head.as_deref().map(|h| &h[..h.len().min(7)]).unwrap_or("?"),
-        );
-        match r.workspace.as_deref().filter(|w| app.get(w).is_some()) {
-            Some(w) => {
-                let _ = crate::ops::deliver(app, w, &text, Some("awak review")).await;
-            }
-            None => app.notify(None, "A PR was updated".into(), format!("{} has new commits; its review chat is gone", r.url)),
+        if open > 0 {
+            continue;
+        }
+        if let Err(e) = approve(app, &r).await {
+            tracing::warn!("approve {}: {e:#}", r.url);
+            app.notify(r.workspace.as_deref(), "Could not approve".into(), format!("{}: {e:#}", r.url));
         }
     }
+}
+
+/// The PR's state and review threads, and who we are (`gh api graphql`).
+async fn threads(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Value> {
+    let (owner, name) = repo.split_once('/').ok_or_else(|| anyhow!("bad repo {repo}"))?;
+    let q = "query($o:String!,$r:String!,$n:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$n){state \
+reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login}}}}}}}}";
+    let out = tokio::process::Command::new("gh")
+        .args(["api", "graphql", "-f", &format!("query={q}"), "-F", &format!("o={owner}"), "-F", &format!("r={name}"), "-F", &format!("n={number}")])
+        .env("PATH", &app.path)
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), out).await??;
+    if !out.status.success() {
+        bail!("gh api graphql: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let v: Value = serde_json::from_slice(&out.stdout)?;
+    let mut pr = v["data"]["repository"]["pullRequest"].clone();
+    if pr.is_null() {
+        bail!("no such pull request");
+    }
+    pr["viewer"] = v["data"]["viewer"]["login"].clone();
+    Ok(pr)
+}
+
+/// The blocking comments (review threads we started) still unresolved,
+/// and how many there are.
+fn blockers(pr: &Value) -> (u32, u32) {
+    let me = pr["viewer"].as_str().unwrap_or("");
+    let ours: Vec<&Value> = pr["reviewThreads"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["comments"]["nodes"][0]["author"]["login"].as_str() == Some(me))
+        .collect();
+    let open = ours.iter().filter(|t| t["isResolved"] != true).count();
+    (open as u32, ours.len() as u32)
+}
+
+/// Every blocking comment is resolved: approve, record it, and have the
+/// review chat post it where the result goes (once).
+async fn approve(app: &Shared, r: &Review) -> anyhow::Result<()> {
+    let out = tokio::process::Command::new("gh")
+        .args(["pr", "review", &r.number.to_string(), "-R", &r.repo, "--approve", "--body", "All review findings are resolved. Approved."])
+        .env("PATH", &app.path)
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), out).await??;
+    if !out.status.success() {
+        bail!("gh pr review --approve: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    result(app, &r.url, "approved", 0, "The author resolved every finding; approved by awak").await?;
+    app.notify(r.workspace.as_deref(), "PR approved".into(), format!("{}: every finding was resolved", r.url));
+    if let (Some(link), Some(w)) = (&r.reply_to, r.workspace.as_deref().filter(|w| app.get(w).is_some())) {
+        let text = format!(
+            "The author resolved every finding on {} and awak approved it. Post that, in a line with the PR link, to {link}. \
+Do not review the PR again.",
+            r.url
+        );
+        crate::ops::deliver(app, w, &text, Some("awak review")).await?;
+    }
+    Ok(())
 }
 
 fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
@@ -300,23 +466,6 @@ fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
         r.updated_at = Utc::now();
     }
     let _ = save(app, &list);
-}
-
-/// The skill every account's Claude gets (written at start, kept current).
-pub const SKILL: &str = include_str!("../../../skills/review-approve/SKILL.md");
-
-/// Installs the review-approve skill for the default login and every
-/// account (each has its own Claude config folder).
-pub fn install_skill(app: &Shared) {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut dirs = vec![std::path::PathBuf::from(&home).join(".claude")];
-    dirs.extend(app.accounts().into_iter().filter(|a| !a.config_dir.is_empty()).map(|a| std::path::PathBuf::from(a.config_dir)));
-    for d in dirs {
-        let f = d.join("skills/review-approve/SKILL.md");
-        if std::fs::read_to_string(&f).ok().as_deref() != Some(SKILL) {
-            let _ = std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&f, SKILL));
-        }
-    }
 }
 
 const LOG_SCHEDULE: &str = "Daily review log";
@@ -350,6 +499,9 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
             .await?
         }
     };
+    if !ws.review {
+        app.update(&ws.id, |x| x.review = true);
+    }
     let (h, m) = s.review_log_time.split_once(':').unwrap_or(("17", "30"));
     let cron = format!("{} {} * * 1-5", m.trim().parse::<u32>().unwrap_or(30), h.trim().parse::<u32>().unwrap_or(17));
     let prompt = daily_prompt(&project);
@@ -391,11 +543,32 @@ then go into the next day's log."
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn pr_links() {
         assert_eq!(parse_pr("https://github.com/acme/web-app/pull/219/changes"), Some(("acme/web-app".into(), 219)));
         assert_eq!(parse_pr("https://github.com/a/b/issues/3"), None);
+    }
+
+    /// The review chat gets `/code-review <link>` and then how to act on it.
+    #[test]
+    fn what_a_review_chat_is_told() {
+        let t = after_review("https://github.com/a/b/pull/7", None);
+        assert!(t.contains("gh pr review https://github.com/a/b/pull/7 --approve") && t.contains("--verdict changes") && !t.contains("post the verdict"), "{t}");
+        let t = after_review("https://github.com/a/b/pull/7", Some("https://team.slack.com/archives/C1/p2"));
+        assert!(t.contains("post the verdict, in a few lines with the PR link, to https://team.slack.com/archives/C1/p2"), "{t}");
+    }
+
+    /// Only the threads we started count, and only unresolved ones block.
+    #[test]
+    fn blockers_are_our_unresolved_threads() {
+        let t = |who: &str, done: bool| json!({"isResolved": done, "comments": {"nodes": [{"author": {"login": who}}]}});
+        let pr = json!({"viewer": "me", "reviewThreads": {"nodes": [t("me", true), t("me", false), t("bot", false)]}});
+        assert_eq!(blockers(&pr), (1, 2));
+        let pr = json!({"viewer": "me", "reviewThreads": {"nodes": [t("me", true), t("bot", false)]}});
+        assert_eq!(blockers(&pr), (0, 1), "all ours resolved: approve");
+        assert_eq!(blockers(&json!({"viewer": "me", "reviewThreads": {"nodes": []}})), (0, 0));
     }
 
     /// Rounds go into the report until a ticket logs them; a skipped day's

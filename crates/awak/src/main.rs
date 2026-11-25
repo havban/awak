@@ -126,7 +126,7 @@ enum Cmd {
         cmd: JobCmd,
     },
     /// Code reviews that approve once the author fixes the findings (used by
-    /// the review-approve skill): start, result, list, report, logged.
+    /// review chats): start, result, list, report, logged.
     Review {
         #[command(subcommand)]
         cmd: ReviewCmd,

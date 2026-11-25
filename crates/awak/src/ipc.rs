@@ -183,6 +183,8 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                     crate::review::result(app, url()?, need("verdict")?, req["findings"].as_u64().unwrap_or(0) as u32, s(req, "summary").unwrap_or("")).await?,
                 )?),
                 "list" => Ok(serde_json::to_value(crate::review::load(app))?),
+                "open" => Ok(serde_json::to_value(crate::review::open(app, url()?, s(req, "reply_to").map(str::to_string)).await?)?),
+                "dismiss" => Ok(json!(crate::review::dismiss(app, url()?)?)),
                 "report" => Ok(json!(crate::review::report(app))),
                 "logged" => {
                     let ids: Vec<String> = req["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();

@@ -100,6 +100,12 @@ pub enum Msg {
     /// Archive (hide) the open workspace, or bring one back.
     Archive(String, bool),
     ToggleArchivedWs,
+    /// Reviews section: the PR link box, open a review, take one off, show older ones.
+    ReviewBox(Option<String>),
+    ReviewReply(String),
+    ReviewOpen,
+    ReviewDismiss(String),
+    ToggleOldReviews,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
     /// The right-click menu of a job in the sidebar (None: closed).
@@ -630,6 +636,12 @@ pub struct Gui {
     pub show_archived: bool,
     /// Archived workspaces folded open in the sidebar.
     pub show_archived_ws: bool,
+    /// Code reviews (Reviews section), the PR link being typed, older ones shown.
+    pub reviews: Vec<crate::review::Review>,
+    pub review_box: Option<String>,
+    /// Where the new review's result is posted too (Slack, Teams link).
+    pub review_reply: String,
+    pub show_old_reviews: bool,
     /// When the last update check ran (another runs when the window comes
     /// back after 30 minutes).
     last_check: Instant,
@@ -785,6 +797,10 @@ impl Gui {
             team_filter: None,
             show_archived: false,
             show_archived_ws: false,
+            reviews: crate::review::load(&app),
+            review_box: None,
+            review_reply: String::new(),
+            show_old_reviews: false,
             last_check: Instant::now(),
             restart_when_idle: true,
             pending_link: None,
@@ -1054,6 +1070,7 @@ impl Gui {
             }
             Out::Notify { id, title, body } => self.notify(id, title, body),
             Out::Scheds { list } => self.schedules = list,
+            Out::Reviews { list } => self.reviews = list,
             Out::Usage { usage } => self.usage = Some(usage),
             Out::AccountUsage { account, usage } => {
                 self.usages.insert(account, usage);
@@ -1984,6 +2001,33 @@ impl Gui {
                 self.menu = false;
             }
             Msg::ToggleArchivedWs => self.show_archived_ws = !self.show_archived_ws,
+            Msg::ToggleOldReviews => self.show_old_reviews = !self.show_old_reviews,
+            Msg::ReviewBox(v) => {
+                let opening = self.review_box.is_none() && v.is_some();
+                self.review_box = v;
+                if opening {
+                    return iced::widget::operation::focus(view::REVIEW_BOX_ID);
+                }
+            }
+            Msg::ReviewReply(v) => self.review_reply = v,
+            Msg::ReviewOpen => {
+                let url = self.review_box.clone().unwrap_or_default();
+                if crate::review::parse_pr(url.trim()).is_none() {
+                    return Task::done(Msg::Toast("Paste a GitHub pull request link".into()));
+                }
+                self.review_box = None;
+                let reply = Some(std::mem::take(&mut self.review_reply));
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review::open(&app, &url, reply).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
+                    Ok(id) => Msg::Select(id),
+                    Err(e) => Msg::Toast(e),
+                });
+            }
+            Msg::ReviewDismiss(url) => {
+                if let Err(e) = crate::review::dismiss(&self.app, &url) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
             Msg::JobMenu(j) => {
                 self.menu_at = self.pointer;
                 self.job_menu = j;
@@ -2237,7 +2281,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

@@ -87,6 +87,10 @@ pub struct Workspace {
     /// Hidden from the lists (folded under "Archived"); not deleted.
     #[serde(default)]
     pub archived: bool,
+    /// A code review's chat (or the daily review log): listed under
+    /// Reviews, not with the workspaces.
+    #[serde(default)]
+    pub review: bool,
     /// Why Claude could not go on (the usage limit, sign-in, billing, an API
     /// error, a crash), for the sidebar; cleared by the next message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +280,8 @@ pub enum Out {
     Done { id: String, text: String },
     /// Plugins changed (started, stopped, sidebar items, settings).
     Plugins { list: Vec<crate::plugins::View> },
+    /// Code reviews changed.
+    Reviews { list: Vec<crate::review::Review> },
     /// A plugin asks for one of its pages to be fetched again.
     PluginPage { plugin: String, page: String },
 }
