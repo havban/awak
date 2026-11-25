@@ -3188,6 +3188,9 @@ mod tests {
             rv(91, "reviewing", "Bump axum", "sam", json!(null)),
             rv(219, "waiting_fix", "Add retry to the upload client", "dana", json!([1, 3])),
         ];
+        // A review whose chat asks for a permission: ringed, "has a question".
+        gui.reviews[2].workspace = gui.workspaces.iter().find(|w| w.status == Status::Waiting).map(|w| w.id.clone());
+        assert!(gui.reviews[2].workspace.is_some(), "the sample has a chat waiting on the user");
         gui.review_box = Some("https://github.com/acme/api/pull/92".into());
         gui.show_old_reviews = true;
         shot(&gui, &out, "reviews");

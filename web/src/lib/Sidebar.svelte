@@ -181,15 +181,24 @@
       </form>
     {/if}
     {#snippet reviewItem(r: Review)}
+      <!-- Its chat waiting on you (a permission, a question) rings, as a workspace does; at work, what it does. -->
+      {@const w = wsById(r.workspace)}
+      {@const asks = w?.status === 'waiting'}
       <div class="reviewrow">
-        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} onclick={() => openReview(r)}>
+        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} class:ring={asks} onclick={() => openReview(r)}>
           <div class="line">
-            <span class="rmark {r.state}">{REVIEW_STATE[r.state][0]}</span>
+            <span class="rmark {asks ? 'asks' : r.state}">{REVIEW_STATE[r.state][0]}</span>
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
             <span class="grow"></span>
-            <span class="rstate {r.state}">{reviewLabel(r)}</span>
+            {#if w && w.unread > 0}<span class="badge">{w.unread}</span>{/if}
+            <span class="rstate {asks ? 'asks' : r.state}">{asks && w ? statusLabel(w) : reviewLabel(r)}</span>
           </div>
           {#if r.title || r.author}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
+          {#if w && (w.status === 'working' || (w.status === 'waiting' && w.activity))}
+            <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
+          {:else if problemOf(w)}
+            <div class="sub error">{problemOf(w)}</div>
+          {/if}
         </button>
         <button class="ghost small x" title="Take off the list (its rounds still go in the log)" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }))}>×</button>
       </div>
@@ -603,5 +612,6 @@
   .rmark.reviewing, .rstate.reviewing { color: var(--blue, #7fb5ff); }
   .rmark.waiting_fix, .rstate.waiting_fix { color: var(--orange, #f0a04b); }
   .rmark.approved, .rstate.approved { color: var(--green, #6fcf8e); }
+  .rmark.asks, .rstate.asks { color: var(--orange, #f0a04b); }
   .rstate { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 </style>

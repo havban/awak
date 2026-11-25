@@ -376,15 +376,48 @@ impl Gui {
                 (R::WaitingFix, Some((open, total))) if total > 0 => format!("monitoring · {open}/{total} open"),
                 _ => label.to_string(),
             };
+            // The review's chat: waiting on you (a permission, a question)
+            // shows as on a workspace card, ringed; at work, what it does.
+            let chat = r.workspace.as_deref().and_then(|id| self.workspaces.iter().find(|w| w.id == id));
+            let ring = chat.is_some_and(|w| w.status == Status::Waiting);
+            let (label, color) = if ring { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
             let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 60) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
-            let body = column![
-                row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5), space().width(Length::Fill), text(label).size(11.5).color(color)].spacing(7).align_y(Alignment::Center),
-                muted(format!("{title}{by}")).size(11.5).wrapping(iced::widget::text::Wrapping::None),
-            ]
-            .spacing(2);
-            let card = button(body).width(Length::Fill).padding([6, 10]).style(btn(if active { "" } else { "ghost" }));
+            let mut top = row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5), space().width(Length::Fill)].spacing(7).align_y(Alignment::Center);
+            if let Some(w) = chat.filter(|w| w.unread > 0) {
+                top = top.push(
+                    container(text(w.unread.to_string()).size(11).font(BOLD).color(color!(0x111111)))
+                        .padding([0, 6])
+                        .style(|_| container::Style { background: Some(ACCENT.into()), border: Border { radius: Radius::new(9), ..Border::default() }, ..container::Style::default() }),
+                );
+            }
+            top = top.push(text(label).size(11.5).color(color));
+            let mut body = column![top, muted(format!("{title}{by}")).size(11.5).wrapping(iced::widget::text::Wrapping::None)].spacing(2);
+            match chat {
+                // Waiting: the label already says so; the line only for what it asks.
+                Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
+                    let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
+                    body = body.push(text(crate::app::shorten(&t, 70)).size(11.5).color(status_color(w.status)).wrapping(iced::widget::text::Wrapping::None));
+                }
+                Some(w) if w.problem.is_some() => {
+                    body = body.push(text(crate::app::shorten(w.problem.as_deref().unwrap_or(""), 70)).size(11.5).color(RED).wrapping(iced::widget::text::Wrapping::None));
+                }
+                _ => {}
+            }
+            let card = button(body).width(Length::Fill).padding([6, 10]).style(move |_, status| {
+                let hover = matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: Some(if active || hover { PANEL2 } else { Color::TRANSPARENT }.into()),
+                    text_color: FG,
+                    border: Border {
+                        color: if ring { ORANGE } else if active { BORDER } else { Color::TRANSPARENT },
+                        width: if ring { 1.5 } else { 1.0 },
+                        radius: Radius::new(8),
+                    },
+                    ..button::Style::default()
+                }
+            });
             let card = match &r.workspace {
                 Some(w) if self.workspaces.iter().any(|x| &x.id == w) => card.on_press(Msg::Select(w.clone())),
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
