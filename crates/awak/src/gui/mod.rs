@@ -104,6 +104,8 @@ pub enum Msg {
     PinJob(String, bool),
     /// The right-click menu of a job in the sidebar (None: closed).
     JobMenu(Option<String>),
+    /// Where the pointer is over the sidebar (where a job's menu opens).
+    Pointer(iced::Point),
     /// Rename a job from that menu: its chat opens with the title to edit.
     RenameJobChat(String),
     /// A crew member's board (a pinned queued job in the sidebar).
@@ -652,6 +654,9 @@ pub struct Gui {
     pub crew_folder: Option<String>,
     /// The job whose right-click menu is open in the sidebar.
     pub job_menu: Option<String>,
+    /// The pointer over the sidebar, and where the open menu sits.
+    pub pointer: iced::Point,
+    pub menu_at: iced::Point,
     /// The character change being written (crew page).
     pub char_edit: Option<CharEdit>,
 }
@@ -787,6 +792,8 @@ impl Gui {
             frame: 0,
             done_range: DoneRange::All,
             job_pin: false,
+            pointer: iced::Point::ORIGIN,
+            menu_at: iced::Point::ORIGIN,
             job_menu: None,
             char_edit: None,
             crew_folder: None,
@@ -1959,7 +1966,11 @@ impl Gui {
                 self.menu = false;
             }
             Msg::ToggleArchivedWs => self.show_archived_ws = !self.show_archived_ws,
-            Msg::JobMenu(j) => self.job_menu = j,
+            Msg::JobMenu(j) => {
+                self.menu_at = self.pointer;
+                self.job_menu = j;
+            }
+            Msg::Pointer(p) => self.pointer = p,
             Msg::RenameJobChat(w) => {
                 self.job_menu = None;
                 return self.select(w).chain(Task::done(Msg::EditTitle(true)));
@@ -3187,6 +3198,7 @@ mod tests {
         shot(&gui, &out, "crew-pinned");
         let first = gui.jobs.iter().find(|j| j.crew == "c1" && j.pinned).map(|j| j.id.clone());
         gui.job_menu = first;
+        gui.menu_at = iced::Point::new(150.0, 270.0);
         shot(&gui, &out, "crew-job-menu");
         gui.job_menu = None;
         // A job that failed: in the sidebar (⚠, red) until its chat is opened.

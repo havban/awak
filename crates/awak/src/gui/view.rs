@@ -156,7 +156,9 @@ impl Gui {
             },
         };
         let body = row![
-            self.sidebar(),
+            // Where the pointer is, for a job's menu (the sidebar starts at
+            // the window's corner, so its points are the window's).
+            mouse_area(self.sidebar()).on_move(Msg::Pointer),
             container(main).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
                 background: Some(BG.into()),
                 text_color: Some(FG),
@@ -164,6 +166,9 @@ impl Gui {
             }),
         ];
         let mut layers = stack![body];
+        if let Some(menu) = self.job_menu_view() {
+            layers = layers.push(menu);
+        }
         if self.job_dialog && self.page == Page::Crew {
             if let Some(d) = self.job_dialog_view() {
                 // Over everything; a click outside closes it (what was typed stays).

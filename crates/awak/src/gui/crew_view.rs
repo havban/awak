@@ -1305,18 +1305,37 @@ Include the results of finished jobs. Use `awak job list` for your board."
 
     /// A job's line in the sidebar; a right click opens its menu under it:
     /// open, pin or unpin, rename.
-    fn job_line<'a>(&'a self, j: &'a Job, line: iced::widget::Button<'a, Msg>, open: Msg) -> Element<'a, Msg> {
-        let area = iced::widget::mouse_area(line).on_right_press(Msg::JobMenu(Some(j.id.clone())));
-        if self.job_menu.as_deref() != Some(&j.id) {
-            return area.into();
-        }
-        let pin = if j.pinned { small("Unpin from sidebar", "", Msg::PinJob(j.id.clone(), false)) } else { small("📌 Pin to sidebar", "", Msg::PinJob(j.id.clone(), true)) };
-        let mut menu = row![small("Open", "", open), pin].spacing(4);
+    fn job_line<'a>(&'a self, j: &'a Job, line: iced::widget::Button<'a, Msg>, _open: Msg) -> Element<'a, Msg> {
+        iced::widget::mouse_area(line).on_right_press(Msg::JobMenu(Some(j.id.clone()))).into()
+    }
+
+    /// The open job menu: a card at the pointer, over everything; a click
+    /// outside it (or Esc) closes it.
+    pub(super) fn job_menu_view(&self) -> Option<Element<'_, Msg>> {
+        let j = self.jobs.iter().find(|j| Some(&j.id) == self.job_menu.as_ref())?;
+        let open = match (j.column, j.worker.clone()) {
+            (Col::Backlog, _) | (_, None) => Msg::OpenCrewBoard(j.crew.clone()),
+            (_, Some(w)) => Msg::OpenJob(w),
+        };
+        let item = |label: String, msg: Msg| {
+            button(text(label).size(13.5)).width(Length::Fill).padding([6, 12]).style(btn("ghost")).on_press(msg)
+        };
+        let mut items = column![
+            item("Open".into(), open),
+            item(if j.pinned { "Unpin from sidebar".into() } else { "📌 Pin to sidebar".into() }, Msg::PinJob(j.id.clone(), !j.pinned)),
+        ]
+        .spacing(1);
         if let Some(w) = j.worker.clone() {
-            menu = menu.push(small("Rename…", "", Msg::RenameJobChat(w)));
+            items = items.push(item("Rename…".into(), Msg::RenameJobChat(w)));
         }
-        menu = menu.push(small("✕", "ghost", Msg::JobMenu(None)));
-        column![area, container(menu.wrap().vertical_spacing(4)).padding(iced::Padding { top: 2.0, right: 6.0, bottom: 4.0, left: 28.0 })].into()
+        let card = container(items).padding(4).width(210).style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: BORDER, width: 1.0, radius: 8.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.5, ..Color::BLACK }, offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+            ..container::Style::default()
+        });
+        let at = iced::widget::pin(iced::widget::opaque(card)).x(self.menu_at.x + 2.0).y(self.menu_at.y + 2.0);
+        Some(iced::widget::opaque(iced::widget::mouse_area(container(at).width(Length::Fill).height(Length::Fill)).on_press(Msg::JobMenu(None)).on_right_press(Msg::JobMenu(None))))
     }
 
     /// Crew members in the sidebar: the active ones, then (folded) the ones
