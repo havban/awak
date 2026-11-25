@@ -722,7 +722,7 @@ impl Gui {
         let made = log.map_or(0, |l| l.outputs.len());
         let open = self.outputs_open;
         let tab = button(
-            column![text("🔗").size(16), text(if made > 0 { made.to_string() } else { String::new() }).size(10.5).color(if open { FG } else { MUTED })]
+            column![text("📦").size(16), text(if made > 0 { made.to_string() } else { String::new() }).size(10.5).color(if open { FG } else { MUTED })]
                 .spacing(2)
                 .align_x(Alignment::Center),
         )
