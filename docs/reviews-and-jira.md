@@ -12,7 +12,13 @@ add a Slack or Teams link where the result should be posted too.
    - **Blocking findings:** it requests changes, with each blocking
      finding as its own inline comment (nits go in the review's body).
    - **Your own PR:** it only comments (GitHub does not let authors approve).
-   With a Slack or Teams link, it posts the verdict there.
+   With a Slack or Teams link, it posts the verdict there: with a Slack or
+   Teams tool if Claude has one, otherwise in your browser (where you are
+   signed in) through Claude's browser control, otherwise it opens the link
+   and puts the message on the clipboard for you to paste.
+   If your own instructions say to only comment on others' PRs, the review
+   goes in as a comment; each blocking finding is still its own inline
+   comment, which is what awak watches.
 2. While the PR waits for fixes, awak only reads GitHub, every five
    minutes. It never runs the review again, so nothing can loop. Once the
    author has resolved every blocking comment from that review, awak

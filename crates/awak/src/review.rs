@@ -195,26 +195,37 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
     Ok(ws)
 }
 
+/// How to post to the Slack or Teams link: a tool if there is one, else
+/// the user's browser (signed in there), else the link opened with the
+/// message on the clipboard.
+fn how_to_post(link: &str) -> String {
+    format!(
+        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one. If not, open the link in the \
+user's browser, where they are signed in, and post the message there with the browser control you have (Claude in Chrome, \
+a browser or Playwright tool). With no browser control either, open the link (`open` on macOS, `xdg-open` on Linux), copy \
+the message to the clipboard (`pbcopy`, `wl-copy` or `xclip`) and say it is ready to paste."
+    )
+}
+
 /// What the reviewing chat does once `/code-review` has finished (sent
 /// right after it, so it waits in the queue).
 fn after_review(url: &str, reply_to: Option<&str>) -> String {
     let post = match reply_to {
-        Some(l) => format!(
-            "\nThen post the verdict, in a few lines with the PR link, to {l} (use the Slack or Teams access you have: a tool, \
-skill or command line; with none, say so)."
-        ),
+        Some(l) => format!("\nThen post the verdict, in a few lines with the PR link, to {l}. {}", how_to_post(l)),
         None => String::new(),
     };
     format!(
-        "When the code review of {url} above has finished, act on it.\n\
+        "When the code review of {url} above has finished, act on it. The user started this review from awak's Reviews \
+section and asked for this: approve the PR when nothing blocks, and let awak approve it once the author has resolved the \
+blocking comments. For this PR that request comes first over a general rule against approving.\n\
 - Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. Post the findings as a \
 comment if there are any, then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
 - Nothing blocking (no correctness bugs, security problems or broken behaviour; nits do not block): approve with \
 `gh pr review {url} --approve --body \"<short summary, nits if any>\"`, then \
 `awak review result {url} --verdict approved --findings <nits> --summary \"<one line>\"`.\n\
-- Blocking findings: post them as one review that requests changes, with each blocking finding as its own inline comment \
-on the line it is about (`gh api repos/<owner>/<repo>/pulls/<n>/reviews` with event REQUEST_CHANGES and comments), and \
-nits only in the review's body, never as inline comments. Then run \
+- Blocking findings: post one review (`gh api repos/<owner>/<repo>/pulls/<n>/reviews`; event REQUEST_CHANGES, or COMMENT \
+if the user's instructions say to only comment) with each blocking finding as its own inline comment on the line it is \
+about, and nits only in the review's body, never as inline comments: awak counts the inline comments. Then run \
 `awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
 approves the PR when the author has resolved all of them; do not wait or poll.\n\
 Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}"
@@ -463,9 +474,10 @@ async fn approve(app: &Shared, r: &Review) -> anyhow::Result<()> {
     app.notify(r.workspace.as_deref(), "PR approved".into(), format!("{}: every finding was resolved", r.url));
     if let (Some(link), Some(w)) = (&r.reply_to, r.workspace.as_deref().filter(|w| app.get(w).is_some())) {
         let text = format!(
-            "The author resolved every finding on {} and awak approved it. Post that, in a line with the PR link, to {link}. \
+            "The author resolved every finding on {} and awak approved it. Post that, in a line with the PR link, to {link}. {} \
 Do not review the PR again.",
-            r.url
+            r.url,
+            how_to_post(link)
         );
         crate::ops::deliver(app, w, &text, Some("awak review")).await?;
     }
@@ -571,6 +583,8 @@ mod tests {
         assert!(t.contains("gh pr review https://github.com/a/b/pull/7 --approve") && t.contains("--verdict changes") && !t.contains("post the verdict"), "{t}");
         let t = after_review("https://github.com/a/b/pull/7", Some("https://team.slack.com/archives/C1/p2"));
         assert!(t.contains("post the verdict, in a few lines with the PR link, to https://team.slack.com/archives/C1/p2"), "{t}");
+        assert!(t.contains("browser, where they are signed in") && t.contains("pbcopy"), "no tool: the browser, else the clipboard");
+        assert!(t.contains("COMMENT"), "a comment-only rule still gives awak inline comments to watch");
     }
 
     /// Only the threads we started count, and only unresolved ones block.
