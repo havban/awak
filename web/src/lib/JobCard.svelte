@@ -75,9 +75,10 @@
     {/if}
   </div>
 
-  <!-- What the sub-agent did last, newest at the bottom: it is moving. -->
-  {#if steps.length}
-    <ol class="steps">
+  <!-- What the sub-agent did last, newest at the bottom: it is moving.
+       Always three lines while it runs, so the buttons below stay put. -->
+  {#if running || steps.length}
+    <ol class="steps" class:fixed={running}>
       {#each steps as st, i (i + st)}
         <li class:last={i === steps.length - 1}>{st.length > 140 ? st.slice(0, 140) + '…' : st}</li>
       {/each}
@@ -256,6 +257,10 @@
     color: var(--muted);
   }
   /* One line per step, so the newest is easy to spot. */
+  .steps.fixed {
+    height: calc(3 * 1.45em + 4px);
+    overflow: hidden;
+  }
   .steps li {
     white-space: nowrap;
     overflow: hidden;

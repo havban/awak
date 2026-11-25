@@ -152,15 +152,15 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="nowcard" class:waiting={w?.status === 'waiting'} onclick={(e) => { if (w && !(e.target as HTMLElement).closest('button')) go({ k: 'ws', id: w.id }) }}>
           {#if w}<div class="bar" class:paused={w.status === 'waiting'}></div>{/if}
-          <b>{j.title}</b>
+          <!-- One line each and three step lines always: every card the same height. -->
+          <b class="one">{j.title}</b>
           <span class="live">running · {elapsed(j.started_at)}</span>
-          <span class="act {w?.status ?? ''}">{w ? (w.status === 'waiting' ? statusLabel(w) : w.activity || 'working…') : 'starting…'}</span>
-          {#if w?.status === 'waiting' && w.pending[0]?.tool_name === 'AskUserQuestion'}
-            <span class="q">{w.pending[0].input?.questions?.[0]?.question}</span>
-          {/if}
-          {#each steps as st, i (i + st)}
-            <code class:last={i === steps.length - 1}>{i === steps.length - 1 ? '› ' : '· '}{st.length > 120 ? st.slice(0, 120) + '…' : st}</code>
-          {/each}
+          <span class="act one {w?.status ?? ''}" title={w?.pending[0]?.input?.questions?.[0]?.question ?? ''}>{w ? (w.status === 'waiting' ? (w.pending[0]?.tool_name === 'AskUserQuestion' ? `has a question: ${w.pending[0].input?.questions?.[0]?.question ?? ''}` : statusLabel(w)) : w.activity || 'working…') : 'starting…'}</span>
+          <div class="nowsteps">
+            {#each steps as st, i (i + st)}
+              <code class:last={i === steps.length - 1}>{i === steps.length - 1 ? '› ' : '· '}{st.length > 120 ? st.slice(0, 120) + '…' : st}</code>
+            {/each}
+          </div>
           {#if w}
             <button class="small" class:primary={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>{w.status === 'waiting' ? 'Answer' : 'Open session'}</button>
           {/if}
@@ -499,6 +499,17 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .nowcard .one {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nowsteps {
+    height: calc(3 * 1.45em + 4px);
+    overflow: hidden;
+    font-size: 11.5px;
   }
   .nowcard code.last {
     color: var(--fg);

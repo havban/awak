@@ -2368,6 +2368,30 @@ mod tests {
         assert_eq!(gui.composer.text().trim_end(), "how do I start the run?");
     }
 
+    /// A running job's card keeps its height as its steps change (short or
+    /// long lines, two or three of them): the buttons under it do not move,
+    /// so a click lands where it was aimed.
+    #[test]
+    fn running_card_keeps_its_height() {
+        let app = sample_app(&std::env::temp_dir().join("awak-cardheight-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        let stop_at = |gui: &Gui| {
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 1000.0), gui.view());
+            let t = sim.find("Stop").expect("the Stop button");
+            t.visible_bounds().expect("on screen").y
+        };
+        gui.steps.insert("g7".into(), vec!["Bash: ls".into(), "Read: src/cart.rs".into()]);
+        let short = stop_at(&gui);
+        gui.steps.insert("g7".into(), vec![
+            "Bash: S=~/.claude/skills/jenkins-ci-job; cd /Users/dev.dev/projects; gh api 'repos/acme/Instore/branches?per_page=100'".into(),
+            "Bash: gh repo view acme/app-gdn-jenkinsci-mobileapps-cbe --json description,defaultBranchRef,visibility".into(),
+            "Bash: gh api 'repos/acme/Instore/contents/Jenkinsfile' --jq '.content' | base64 -d | head -200".into(),
+        ]);
+        assert_eq!(stop_at(&gui), short, "the buttons moved");
+    }
+
     /// "Pin to sidebar" on the new-job form: the job starts pinned; off,
     /// it does not.
     #[test]

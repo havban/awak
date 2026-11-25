@@ -77,13 +77,25 @@ impl Gui {
     }
 
     /// The last few steps of a running job's sub-agent, oldest first.
+    /// A running job's last steps: always STEP_LINES lines of one line each
+    /// (cut, never wrapped), so the card keeps its height and the buttons
+    /// under it stay where they are.
     fn steps_view<'a>(&'a self, j: &Job) -> Column<'a, Msg> {
+        const STEP_LINES: usize = 3;
         let mut col = Column::new().spacing(2);
         let steps = j.worker.as_ref().and_then(|w| self.steps.get(w)).cloned().unwrap_or_default();
+        let steps = &steps[steps.len().saturating_sub(STEP_LINES)..];
         let n = steps.len();
-        for (i, s) in steps.into_iter().enumerate() {
-            let last = i + 1 == n;
-            col = col.push(text(format!("{} {}", if last { "›" } else { "·" }, shorten(&s.replace('\n', " "), 80))).size(11.5).font(MONO).color(if last { FG } else { MUTED }));
+        for i in 0..STEP_LINES {
+            let line = match steps.get(i) {
+                Some(s) => {
+                    let last = i + 1 == n;
+                    text(format!("{} {}", if last { "›" } else { "·" }, shorten(&s.replace('\n', " "), 80)))
+                        .color(if last { FG } else { MUTED })
+                }
+                None => text(" "),
+            };
+            col = col.push(container(line.size(11.5).font(MONO).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true));
         }
         col
     }
@@ -703,10 +715,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
         for j in running {
             let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w));
             let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
+            // One line each, so every card has the same height.
+            let one = |t: iced::widget::Text<'a>| container(t.wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true);
             let mut card = column![
-                text(shorten(&j.title, 60)).font(BOLD).size(13),
-                text(self.alive(j)).size(12).color(BLUE),
-                text(shorten(&s, 90)).size(12).color(color),
+                one(text(shorten(&j.title, 60)).font(BOLD).size(13)),
+                one(text(self.alive(j)).size(12).color(BLUE)),
+                one(text(shorten(&s, 90)).size(12).color(color)),
                 self.steps_view(j),
             ]
             .spacing(4);
@@ -786,11 +800,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if j.column == Col::Doing && j.worker.is_some() {
             c = c.push(text(self.alive(j)).size(12).color(BLUE));
         }
-        if let Some((s, color)) = self.job_status(j) {
-            c = c.push(text(s).size(12).color(color));
-        }
         if j.column == Col::Doing {
+            // A running card keeps its height: its status always one line
+            // (blank between steps), then its steps.
+            let (s, color) = self.job_status(j).unwrap_or((" ".into(), MUTED));
+            c = c.push(container(text(s).size(12).color(color).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true));
             c = c.push(self.steps_view(j));
+        } else if let Some((s, color)) = self.job_status(j) {
+            c = c.push(text(s).size(12).color(color));
         }
         if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
             c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(11.5));
