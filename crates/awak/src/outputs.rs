@@ -146,22 +146,66 @@ pub fn written_file(tool: &str, input: &serde_json::Value) -> Option<String> {
 }
 
 /// The http(s) links in text, without trailing punctuation, Markdown or
-/// quotes, leaving out API calls and this machine (noise from commands).
+/// quotes, each in one form (a PR's /files page or a ticket's tracking
+/// query is the PR, the ticket), leaving out noise: API calls, this
+/// machine, a site's bare address, "create a pull request" links, XML and
+/// SVG namespaces, the "Generated with Claude Code" footer.
 pub fn links_in(text: &str) -> Vec<String> {
-    all_links_in(text)
-        .into_iter()
-        .filter(|url| {
-            let host = url.split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
-            let noise = host.is_empty()
-                || !host.contains('.')
-                || host.starts_with("api.")
-                || host.starts_with("localhost")
-                || host.starts_with("127.")
-                || url.contains("/api/")
-                || url.contains("/rest/api/");
-            !noise
-        })
-        .collect()
+    let mut out: Vec<String> = vec![];
+    for url in all_links_in(text) {
+        let after = url.split("://").nth(1).unwrap_or("");
+        let host = after.split(['/', '?', '#']).next().unwrap_or("");
+        let path = after[host.len()..].split(['?', '#']).next().unwrap_or("").trim_matches('/');
+        let noise = host.is_empty()
+            || !host.contains('.')
+            || host.starts_with("api.")
+            || host.starts_with("localhost")
+            || host.starts_with("127.")
+            || host == "www.w3.org"
+            || path.is_empty()
+            || url.contains("/api/")
+            || url.contains("/rest/api/")
+            || (host == "github.com" && path.split('/').nth(2) == Some("pull") && path.split('/').nth(3) == Some("new"))
+            || (host == "claude.com" && path == "claude-code");
+        let url = canonical(&url);
+        if !noise && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// Query parameters that only track where a click came from.
+const TRACKING: [&str; 14] = ["atlOrigin", "fbclid", "gclid", "ref", "ref_src", "source", "si", "igshid", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "spm", "trk"];
+
+/// One form per thing: a GitHub PR or issue without its sub-page
+/// (/changes, /files, a comment), a ticket without query, a Jenkins build
+/// without its sub-page (/console, /artifact); any other link without its
+/// fragment and its tracking parameters (utm_…, atlOrigin, …).
+fn canonical(url: &str) -> String {
+    let (kind, _) = label(url);
+    let Some((scheme, after)) = url.split_once("://") else { return url.to_string() };
+    let no_frag = after.split('#').next().unwrap_or(after);
+    let (path, query) = no_frag.split_once('?').unwrap_or((no_frag, ""));
+    let path = path.trim_end_matches('/');
+    let parts: Vec<&str> = path.split('/').collect();
+    match kind {
+        Kind::Pr if parts.len() >= 5 => format!("{scheme}://{}", parts[..5].join("/")),
+        Kind::Ticket => format!("{scheme}://{path}"),
+        // …/job/X/job/PR-755/2/console → …/job/PR-755/2
+        Kind::Build => {
+            let last_job = parts.iter().rposition(|p| *p == "job").map_or(parts.len(), |i| (i + 2).min(parts.len()));
+            let build = parts.get(last_job).filter(|p| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty()).map_or(last_job, |_| last_job + 1);
+            format!("{scheme}://{}", parts[..build.min(parts.len())].join("/"))
+        }
+        _ => {
+            let kept: Vec<&str> = query.split('&').filter(|kv| {
+                let k = kv.split('=').next().unwrap_or("");
+                !k.is_empty() && !k.starts_with("utm_") && !TRACKING.contains(&k)
+            }).collect();
+            if kept.is_empty() { format!("{scheme}://{path}") } else { format!("{scheme}://{path}?{}", kept.join("&")) }
+        }
+    }
 }
 
 /// Every http(s) link in text, API calls included.
@@ -176,6 +220,10 @@ fn all_links_in(text: &str) -> Vec<String> {
         }
         let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | '\\' | '{' | '}')).unwrap_or(tail.len());
         let mut url = &tail[..end];
+        // An HTML entity after a link ("…/svg&quot;") is not the link's.
+        if let Some(i) = url.find("&quot").or_else(|| url.find("&#")).or_else(|| url.find("&gt")).or_else(|| url.find("&lt")) {
+            url = &url[..i];
+        }
         // A Markdown link's ")" and a sentence's end are not the link's.
         loop {
             let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '*']);
@@ -200,7 +248,7 @@ pub fn label(url: &str) -> (Kind, String) {
     let mut parts = after.split(['?', '#']).next().unwrap_or(after).trim_end_matches('/').split('/');
     let host = parts.next().unwrap_or("");
     let path: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
-    if host == "github.com" && path.len() >= 4 {
+    if host == "github.com" && path.len() >= 4 && path[3].chars().all(|c| c.is_ascii_digit()) {
         let what = match path[2] {
             "pull" => Some("PR"),
             "issues" => Some("Issue"),
@@ -242,7 +290,7 @@ mod tests {
                     see (https://docs.gradle.org/current/userguide/x.html).";
         let urls = links_in(text);
         assert_eq!(urls, [
-            "https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2/",
+            "https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2",
             "https://github.com/acme/Instore/pull/755",
             "https://acme.atlassian.net/browse/PROJ-5669",
             "https://docs.gradle.org/current/userguide/x.html",
@@ -253,6 +301,34 @@ mod tests {
             (Kind::Pr, "PR Instore#755".into()),
             (Kind::Ticket, "PROJ-5669".into()),
             (Kind::Web, "docs.gradle.org · userguide/x.html".into()),
+        ]);
+    }
+
+    /// The same PR or ticket by another address is one link; noise is left out.
+    #[test]
+    fn one_link_per_thing_and_no_noise() {
+        let text = "https://github.com/acme/jenkins-ci-jobs-automation/pull/219 \
+                    https://github.com/acme/jenkins-ci-jobs-automation/pull/219/files#diff-1 \
+                    https://github.com/acme/jenkins-ci-jobs-automation/pull/new/PROJ-5666 \
+                    https://acme.atlassian.net/browse/PROJ-5666 https://acme.atlassian.net/browse/PROJ-5666?atlOrigin=eyJ \
+                    xmlns=\"http://www.w3.org/2000/svg&quot; https://jenkins-build-ci-2.gdn-app.com https://acme.atlassian.net/ \
+                    🤖 Generated with [Claude Code](https://claude.com/claude-code) https://teams.cloud.microsoft/l/chat/";
+        assert_eq!(links_in(text), [
+            "https://github.com/acme/jenkins-ci-jobs-automation/pull/219",
+            "https://acme.atlassian.net/browse/PROJ-5666",
+            "https://teams.cloud.microsoft/l/chat",
+        ]);
+        // A PR's /changes, a build's console or artifacts, tracking
+        // parameters and #sections: the same thing; a search query stays.
+        let more = "https://github.com/a/b/pull/7/changes https://github.com/a/b/pull/7#issuecomment-1 \
+                    https://ci.x.com/job/App/job/PR-9/3/console https://ci.x.com/job/App/job/PR-9/3/artifact/app.apk https://ci.x.com/job/App/job/PR-9/3/ \
+                    https://docs.x.com/guide?utm_source=slack&utm_medium=x#setup https://docs.x.com/guide \
+                    https://search.x.com/find?q=awak&ref=home";
+        assert_eq!(links_in(more), [
+            "https://github.com/a/b/pull/7",
+            "https://ci.x.com/job/App/job/PR-9/3",
+            "https://docs.x.com/guide",
+            "https://search.x.com/find?q=awak",
         ]);
     }
 

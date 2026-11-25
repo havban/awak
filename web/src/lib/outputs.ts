@@ -19,12 +19,53 @@ export const KINDS: [Kind, string][] = [
 /** Words shaped like ticket keys that are not tickets. */
 const NOT_TICKETS = ['UTF', 'SHA', 'ISO', 'RFC', 'AES', 'PR', 'HTTP', 'TLS', 'SSL', 'MD', 'CVE', 'GPT', 'ES', 'COVID', 'IPV', 'X']
 
-/** The http(s) links in text, leaving out API calls and this machine. */
+/** The http(s) links in text, each in one form (a PR's /files page or a
+ *  ticket's tracking query is the PR, the ticket), leaving out noise: API
+ *  calls, this machine, a site's bare address, "create a pull request"
+ *  links, XML and SVG namespaces, the "Generated with Claude Code" footer. */
 export function linksIn(text: string): string[] {
-  return allLinksIn(text).filter((url) => {
-    const host = url.split('://')[1]?.split(/[/?#]/)[0] ?? ''
-    return host.includes('.') && !host.startsWith('api.') && !host.startsWith('localhost') && !host.startsWith('127.') && !url.includes('/api/')
+  const out: string[] = []
+  for (const url of allLinksIn(text)) {
+    const after = url.split('://')[1] ?? ''
+    const host = after.split(/[/?#]/)[0]
+    const path = after.slice(host.length).split(/[?#]/)[0].replace(/^\/+|\/+$/g, '')
+    const p = path.split('/')
+    const noise =
+      !host.includes('.') || host.startsWith('api.') || host.startsWith('localhost') || host.startsWith('127.') || host === 'www.w3.org' ||
+      !path || url.includes('/api/') || (host === 'github.com' && p[2] === 'pull' && p[3] === 'new') || (host === 'claude.com' && path === 'claude-code')
+    const c = canonical(url)
+    if (!noise && !out.includes(c)) out.push(c)
+  }
+  return out
+}
+
+/** Query parameters that only track where a click came from. */
+const TRACKING = ['atlOrigin', 'fbclid', 'gclid', 'ref', 'ref_src', 'source', 'si', 'igshid', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', 'spm', 'trk']
+
+/** One form per thing: a GitHub PR or issue without its sub-page (/changes,
+ *  /files, a comment), a ticket without query, a Jenkins build without its
+ *  sub-page (/console, /artifact); any other link without its fragment and
+ *  tracking parameters. The same rules as outputs.rs. */
+function canonical(url: string): string {
+  const [kind] = label(url)
+  const [scheme, after = ''] = url.split('://')
+  const noFrag = after.split('#')[0]
+  const [rawPath, query = ''] = noFrag.split('?')
+  const path = rawPath.replace(/\/+$/, '')
+  const parts = path.split('/')
+  if (kind === 'pr' && parts.length >= 5) return `${scheme}://${parts.slice(0, 5).join('/')}`
+  if (kind === 'ticket') return `${scheme}://${path}`
+  if (kind === 'build') {
+    const j = parts.lastIndexOf('job')
+    let end = j < 0 ? parts.length : Math.min(j + 2, parts.length)
+    if (/^\d+$/.test(parts[end] ?? '')) end++
+    return `${scheme}://${parts.slice(0, end).join('/')}`
+  }
+  const kept = query.split('&').filter((kv) => {
+    const k = kv.split('=')[0]
+    return k && !k.startsWith('utm_') && !TRACKING.includes(k)
   })
+  return `${scheme}://${path}${kept.length ? '?' + kept.join('&') : ''}`
 }
 
 /** Every http(s) link in text, API calls included. */
@@ -32,6 +73,8 @@ function allLinksIn(text: string): string[] {
   const out: string[] = []
   for (const m of text.matchAll(/https?:\/\/[^\s"'`<>|\\{}]+/g)) {
     let url = m[0]
+    // An HTML entity after a link ("…/svg&quot;") is not the link's.
+    url = url.split(/&quot|&#|&gt|&lt/)[0]
     for (;;) {
       let t = url.replace(/[.,;:!?\]*]+$/, '')
       if (t.endsWith(')') && (t.match(/\(/g)?.length ?? 0) < (t.match(/\)/g)?.length ?? 0)) t = t.slice(0, -1)
@@ -48,7 +91,7 @@ export function label(url: string): [Kind, string] {
   const after = url.split('://')[1] ?? url
   const [host, ...rest] = after.split(/[?#]/)[0].replace(/\/+$/, '').split('/')
   const path = rest.filter(Boolean)
-  if (host === 'github.com' && path.length >= 4 && (path[2] === 'pull' || path[2] === 'issues'))
+  if (host === 'github.com' && path.length >= 4 && /^\d+$/.test(path[3]) && (path[2] === 'pull' || path[2] === 'issues'))
     return ['pr', `${path[2] === 'pull' ? 'PR' : 'Issue'} ${path[1]}#${path[3]}`]
   const b = path.indexOf('browse')
   if (b >= 0 && path[b + 1]) return ['ticket', path[b + 1]]
