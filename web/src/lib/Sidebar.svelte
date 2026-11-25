@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { crewStatus, go, jobsOf, s, shortPath, statusLabel, wsById, type View } from './store.svelte'
+  import { api, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type View } from './store.svelte'
   import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
@@ -36,6 +36,28 @@
   /** Why a chat could not go on, unless it is at work again. */
   const problemOf = (w: { status: string; problem?: string | null } | undefined | null) =>
     w && w.status !== 'working' && w.status !== 'waiting' ? (w.problem ?? '') : ''
+  /** A job's right-click menu in the sidebar: where it opens, and for which job. */
+  let menu = $state<{ job: Job; crew: string; x: number; y: number } | null>(null)
+  function openMenu(e: MouseEvent, job: Job, crew: string) {
+    e.preventDefault()
+    e.stopPropagation()
+    menu = { job, crew, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 140) }
+  }
+  function openJob(j: Job, crew: string) {
+    if (j.column === 'backlog' || !j.worker) go({ k: 'crew', id: crew, tab: 'board' })
+    else go({ k: 'ws', id: j.worker })
+  }
+  async function menuAct(what: 'open' | 'pin' | 'rename') {
+    if (!menu) return
+    const { job, crew } = menu
+    menu = null
+    if (what === 'open') openJob(job, crew)
+    else if (what === 'pin') await run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))
+    else {
+      const t = prompt('New job title', job.title)
+      if (t?.trim()) await run(api('POST', `/api/jobs/${job.id}/rename`, { title: t }))
+    }
+  }
 </script>
 
 <aside>
@@ -69,13 +91,15 @@
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
         {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => j.pinned && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="sub pinned" class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board' : 'Pinned: open its chat'}
+          <div class="sub pinned" class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
+            oncontextmenu={(e) => openMenu(e, j, c.id)}
             onclick={(e) => { e.stopPropagation(); if (j.column === 'backlog') go({ k: 'crew', id: c.id, tab: 'board' }); else if (j.worker) go({ k: 'ws', id: j.worker }) }}
           >📌 {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.column === 'review' ? 'to review' : 'done')}</div>
         {/each}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
-          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}">{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}" oncontextmenu={(e) => openMenu(e, j, c.id)}>{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
         {:else}
           {#if desk?.status === 'working' || desk?.status === 'waiting'}
             <div class="sub {desk.status}">{desk.activity || statusLabel(desk)}</div>
@@ -195,7 +219,37 @@
   </footer>
 </aside>
 
+<svelte:window onclick={() => (menu = null)} onkeydown={(e) => e.key === 'Escape' && (menu = null)} />
+{#if menu}
+  <div class="ctx" style:left="{menu.x}px" style:top="{menu.y}px" role="menu">
+    <button role="menuitem" onclick={() => menuAct('open')}>Open</button>
+    <button role="menuitem" onclick={() => menuAct('pin')}>{menu.job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
+    <button role="menuitem" onclick={() => menuAct('rename')}>Rename…</button>
+  </div>
+{/if}
+
 <style>
+  .ctx {
+    position: fixed;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    min-width: 180px;
+    padding: 4px;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px #0008;
+  }
+  .ctx button {
+    background: transparent;
+    border: none;
+    text-align: left;
+    padding: 7px 10px;
+  }
+  .ctx button:hover {
+    background: var(--panel);
+  }
   aside {
     background: var(--panel);
     border-right: 1px solid var(--border);

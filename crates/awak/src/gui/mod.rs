@@ -102,6 +102,10 @@ pub enum Msg {
     ToggleArchivedWs,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
+    /// The right-click menu of a job in the sidebar (None: closed).
+    JobMenu(Option<String>),
+    /// Rename a job from that menu: its chat opens with the title to edit.
+    RenameJobChat(String),
     /// A crew member's board (a pinned queued job in the sidebar).
     OpenCrewBoard(String),
     JobPrompt(text_editor::Action),
@@ -624,6 +628,8 @@ pub struct Gui {
     pub done_range: DoneRange,
     /// The crew member's folder being edited, if the field is open.
     pub crew_folder: Option<String>,
+    /// The job whose right-click menu is open in the sidebar.
+    pub job_menu: Option<String>,
     /// The character change being written (crew page).
     pub char_edit: Option<CharEdit>,
 }
@@ -756,6 +762,7 @@ impl Gui {
             steps: HashMap::new(),
             frame: 0,
             done_range: DoneRange::All,
+            job_menu: None,
             char_edit: None,
             crew_folder: None,
             app,
@@ -1886,7 +1893,13 @@ impl Gui {
                 self.menu = false;
             }
             Msg::ToggleArchivedWs => self.show_archived_ws = !self.show_archived_ws,
+            Msg::JobMenu(j) => self.job_menu = j,
+            Msg::RenameJobChat(w) => {
+                self.job_menu = None;
+                return self.select(w).chain(Task::done(Msg::EditTitle(true)));
+            }
             Msg::PinJob(id, on) => {
+                self.job_menu = None;
                 if let Err(e) = crate::crew::set_pinned(&self.app, &id, on) {
                     return Task::done(Msg::Toast(e.to_string()));
                 }
@@ -1990,6 +2003,7 @@ impl Gui {
         use keyboard::key::Named;
         if key == keyboard::Key::Named(Named::Escape) {
             self.job_dialog = false;
+            self.job_menu = None;
             self.title_edit = false;
             if let Some(log) = self.current_log_mut() {
                 log.menu = None;
@@ -2346,6 +2360,24 @@ mod tests {
         assert_eq!(crate::uploads::attachments(&typed).1, [shot.clone()]);
         let _ = gui.update(Msg::Unattach(shot));
         assert_eq!(gui.composer.text().trim_end(), "how do I start the run?");
+    }
+
+    /// A right click on a job in the sidebar opens its menu; Unpin closes
+    /// it; Rename… opens the job's chat with its title to edit.
+    #[test]
+    fn job_menu_in_the_sidebar() {
+        let app = sample_app(&std::env::temp_dir().join("awak-jobmenu-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::PinJob("j2".into(), true));
+        let _ = gui.update(Msg::JobMenu(Some("j2".into())));
+        assert_eq!(gui.job_menu.as_deref(), Some("j2"));
+        let _ = gui.update(Msg::PinJob("j2".into(), false));
+        assert!(gui.job_menu.is_none() && !app.jobs.lock().unwrap().iter().find(|j| j.id == "j2").unwrap().pinned);
+        let _ = gui.update(Msg::JobMenu(Some("j2".into())));
+        let t = gui.update(Msg::RenameJobChat("g7".into()));
+        drop(t);
+        assert_eq!(gui.selected.as_deref(), Some("g7"));
+        assert!(gui.job_menu.is_none());
     }
 
     /// A click on a chat's title edits it in place: a job's chat renames
@@ -2986,6 +3018,10 @@ mod tests {
         }
         gui.jobs = gui.app.jobs.lock().unwrap().clone();
         shot(&gui, &out, "crew-pinned");
+        let first = gui.jobs.iter().find(|j| j.crew == "c1" && j.pinned).map(|j| j.id.clone());
+        gui.job_menu = first;
+        shot(&gui, &out, "crew-job-menu");
+        gui.job_menu = None;
         let _ = gui.update(Msg::AskFire);
         shot(&gui, &out, "crew-letgo");
         let _ = gui.update(Msg::CancelFire);

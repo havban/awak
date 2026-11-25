@@ -1214,13 +1214,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
             let Some(w) = j.worker.clone() else { continue };
             let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
             let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&s, 38)).size(11.5).color(color)].spacing(1);
-            col = col.push(
-                button(row![if j.pinned { text("📌").size(11) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
-                    .width(Length::Fill)
-                    .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
-                    .style(btn("ghost"))
-                    .on_press(Msg::OpenJob(w)),
-            );
+            let b = button(row![if j.pinned { text("📌").size(11) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
+                .width(Length::Fill)
+                .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
+                .style(btn("ghost"))
+                .on_press(Msg::OpenJob(w.clone()));
+            col = col.push(self.job_line(j, b, Msg::OpenJob(w)));
         }
         // Pinned jobs not running: queued ones (they open the board), then
         // finished ones (they open their chat).
@@ -1236,15 +1235,30 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 (_, None) => continue,
             };
             let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&state, 38)).size(11.5).color(color)].spacing(1);
-            col = col.push(
-                button(row![text("📌").size(11), line].spacing(6))
-                    .width(Length::Fill)
-                    .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
-                    .style(btn("ghost"))
-                    .on_press(open),
-            );
+            let b = button(row![text("📌").size(11), line].spacing(6))
+                .width(Length::Fill)
+                .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
+                .style(btn("ghost"))
+                .on_press(open.clone());
+            col = col.push(self.job_line(j, b, open));
         }
         col.into()
+    }
+
+    /// A job's line in the sidebar; a right click opens its menu under it:
+    /// open, pin or unpin, rename.
+    fn job_line<'a>(&'a self, j: &'a Job, line: iced::widget::Button<'a, Msg>, open: Msg) -> Element<'a, Msg> {
+        let area = iced::widget::mouse_area(line).on_right_press(Msg::JobMenu(Some(j.id.clone())));
+        if self.job_menu.as_deref() != Some(&j.id) {
+            return area.into();
+        }
+        let pin = if j.pinned { small("Unpin from sidebar", "", Msg::PinJob(j.id.clone(), false)) } else { small("📌 Pin to sidebar", "", Msg::PinJob(j.id.clone(), true)) };
+        let mut menu = row![small("Open", "", open), pin].spacing(4);
+        if let Some(w) = j.worker.clone() {
+            menu = menu.push(small("Rename…", "", Msg::RenameJobChat(w)));
+        }
+        menu = menu.push(small("✕", "ghost", Msg::JobMenu(None)));
+        column![area, container(menu.wrap().vertical_spacing(4)).padding(iced::Padding { top: 2.0, right: 6.0, bottom: 4.0, left: 28.0 })].into()
     }
 
     /// Crew members in the sidebar: the active ones, then (folded) the ones
