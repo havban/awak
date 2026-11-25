@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Turns docs/plugins.md, docs/control-mcp.md and docs/plugin-api.md into the site's plugin page,
-docs/plugins/index.html (committed, so the site build needs nothing extra).
+docs/plugins/index.html, and docs/reviews-and-jira.md into docs/reviews/index.html (committed, so
+the site build needs nothing extra).
 
     python3 deploy/site/docs.py        (from the repository; needs python3-markdown)
 
@@ -33,3 +34,11 @@ page = page.replace("__GUIDE_TOC__", gtoc).replace("__API_TOC__", atoc).replace(
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(page)
 print(f"wrote {out.relative_to(root)}")
+
+
+body, btoc = convert("reviews-and-jira.md", "")
+page = (pathlib.Path(__file__).resolve().parent / "docs" / "reviews.template.html").read_text()
+rout = out.parent.parent / "reviews" / "index.html"
+rout.parent.mkdir(parents=True, exist_ok=True)
+rout.write_text(page.replace("__TOC__", btoc).replace("__BODY__", body))
+print(f"wrote {rout.relative_to(root)}")

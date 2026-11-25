@@ -6,33 +6,33 @@ Reviews have their own sidebar section, apart from the crew and the
 workspaces. Press **+ Review** and paste the pull request link. Optionally,
 add a Slack or Teams link where the result should be posted too.
 
-1. awak opens a chat for it (`review <repo>#<n>`) and sends it
-   `/code-review <link>`, once, then what to do with the result:
-   - **Nothing blocking:** it approves (`gh pr review --approve`).
-   - **Blocking findings:** it requests changes, with each blocking
-     finding as its own inline comment (nits go in the review's body).
-   - **Your own PR:** it only comments (GitHub does not let authors approve).
-   With a Slack or Teams link, it posts the verdict there: with a Slack or
-   Teams tool if Claude has one, otherwise in your browser (where you are
-   signed in) through Claude's browser control, otherwise it opens the link
-   and puts the message on the clipboard for you to paste.
-   If your own instructions say to only comment on others' PRs, the review
-   goes in as a comment; each blocking finding is still its own inline
-   comment, which is what awak watches.
-2. While the PR waits for fixes, awak only reads GitHub, every five
-   minutes. It never runs the review again, so nothing can loop. Once the
-   author has resolved every blocking comment from that review, awak
-   approves the PR. The chat then posts that to the Slack or Teams link,
-   once. Meanwhile the review shows as **monitoring**, with how many
-   comments are still open. Approved reviews leave the list, and their chats
-   go to Archived once they are done.
-   A merged or closed PR ends the watch.
-3. If the findings were not posted as comments, awak cannot tell when they
-   are fixed, and it tells you instead.
+1.  awak opens a chat for it (`review <repo>#<n>`) and sends it
+    `/code-review <link>`, once, then what to do with the result:
+    - **Nothing blocking:** it approves (`gh pr review --approve`).
+    - **Blocking findings:** it posts one review with each blocking finding
+      as its own inline comment, and nits in the review's body. If your own
+      instructions say to only comment on others' PRs, the review goes in as
+      a comment; the inline comments are still what awak watches.
+    - **Your own PR:** it only comments (GitHub does not let authors approve).
+2.  With a Slack or Teams link, it posts the verdict there: with a Slack or
+    Teams tool if Claude has one, otherwise in your browser (where you are
+    signed in) through Claude's browser control, otherwise it opens the link
+    and puts the message on the clipboard for you to paste.
+3.  While the PR waits for fixes, the review shows as **monitoring**, with how
+    many blocking comments are still open. awak only reads GitHub, every five
+    minutes; it never runs the review again, so nothing can loop. Once the
+    author has resolved every blocking comment, awak approves the PR, and the
+    chat posts that to the Slack or Teams link, once. A merged or closed PR
+    ends the watch.
+4.  If the findings were not posted as comments, awak cannot tell when they
+    are fixed, and it tells you instead.
 
-Every round is kept in `reviews.json` in awak's data folder:
-`awak review list` shows them. **×** takes a review off the list (its
-rounds still go in the daily log).
+When a review's chat needs you (a permission, a question), its row in the
+sidebar gets the orange ring, as any workspace does. Approved, commented and
+closed reviews fold under **History**; their chats are archived once they are
+done. **×** takes a review off the list (its rounds still go in the daily
+log). Every round is kept in `reviews.json` in awak's data folder:
+`awak review list` shows them.
 
 ## The daily review log
 

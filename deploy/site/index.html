@@ -101,6 +101,10 @@
     .hero { padding-top: 56px; }
     .oneliner code { font-size: 12.5px; }
   }
+.phones { display: flex; gap: 20px; justify-content: center; }
+.phones figure { margin: 0; flex: 1 1 0; min-width: 0; max-width: 280px; text-align: center; }
+.phones img { width: 100%; height: auto; border-radius: 22px; border: 1px solid var(--border); box-shadow: 0 16px 40px rgba(0,0,0,.35); }
+.phones figcaption { margin-top: 10px; font-size: 14px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -110,6 +114,8 @@
     <nav>
       <a href="#features">Features</a>
       <a href="#crew">Crew</a>
+      <a href="#reviews">Reviews</a>
+      <a href="#phone">Phone</a>
       <a href="#agents">Agents together</a>
       <a href="#cli">CLI</a>
       <a href="#install">Install</a>
@@ -149,6 +155,12 @@
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a workspace on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--muted)"></span>Your Claude plan, not an API bill</h3><p>awak always uses your Claude account login and shows how much of your 5-hour and weekly limits you have used. An API key in your shell is never picked up by accident.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Notifications</h3><p>When an agent finishes or needs permission, awak tells you: in the window, or with a system notification while you are elsewhere.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Reviews that approve when fixed</h3><p>Paste a pull request link. Its review runs once; with nothing blocking it approves, otherwise awak watches the review comments and approves when the author has resolved them all.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Outputs and your prompts</h3><p>Tabs on a chat's right edge: the pull requests, tickets, builds and files it made, and every prompt you sent, to find one and jump back to it.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Queue, edit, send now</h3><p>Type while an agent works: messages queue, marked as waiting, with Claude or read. Edit one before it is read, or hand it over at once. Nothing queued is lost on a crash or restart.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Several Claude accounts</h3><p>Give each workspace or job an account. When one hits its usage limit, the chat can move to the account with the most plan left and carry on.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Jira, if you use it</h3><p>Name a Jira project and each crew job finds its ticket or makes one; the day's code reviews can go into a ticket of their own. awak holds no Jira credentials: Claude uses the access it has.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>On your phone</h3><p><code>awak serve</code> runs the same app as a web page for your phone, tablet or other computers, with notifications and an Android app.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
       </div>
     </div>
@@ -159,6 +171,33 @@
       <h2>Hire a crew, not just sessions</h2>
       <p class="sub">Tell a crew member what you need. They put it on their board as jobs and run each one in a sub-agent, three at a time, so they are always free to talk. Finished work waits for your review: approve it, or send it back with a note.</p>
       <div class="shot" style="margin-top:0"><img src="/img/crew.png" alt="A crew member's board: Backlog, Doing, Review and Done" loading="lazy" width="2560" height="1600"></div>
+    </div>
+  </section>
+
+  <section id="reviews">
+    <div class="wrap">
+      <h2>Code reviews that finish themselves</h2>
+      <p class="sub">Press <b>+ Review</b> and paste a pull request link, and optionally a Slack or Teams link for the result. The review runs once. Nothing blocking: approved. Otherwise each blocking finding becomes a review comment, the review shows as <i>monitoring</i>, and awak approves when the author has resolved them all. A review waiting on you rings orange, like any agent. <a href="/docs/reviews/">How it works, and the daily Jira log</a>.</p>
+      <div class="shot" style="margin-top:0"><img src="/img/reviews.png" alt="The Reviews section: one review reviewing and asking a question, one monitoring with 1 of 3 comments open, approved ones under History" loading="lazy" width="2560" height="1600"></div>
+    </div>
+  </section>
+
+  <section id="outputs">
+    <div class="wrap">
+      <h2>What each chat made, a click away</h2>
+      <p class="sub">The Outputs tab gathers the links you gave and the pull requests, tickets, builds, artifacts and files the chat made, one entry per thing. Next to it, Your prompts lists every message you sent there.</p>
+      <div class="shot" style="margin-top:0"><img src="/img/outputs.png" alt="A chat with its Outputs panel open: links from you, pull requests, builds, artifacts and files written" loading="lazy" width="2560" height="1600"></div>
+    </div>
+  </section>
+
+  <section id="phone">
+    <div class="wrap">
+      <h2>Your agents, from your phone</h2>
+      <p class="sub">Run <code>awak serve</code> on the machine your agents work on, and open it from your phone, tablet or another computer, privately over Tailscale or your own network. Same sidebar, same chats, permission prompts and questions as buttons, notifications when an agent needs you. Agents keep running on that machine. There is an Android app too.</p>
+      <div class="phones">
+        <figure><img src="/img/phone-home.png" alt="awak on a phone: crew, reviews and workspaces" loading="lazy" width="1082" height="2202"><figcaption>Crew, reviews and workspaces.</figcaption></figure>
+        <figure><img src="/img/phone-chat.png" alt="awak on a phone: a chat with Claude's question as buttons" loading="lazy" width="1082" height="2202"><figcaption>Claude's questions as buttons.</figcaption></figure>
+      </div>
     </div>
   </section>
 
@@ -199,6 +238,8 @@ error handling: …</span>
 <span class="p">$</span> awak read api -n 3                     <span class="c"># last 3 replies</span>
 <span class="p">$</span> awak list
 <span class="p">$</span> awak notify "deploy finished"
+<span class="p">$</span> awak review list                      <span class="c"># code reviews and where they stand</span>
+<span class="p">$</span> awak serve --bind 127.0.0.1:3200      <span class="c"># the app as a web page, for your phone</span>
 <span class="p">$</span> awak update                            <span class="c"># install the latest version</span></pre>
     </div>
   </section>
@@ -236,6 +277,7 @@ xattr -d com.apple.quarantine awak-__VERSION__-macos
     <span>awak __VERSION__</span>
     <span class="grow"></span>
     <span>An independent app that runs Claude Code. Not affiliated with Anthropic.</span>
+    <span><a href="/docs/reviews/">Reviews and Jira</a></span>
     <span><a href="/docs/plugins/">Writing plugins</a></span>
     <span>Hosted on <a href="https://ployin.dev">Ployin</a></span>
   </div>
