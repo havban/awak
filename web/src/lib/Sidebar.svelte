@@ -91,7 +91,7 @@
         {#if summary(c.id)}<div class="sub summary">{summary(c.id)}</div>{/if}
         {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => j.pinned && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="sub pinned" class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
+          <div class="sub pinned" class:open={!!j.worker && isWs(j.worker)} class:error={!!problemOf(wsById(j.worker))} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
             oncontextmenu={(e) => openMenu(e, j, c.id)}
             onclick={(e) => { e.stopPropagation(); if (j.column === 'backlog') go({ k: 'crew', id: c.id, tab: 'board' }); else if (j.worker) go({ k: 'ws', id: j.worker }) }}
           >📌 {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.column === 'review' ? 'to review' : 'done')}</div>
@@ -99,7 +99,7 @@
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}" oncontextmenu={(e) => openMenu(e, j, c.id)}>{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
+          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}" class:open={!!j.worker && isWs(j.worker)} oncontextmenu={(e) => openMenu(e, j, c.id)}>{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
         {:else}
           {#if desk?.status === 'working' || desk?.status === 'waiting'}
             <div class="sub {desk.status}">{desk.activity || statusLabel(desk)}</div>
@@ -412,6 +412,12 @@
   .sub {
     -webkit-line-clamp: 1;
     line-clamp: 1;
+  }
+  /* The job whose chat is open. */
+  .sub.open {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
   }
   .sub.pinned {
     cursor: pointer;

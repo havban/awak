@@ -3074,6 +3074,9 @@ mod tests {
         gui.job_menu = first;
         shot(&gui, &out, "crew-job-menu");
         gui.job_menu = None;
+        // A job's chat open: its line in the sidebar is highlighted.
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "job-open");
         let _ = gui.update(Msg::AskFire);
         shot(&gui, &out, "crew-letgo");
         let _ = gui.update(Msg::CancelFire);

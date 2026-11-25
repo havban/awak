@@ -1241,7 +1241,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             let b = button(row![if j.pinned { text("📌").size(11) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
-                .style(btn("ghost"))
+                .style(btn(if self.job_open(j) { "" } else { "ghost" }))
                 .on_press(Msg::OpenJob(w.clone()));
             col = col.push(self.job_line(j, b, Msg::OpenJob(w)));
         }
@@ -1262,11 +1262,16 @@ Include the results of finished jobs. Use `awak job list` for your board."
             let b = button(row![text("📌").size(11), line].spacing(6))
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
-                .style(btn("ghost"))
+                .style(btn(if self.job_open(j) { "" } else { "ghost" }))
                 .on_press(open.clone());
             col = col.push(self.job_line(j, b, open));
         }
         col.into()
+    }
+
+    /// Whether a job's chat is the one on screen (its sidebar line shows it).
+    fn job_open(&self, j: &Job) -> bool {
+        self.page == Page::Workspace && j.worker.is_some() && j.worker == self.selected
     }
 
     /// A job's line in the sidebar; a right click opens its menu under it:
