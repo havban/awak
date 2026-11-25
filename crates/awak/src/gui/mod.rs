@@ -330,6 +330,17 @@ pub struct CharEdit {
     pub proposal: Option<crate::crew::Character>,
 }
 
+/// The boxes that complete `/commands` and `@files`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuggFor {
+    Composer,
+    /// A new job's title (completed at its end: a one-line box keeps its
+    /// cursor to itself).
+    JobTitle,
+    /// A new job's instructions.
+    JobPrompt,
+}
+
 /// Who gets a leaving crew member's unfinished jobs (None: stop them).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoverChoice(pub Option<String>, pub String);
@@ -546,6 +557,8 @@ pub struct Gui {
     pub sugg: Vec<String>,
     pub sugg_sel: usize,
     sugg_tok: (usize, usize),
+    /// Which box the suggestions are for.
+    pub sugg_for: SuggFor,
     pub quick: String,
     pub menu: bool,
     pub rename: String,
@@ -687,6 +700,7 @@ impl Gui {
             sugg: vec![],
             sugg_sel: 0,
             sugg_tok: (0, 0),
+            sugg_for: SuggFor::Composer,
             quick: String::new(),
             menu: false,
             rename: String::new(),
@@ -1056,19 +1070,32 @@ impl Gui {
         }
     }
 
-    /// Looks for a `/command` or `@path` at the composer's cursor and lists
-    /// what it completes to.
-    fn refresh_sugg(&mut self) {
+    /// Looks for a `/command` or `@path` at the cursor of a box (the
+    /// composer, or a new job's title or instructions) and lists what it
+    /// completes to, from the chat's folder or the crew member's.
+    fn refresh_sugg(&mut self, at: SuggFor) {
         self.sugg.clear();
-        let Some(w) = self.selected.as_ref().and_then(|id| self.app.get(id)) else { return };
-        let c = self.composer.cursor();
-        if c.selection.is_some() {
-            return;
-        }
-        let text = self.composer.text();
-        let off = text.split('\n').take(c.position.line).map(|l| l.len() + 1).sum::<usize>() + c.position.column;
+        self.sugg_for = at;
+        let cwd = match at {
+            SuggFor::Composer => self.selected.as_ref().and_then(|id| self.app.get(id)).map(|w| w.cwd),
+            _ => self.crew_sel.as_ref().and_then(|id| crate::crew::get(&self.app, id)).map(|c| c.cwd),
+        };
+        let Some(cwd) = cwd else { return };
+        let (text, off) = match at {
+            SuggFor::JobTitle => (self.job_title.clone(), self.job_title.len()),
+            _ => {
+                let content = if at == SuggFor::Composer { &self.composer } else { &self.job_prompt };
+                let c = content.cursor();
+                if c.selection.is_some() {
+                    return;
+                }
+                let text = content.text();
+                let off = text.split('\n').take(c.position.line).map(|l| l.len() + 1).sum::<usize>() + c.position.column;
+                (text, off)
+            }
+        };
         let Some((start, tok)) = crate::complete::token_at(&text, off) else { return };
-        let items = crate::complete::suggest(&self.app, &w.cwd, tok);
+        let items = crate::complete::suggest(&self.app, &cwd, tok);
         if items.len() == 1 && items[0] == tok {
             return;
         }
@@ -1077,23 +1104,49 @@ impl Gui {
         self.sugg_tok = (start, off.min(text.len()));
     }
 
-    /// Replaces the token being typed with suggestion `i`.
+    /// Replaces the token being typed with suggestion `i`, in the box the
+    /// suggestions are for.
     fn pick_sugg(&mut self, i: usize) {
         let Some(item) = self.sugg.get(i).cloned() else { return };
-        let text = self.composer.text();
+        let at = self.sugg_for;
+        let text = match at {
+            SuggFor::Composer => self.composer.text(),
+            SuggFor::JobPrompt => self.job_prompt.text(),
+            SuggFor::JobTitle => self.job_title.clone(),
+        };
         let (start, end) = self.sugg_tok;
         let (Some(a), Some(b)) = (text.get(..start), text.get(end..)) else { return };
         // A folder keeps completing; anything else ends with a space.
         let add = if item.ends_with('/') { item } else { format!("{item} ") };
         let new = format!("{a}{add}{b}");
-        let at = a.len() + add.len();
-        let line = new[..at].matches('\n').count();
-        let column = at - new[..at].rfind('\n').map_or(0, |i| i + 1);
-        self.composer = text_editor::Content::with_text(&new);
-        self.composer.move_to(text_editor::Cursor { position: text_editor::Position { line, column }, selection: None });
+        let pos = a.len() + add.len();
+        let line = new[..pos].matches('\n').count();
+        let column = pos - new[..pos].rfind('\n').map_or(0, |i| i + 1);
+        let cursor = text_editor::Cursor { position: text_editor::Position { line, column }, selection: None };
+        match at {
+            SuggFor::Composer => {
+                self.composer = text_editor::Content::with_text(&new);
+                self.composer.move_to(cursor);
+            }
+            SuggFor::JobPrompt => {
+                self.job_prompt = text_editor::Content::with_text(&new);
+                self.job_prompt.move_to(cursor);
+            }
+            SuggFor::JobTitle => self.job_title = new,
+        }
         self.sugg.clear();
         if add.ends_with('/') {
-            self.refresh_sugg();
+            self.refresh_sugg(at);
+        }
+    }
+
+    /// The box the suggestions are for, to give the focus back to.
+    fn sugg_box(&self) -> &'static str {
+        match self.sugg_for {
+            SuggFor::Composer => view::COMPOSER_ID,
+            SuggFor::JobPrompt => view::JOB_PROMPT_ID,
+            SuggFor::JobTitle if self.job_dialog => view::JOB_TITLE_DIALOG_ID,
+            SuggFor::JobTitle => view::JOB_TITLE_ID,
         }
     }
 
@@ -1372,7 +1425,7 @@ impl Gui {
             }
             Msg::Composer(a) => {
                 self.composer.perform(a);
-                self.refresh_sugg();
+                self.refresh_sugg(SuggFor::Composer);
             }
             Msg::SuggMove(d) => {
                 let n = self.sugg.len().max(1) as i32;
@@ -1381,7 +1434,7 @@ impl Gui {
             Msg::SuggPick(i) => {
                 self.pick_sugg(if i == usize::MAX { self.sugg_sel } else { i });
                 // A click on the list took the focus; give it back to the box.
-                return iced::widget::operation::focus(view::COMPOSER_ID);
+                return iced::widget::operation::focus(self.sugg_box());
             }
             Msg::SuggClose => self.sugg.clear(),
             Msg::Send => {
@@ -2013,6 +2066,22 @@ impl Gui {
     fn on_key(&mut self, e: keyboard::Event) -> Task<Msg> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = e else { return Task::none() };
         use keyboard::key::Named;
+        // A one-line title box keeps its keys: the list's go through here.
+        if !self.sugg.is_empty() && self.sugg_for == SuggFor::JobTitle {
+            match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowDown) => return self.update(Msg::SuggMove(1)),
+                keyboard::Key::Named(Named::ArrowUp) => return self.update(Msg::SuggMove(-1)),
+                keyboard::Key::Named(Named::Tab) => return self.update(Msg::SuggPick(usize::MAX)),
+                keyboard::Key::Named(Named::Escape) => {
+                    self.sugg.clear();
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
+        if key == keyboard::Key::Named(Named::Escape) && !self.sugg.is_empty() && self.sugg_for == SuggFor::JobPrompt {
+            return Task::none();
+        }
         if key == keyboard::Key::Named(Named::Escape) {
             self.job_dialog = false;
             self.job_menu = None;
@@ -2396,6 +2465,33 @@ mod tests {
             "Bash: gh api 'repos/acme/Instore/contents/Jenkinsfile' --jq '.content' | base64 -d | head -200".into(),
         ]);
         assert_eq!(stop_at(&gui), short, "the buttons moved");
+    }
+
+    /// The new-job form completes /commands like the message box: in the
+    /// title (Enter picks, it does not add the job yet) and in the
+    /// instructions, from the crew member's folder.
+    #[test]
+    fn job_form_completes() {
+        let app = sample_app(&std::env::temp_dir().join("awak-jobcomplete-test"));
+        crate::complete::learn(&app, "/home/dev/projects/shop", vec!["code-review".into(), "compact".into(), "security-review".into()]);
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        let jobs_before = app.jobs.lock().unwrap().len();
+        let _ = gui.update(Msg::JobTitle("/code".into()));
+        assert_eq!((gui.sugg_for, gui.sugg.first().map(String::as_str)), (SuggFor::JobTitle, Some("/code-review")));
+        let _ = gui.update(Msg::AddJob);
+        assert_eq!(gui.job_title, "/code-review ", "Enter picked the suggestion");
+        assert_eq!(app.jobs.lock().unwrap().len(), jobs_before, "and did not add the job");
+        assert!(gui.sugg.is_empty());
+
+        let _ = gui.update(Msg::JobDialog(true));
+        for c in "/comp".chars() {
+            let _ = gui.update(Msg::JobPrompt(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
+        }
+        assert_eq!((gui.sugg_for, gui.sugg.first().map(String::as_str)), (SuggFor::JobPrompt, Some("/compact")));
+        let _ = gui.update(Msg::SuggPick(usize::MAX));
+        assert_eq!(gui.job_prompt.text().trim_end(), "/compact");
     }
 
     /// "Pin to sidebar" on the new-job form: the job starts pinned; off,

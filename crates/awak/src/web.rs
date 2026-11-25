@@ -106,6 +106,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/suggest", post(suggest))
         .route("/api/crew/{id}/memory", post(memory))
         .route("/api/crew/{id}/look", post(new_look))
+        .route("/api/crew/{id}/complete", post(crew_complete))
         .route("/api/crew/{id}/character/suggest", post(character_suggest))
         .route("/api/crew/{id}/character", post(character_set))
         .route("/api/crew/{id}/folder", post(crew_folder))
@@ -413,6 +414,14 @@ async fn complete(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
     let app = web.app.clone();
     let items = tokio::task::spawn_blocking(move || crate::complete::suggest(&app, &w.cwd, &b.token)).await.map_err(bad)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Suggestions for the new-job form: like a chat's, from the crew member's folder.
+async fn crew_complete(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CompleteBody>) -> Res<Json<Value>> {
+    let c = crew::get(&web.app, &id).ok_or_else(|| missing("crew member"))?;
+    let app = web.app.clone();
+    let items = tokio::task::spawn_blocking(move || crate::complete::suggest(&app, &c.cwd, &b.token)).await.map_err(bad)?;
     Ok(Json(json!({ "items": items })))
 }
 

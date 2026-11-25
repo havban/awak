@@ -344,9 +344,15 @@ impl Gui {
                     return iced::widget::operation::snap_to_end(super::view::LOG_ID);
                 }
             }
-            Msg::JobTitle(s) => self.job_title = s,
+            Msg::JobTitle(s) => {
+                self.job_title = s;
+                self.refresh_sugg(super::SuggFor::JobTitle);
+            }
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
-            Msg::JobPrompt(a) => self.job_prompt.perform(a),
+            Msg::JobPrompt(a) => {
+                self.job_prompt.perform(a);
+                self.refresh_sugg(super::SuggFor::JobPrompt);
+            }
             Msg::JobPin(on) => self.job_pin = on,
             Msg::JobDialog(open) => {
                 self.job_dialog = open;
@@ -355,6 +361,10 @@ impl Gui {
                 }
             }
             Msg::AddJob => {
+                // Enter in the title with suggestions open picks one.
+                if !self.sugg.is_empty() && self.sugg_for == super::SuggFor::JobTitle {
+                    return self.update(Msg::SuggPick(usize::MAX));
+                }
                 let Some(c) = self.crew().cloned() else { return Task::none() };
                 match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone()) {
                     Ok(j) => {
@@ -942,7 +952,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
         container(
             column![
                 row![
-                    text_input("New job: a short title", &self.job_title)
+                    text_input("New job: a short title (/ for skills, @ for files)", &self.job_title)
+                        .id(super::view::JOB_TITLE_ID)
                         .on_input(Msg::JobTitle)
                         .on_submit(Msg::AddJob)
                         .size(14)
@@ -952,6 +963,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
+                if self.job_dialog { Column::new().into() } else { self.suggestions(super::SuggFor::JobTitle) },
                 self.job_account_picker(c),
             ]
             .spacing(6),
@@ -973,11 +985,23 @@ Include the results of finished jobs. Use `awak job list` for your board."
     /// large box. Closing it keeps what was typed.
     pub(super) fn job_dialog_view(&self) -> Option<Element<'_, Msg>> {
         let c = self.crew()?;
+        let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::JobPrompt;
         let editor = text_editor(&self.job_prompt)
             .id(super::view::JOB_PROMPT_ID)
             .placeholder(format!("Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell {} in Chat.", c.name))
             .on_action(Msg::JobPrompt)
-            .key_binding(|kp| {
+            .key_binding(move |kp| {
+                use iced::keyboard::{Key, key::Named};
+                let focused = matches!(kp.status, text_editor::Status::Focused { .. });
+                if focused && suggesting {
+                    match kp.key {
+                        Key::Named(Named::ArrowDown) => return Some(text_editor::Binding::Custom(Msg::SuggMove(1))),
+                        Key::Named(Named::ArrowUp) => return Some(text_editor::Binding::Custom(Msg::SuggMove(-1))),
+                        Key::Named(Named::Tab | Named::Enter) if !kp.modifiers.shift() => return Some(text_editor::Binding::Custom(Msg::SuggPick(usize::MAX))),
+                        Key::Named(Named::Escape) => return Some(text_editor::Binding::Custom(Msg::SuggClose)),
+                        _ => {}
+                    }
+                }
                 if super::is_paste(&kp) {
                     Some(text_editor::Binding::Custom(Msg::Paste(super::Field::JobPrompt)))
                 } else {
@@ -990,8 +1014,10 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .style(editor_style);
         let body = column![
             text(format!("New job for {}", c.name)).font(BOLD).size(17),
-            text_input("A short title", &self.job_title).on_input(Msg::JobTitle).size(14).style(input_style),
+            text_input("A short title", &self.job_title).id(super::view::JOB_TITLE_DIALOG_ID).on_input(Msg::JobTitle).size(14).style(input_style),
+            self.suggestions(super::SuggFor::JobTitle),
             self.job_account_picker(c),
+            self.suggestions(super::SuggFor::JobPrompt),
             editor,
             row![space().width(Length::Fill), small("Close", "ghost", Msg::JobDialog(false)), small("Add to backlog", "primary", Msg::AddJob)].spacing(8),
         ]

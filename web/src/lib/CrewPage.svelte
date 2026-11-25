@@ -7,6 +7,8 @@
   import Chat from './Chat.svelte'
   import Board from './Board.svelte'
   import Avatar from './Avatar.svelte'
+  import Suggestions from './Suggestions.svelte'
+  import { Completer } from './completer.svelte'
 
   let { crew, tab }: { crew: Crew; tab: CrewTab } = $props()
 
@@ -20,6 +22,12 @@
   /** New jobs start pinned to the sidebar: the last choice, kept in this browser. */
   let pinNew = $state((() => { try { return localStorage.getItem('awak.pinNewJobs') === '1' } catch { return false } })())
   $effect(() => { try { localStorage.setItem('awak.pinNewJobs', pinNew ? '1' : '0') } catch { /* private mode */ } })
+  // `/` and `@` completion in the job's title and instructions, from the crew member's folder.
+  let titleBox = $state<HTMLInputElement>()
+  let detailsBox = $state<HTMLTextAreaElement>()
+  const titleC = new Completer(() => `/api/crew/${crew.id}/complete`, () => title, (t) => (title = t))
+  const detailsC = new Completer(() => `/api/crew/${crew.id}/complete`, () => details, (t) => (details = t))
+
   /** The new job's dialog, for instructions longer than a title. */
   let dlg = $state<HTMLDialogElement>()
   const lines = $derived(details.trim() ? details.trim().split('\n').length : 0)
@@ -182,10 +190,12 @@
       {#if !archived}
         <form class="card add" onsubmit={addJob}>
           <div class="addrow">
-            <input bind:value={title} placeholder={`New job for ${crew.name}`} />
+            <input bind:value={title} bind:this={titleBox} placeholder={`New job for ${crew.name} (/ for skills, @ for files)`} autocomplete="off"
+              oninput={() => titleC.refresh(titleBox)} onkeydown={(e) => titleC.key(e, titleBox)} onblur={() => setTimeout(() => (titleC.sugg = []), 150)} />
             <button type="button" class="small" title="Write the instructions in a larger box" onclick={() => dlg?.showModal()}>✎ {lines ? `Instructions · ${lines} line${lines === 1 ? '' : 's'}` : 'Instructions…'}</button>
             <button class="primary small" disabled={!title.trim()}>Add to backlog</button>
           </div>
+          <Suggestions c={titleC} onpick={(i) => titleC.pick(i, titleBox)} />
           {#if title.trim()}
             <div class="addrow">
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
@@ -197,12 +207,15 @@
         <dialog class="jobdlg" bind:this={dlg} onclick={(e) => e.target === dlg && dlg?.close()}>
           <form class="add" onsubmit={addJob}>
             <h3>New job for {crew.name}</h3>
-            <input bind:value={title} placeholder="A short title" />
+            <input bind:value={title} placeholder="A short title" autocomplete="off"
+              oninput={(e) => titleC.refresh(e.currentTarget)} onkeydown={(e) => titleC.key(e, e.currentTarget)} onblur={() => setTimeout(() => (titleC.sugg = []), 150)} />
             <div class="addrow">
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
               <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
             </div>
-            <textarea bind:value={details} use:attachable placeholder={`Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell ${crew.name} in Chat.`}></textarea>
+            <Suggestions c={detailsC} onpick={(i) => detailsC.pick(i, detailsBox)} />
+            <textarea bind:value={details} bind:this={detailsBox} use:attachable autocomplete="off"
+              oninput={() => detailsC.refresh(detailsBox)} onkeydown={(e) => detailsC.key(e, detailsBox)} onblur={() => setTimeout(() => (detailsC.sugg = []), 150)} placeholder={`Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell ${crew.name} in Chat.`}></textarea>
             <div class="btns">
               <button type="button" class="small ghost" onclick={() => dlg?.close()}>Close</button>
               <button class="primary small" disabled={!title.trim()}>Add to backlog</button>

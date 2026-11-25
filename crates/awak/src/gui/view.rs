@@ -17,6 +17,8 @@ pub const LOG_ID: &str = "chat-log";
 pub(super) const COMPOSER_ID: &str = "composer";
 pub(super) const JOB_PROMPT_ID: &str = "job-prompt";
 pub(super) const TITLE_ID: &str = "chat-title";
+pub(super) const JOB_TITLE_ID: &str = "job-title";
+pub(super) const JOB_TITLE_DIALOG_ID: &str = "job-title-dialog";
 
 pub(super) const BG: Color = color!(0x16181d);
 pub(super) const PANEL: Color = color!(0x1c1f26);
@@ -656,7 +658,7 @@ impl Gui {
             .on_scroll(|v| Msg::LogScrolled(v.absolute_offset_reversed().y < 48.0))
             .height(Length::Fill);
 
-        let suggesting = !self.sugg.is_empty();
+        let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::Composer;
         // ↑ in an empty box: the last queued message back, to edit it.
         let recall = self.composer.text().trim().is_empty() && log.is_some_and(|l| !l.pending.is_empty());
         let editor = text_editor(&self.composer)
@@ -694,7 +696,7 @@ impl Gui {
             });
         let send = button(text("Send").font(BOLD)).padding([10, 18]).style(btn("primary")).on_press(Msg::Send);
         let composer = container(
-            container(container(column![self.attached_view(), self.suggestions(), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
+            container(container(column![self.attached_view(), self.suggestions(super::SuggFor::Composer), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
                 .center_x(Length::Fill),
         )
         .padding([10, 16])
@@ -886,12 +888,12 @@ impl Gui {
             .into()
     }
 
-    /// The completion list above the composer (empty when closed).
-    fn suggestions(&self) -> Element<'_, Msg> {
+    /// The completion list for a box (empty when closed or for another).
+    pub(super) fn suggestions(&self, at: super::SuggFor) -> Element<'_, Msg> {
         // Always a Column, list or not: swapping the widget kind here made
         // iced rebuild the composer's state and drop its keyboard focus.
         let mut col = Column::new().spacing(2);
-        if self.sugg.is_empty() {
+        if self.sugg.is_empty() || self.sugg_for != at {
             return col.into();
         }
         for (i, s) in self.sugg.iter().enumerate() {
