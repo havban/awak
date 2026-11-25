@@ -230,8 +230,15 @@ pub fn undelivered(app: &Shared, id: &str) -> Vec<(String, String, Option<String
 /// sent anew), starting Claude. Their number.
 pub fn redeliver(app: &Shared, id: &str) -> usize {
     let Some(w) = app.get(id) else { return 0 };
-    if w.kind != Kind::Chat || running(app, id) {
+    if w.kind != Kind::Chat {
         return 0;
+    }
+    // A Claude started again already: what the last one never got goes to
+    // this one (what waits in its queue goes when its turn ends).
+    if running(app, id) {
+        let queued: Vec<String> = app.procs.lock().unwrap().get(id).map(|p| p.held.iter().map(|(u, _)| u.clone()).collect()).unwrap_or_default();
+        let lost: Vec<String> = undelivered(app, id).into_iter().map(|(u, _, _)| u).filter(|u| !queued.contains(u) && !with_claude(app, id, u)).collect();
+        return lost.iter().filter(|u| send_now(app, id, u)).count();
     }
     let lost = undelivered(app, id);
     for (u, text, from) in &lost {
@@ -380,19 +387,19 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
         match procs.get_mut(id) {
             Some(p) => {
                 let i = match uuid {
-                    Some(u) => p.held.iter().position(|(x, _)| x == u)?,
-                    None => p.held.len().checked_sub(1)?,
+                    Some(u) => p.held.iter().position(|(x, _)| x == u),
+                    None => p.held.len().checked_sub(1),
                 };
-                let (u, msg) = p.held.remove(i)?;
-                Some((u, msg["message"]["content"].as_str().unwrap_or("").to_string()))
+                i.and_then(|i| p.held.remove(i)).map(|(u, msg)| (u, msg["message"]["content"].as_str().unwrap_or("").to_string()))
             }
             None => None,
         }
     };
-    // Claude is not running: one it never read (not delivered).
+    // Claude is not running, or this one never got it (it was started
+    // again): one it never read, from the log.
     let (u, text) = match taken {
         Some(t) => t,
-        None if !running(app, id) => {
+        None if !running(app, id) || uuid.is_some_and(|u| !with_claude(app, id, u)) => {
             let lost = undelivered(app, id);
             let (u, text, _) = match uuid {
                 Some(u) => lost.into_iter().find(|(x, _, _)| x == u)?,
@@ -406,17 +413,44 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
     Some(text)
 }
 
+/// Whether a message went to the Claude running now (it may not have read
+/// it yet), from the log: sent at once, or later from the queue, and not to
+/// a Claude that stopped since.
+fn with_claude(app: &Shared, id: &str, uuid: &str) -> bool {
+    let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return false };
+    let mut sent = false;
+    for v in log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if v["type"] == "awak_exit" {
+            sent = false;
+        } else if v["uuid"] == uuid && (v["type"] == "awak_sent" || (v["type"] == "awak_user" && v["held"] == false)) {
+            sent = true;
+        }
+    }
+    sent
+}
+
 /// Gives a waiting message to Claude now, without stopping anything: Claude
 /// reads it at its next chance (when its current step ends). Interrupting
-/// would also stop its background work. False if Claude has it already.
+/// would also stop its background work. A message the log has as waiting
+/// but this Claude never got (it was started again) goes too. False if
+/// Claude has it already.
 pub fn send_now(app: &Shared, id: &str, uuid: &str) -> bool {
     let msg = {
         let mut procs = app.procs.lock().unwrap();
         let Some(p) = procs.get_mut(id) else { return false };
-        let Some(i) = p.held.iter().position(|(x, _)| x == uuid) else { return false };
-        p.held.remove(i).map(|(_, m)| m)
+        match p.held.iter().position(|(x, _)| x == uuid) {
+            Some(i) => p.held.remove(i).map(|(_, m)| m),
+            None => None,
+        }
     };
-    let Some(msg) = msg else { return false };
+    let msg = match msg {
+        Some(m) => m,
+        None if !with_claude(app, id, uuid) => {
+            let Some((_, text, _)) = undelivered(app, id).into_iter().find(|(x, _, _)| x == uuid) else { return false };
+            json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}})
+        }
+        None => return false,
+    };
     app.record(id, json!({"type": "awak_sent", "uuid": uuid}));
     write(app, id, msg)
 }
@@ -1147,6 +1181,25 @@ mod tests {
         assert!(to_claude(&mut rx).is_empty());
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         assert!(log.contains("\"type\":\"awak_sent\""));
+
+        // Claude was started again: its queue is empty, but the log has a
+        // message waiting. Send now and Edit still work, from the log.
+        app.procs.lock().unwrap().get_mut("w1").unwrap().held.clear();
+        let _ = to_claude(&mut rx);
+        app.record("w1", json!({"type": "awak_user", "text": "fix first in lower env", "uuid": "lost-1", "held": true}));
+        assert!(send_now(&app, "w1", "lost-1"), "not with Claude: it goes now");
+        assert_eq!(to_claude(&mut rx), ["fix first in lower env"]);
+        assert!(!send_now(&app, "w1", "lost-1"), "now Claude has it");
+        app.record("w1", json!({"type": "awak_user", "text": "edit me", "uuid": "lost-2", "held": true}));
+        assert_eq!(unqueue(&app, "w1", Some("lost-2")).as_deref(), Some("edit me"));
+        // Given to a Claude that stopped since: the new one gets it.
+        app.record("w1", json!({"type": "awak_user", "text": "to the old Claude", "uuid": "old-1", "held": false}));
+        assert!(!send_now(&app, "w1", "old-1"), "with Claude");
+        app.record("w1", json!({"type": "awak_exit", "ok": true}));
+        // (This fake Claude never says what it read, so the others since its
+        // last answer go again too.)
+        assert!(redeliver(&app, "w1") >= 1, "the Claude running now gets it");
+        assert!(to_claude(&mut rx).contains(&"to the old Claude".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1452,13 +1452,13 @@ impl Gui {
                         self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
                         return iced::widget::operation::focus(view::COMPOSER_ID);
                     }
-                    None => return Task::done(Msg::Toast("Claude has already read it.".into())),
+                    None => return Task::done(Msg::Toast("Claude already has it; it reads it next.".into())),
                 }
             }
             Msg::SendNow(uuid) => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 if !crate::chat::send_now(&self.app, &id, &uuid) {
-                    return Task::done(Msg::Toast("Claude has already read it.".into()));
+                    return Task::done(Msg::Toast("Claude already has it; it reads it next.".into()));
                 }
             }
             Msg::EditTitle(on) => {

@@ -389,7 +389,7 @@ struct QueuedBody {
 /// is the answer), or sent now.
 async fn queued(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<QueuedBody>) -> Res<Json<Value>> {
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
-    let gone = || (StatusCode::CONFLICT, "Claude has already read it.".to_string());
+    let gone = || (StatusCode::CONFLICT, "Claude already has it; it reads it next.".to_string());
     match b.action.as_str() {
         "edit" => Ok(Json(json!({"text": crate::chat::unqueue(&web.app, &w.id, b.uuid.as_deref()).ok_or_else(gone)?}))),
         "send-now" => {
