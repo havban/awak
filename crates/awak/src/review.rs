@@ -349,6 +349,7 @@ pub async fn run(app: Shared) {
         if let Err(e) = ensure_daily_log(&app).await {
             tracing::warn!("daily review log: {e:#}");
         }
+        tidy(&app);
         if n % 5 == 0 {
             check(&app).await;
         }
@@ -393,6 +394,18 @@ pub async fn check(app: &Shared) {
         if let Err(e) = approve(app, &r).await {
             tracing::warn!("approve {}: {e:#}", r.url);
             app.notify(r.workspace.as_deref(), "Could not approve".into(), format!("{}: {e:#}", r.url));
+        }
+    }
+}
+
+/// Approved reviews leave the Reviews list; their chats are archived once
+/// done (not while posting the result), so they stay findable there.
+fn tidy(app: &Shared) {
+    use crate::app::Status;
+    let done = load(app).into_iter().filter(|r| r.state == State::Approved && Utc::now() - r.updated_at > chrono::Duration::minutes(1));
+    for w in done.filter_map(|r| r.workspace).filter_map(|w| app.get(&w)) {
+        if !w.archived && matches!(w.status, Status::Idle | Status::Stopped) && w.pending.is_empty() {
+            crate::ops::archive(app, &w.id, true);
         }
     }
 }

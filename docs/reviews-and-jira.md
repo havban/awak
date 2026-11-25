@@ -3,7 +3,7 @@
 ## Reviews that approve once the author fixes them
 
 Reviews have their own sidebar section, apart from the crew and the
-workspaces. Press **+ Review** and paste the pull request link. Optionally
+workspaces. Press **+ Review** and paste the pull request link. Optionally,
 add a Slack or Teams link where the result should be posted too.
 
 1. awak opens a chat for it (`review <repo>#<n>`) and sends it
@@ -17,7 +17,9 @@ add a Slack or Teams link where the result should be posted too.
    minutes. It never runs the review again, so nothing can loop. Once the
    author has resolved every blocking comment from that review, awak
    approves the PR. The chat then posts that to the Slack or Teams link,
-   once. The sidebar shows how many comments are still open.
+   once. Meanwhile the review shows as **monitoring**, with how many
+   comments are still open. Approved reviews leave the list, and their chats
+   go to Archived once they are done.
    A merged or closed PR ends the watch.
 3. If the findings were not posted as comments, awak cannot tell when they
    are fixed, and it tells you instead.

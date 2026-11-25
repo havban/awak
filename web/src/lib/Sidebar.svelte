@@ -17,22 +17,23 @@
       .join(' · ')
   }
   const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && !w.archived && !w.review))
-  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived && !w.review))
+  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived))
 
-  // Reviews: open ones and those finished in the last three days; older fold.
-  const recent = (r: Review) => r.state === 'reviewing' || r.state === 'waiting_fix' || Date.now() - Date.parse(r.updated_at) < 3 * 864e5
-  const shownReviews = $derived(s.reviews.filter((r) => !r.dismissed).slice().reverse())
-  const currentReviews = $derived(shownReviews.filter(recent))
-  const oldReviews = $derived(shownReviews.filter((r) => !recent(r)))
+  // Open reviews on the list; finished ones (approved, commented, closed)
+  // under History, newest first, their chats archived once done.
+  const open = (r: Review) => r.state === 'reviewing' || r.state === 'waiting_fix'
+  const shownReviews = $derived(s.reviews.filter((r) => !r.dismissed).slice().sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)))
+  const currentReviews = $derived(shownReviews.filter(open))
+  const oldReviews = $derived(shownReviews.filter((r) => !open(r)))
   let showOldReviews = $state(false)
   /** The chats under Reviews that are no single review's: the daily log. */
-  const reviewChats = $derived(s.workspaces.filter((w) => w.review && !w.archived && !s.reviews.some((r) => r.workspace === w.id)))
+  const reviewChats = $derived(s.workspaces.filter((w) => w.review && !w.archived && !s.reviews.some((r) => r.workspace === w.id && !r.dismissed)))
   let reviewUrl = $state<string | null>(null)
   let reviewReply = $state('')
-  const reviewLabel = (r: Review) => (r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `${r.blockers[0]} of ${r.blockers[1]} open` : REVIEW_STATE[r.state][1])
+  const reviewLabel = (r: Review) => (r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open` : REVIEW_STATE[r.state][1])
   const REVIEW_STATE: Record<Review['state'], [string, string]> = {
     reviewing: ['●', 'reviewing'],
-    waiting_fix: ['◌', 'waiting for fixes'],
+    waiting_fix: ['◌', 'monitoring'],
     approved: ['✓', 'approved'],
     commented: ['✎', 'commented'],
     closed: ['×', 'closed'],
@@ -174,7 +175,7 @@
         <!-- svelte-ignore a11y_autofocus -->
         <input bind:value={reviewUrl} placeholder="Pull request link" autocomplete="off" autofocus />
         <div class="reviewline">
-          <input bind:value={reviewReply} placeholder="Post result to: Slack/Teams link (optional)" autocomplete="off" />
+          <input bind:value={reviewReply} placeholder="Slack/Teams link (optional)" autocomplete="off" />
           <button class="primary small">Review</button>
         </div>
       </form>
@@ -196,10 +197,10 @@
     {#each currentReviews as r (r.url)}
       {@render reviewItem(r)}
     {:else}
-      {#if reviewUrl === null && !oldReviews.length}<p class="none">+ Review a PR: approved once nothing blocks, checked again when the author pushes fixes.</p>{/if}
+      {#if reviewUrl === null}<p class="none">+ Review a PR: approved once nothing blocks, checked again when the author pushes fixes.</p>{/if}
     {/each}
     {#if oldReviews.length}
-      <button class="ghost small gone" onclick={() => (showOldReviews = !showOldReviews)}>{showOldReviews ? '▾' : '▸'} Older ({oldReviews.length})</button>
+      <button class="ghost small gone" onclick={() => (showOldReviews = !showOldReviews)}>{showOldReviews ? '▾' : '▸'} History ({oldReviews.length})</button>
       {#if showOldReviews}
         {#each oldReviews as r (r.url)}{@render reviewItem(r)}{/each}
       {/if}
@@ -602,5 +603,5 @@
   .rmark.reviewing, .rstate.reviewing { color: var(--blue, #7fb5ff); }
   .rmark.waiting_fix, .rstate.waiting_fix { color: var(--orange, #f0a04b); }
   .rmark.approved, .rstate.approved { color: var(--green, #6fcf8e); }
-  .rstate { font-size: 11.5px; color: var(--muted); }
+  .rstate { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 </style>

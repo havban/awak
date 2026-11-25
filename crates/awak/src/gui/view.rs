@@ -112,6 +112,51 @@ pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> butt
 }
 
 pub(super) const REVIEW_BOX_ID: &str = "review-box";
+pub(super) const PROMPTS_FILTER_ID: &str = "prompts-filter";
+
+/// The id of a message in the chat log (its container), to scroll to it.
+fn item_id(i: usize) -> iced::widget::Id {
+    iced::widget::Id::from(format!("chat-item-{i}"))
+}
+
+/// Scrolls the chat log so message `i` is near the top. The log's layout
+/// is unscrolled during an operation, so the message's place in it is its
+/// top less the content's.
+pub(super) fn scroll_to_item(i: usize) -> iced::Task<Msg> {
+    use iced::advanced::widget::operation::{Operation, Outcome, scrollable::AbsoluteOffset};
+    use iced::{Rectangle, Vector};
+    struct Find {
+        item: iced::widget::Id,
+        log: iced::widget::Id,
+        content: Option<f32>,
+        at: Option<f32>,
+    }
+    impl Operation for Find {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+            if id == Some(&self.item) {
+                self.at = Some(bounds.y);
+            }
+        }
+        fn scrollable(&mut self, id: Option<&iced::widget::Id>, _b: Rectangle, content: Rectangle, _t: Vector, _s: &mut dyn iced::advanced::widget::operation::Scrollable) {
+            if id == Some(&self.log) {
+                self.content = Some(content.y);
+            }
+        }
+        fn finish(&self) -> Outcome<()> {
+            match (self.content, self.at) {
+                (Some(c), Some(a)) => Outcome::Chain(Box::new(iced::advanced::widget::operation::scrollable::scroll_to(
+                    self.log.clone(),
+                    AbsoluteOffset { x: None, y: Some((a - c - 12.0).max(0.0)) },
+                ))),
+                _ => Outcome::None,
+            }
+        }
+    }
+    iced::advanced::widget::operate(Find { item: item_id(i), log: iced::widget::Id::new(LOG_ID), content: None, at: None }).discard()
+}
 
 pub(super) fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
     button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
@@ -226,7 +271,7 @@ impl Gui {
             list = list.push(self.ws_card(w));
         }
         // Archived workspaces: folded, out of the way.
-        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived && !w.review).collect();
+        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived).collect();
         if !archived.is_empty() {
             let arrow = if self.show_archived_ws { "▾" } else { "▸" };
             list = list.push(
@@ -299,7 +344,7 @@ impl Gui {
                         .size(13)
                         .padding([5, 8]),
                     row![
-                        iced::widget::text_input("Post result to: Slack/Teams link (optional)", &self.review_reply)
+                        iced::widget::text_input("Slack/Teams link (optional)", &self.review_reply)
                             .on_input(Msg::ReviewReply)
                             .on_submit(Msg::ReviewOpen)
                             .size(12.5)
@@ -313,20 +358,22 @@ impl Gui {
                 .padding([0, 6]),
             );
         }
-        let recent = chrono::Utc::now() - chrono::Duration::days(3);
-        let shown: Vec<&crate::review::Review> = self.reviews.iter().filter(|r| !r.dismissed).rev().collect();
-        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix) || r.updated_at > recent);
+        // Open ones on the list; finished ones (approved, commented, closed)
+        // under History, newest first, their chats archived once done.
+        let mut shown: Vec<&crate::review::Review> = self.reviews.iter().filter(|r| !r.dismissed).collect();
+        shown.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix));
         let line = |r: &crate::review::Review| -> Element<'_, Msg> {
             let (mark, label, color) = match r.state {
                 R::Reviewing => ("●", "reviewing", BLUE),
-                R::WaitingFix => ("◌", "waiting for fixes", ORANGE),
+                R::WaitingFix => ("◌", "monitoring", ORANGE),
                 R::Approved => ("✓", "approved", GREEN),
                 R::Commented => ("✎", "commented", MUTED),
                 R::Closed => ("×", "closed", MUTED),
             };
             let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
             let label = match (r.state, r.blockers) {
-                (R::WaitingFix, Some((open, total))) if total > 0 => format!("{open} of {total} open"),
+                (R::WaitingFix, Some((open, total))) if total > 0 => format!("monitoring · {open}/{total} open"),
                 _ => label.to_string(),
             };
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
@@ -346,7 +393,7 @@ impl Gui {
                 .align_y(Alignment::Center)
                 .into()
         };
-        if current.is_empty() && old.is_empty() && self.review_box.is_none() {
+        if current.is_empty() && self.review_box.is_none() {
             col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(11.5)).padding([0, 10]));
         }
         for r in current {
@@ -354,7 +401,7 @@ impl Gui {
         }
         if !old.is_empty() {
             let arrow = if self.show_old_reviews { "▾" } else { "▸" };
-            col = col.push(button(muted(format!("{arrow} Older ({})", old.len())).size(11.5)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ToggleOldReviews));
+            col = col.push(button(muted(format!("{arrow} History ({})", old.len())).size(11.5)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ToggleOldReviews));
             if self.show_old_reviews {
                 for r in old {
                     col = col.push(line(r));
@@ -362,7 +409,7 @@ impl Gui {
             }
         }
         // The chats under Reviews that are not one review's: the daily log.
-        for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id))) {
+        for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)) {
             col = col.push(self.ws_card(w));
         }
         col.into()
@@ -719,7 +766,9 @@ impl Gui {
         let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
         if let Some(log) = log {
             for (i, it) in log.items.iter().enumerate() {
-                items = items.push(self.chat_item(w, log, i, it));
+                let el = self.chat_item(w, log, i, it);
+                // Your messages can be jumped to (Your prompts tab).
+                items = items.push(if matches!(it, Item::User { .. }) { container(el).id(item_id(i)).into() } else { el });
             }
             if let Some(d) = &log.draft {
                 items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
@@ -807,8 +856,9 @@ impl Gui {
         if writable {
             // Always a row (the panel empty when closed), so the chat keeps
             // its scroll and the message box its focus.
-            let panel: Element<Msg> = match (self.outputs_open, log) {
-                (true, Some(l)) => self.outputs_panel(l),
+            let panel: Element<Msg> = match log {
+                Some(l) if self.outputs_open => self.outputs_panel(l),
+                Some(l) if self.prompts_open => self.prompts_panel(l),
                 _ => Column::new().into(),
             };
             column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), composer].into()
@@ -832,9 +882,59 @@ impl Gui {
         .style(btn(if open { "" } else { "ghost" }))
         .on_press(Msg::ToggleOutputs);
         let tab = iced::widget::tooltip(tab, container(text("Outputs: links and files this chat made").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
-        container(column![tab].spacing(4).padding([8, 3]))
+        let mine = log.map_or(0, |l| l.items.iter().filter(|i| matches!(i, Item::User { .. })).count());
+        let on = self.prompts_open;
+        let prompts = button(
+            column![text("💬").size(16), text(if mine > 0 { mine.to_string() } else { String::new() }).size(10.5).color(if on { FG } else { MUTED })]
+                .spacing(2)
+                .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 2])
+        .style(btn(if on { "" } else { "ghost" }))
+        .on_press(Msg::TogglePrompts);
+        let prompts = iced::widget::tooltip(prompts, container(text("Your prompts in this chat: find one and jump to it").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+        container(column![tab, prompts].spacing(4).padding([8, 3]))
             .width(40)
             .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// Every message you sent in this chat, newest first, filtered by what
+    /// is typed; a click scrolls the chat to it, ⧉ copies it.
+    fn prompts_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
+        let head = row![text("YOUR PROMPTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::TogglePrompts)].align_y(Alignment::Center);
+        let filter = iced::widget::text_input("Find…", &self.prompts_filter).id(PROMPTS_FILTER_ID).on_input(Msg::PromptsFilter).size(13).padding([5, 8]);
+        let words: Vec<String> = self.prompts_filter.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let mut list = Column::new().spacing(2);
+        let mut n = 0;
+        for (i, it) in log.items.iter().enumerate().rev() {
+            let Item::User { shown, text: full, .. } = it else { continue };
+            let hay = full.to_lowercase();
+            if !words.iter().all(|w| hay.contains(w)) {
+                continue;
+            }
+            n += 1;
+            let shown = if shown.trim().is_empty() { full } else { shown };
+            let line = button(text(crate::app::shorten(&shown.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5))
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(btn("ghost"))
+                .on_press(Msg::JumpTo(i));
+            list = list.push(row![line, button(muted("⧉").size(12)).padding([4, 6]).style(btn("ghost")).on_press(Msg::CopyItem(i))].align_y(Alignment::Start));
+        }
+        if n == 0 {
+            list = list.push(muted(if words.is_empty() { "Nothing sent yet." } else { "No prompt has those words." }).size(12.5));
+        }
+        container(column![head, filter, scrollable(list).height(Length::Fill)].spacing(8))
+            .width(320)
+            .height(Length::Fill)
+            .padding([10, 10])
             .style(|_| container::Style {
                 background: Some(PANEL.into()),
                 border: Border { color: BORDER, width: 1.0, radius: Radius::default() },

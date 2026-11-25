@@ -195,6 +195,10 @@ pub enum Msg {
     RenameInput(String),
     /// Show or hide the chat's Outputs panel (links and files it made).
     ToggleOutputs,
+    /// The Your prompts tab: open or close, its filter, jump to a message.
+    TogglePrompts,
+    PromptsFilter(String),
+    JumpTo(usize),
     /// Take an attached file out of the message being written.
     Unattach(std::path::PathBuf),
     /// A queued message back into the message box (its id, or the last).
@@ -579,6 +583,9 @@ pub struct Gui {
     pub rename: String,
     /// The Outputs panel is open (right of the chat).
     pub outputs_open: bool,
+    /// The chat's Your prompts panel is open, and what it is filtered by.
+    pub prompts_open: bool,
+    pub prompts_filter: String,
     /// The header's title is being edited (into `rename`).
     pub title_edit: bool,
     pub model: String,
@@ -733,6 +740,8 @@ impl Gui {
             menu: false,
             rename: String::new(),
             outputs_open: false,
+            prompts_open: false,
+            prompts_filter: String::new(),
             title_edit: false,
             model: String::new(),
             confirm_delete: false,
@@ -1536,7 +1545,19 @@ impl Gui {
                 }
             }
             Msg::RenameInput(s) => self.rename = s,
-            Msg::ToggleOutputs => self.outputs_open = !self.outputs_open,
+            Msg::ToggleOutputs => {
+                self.outputs_open = !self.outputs_open;
+                self.prompts_open = false;
+            }
+            Msg::TogglePrompts => {
+                self.prompts_open = !self.prompts_open;
+                self.outputs_open = false;
+                if self.prompts_open {
+                    return iced::widget::operation::focus(view::PROMPTS_FILTER_ID);
+                }
+            }
+            Msg::PromptsFilter(v) => self.prompts_filter = v,
+            Msg::JumpTo(i) => return view::scroll_to_item(i),
             Msg::Unattach(p) => {
                 let path = p.display().to_string();
                 let text: Vec<String> = self
@@ -3151,6 +3172,26 @@ mod tests {
         gui.outputs_open = true;
         shot(&gui, &out, "outputs");
         gui.outputs_open = false;
+        let _ = gui.update(Msg::TogglePrompts);
+        shot(&gui, &out, "prompts");
+        let _ = gui.update(Msg::PromptsFilter("jenkins".into()));
+        shot(&gui, &out, "prompts-filtered");
+        let _ = gui.update(Msg::TogglePrompts);
+        // Reviews: open ones listed, finished ones under History.
+        let now = chrono::Utc::now();
+        let rv = |n: u64, state: &str, title: &str, by: &str, blockers: serde_json::Value| serde_json::from_value::<crate::review::Review>(json!({
+            "url": format!("https://github.com/acme/api/pull/{n}"), "repo": "acme/api", "number": n, "title": title, "author": by,
+            "state": state, "started_at": now, "updated_at": now, "blockers": blockers})).unwrap();
+        gui.reviews = vec![
+            rv(88, "approved", "Cache user lookups", "lee", json!(null)),
+            rv(90, "commented", "My own refactor", "me", json!(null)),
+            rv(91, "reviewing", "Bump axum", "sam", json!(null)),
+            rv(219, "waiting_fix", "Add retry to the upload client", "dana", json!([1, 3])),
+        ];
+        gui.review_box = Some("https://github.com/acme/api/pull/92".into());
+        gui.show_old_reviews = true;
+        shot(&gui, &out, "reviews");
+        gui.review_box = None;
         // Renaming from the title.
         let _ = gui.update(Msg::EditTitle(true));
         shot(&gui, &out, "title-edit");

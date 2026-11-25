@@ -137,7 +137,32 @@
   let outputsOpen = $state((() => { try { return localStorage.getItem('awak.outputs') === '1' } catch { return false } })())
   function toggleOutputs() {
     outputsOpen = !outputsOpen
+    promptsOpen = false
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
+  }
+
+  /** The Your prompts panel: every message you sent here, newest first, to find one and jump to it. */
+  let promptsOpen = $state(false)
+  let promptsFilter = $state('')
+  let promptsBox = $state<HTMLInputElement>()
+  function togglePrompts() {
+    promptsOpen = !promptsOpen
+    if (promptsOpen) {
+      outputsOpen = false
+      try { localStorage.setItem('awak.outputs', '0') } catch { /* private mode */ }
+      setTimeout(() => promptsBox?.focus(), 0)
+    }
+  }
+  let flash = $state(-1)
+  function jumpTo(i: number) {
+    scroller?.querySelector(`[data-i="${i}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    flash = i
+    setTimeout(() => { if (flash === i) flash = -1 }, 1500)
+    // A phone: the panel covers the chat, so get out of the way.
+    if (window.innerWidth <= 640) promptsOpen = false
+  }
+  async function copyPrompt(t: string) {
+    try { await navigator.clipboard.writeText(t) } catch { /* not allowed */ }
   }
 
   /** The chat, and the messages Claude has not read yet (shown after it). */
@@ -276,6 +301,11 @@
     return { out, waiting: [...queued.values()] }
   })
   const items = $derived(built.out)
+  const myPrompts = $derived(items.flatMap((it, i) => (it.k === 'user' ? [{ i, text: it.text }] : [])).reverse())
+  const shownPrompts = $derived.by(() => {
+    const words = promptsFilter.toLowerCase().split(/\s+/).filter(Boolean)
+    return myPrompts.filter((p) => words.every((w) => p.text.toLowerCase().includes(w)))
+  })
   const waiting = $derived(built.waiting)
 
   const draft = $derived(s.drafts[ws.id] ?? '')
@@ -459,7 +489,7 @@
 {#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
       {@const a = attachments(it.text)}
-      <div class="user">
+      <div class="user" class:flash={flash === i} data-i={i}>
         {#if it.from}<div class="from">from {it.from}</div>{/if}
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
@@ -597,10 +627,27 @@
     {/if}
   </div>
 {/if}
-<!-- Tabs on the right edge, each opening a panel beside them (Outputs for now). -->
+{#if promptsOpen}
+  <div class="outputs" role="complementary" aria-label="Your prompts">
+    <div class="ohead"><span>YOUR PROMPTS</span><button class="small ghost" onclick={togglePrompts} aria-label="Close">✕</button></div>
+    <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" autocomplete="off" />
+    {#each shownPrompts as p (p.i)}
+      <div class="prompt">
+        <button class="ptext" onclick={() => jumpTo(p.i)} title="Show it in the chat">{p.text}</button>
+        <button class="small ghost" onclick={() => copyPrompt(p.text)} title="Copy" aria-label="Copy">⧉</button>
+      </div>
+    {:else}
+      <p class="muted small">{promptsFilter.trim() ? 'No prompt has those words.' : 'Nothing sent yet.'}</p>
+    {/each}
+  </div>
+{/if}
+<!-- Tabs on the right edge, each opening a panel beside them. -->
 <div class="sidetabs" role="tablist" aria-label="Panels">
   <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
     Outputs{outputs.asked.length + outputs.links.length + outputs.files.length ? ` · ${outputs.asked.length + outputs.links.length + outputs.files.length}` : ''}
+  </button>
+  <button class="vtab" class:on={promptsOpen} role="tab" aria-selected={promptsOpen} onclick={togglePrompts} title="Your prompts in this chat: find one and jump to it">
+    Prompts{myPrompts.length ? ` · ${myPrompts.length}` : ''}
   </button>
 </div>
 </div>
@@ -722,6 +769,40 @@
   }
   a.out:hover {
     background: var(--panel2);
+  }
+  .pfind {
+    width: 100%;
+    margin: 4px 0 8px;
+  }
+  .prompt {
+    display: flex;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .ptext {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 6px;
+    color: var(--fg);
+    font-size: 12.5px;
+    white-space: normal;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .ptext:hover {
+    background: var(--panel2);
+  }
+  .user.flash .bubble {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .sidetabs {
     flex: none;
