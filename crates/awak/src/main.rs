@@ -201,8 +201,8 @@ enum PluginCmd {
 enum ReviewCmd {
     /// Register a pull request being reviewed by this chat.
     Start { url: String },
-    /// Record a round: approved, changes (awak then watches for the
-    /// author's fixes and asks this chat to review again), commented, own.
+    /// Record a round: approved, changes (awak then watches the blocking
+    /// review comments and approves once the author resolves them all), commented, own.
     Result {
         url: String,
         #[arg(long)]
@@ -596,7 +596,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             ReviewCmd::Result { url, verdict, findings, summary } => {
                 let r = call(json!({"op": "review", "do": "result", "url": url, "verdict": verdict, "findings": findings, "summary": summary})).await?;
                 match r["state"].as_str() {
-                    Some("waiting_fix") => println!("Recorded. awak watches {} and asks you to review again when the author pushes.", r["url"].as_str().unwrap_or("")),
+                    Some("waiting_fix") => println!("Recorded. awak watches the blocking comments on {} and approves the PR once the author has resolved them all; no review again.", r["url"].as_str().unwrap_or("")),
                     _ => println!("Recorded."),
                 }
             }
