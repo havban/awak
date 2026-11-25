@@ -656,6 +656,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     if sid.is_some() {
                         w.session_id = sid;
                     }
+                    // A new turn (Claude starts one each time, also on its
+                    // own after a background task): the last problem was the
+                    // last turn's; one in this turn sets it again.
+                    w.problem = None;
                 });
                 if let (Some(cwd), Some(list)) = (v["cwd"].as_str(), v["slash_commands"].as_array()) {
                     crate::complete::learn(app, cwd, list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
@@ -1101,6 +1105,10 @@ mod tests {
         app.record("w1", json!({"type": "awak_user", "text": "/code-review https://github.com/x/y/pull/9", "uuid": "cr"}));
         handle(&app, "w1", json!({"type": "system", "subtype": "task_started", "task_id": "f1", "description": "/code-review", "task_type": "local_agent"}));
         assert!(undelivered(&app, "w1").iter().all(|(u, _, _)| u != "cr"), "read when its fork starts");
+        // A new turn starts (Claude carries on by itself): the old problem goes.
+        app.update("w1", |w| w.problem = Some("Claude exited with an error (exit code 1)".into()));
+        handle(&app, "w1", json!({"type": "system", "subtype": "init", "session_id": "s1"}));
+        assert_eq!(app.get("w1").unwrap().problem, None);
         // An error result without a message says so too.
         app.update("w1", |w| w.problem = None);
         handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "", "is_error": true}));
