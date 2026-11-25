@@ -1082,7 +1082,8 @@ impl Gui {
                 }
                 if !shown.is_empty() || files.is_empty() {
                     // Commands, @-files and links stand out; links open.
-                    let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::message_parts(shown)
+                    let known = crate::complete::known(&self.app, &w.cwd);
+                    let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::message_parts_with(shown, &known)
                         .into_iter()
                         .map(|(t, part)| {
                             use super::rich::Part;

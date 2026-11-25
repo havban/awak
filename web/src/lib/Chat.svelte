@@ -125,6 +125,13 @@
     box?.focus()
   }
 
+  /** The commands and skills known for this chat's folder: they stand out anywhere in a message. */
+  let known = $state<string[]>([])
+  $effect(() => {
+    const id = ws.id
+    api<{ items: string[] }>('POST', `/api/workspaces/${id}/commands`).then((r) => { if (id === ws.id) known = r.items }).catch(() => {})
+  })
+
   /** The Outputs panel: what the chat made (open or not, kept in this browser). */
   const outputs = $derived(outputsOf(s.events[ws.id] ?? []))
   let outputsOpen = $state((() => { try { return localStorage.getItem('awak.outputs') === '1' } catch { return false } })())
@@ -459,7 +466,7 @@
         {/if}
         {#if a.rest || !a.files.length}
           <!-- Commands, @-files and links stand out; links open. -->
-          <div class="bubble {it.queue}">{#each messageParts(a.rest) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
+          <div class="bubble {it.queue}">{#each messageParts(a.rest, known) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
         {/if}
         <!-- Where it is, as a messenger shows it: ⏳ waiting in awak, ✓ with Claude, ✓✓ read. -->
         {#if it.uuid}

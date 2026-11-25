@@ -27,6 +27,13 @@ pub fn load(data: &Path) -> Commands {
     std::fs::read_to_string(data.join("commands.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// The commands and skills known for a folder (without "/"): what Claude
+/// announced there, else the latest it announced anywhere.
+pub fn known(app: &Shared, cwd: &str) -> Vec<String> {
+    let c = app.commands.lock().unwrap();
+    c.by_cwd.get(cwd).unwrap_or(&c.latest).clone()
+}
+
 /// Remembers the commands Claude announced when it started in `cwd`.
 pub fn learn(app: &Shared, cwd: &str, list: Vec<String>) {
     if list.is_empty() {

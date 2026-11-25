@@ -391,6 +391,13 @@ pub enum Part {
 
 /// Splits a message into plain text, commands, @-mentions and links.
 pub fn message_parts(text: &str) -> Vec<(String, Part)> {
+    message_parts_with(text, &[])
+}
+
+/// Like `message_parts`, and a known command or skill (`known`, without
+/// "/") stands out anywhere in a line too ("… and do /code-review"); any
+/// other "/word" mid-line is a path or "and/or".
+pub fn message_parts_with(text: &str, known: &[String]) -> Vec<(String, Part)> {
     let mut out: Vec<(String, Part)> = vec![];
     let mut push = |s: &str, p: Part| {
         if s.is_empty() {
@@ -430,6 +437,10 @@ pub fn message_parts(text: &str) -> Vec<(String, Part)> {
             } else if at_word && w.len() > 1 && w.starts_with('@') {
                 push(w, Part::Mention);
                 i += end;
+            } else if let Some(name) = w.strip_prefix('/').map(|n| n.trim_end_matches(['.', ',', ';', ':', ')', '!', '?'])).filter(|n| at_word && known.iter().any(|k| k == n)) {
+                push(&w[..name.len() + 1], Part::Command);
+                push(&w[name.len() + 1..], Part::Plain);
+                i += end;
             } else {
                 let step = if end == 0 { tail.chars().next().map_or(1, char::len_utf8) } else { end };
                 push(&tail[..step], Part::Plain);
@@ -456,6 +467,11 @@ mod tests {
         assert_eq!(p("/Users/me/file.png is a path"), [s("/Users/me/file.png is a path", Plain)]);
         assert_eq!(p("first line\n  /compact now"), [s("first line\n  ", Plain), s("/compact", Command), s(" now", Plain)]);
         assert_eq!(p("mail me@x.dev, not a mention; café ✓"), [s("mail me@x.dev, not a mention; café ✓", Plain)]);
+        // A known command mid-line stands out; a path or "and/or" does not.
+        let known = vec!["code-review".to_string()];
+        let k = |t: &str| message_parts_with(t, &known);
+        assert_eq!(k("make it ready and do /code-review."), [s("make it ready and do ", Plain), s("/code-review", Command), s(".", Plain)]);
+        assert_eq!(k("copy to /tmp and/or /code-reviews"), [s("copy to /tmp and/or /code-reviews", Plain)]);
     }
 
     fn styled<'a>(text: &'a str, spans: &Spans, sty: Sty) -> Vec<&'a str> {

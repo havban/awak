@@ -42,7 +42,7 @@ export type Part = { text: string; kind: 'plain' | 'command' | 'mention' | 'link
 
 /** Splits a message into plain text, commands ("/code-review" first on a
  *  line), @-mentions and links (same rules as the desktop app, rich.rs). */
-export function messageParts(text: string): Part[] {
+export function messageParts(text: string, known: string[] = []): Part[] {
   const out: Part[] = []
   const push = (t: string, kind: Part['kind']) => {
     if (!t) return
@@ -66,6 +66,12 @@ export function messageParts(text: string): Part[] {
         push(link, 'link')
         push(w.slice(link.length), 'plain')
       } else if (w.length > 1 && w.startsWith('@')) push(w, 'mention')
+      // A known command or skill mid-line ("… and do /code-review").
+      else if (w.startsWith('/') && known.includes(w.slice(1).replace(/[.,;:)!?]+$/, ''))) {
+        const name = '/' + w.slice(1).replace(/[.,;:)!?]+$/, '')
+        push(name, 'command')
+        push(w.slice(name.length), 'plain')
+      }
       else push(w, 'plain')
     }
   })

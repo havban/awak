@@ -93,6 +93,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
         .route("/api/workspaces/{id}/send", post(send))
         .route("/api/workspaces/{id}/complete", post(complete))
+        .route("/api/workspaces/{id}/commands", post(commands))
         .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)))
         .route("/api/uploads/file", post(upload_file))
         .route("/api/workspaces/{id}/perm", post(perm))
@@ -415,6 +416,12 @@ async fn complete(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<
     let app = web.app.clone();
     let items = tokio::task::spawn_blocking(move || crate::complete::suggest(&app, &w.cwd, &b.token)).await.map_err(bad)?;
     Ok(Json(json!({ "items": items })))
+}
+
+/// The commands and skills known for a chat's folder (for highlighting).
+async fn commands(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    Ok(Json(json!({ "items": crate::complete::known(&web.app, &w.cwd) })))
 }
 
 /// Suggestions for the new-job form: like a chat's, from the crew member's folder.
