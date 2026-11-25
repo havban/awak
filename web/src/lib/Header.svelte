@@ -1,8 +1,7 @@
 <script lang="ts">
   import { accountName, api, go, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
-  /** `outputs`: how many links and files the chat made; with `onOutputs`, its toggle shows. */
-  let { ws, outputs = 0, outputsOpen = false, onOutputs }: { ws: Ws; outputs?: number; outputsOpen?: boolean; onOutputs?: () => void } = $props()
+  let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
 
 
@@ -104,7 +103,6 @@
     <button class="danger small" onclick={() => act('interrupt')}>Stop</button>
   {/if}
   </div>
-  {#if onOutputs}<button class="small" class:ghost={!outputsOpen} onclick={onOutputs} title="Links and files this chat made">Outputs{outputs ? ` (${outputs})` : ''}</button>{/if}
   <div class="menuwrap">
     <button class="ghost" onclick={() => (menu = !menu)} title="More">⋯</button>
     {#if menu}

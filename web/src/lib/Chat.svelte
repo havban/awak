@@ -447,7 +447,7 @@
   }
 </script>
 
-{#if header}<Header {ws} outputs={outputs.links.length + outputs.files.length} {outputsOpen} onOutputs={toggleOutputs} />{/if}
+{#if header}<Header {ws} />{/if}
 
 {#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
@@ -584,6 +584,12 @@
     {/if}
   </div>
 {/if}
+<!-- Tabs on the right edge, each opening a panel beside them (Outputs for now). -->
+<div class="sidetabs" role="tablist" aria-label="Panels">
+  <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
+    Outputs{outputs.links.length + outputs.files.length ? ` · ${outputs.links.length + outputs.files.length}` : ''}
+  </button>
+</div>
 </div>
 
 {#if running.length}
@@ -698,13 +704,41 @@
   a.out:hover {
     background: var(--panel2);
   }
-  /* A phone: the panel covers the chat. */
+  .sidetabs {
+    flex: none;
+    width: 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 2px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+  }
+  .vtab {
+    writing-mode: vertical-rl;
+    padding: 10px 4px;
+    font-size: 12px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--muted);
+  }
+  .vtab:hover,
+  .vtab.on {
+    background: var(--panel2);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+  /* A phone: the panel covers the chat (the tabs stay). */
   @media (max-width: 640px) {
     .outputs {
       position: absolute;
-      inset: 0;
+      inset: 0 26px 0 0;
       width: auto;
       z-index: 5;
+    }
+    .sidetabs {
+      width: 26px;
     }
   }
   .log {

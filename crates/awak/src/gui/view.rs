@@ -537,14 +537,6 @@ impl Gui {
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }
-        // What the chat made (links, files), in a panel on the right.
-        let made = self.logs.get(&w.id).map_or(0, |l| l.outputs.len());
-        bar = bar.push(
-            button(text(if made > 0 { format!("Outputs ({made})") } else { "Outputs".into() }).size(13))
-                .padding([4, 10])
-                .style(btn(if self.outputs_open { "" } else { "ghost" }))
-                .on_press(Msg::ToggleOutputs),
-        );
         bar = bar.push(small("⋯", "ghost", Msg::ToggleMenu));
         let mut col = column![bar].spacing(8);
         if self.menu {
@@ -718,10 +710,36 @@ impl Gui {
                 (true, Some(l)) => self.outputs_panel(l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel], self.running_strip(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// The tabs on the chat's right edge, each opening a panel beside them
+    /// (Outputs for now; room for more).
+    fn side_tabs<'a>(&'a self, log: Option<&'a ChatLog>) -> Element<'a, Msg> {
+        let made = log.map_or(0, |l| l.outputs.len());
+        let open = self.outputs_open;
+        let tab = button(
+            column![text("🔗").size(16), text(if made > 0 { made.to_string() } else { String::new() }).size(10.5).color(if open { FG } else { MUTED })]
+                .spacing(2)
+                .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 2])
+        .style(btn(if open { "" } else { "ghost" }))
+        .on_press(Msg::ToggleOutputs);
+        let tab = iced::widget::tooltip(tab, container(text("Outputs: links and files this chat made").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+        container(column![tab].spacing(4).padding([8, 3]))
+            .width(40)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// The chat's outputs: its links by kind (pull requests, tickets,
