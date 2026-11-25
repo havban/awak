@@ -21,6 +21,7 @@ mod icon;
 mod install;
 mod ipc;
 mod ops;
+mod outputs;
 mod plugins;
 mod push;
 mod rag;

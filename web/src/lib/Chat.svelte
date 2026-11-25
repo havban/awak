@@ -5,6 +5,7 @@
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
   import Attachment from './Attachment.svelte'
+  import { KINDS, outputsOf } from './outputs'
   import { attachable, pickFiles } from './attach'
 
   let { ws, header = true, readonly = false }: { ws: Ws; header?: boolean; readonly?: boolean } = $props()
@@ -122,6 +123,14 @@
     // Its line goes if nothing else was on it.
     text = text.split('\n').flatMap((l) => (l.includes(path) ? [l.replace(path, '').trimEnd()].filter((x) => x.trim()) : [l])).join('\n')
     box?.focus()
+  }
+
+  /** The Outputs panel: what the chat made (open or not, kept in this browser). */
+  const outputs = $derived(outputsOf(s.events[ws.id] ?? []))
+  let outputsOpen = $state((() => { try { return localStorage.getItem('awak.outputs') === '1' } catch { return false } })())
+  function toggleOutputs() {
+    outputsOpen = !outputsOpen
+    try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
   /** The chat, and the messages Claude has not read yet (shown after it). */
@@ -438,7 +447,7 @@
   }
 </script>
 
-{#if header}<Header {ws} />{/if}
+{#if header}<Header {ws} outputs={outputs.links.length + outputs.files.length} {outputsOpen} onOutputs={toggleOutputs} />{/if}
 
 {#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
@@ -530,6 +539,7 @@
     {/if}
 {/snippet}
 
+<div class="mainrow">
 <div class="log" bind:this={scroller} onscroll={onScroll}>
   {#each items as it, i (i)}{@render entry(it, i)}{/each}
   {#if draft}
@@ -552,6 +562,28 @@
   {#if items.length === 0 && !draft && waiting.length === 0}
     <div class="sys">Send a message to start Claude in <code>{ws.cwd}</code>.</div>
   {/if}
+</div>
+{#if outputsOpen}
+  <!-- What the chat made: links by kind and the files it wrote; each opens. -->
+  <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
+  <div class="outputs" role="complementary" aria-label="Outputs">
+    <div class="ohead"><span>OUTPUTS</span><button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button></div>
+    {#if !outputs.links.length && !outputs.files.length}
+      <p class="muted small">Links and files this chat makes show here: pull requests, tickets, builds, artifacts, pages, edited files.</p>
+    {/if}
+    {#each KINDS as [kind, title]}
+      {@const links = outputs.links.filter((l) => l.kind === kind)}
+      {#if links.length}
+        <h4>{title}</h4>
+        {#each links as l (l.url)}<a class="out" href={l.url} target="_blank" rel="noopener noreferrer"><b>{l.label}</b><span>{l.url}</span></a>{/each}
+      {/if}
+    {/each}
+    {#if outputs.files.length}
+      <h4>Files written</h4>
+      {#each outputs.files as f (f)}<div class="out file" title={f}><b>{f.split('/').pop()}</b><span>{f}</span></div>{/each}
+    {/if}
+  </div>
+{/if}
 </div>
 
 {#if running.length}
@@ -617,6 +649,64 @@
 {/if}
 
 <style>
+  .mainrow {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    position: relative;
+  }
+  .outputs {
+    width: 320px;
+    flex: none;
+    overflow-y: auto;
+    padding: 10px 12px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .ohead {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .outputs h4 {
+    margin: 12px 0 4px;
+    font-size: 12.5px;
+  }
+  .out {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 6px;
+    border-radius: 6px;
+    text-decoration: none;
+    color: var(--fg);
+    min-width: 0;
+  }
+  a.out b {
+    color: var(--blue);
+    font-weight: 500;
+  }
+  .out span {
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  a.out:hover {
+    background: var(--panel2);
+  }
+  /* A phone: the panel covers the chat. */
+  @media (max-width: 640px) {
+    .outputs {
+      position: absolute;
+      inset: 0;
+      width: auto;
+      z-index: 5;
+    }
+  }
   .log {
     flex: 1;
     overflow-y: auto;

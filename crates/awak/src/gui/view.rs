@@ -537,6 +537,14 @@ impl Gui {
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }
+        // What the chat made (links, files), in a panel on the right.
+        let made = self.logs.get(&w.id).map_or(0, |l| l.outputs.len());
+        bar = bar.push(
+            button(text(if made > 0 { format!("Outputs ({made})") } else { "Outputs".into() }).size(13))
+                .padding([4, 10])
+                .style(btn(if self.outputs_open { "" } else { "ghost" }))
+                .on_press(Msg::ToggleOutputs),
+        );
         bar = bar.push(small("⋯", "ghost", Msg::ToggleMenu));
         let mut col = column![bar].spacing(8);
         if self.menu {
@@ -704,10 +712,67 @@ impl Gui {
             ..container::Style::default()
         });
         if writable {
-            column![log_view, self.running_strip(w), composer].into()
+            // Always a row (the panel empty when closed), so the chat keeps
+            // its scroll and the message box its focus.
+            let panel: Element<Msg> = match (self.outputs_open, log) {
+                (true, Some(l)) => self.outputs_panel(l),
+                _ => Column::new().into(),
+            };
+            column![row![log_view, panel], self.running_strip(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// The chat's outputs: its links by kind (pull requests, tickets,
+    /// builds, artifacts, others) and the files it wrote; each opens.
+    fn outputs_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
+        use crate::outputs::Kind;
+        let o = &log.outputs;
+        let mut col = column![row![text("OUTPUTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleOutputs)].align_y(Alignment::Center)].spacing(10);
+        if o.is_empty() {
+            col = col.push(muted("Links and files this chat makes show here: pull requests, tickets, builds, artifacts, pages, edited files.").size(12.5));
+        }
+        for kind in [Kind::Pr, Kind::Ticket, Kind::Build, Kind::Artifact, Kind::Web] {
+            let links: Vec<_> = o.links.iter().filter(|l| l.kind == kind).collect();
+            if links.is_empty() {
+                continue;
+            }
+            let mut group = column![text(kind.title()).font(BOLD).size(12.5)].spacing(2);
+            for l in links {
+                group = group.push(
+                    button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(10.5)].spacing(1))
+                        .width(Length::Fill)
+                        .padding([3, 6])
+                        .style(btn("ghost"))
+                        .on_press(Msg::OpenUrl(l.url.clone())),
+                );
+            }
+            col = col.push(group);
+        }
+        if !o.files.is_empty() {
+            let mut group = column![text("Files written").font(BOLD).size(12.5)].spacing(2);
+            for f in &o.files {
+                let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.clone());
+                group = group.push(
+                    button(column![text(crate::app::shorten(&name, 44)).size(13), muted(crate::app::shorten(&self.short_path(f), 52)).size(10.5)].spacing(1))
+                        .width(Length::Fill)
+                        .padding([3, 6])
+                        .style(btn("ghost"))
+                        .on_press(Msg::OpenUrl(f.clone())),
+                );
+            }
+            col = col.push(group);
+        }
+        container(scrollable(container(col).padding([12, 12])).height(Length::Fill))
+            .width(320)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// The files in the message being written: thumbnails (images) or

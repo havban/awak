@@ -89,6 +89,8 @@ pub struct ChatLog {
     /// Sub-agents folded open (or shut, when running).
     pub toggled: HashSet<String>,
     perms: HashMap<String, usize>,
+    /// What the chat produced: links and files (the Outputs panel).
+    pub outputs: crate::outputs::Outputs,
     /// Messages Claude has not taken yet, oldest first: shown after the
     /// chat; each joins it where Claude takes it.
     pub pending: Vec<(String, Item)>,
@@ -349,6 +351,7 @@ impl ChatLog {
                             if t.trim().is_empty() {
                                 continue;
                             }
+                            self.outputs.add_text(t);
                             Item::Text { raw: t.to_string(), rich: super::rich::Rich::new(t) }
                         }
                         "thinking" => {
@@ -361,6 +364,10 @@ impl ChatLog {
                         "tool_use" => {
                             let name = b["name"].as_str().unwrap_or("tool").to_string();
                             let id = b["id"].as_str().unwrap_or("").to_string();
+                            if let Some(f) = crate::outputs::written_file(&name, &b["input"]) {
+                                self.outputs.add_file(&f);
+                            }
+                            self.outputs.add_text(&b["input"].to_string());
                             if matches!(name.as_str(), "Agent" | "Task") && !id.is_empty() {
                                 let i = &b["input"];
                                 self.subs.insert(
@@ -467,6 +474,7 @@ impl ChatLog {
                         }
                         _ => String::new(),
                     };
+                    self.outputs.add_text(&out);
                     if let Some(Item::Tool { result, .. }) = self.list(&at).get_mut(i) {
                         *result = Some((clip(&out), b["is_error"].as_bool().unwrap_or(false)));
                     }

@@ -183,6 +183,8 @@ pub enum Msg {
     Mode(Mode),
     ToggleMenu,
     RenameInput(String),
+    /// Show or hide the chat's Outputs panel (links and files it made).
+    ToggleOutputs,
     /// Take an attached file out of the message being written.
     Unattach(std::path::PathBuf),
     /// A queued message back into the message box (its id, or the last).
@@ -547,6 +549,8 @@ pub struct Gui {
     pub quick: String,
     pub menu: bool,
     pub rename: String,
+    /// The Outputs panel is open (right of the chat).
+    pub outputs_open: bool,
     /// The header's title is being edited (into `rename`).
     pub title_edit: bool,
     pub model: String,
@@ -686,6 +690,7 @@ impl Gui {
             quick: String::new(),
             menu: false,
             rename: String::new(),
+            outputs_open: false,
             title_edit: false,
             model: String::new(),
             confirm_delete: false,
@@ -1434,6 +1439,7 @@ impl Gui {
                 }
             }
             Msg::RenameInput(s) => self.rename = s,
+            Msg::ToggleOutputs => self.outputs_open = !self.outputs_open,
             Msg::Unattach(p) => {
                 let path = p.display().to_string();
                 let text: Vec<String> = self
@@ -2961,6 +2967,17 @@ mod tests {
             json!({"type": "awak_user", "text": "you can publish it to the site", "uuid": "m3", "held": true}),
         ]));
         shot(&gui, &out, "message-marks");
+        // The Outputs panel: the links and files a job made.
+        gui.logs.insert("a1".into(), ChatLog::from_events(&[
+            json!({"type": "awak_user", "text": "Build the instore android app in jenkins"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/home/dev/projects/Instore/Jenkinsfile", "content": "…"}}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "gh pr create -R acme/Instore --draft"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "https://github.com/acme/Instore/pull/755"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n- [PR-755 #1](https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/1/): failed on Sonar.\n- [PR-755 #2](https://jenkins-build-ci-2.gdn-app.com/job/GitHub/job/acme/job/GDN/job/APPS/job/Instore/job/PR-755/2/): SUCCESS, 6m 38s.\n\nFix for the AI agent: https://github.com/acme/jenkins-ci-jobs-automation/pull/221\nTicket: https://acme.atlassian.net/browse/PROJ-5669\nReport: https://claude.ai/artifact/WcT2PHwW4pSxb1k3i2o3Bw"}]}}),
+        ]));
+        gui.outputs_open = true;
+        shot(&gui, &out, "outputs");
+        gui.outputs_open = false;
         // Renaming from the title.
         let _ = gui.update(Msg::EditTitle(true));
         shot(&gui, &out, "title-edit");
