@@ -1654,6 +1654,10 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            iced::widget::checkbox(s.auto_switch_account)
+                .label("When an account hits its usage limit, move the chat to the account with the most plan left and carry on")
+                .on_toggle(|on| Msg::SetField(SettingsField::AutoSwitch(on)))
+                .text_size(14),
             iced::widget::checkbox(s.keep_free)
                 .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
                 .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))

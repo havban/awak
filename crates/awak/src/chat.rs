@@ -28,6 +28,8 @@ pub struct ChatProc {
     busy: bool,
     /// awak asked Claude to stop the turn: its error result is a stop.
     interrupted: bool,
+    /// This turn hit the account's usage limit (it may move to another).
+    limit_hit: bool,
     /// One of Claude's own steps (a tool) is running: a message written now
     /// is read as soon as it ends, so new messages go straight to Claude.
     in_tool: bool,
@@ -127,7 +129,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, in_tool: false, held: Default::default() });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
     let born = std::time::Instant::now();
 
     tokio::spawn(async move {
@@ -259,6 +261,42 @@ pub async fn redeliver_all(app: Shared) {
     for w in app.list().into_iter().filter(|w| w.kind == Kind::Chat && !w.archived) {
         redeliver(&app, &w.id);
     }
+}
+
+/// Whether an assistant message says the account hit its usage limit.
+pub fn is_limit(v: &Value) -> bool {
+    let low = text_of(&v["message"]["content"]).to_lowercase();
+    v["error"] == "rate_limit" || (low.contains("hit your") && low.contains("limit")) || low.contains("usage limit reached")
+}
+
+/// The account hit its usage limit: the chat moves to the account with the
+/// most plan left and carries on (Settings: auto_switch_account). Its
+/// conversation goes with it. If every account is at its limit, it says so.
+pub fn switch_after_limit(app: &Shared, id: &str) {
+    let Some(w) = app.get(id) else { return };
+    let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    app.mark_limited(&from);
+    if !app.settings().auto_switch_account || app.accounts().len() < 2 {
+        return;
+    }
+    let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
+    let Some(to) = app.fresh_account(&from) else {
+        app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit, and so has every other account: wait for a reset.", name(&from))}));
+        return;
+    };
+    app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit: moving to {}, the account with the most plan left, and carrying on.", name(&from), name(&to))}));
+    if let Err(e) = crate::ops::move_account(app, id, &to) {
+        app.record(id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+        return;
+    }
+    let (app, id) = (app.clone(), id.to_string());
+    // Moving stops this Claude; the next one starts with the message.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        if let Some(w) = app.get(&id) {
+            let _ = send(&app, &w, "Your last account hit its usage limit, so this chat moved to another one. Continue where you left off.", None);
+        }
+    });
 }
 
 /// Why Claude cannot go on, when an assistant message is an API error (the
@@ -639,11 +677,20 @@ fn trim(mut v: Value) -> Value {
 fn handle(app: &Shared, id: &str, v: Value) {
     let ended = v["type"] == "result";
     handle_event(app, id, v);
+    if !ended {
+        return;
+    }
+    // The turn hit the usage limit: on to another account (moving stops
+    // this Claude: not from inside its own reader). What waits goes there.
+    let limit = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| std::mem::take(&mut p.limit_hit));
+    if limit {
+        let (app, id) = (app.clone(), id.to_string());
+        tokio::spawn(async move { switch_after_limit(&app, &id) });
+        return;
+    }
     // However the turn ended (a reply, a compaction, background work left),
     // a message waiting for it goes now.
-    if ended {
-        send_held(app, id);
-    }
+    send_held(app, id);
 }
 
 fn handle_event(app: &Shared, id: &str, v: Value) {
@@ -773,6 +820,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             }
             if let Some(p) = problem_of(&v) {
                 app.update(id, |w| w.problem = Some(p));
+                if is_limit(&v) {
+                    if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                        p.limit_hit = true;
+                    }
+                }
             }
             let text = text_of(&v["message"]["content"]);
             // Everything Claude read for this reply: its context size.
@@ -1138,7 +1190,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
         let w = app.get("w1").unwrap();
         let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
@@ -1268,6 +1320,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An account that hits its usage limit: the chat moves to the account
+    /// with the most plan left and carries on there, by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn limit_moves_to_the_freshest_account() {
+        let dir = std::env::temp_dir().join(format!("awak-autoswitch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // A Claude whose default account is at its limit; another carries on.
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\n\
+            while IFS= read -r line; do \
+            if [ -z \"$CLAUDE_CONFIG_DIR\" ]; then \
+              echo '{\"type\":\"assistant\",\"error\":\"rate_limit\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"You have hit your 5-hour limit\"}]}}'; \
+              echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"You have hit your 5-hour limit\",\"is_error\":false}'; \
+            else echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Carried on.\",\"is_error\":false}'; fi; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], ..Default::default() });
+        // "home" has used more of its window than "work".
+        let later = chrono::Utc::now().timestamp() + 3600;
+        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
+        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.2, later)), seven_day: None });
+        assert_eq!(app.fresh_account("default").as_deref(), Some("work"));
+        let now = chrono::Utc::now();
+        app.insert(Workspace {
+            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
+            permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            created_at: now, updated_at: now,
+        });
+        send(&app, &app.get("w1").unwrap(), "Clean up the npm cache job", None).unwrap();
+        for _ in 0..100 {
+            if app.get("w1").unwrap().preview == "Carried on." {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.account.as_deref(), w.preview.as_str()), (Some("work"), "Carried on."), "moved to the freshest account and carried on");
+        assert_eq!(w.problem, None);
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert!(log.contains("moving to WORK"), "it says so");
+        assert_eq!(app.fresh_account("work").as_deref(), Some("home"), "the limited one is left out");
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn log_uuid(app: &Shared, text: &str) -> String {
         std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -1290,7 +1393,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;

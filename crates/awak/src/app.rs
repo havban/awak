@@ -197,6 +197,9 @@ pub struct Settings {
     /// Ask agents to run long or possibly hanging shell work in the
     /// background (or in a sub-agent), so they stay free to answer.
     pub keep_free: bool,
+    /// When a chat's account hits its usage limit, move the chat to the
+    /// account with the most plan left and carry on.
+    pub auto_switch_account: bool,
 }
 
 impl Default for Settings {
@@ -223,6 +226,7 @@ impl Default for Settings {
             auto_approve_readonly: false,
             remote_control: false,
             keep_free: true,
+            auto_switch_account: true,
         }
     }
 }
@@ -277,6 +281,8 @@ pub struct App {
     pub usage: Mutex<Option<Usage>>,
     /// Plan usage per account id.
     pub usages: Mutex<HashMap<String, Usage>>,
+    /// Accounts that hit their usage limit, until when (Unix seconds).
+    pub limited: Mutex<HashMap<String, i64>>,
     pub rag: crate::rag::Rag,
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
@@ -329,6 +335,7 @@ impl App {
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
             usages: Mutex::new(usages),
+            limited: Mutex::new(HashMap::new()),
             rag: crate::rag::Rag::default(),
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
@@ -524,6 +531,34 @@ impl App {
             .min_by(|x, y| (x.1, x.2).partial_cmp(&(y.1, y.2)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|x| x.0)
             .unwrap_or_else(|| DEFAULT_ACCOUNT.into())
+    }
+
+    /// An account hit its usage limit: until its 5-hour window resets (as
+    /// it last reported), or an hour.
+    pub fn mark_limited(&self, account: &str) {
+        let now = Utc::now().timestamp();
+        let reset = self.usages.lock().unwrap().get(account).and_then(|u| u.five_hour).map(|(_, r)| r).filter(|r| *r > now).unwrap_or(now + 3600);
+        self.limited.lock().unwrap().insert(account.to_string(), reset);
+    }
+
+    /// The account to move to when `from` hit its limit: the one with the
+    /// most of its 5-hour window left (then its week), leaving out `from`,
+    /// accounts at their limit and ones nearly used up. None: no other.
+    pub fn fresh_account(&self, from: &str) -> Option<String> {
+        let now = Utc::now().timestamp();
+        let usages = self.usages.lock().unwrap().clone();
+        let limited = self.limited.lock().unwrap().clone();
+        let used = |w: Option<(f64, i64)>| w.filter(|(_, reset)| *reset == 0 || *reset > now).map(|(u, _)| u).unwrap_or(0.0);
+        self.accounts()
+            .into_iter()
+            .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
+            .map(|a| {
+                let u = usages.get(&a.id).cloned().unwrap_or_default();
+                (a.id, used(u.five_hour), used(u.seven_day))
+            })
+            .filter(|(_, five, week)| *five < 0.97 && *week < 0.99)
+            .min_by(|x, y| (x.1, x.2).partial_cmp(&(y.1, y.2)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|x| x.0)
     }
 
     /// Stores an account's plan usage as Claude reported it.

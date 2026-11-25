@@ -126,6 +126,7 @@ export interface Settings {
   compact_at_tokens: number
   compact_on_switch: boolean
   keep_free: boolean
+  auto_switch_account: boolean
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]
