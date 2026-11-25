@@ -638,7 +638,7 @@ async fn random_name(State(web): State<Web>, Json(p): Json<Preview>) -> Json<Val
 
 async fn memory(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let c = crew::get(&web.app, &id).ok_or_else(|| missing("crew member"))?;
-    let text = std::fs::read_to_string(crew::memory_path(&web.app, &c.id)).unwrap_or_default();
+    let text = crew::memory_view(&web.app, &c.id);
     Ok(Json(json!({"text": text})))
 }
 

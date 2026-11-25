@@ -140,8 +140,7 @@ impl Gui {
     }
 
     fn load_memory(&mut self, crew: String) {
-        let text =
-            std::fs::read_to_string(crew::memory_path(&self.app, &crew)).unwrap_or_else(|_| "(no memory yet)".into());
+        let text = crew::memory_view(&self.app, &crew);
         self.memory = Some((crew, text));
     }
 

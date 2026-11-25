@@ -270,6 +270,45 @@ pub fn memory_path(app: &Shared, crew: &str) -> PathBuf {
     memory_dir(app).join(crew).join("MEMORY.md")
 }
 
+/// The crew's shared memory: the user's standing rules for everyone.
+pub fn team_memory_path(app: &Shared) -> PathBuf {
+    memory_dir(app).join("TEAM.md")
+}
+
+/// Makes the shared memory file if there is none.
+pub fn ensure_team_memory(app: &Shared) {
+    let p = team_memory_path(app);
+    if !p.exists() {
+        let _ = std::fs::create_dir_all(memory_dir(app));
+        let _ = std::fs::write(&p, "# Team memory\n\nThe user's standing rules and preferences for the whole crew.\n");
+    }
+}
+
+/// The shared memory, for a crew member's (`write`) or a job's prompt.
+fn team_text(app: &Shared, write: bool) -> String {
+    let p = team_memory_path(app);
+    if write {
+        format!(
+            "The crew's shared memory is {}: read it at the start of a conversation and follow it. When the user \
+gives a rule or preference meant for everyone (\"always …\", \"never …\", how the team works), add it there, short \
+and dated, instead of only in your own memory; notes about your own work stay in your file.",
+            p.display()
+        )
+    } else {
+        format!("The crew's shared memory is {}: read it first and follow the user's rules in it.", p.display())
+    }
+}
+
+/// A crew member's memory with the shared one after it, for the Memory tab.
+pub fn memory_view(app: &Shared, crew: &str) -> String {
+    let own = std::fs::read_to_string(memory_path(app, crew)).unwrap_or_else(|_| "(no memory yet)".into());
+    let team = std::fs::read_to_string(team_memory_path(app)).unwrap_or_default();
+    if team.trim().is_empty() {
+        return own;
+    }
+    format!("{}\n\n---\n\n{}\n\n_Shared by the whole crew: {}_", own.trim_end(), team.trim(), team_memory_path(app).display())
+}
+
 pub fn get(app: &Shared, id: &str) -> Option<Crew> {
     app.crews.lock().unwrap().iter().find(|c| c.id == id).cloned()
 }
@@ -318,7 +357,7 @@ Each job runs in its own sub-agent in {cwd}; at most {limit} run at once and the
 Then tell the user what you queued. `awak job list` shows your board. Finished jobs go to Done with their \
 result; the user can send one back with feedback. Answer questions, plan and discuss directly.\n\n\
 Your memory file is {memory}. Read it at the start of a conversation, and add short notes worth keeping \
-(decisions, the user's preferences, facts about the project). {others} `awak crew` lists the crew.",
+(decisions, the user's preferences, facts about the project). {team} {others} `awak crew` lists the crew.",
         name = c.name,
         pronouns = c.gender.pronouns(),
         role = if c.brief.trim().is_empty() { String::new() } else { format!(" Your role, in the user's words: \"{}\".", c.brief.trim()) },
@@ -326,6 +365,7 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
         standard = WORK_STANDARD,
         cwd = c.cwd,
         memory = memory_path(app, &c.id).display(),
+        team = team_text(app, true),
         others = others_text(app, &c.id),
     )
 }
@@ -336,7 +376,7 @@ pub fn worker_prompt(app: &Shared, c: &Crew, j: &Job) -> String {
         "You are a sub-agent doing one job for {name}, a member of the user's crew.{role}\n\n{standard}\n\nThe job: \
 \"{title}\". Do it completely, then reply with a report: what you did, how you verified it, what is left, and \
 anything the user must check. Write the report the way {name} talks: {character} {name}'s memory file is {memory}: read it for context, and append notes \
-that would help future jobs under a \"## Notes from jobs\" heading. {others}\n\nIf you need a decision or \
+that would help future jobs under a \"## Notes from jobs\" heading. {team} {others}\n\nIf you need a decision or \
 information only the user has, ask with the AskUserQuestion tool and wait for the answer: the user answers it in awak \
 and the job stays in progress. Never end your reply with a question instead, because the end of your reply is \
 taken as the finished job. Ask only what really matters; decide the rest yourself and say what you assumed.",
@@ -346,6 +386,7 @@ taken as the finished job. Ask only what really matters; decide the rest yoursel
         standard = WORK_STANDARD,
         role = if c.brief.trim().is_empty() { String::new() } else { format!(" {}'s role: \"{}\".", c.name, c.brief.trim()) },
         memory = memory_path(app, &c.id).display(),
+        team = team_text(app, false),
         others = others_text(app, &c.id),
     )
 }
@@ -418,6 +459,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         account: h.account.clone().filter(|a| !a.trim().is_empty()),
         look: h.look,
     };
+    ensure_team_memory(app);
     let mem = memory_path(app, &id);
     std::fs::create_dir_all(mem.parent().unwrap())?;
     if !mem.exists() {
@@ -973,6 +1015,7 @@ fn migrate(app: &Shared) {
 
 pub async fn run(app: Shared) {
     migrate(&app);
+    ensure_team_memory(&app);
     // Desk prompts follow the current wording (work standard, personality).
     refresh_desks(&app);
     // Jobs that were running when awak quit: continue them, or queue again.
@@ -1515,6 +1558,15 @@ esac
         assert!(app.crews.lock().unwrap().iter().any(|x| x.id == c.id && x.traits.humor == 10));
         assert!(std::fs::read_to_string(dir.join("crews.json")).unwrap().contains("Reviews backend and infra PRs"), "saved to disk");
         assert!(app.get(&c.desk).unwrap().persona.contains("Reviews backend and infra PRs"), "their chat's prompt");
+
+        // The shared memory: in every crew member's and job's prompt, and
+        // shown after their own memory.
+        let team = team_memory_path(&app);
+        assert!(team.is_file(), "made at hire");
+        assert!(app.get(&c.desk).unwrap().persona.contains(&format!("shared memory is {}", team.display())));
+        std::fs::write(&team, "# Team memory\n\n- 2026-11-25: always post the findings on someone else's PR\n").unwrap();
+        let shown = memory_view(&app, &c.id);
+        assert!(shown.starts_with("# Haruka's memory") && shown.contains("always post the findings"), "{shown}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
