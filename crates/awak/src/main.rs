@@ -30,6 +30,7 @@ mod review;
 mod sched;
 mod stats;
 mod term;
+mod trust;
 mod update;
 mod uploads;
 mod web;

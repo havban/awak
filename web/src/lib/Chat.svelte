@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { api, s, toast, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -652,6 +652,14 @@
 </div>
 </div>
 
+{#if ws.ask_trust}
+  <!-- Claude ignores this folder's own settings until its account trusts it (a dialog -p never shows). -->
+  <div class="trustbar">
+    <span>Claude does not trust <code>{shortPath(ws.cwd)}</code> for {accountName(ws.account)}, so it ignores this folder's own settings (allowed commands, MCP servers).</span>
+    <button class="primary small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/trust-folder`, { accept: true }))}>Trust folder</button>
+    <button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/trust-folder`, { accept: false }))}>Not now</button>
+  </div>
+{/if}
 {#if running.length}
   <div class="running" aria-label="Running sub-agents">
     <div class="rhead">RUNNING NOW · {running.length}</div>
@@ -1145,5 +1153,19 @@
     min-height: 44px;
     max-height: 40vh;
     field-sizing: content;
+  }
+  .trustbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    background: var(--panel2);
+    border-top: 1px solid var(--orange);
+    font-size: 13px;
+  }
+  .trustbar span {
+    flex: 1;
+    min-width: 200px;
   }
 </style>

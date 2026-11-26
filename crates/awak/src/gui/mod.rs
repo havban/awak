@@ -197,6 +197,8 @@ pub enum Msg {
     ToggleOutputs,
     /// The Your prompts tab: open or close, its filter, jump to a message.
     TogglePrompts,
+    /// The chat's folder trust (Claude's dialog, asked here): yes, or not now.
+    TrustFolder(String, bool),
     PromptsFilter(String),
     JumpTo(usize),
     /// Take an attached file out of the message being written.
@@ -1589,6 +1591,13 @@ impl Gui {
                 }
             }
             Msg::PromptsFilter(v) => self.prompts_filter = v,
+            Msg::TrustFolder(id, yes) => {
+                if !yes {
+                    crate::trust::dismiss(&self.app, &id);
+                } else if let Err(e) = crate::trust::accept(&self.app, &id) {
+                    return Task::done(Msg::Toast(format!("Could not trust the folder: {e}")));
+                }
+            }
             Msg::JumpTo(i) => return view::scroll_to_item(i),
             Msg::Unattach(p) => {
                 let path = p.display().to_string();
@@ -2334,7 +2343,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

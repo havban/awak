@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -302,11 +302,13 @@ const COMPACT_BEFORE_MOVE: u64 = 20_000;
 pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let to = to.to_string();
-    let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     if app.procs.lock().unwrap().contains_key(id) {
         chat::stop(app, id);
     }
-    let moved = w.session_id.as_deref().is_some_and(|sid| copy_session(&config_dir(app, &from), &config_dir(app, &to), sid));
+    // Where Claude on the new account looks for it (fetch_session).
+    let moved = w.session_id.as_deref().is_some_and(|sid| {
+        fetch_session(app, &to, sid, &w.cwd).is_some() || config_dir(app, &to).join("projects").join(project_slug(&w.cwd)).join(format!("{sid}.jsonl")).is_file()
+    });
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
         // The old account's limit or sign-in is not this one's.
@@ -333,17 +335,35 @@ fn config_dir(app: &Shared, account: &str) -> std::path::PathBuf {
 
 /// Copies conversation `sid` (projects/<folder>/<sid>.jsonl) between config
 /// folders; true if it is there afterwards.
-fn copy_session(from: &std::path::Path, to: &std::path::Path, sid: &str) -> bool {
+/// Claude's folder for a project's conversations: its path with every
+/// character that is not a letter or digit as `-`.
+pub fn project_slug(cwd: &str) -> String {
+    let real = std::fs::canonicalize(expand(cwd)).map(|p| p.display().to_string()).unwrap_or_else(|_| expand(cwd));
+    real.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The conversation `sid` put where Claude looks for it on account `to` (in
+/// `cwd`'s project folder), found on any account under any project folder.
+/// Some(where it came from), or None when it is nowhere else (or was there
+/// already, and Claude still could not use it).
+pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<String> {
     let file = format!("{sid}.jsonl");
-    let Ok(dirs) = std::fs::read_dir(from.join("projects")) else { return false };
-    for d in dirs.flatten() {
-        let src = d.path().join(&file);
-        if src.is_file() {
-            let dst = to.join("projects").join(d.file_name());
-            return std::fs::create_dir_all(&dst).is_ok() && std::fs::copy(&src, dst.join(&file)).is_ok();
+    let dest = config_dir(app, to).join("projects").join(project_slug(cwd));
+    if dest.join(&file).is_file() {
+        return None;
+    }
+    let mut accounts: Vec<String> = vec![to.to_string()];
+    accounts.extend(app.accounts().into_iter().map(|a| a.id).filter(|a| a != to));
+    for a in accounts {
+        let Ok(dirs) = std::fs::read_dir(config_dir(app, &a).join("projects")) else { continue };
+        for d in dirs.flatten() {
+            let src = d.path().join(&file);
+            if src.is_file() && std::fs::create_dir_all(&dest).is_ok() && std::fs::copy(&src, dest.join(&file)).is_ok() {
+                return Some(a);
+            }
         }
     }
-    false
+    None
 }
 
 /// Reopens a chat as a terminal workspace with Remote Control, so it can go

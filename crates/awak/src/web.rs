@@ -99,6 +99,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}/perm", post(perm))
         .route("/api/workspaces/{id}/do/{action}", post(action))
         .route("/api/workspaces/{id}/queued", post(queued))
+        .route("/api/workspaces/{id}/trust-folder", post(trust_folder))
         .route("/api/schedules", post(sched_save))
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
@@ -391,6 +392,21 @@ struct QueuedBody {
 
 /// A message waiting for Claude's current turn: back to be edited (its text
 /// is the answer), or sent now.
+#[derive(Deserialize)]
+struct TrustBody {
+    accept: bool,
+}
+
+/// The chat's folder trust (Claude's dialog, asked by awak): yes or not now.
+async fn trust_folder(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<TrustBody>) -> Res<Json<Value>> {
+    if b.accept {
+        crate::trust::accept(&web.app, &id).map_err(bad)?;
+    } else {
+        crate::trust::dismiss(&web.app, &id);
+    }
+    Ok(Json(Value::Null))
+}
+
 async fn queued(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<QueuedBody>) -> Res<Json<Value>> {
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
     let gone = || (StatusCode::CONFLICT, "Claude already has it; it reads it next.".to_string());

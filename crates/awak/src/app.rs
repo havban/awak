@@ -91,6 +91,10 @@ pub struct Workspace {
     /// Reviews, not with the workspaces.
     #[serde(default)]
     pub review: bool,
+    /// Its folder has its own Claude settings that its account has not
+    /// trusted (Claude ignores them): the chat asks (trust.rs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_trust: bool,
     /// Why Claude could not go on (the usage limit, sign-in, billing, an API
     /// error, a crash), for the sidebar; cleared by the next message.
     #[serde(default, skip_serializing_if = "Option::is_none")]

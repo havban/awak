@@ -30,6 +30,8 @@ pub struct ChatProc {
     interrupted: bool,
     /// This turn hit the account's usage limit (it may move to another).
     limit_hit: bool,
+    /// Claude could not find the conversation it was to resume.
+    lost_session: bool,
     /// One of Claude's own steps (a tool) is running: a message written now
     /// is read as soon as it ends, so new messages go straight to Claude.
     in_tool: bool,
@@ -71,6 +73,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if running(app, &w.id) {
         return Ok(());
     }
+    crate::trust::check(app, &w.id);
     let mut cmd = Command::new(&app.claude);
     cmd.args([
         "-p",
@@ -129,7 +132,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
     let born = std::time::Instant::now();
 
     tokio::spawn(async move {
@@ -168,7 +171,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             }
         }
         let status = child.wait().await.ok();
-        a.procs.lock().unwrap().remove(&id);
+        let lost = a.procs.lock().unwrap().remove(&id).is_some_and(|p| p.lost_session);
         // awak's own stop (Stop, or idle_stop_minutes) ends Claude with a
         // signal: that is "stopped", not an error.
         let stopped = a.get(&id).is_some_and(|w| w.status == Status::Stopped);
@@ -189,7 +192,10 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         // Messages it never read go to the next Claude (an account move, a
         // crash). Not after a Claude that failed at once: no loop.
         let keep = a.get(&id).is_some_and(|w| !w.archived);
-        if keep && (ok || born.elapsed() > std::time::Duration::from_secs(10)) && !undelivered(&a, &id).is_empty() {
+        // Its conversation was not found: fetched from another account, or a
+        // new one; then what waits goes (once: the session is fixed either way).
+        let recovered = keep && lost && recover_session(&a, &id);
+        if keep && (ok || recovered || born.elapsed() > std::time::Duration::from_secs(10)) && !undelivered(&a, &id).is_empty() {
             let (a, id) = (a.clone(), id.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -198,6 +204,31 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Claude could not find the chat's conversation on its account (a move
+/// whose copy went missing, a cleaned-up config folder): copied from
+/// another account that has it, else the chat starts a new conversation.
+/// Says which in the chat. False: nothing to fix (no session).
+fn recover_session(app: &Shared, id: &str) -> bool {
+    let Some(w) = app.get(id) else { return false };
+    let Some(sid) = w.session_id.clone() else { return false };
+    let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    let name = app.account(Some(&account)).map(|a| a.name).unwrap_or_else(|| "Default".into());
+    match crate::ops::fetch_session(app, &account, &sid, &w.cwd) {
+        Some(from) => {
+            let from = app.account(Some(&from)).map(|a| a.name).unwrap_or(from);
+            app.record(id, json!({"type": "awak_note", "text": format!("Claude could not find this conversation on {name}: put it back from {from}. Carrying on.")}));
+        }
+        None => {
+            app.update(id, |x| {
+                x.session_id = None;
+                x.problem = None;
+            });
+            app.record(id, json!({"type": "awak_note", "text": format!("This conversation was not found on {name} or any other account, so a new one starts: Claude does not remember the earlier messages (they are still here to read).")}));
+        }
+    }
+    true
 }
 
 /// Messages sent but never read by Claude, from the log (so they survive a
@@ -218,7 +249,9 @@ pub fn undelivered(app: &Shared, id: &str) -> Vec<(String, String, Option<String
                 out.retain(|(x, _, _)| x != u);
             }
             (Some("awak_unqueued"), Some(u)) => out.retain(|(x, _, _)| x != u),
-            (Some("result"), _) => after_answer = out.len(),
+            // Not a turn that failed before reading anything (its
+            // conversation was missing): that answered nothing.
+            (Some("result"), _) if v["no_answer"] != true => after_answer = out.len(),
             _ => {}
         }
     }
@@ -276,7 +309,13 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
     let Some(w) = app.get(id) else { return };
     let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     app.mark_limited(&from);
-    if !app.settings().auto_switch_account || app.accounts().len() < 2 {
+    // Not moving: say why, so a limit never just sits there.
+    if !app.settings().auto_switch_account {
+        app.record(id, json!({"type": "awak_note", "text": "Usage limit: not moving to another account, because that is off in Settings (Switch account on a usage limit)."}));
+        return;
+    }
+    if app.accounts().len() < 2 {
+        app.record(id, json!({"type": "awak_note", "text": "Usage limit: there is no other account to move to. Add one in Settings → Accounts."}));
         return;
     }
     let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
@@ -973,7 +1012,22 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // Claude ends a turn awak interrupted (Stop, Send now) with an
             // error: it is a stop, not a problem.
             let interrupted = app.procs.lock().unwrap().get_mut(id).map(|p| std::mem::take(&mut p.interrupted)).unwrap_or(false);
+            // Resuming a conversation this account does not have: recovered
+            // when this Claude exits (recover_session).
+            let lost = v.to_string().contains("No conversation found with session ID");
+            if lost {
+                if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                    p.lost_session = true;
+                }
+            }
             let is_error = v["is_error"].as_bool().unwrap_or(false) && !interrupted;
+            // The limit said only in the turn's result (no message before it).
+            if is_error && is_limit(&json!({"message": {"content": [{"type": "text", "text": text}]}, "error": v["error"]})) {
+                if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                    p.limit_hit = true;
+                }
+                app.update(id, |w| w.problem = Some(shorten(text.trim(), 120)));
+            }
             let v = if interrupted {
                 let mut v = v;
                 v["subtype"] = json!("interrupted");
@@ -1039,7 +1093,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 id,
                 json!({"type": "result", "subtype": v["subtype"], "result": text, "is_error": is_error,
                        "total_cost_usd": v["total_cost_usd"], "duration_ms": v["duration_ms"],
-                       "num_turns": v["num_turns"]}),
+                       "num_turns": v["num_turns"], "no_answer": lost}),
             );
             let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
             let w = app.update(id, |w| {
@@ -1097,7 +1151,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1129,7 +1183,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1190,12 +1244,12 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
         let w = app.get("w1").unwrap();
         let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
@@ -1291,7 +1345,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1355,7 +1409,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1372,6 +1426,72 @@ mod tests {
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         assert!(log.contains("moving to WORK"), "it says so");
         assert_eq!(app.fresh_account("work").as_deref(), Some("home"), "the limited one is left out");
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude cannot find the conversation it is to resume (after a move,
+    /// say): awak puts it back from the account that has it and carries on;
+    /// when none has it, a new conversation starts. No loop either way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_conversation_is_recovered() {
+        let dir = std::env::temp_dir().join(format!("awak-lost-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj = dir.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\n\
+            sid=''; prev=''; for a in \"$@\"; do [ \"$prev\" = --resume ] && sid=\"$a\"; prev=\"$a\"; done\n\
+            slug=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\n\
+            while IFS= read -r line; do\n\
+              if [ -n \"$sid\" ] && [ ! -f \"$CLAUDE_CONFIG_DIR/projects/$slug/$sid.jsonl\" ]; then\n\
+                echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"error_during_execution\\\",\\\"is_error\\\":true,\\\"errors\\\":[\\\"No conversation found with session ID: $sid\\\"]}\"; exit 1\n\
+              fi\n\
+              echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Carried on.\",\"is_error\":false}'\n\
+            done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let cfg = |id: &str| dir.join(format!("cfg-{id}"));
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: cfg(id).display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], ..Default::default() });
+        // The conversation is only on "home", under another folder name.
+        std::fs::create_dir_all(cfg("home").join("projects/-somewhere-else")).unwrap();
+        std::fs::write(cfg("home").join("projects/-somewhere-else/s1.jsonl"), "{}\n").unwrap();
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "chat", "cwd": proj.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "stopped", "account": "work", "session_id": "s1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let wait_for = |want: &'static str| {
+            let app = app.clone();
+            async move {
+                for _ in 0..200 {
+                    if app.get("w1").unwrap().preview == want {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                false
+            }
+        };
+        send(&app, &app.get("w1").unwrap(), "continue", None).unwrap();
+        let ok = wait_for("Carried on.").await;
+        assert!(ok, "carried on after putting the conversation back: {}", std::fs::read_to_string(app.log_path("w1")).unwrap_or_default());
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert!(log.contains("put it back from HOME"), "it says so");
+        assert_eq!(app.get("w1").unwrap().session_id.as_deref(), Some("s1"), "the same conversation");
+        stop(&app, "w1");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        // A conversation no account has: a new one, said plainly.
+        app.update("w1", |w| {
+            w.session_id = Some("gone".into());
+            w.preview.clear();
+        });
+        send(&app, &app.get("w1").unwrap(), "continue again", None).unwrap();
+        assert!(wait_for("Carried on.").await, "carried on in a new conversation");
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert!(log.contains("not found on WORK or any other account"));
         stop(&app, "w1");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1393,12 +1513,12 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;

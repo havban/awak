@@ -1573,7 +1573,8 @@ esac
         let moved = app.get(&w.id).unwrap();
         assert_eq!(moved.account.as_deref(), Some("home"));
         assert_eq!(moved.session_id.as_deref(), Some(sid.as_str()), "conversation kept");
-        assert!(dir.join(format!("cfg-home/projects/-tmp-work/{sid}.jsonl")).is_file(), "copied to the new account");
+        let slug = ops::project_slug(&moved.cwd);
+        assert!(dir.join(format!("cfg-home/projects/{slug}/{sid}.jsonl")).is_file(), "copied to where Claude looks on the new account");
         // Compacting before a move back is not work on the job: it stays done
         // (a compaction ends without a Done, so it would stay in progress).
         crate::chat::compact(&app, &app.get(&w.id).unwrap(), Some("work".into())).unwrap();

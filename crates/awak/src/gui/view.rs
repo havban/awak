@@ -894,10 +894,37 @@ impl Gui {
                 Some(l) if self.prompts_open => self.prompts_panel(l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// Claude ignores this folder's own settings until its account trusts
+    /// the folder (its dialog, which `-p` never shows): asked here instead.
+    fn trust_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        if !w.ask_trust {
+            return Column::new().into();
+        }
+        let account = self.app.account(w.account.as_deref()).map(|a| a.name).unwrap_or_else(|| "Default".into());
+        let msg = format!("Claude does not trust {} for {account}, so it ignores this folder's own settings (allowed commands, MCP servers).", self.short_path(&w.cwd));
+        container(
+            row![
+                text(msg).size(13).width(Length::Fill),
+                small("Trust folder", "primary", Msg::TrustFolder(w.id.clone(), true)),
+                small("Not now", "ghost", Msg::TrustFolder(w.id.clone(), false)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 16])
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     /// The tabs on the chat's right edge, each opening a panel beside them

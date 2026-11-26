@@ -10,6 +10,8 @@ export interface Ws {
   archived?: boolean
   /** A review's chat (or the daily review log): listed under Reviews. */
   review?: boolean
+  /** Its folder has Claude settings its account has not trusted: ask. */
+  ask_trust?: boolean
   /** Remote Control address (terminal workspaces started with it). */
   remote_url?: string | null
   /** awak allows every action here without asking. */
