@@ -2271,6 +2271,9 @@ impl Gui {
             }),
         ];
         subs.push(iced::time::every(Duration::from_secs(3600)).map(|_| Msg::CheckUpdate));
+        // Plan usage windows reset on the clock: redrawn each minute, so a
+        // passed reset shows as 0% without waiting for something to happen.
+        subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Msg::Tick));
         // Toasts expire, and running jobs show a spinner and elapsed time;
         // nothing ticks when idle.
         let running = self.jobs.iter().any(|j| j.column == crate::crew::Column::Doing);

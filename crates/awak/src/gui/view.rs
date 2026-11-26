@@ -542,14 +542,11 @@ impl Gui {
             return container(muted(text).size(11.5)).padding([4, 12]).into();
         };
         let bar = |label: &'static str, w: Option<(f64, i64)>| -> Element<'_, Msg> {
-            let Some((used, reset)) = w else { return space().into() };
-            let pct = (used * 100.0).round().clamp(0.0, 100.0);
-            let resets = chrono::DateTime::from_timestamp(reset, 0)
-                .map(|t| t.with_timezone(&chrono::Local).format("%a %H:%M").to_string())
-                .unwrap_or_default();
+            // A passed reset: the window is empty again.
+            let Some((pct, resets)) = window(w) else { return space().into() };
             let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
             column![
-                row![muted(label).size(11.5), space().width(Length::Fill), muted(format!("{pct:.0}% · resets {resets}")).size(11.5)],
+                row![muted(label).size(11.5), space().width(Length::Fill), muted(if resets.is_empty() { format!("{pct:.0}%") } else { format!("{pct:.0}% · resets {resets}") }).size(11.5)],
                 progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
                     background: PANEL2.into(),
                     bar: color.into(),

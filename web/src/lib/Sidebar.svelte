@@ -56,8 +56,14 @@
   let showArchived = $state(false)
   const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
 
+  /** The time, each minute: a usage window shows as empty once its reset passes. */
+  let now = $state(Date.now())
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 60_000)
+    return () => clearInterval(t)
+  })
   /** A window whose reset time has passed is empty again. */
-  const passed = (v: [number, number] | null | undefined) => !!v && v[1] > 0 && v[1] * 1000 <= Date.now()
+  const passed = (v: [number, number] | null | undefined) => !!v && v[1] > 0 && v[1] * 1000 <= now
   function pct(v: [number, number] | null | undefined) {
     return v ? (passed(v) ? 0 : Math.round(v[0] * 100)) : null
   }
