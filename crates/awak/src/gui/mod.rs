@@ -197,9 +197,12 @@ pub enum Msg {
     ToggleOutputs,
     /// The Your prompts tab: open or close, its filter, jump to a message.
     TogglePrompts,
+    /// Copy a text (a prompt) to the clipboard.
+    CopyText(String),
     /// The chat's folder trust (Claude's dialog, asked here): yes, or not now.
     TrustFolder(String, bool),
     PromptsFilter(String),
+    /// Jump to a prompt (its place in `prompts`), loading further back if needed.
     JumpTo(usize),
     /// Take an attached file out of the message being written.
     Unattach(std::path::PathBuf),
@@ -590,6 +593,9 @@ pub struct Gui {
     /// The chat's Your prompts panel is open, and what it is filtered by.
     pub prompts_open: bool,
     pub prompts_filter: String,
+    /// The open chat's prompts, yours only (text, seq), from their own file
+    /// (App::prompts): a chat view loads only its last events.
+    pub prompts: Vec<(String, u64)>,
     /// The header's title is being edited (into `rename`).
     pub title_edit: bool,
     pub model: String,
@@ -746,6 +752,7 @@ impl Gui {
             outputs_open: false,
             prompts_open: false,
             prompts_filter: String::new(),
+            prompts: vec![],
             title_edit: false,
             model: String::new(),
             confirm_delete: false,
@@ -958,6 +965,7 @@ impl Gui {
         match w.kind {
             Kind::Chat => {
                 let log = ChatLog::from_events(&self.app.events(&id, 600));
+                self.prompts = self.app.prompts(&id);
                 self.logs.insert(id, log);
                 self.follow = true;
                 iced::widget::operation::snap_to_end(view::LOG_ID)
@@ -1082,6 +1090,9 @@ impl Gui {
             Out::Ev { id, ev } => {
                 if let Some(log) = self.logs.get_mut(&id) {
                     log.push(&ev);
+                }
+                if ev["type"] == "awak_user" && ev["from"].is_null() && self.selected.as_deref() == Some(id.as_str()) {
+                    self.prompts.push((ev["text"].as_str().unwrap_or("").to_string(), ev["seq"].as_u64().unwrap_or(0)));
                 }
                 if self.workspaces.iter().any(|w| w.id == id && w.job.is_some()) {
                     if let Some(s) = log::snippet(&ev) {
@@ -1591,6 +1602,7 @@ impl Gui {
                 }
             }
             Msg::PromptsFilter(v) => self.prompts_filter = v,
+            Msg::CopyText(t) => return iced::clipboard::write(t).chain(Task::done(Msg::Toast("Copied".into()))),
             Msg::TrustFolder(id, yes) => {
                 if !yes {
                     crate::trust::dismiss(&self.app, &id);
@@ -1598,7 +1610,30 @@ impl Gui {
                     return Task::done(Msg::Toast(format!("Could not trust the folder: {e}")));
                 }
             }
-            Msg::JumpTo(i) => return view::scroll_to_item(i),
+            Msg::JumpTo(k) => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                let Some((text, seq)) = self.prompts.get(k).cloned() else { return Task::none() };
+                // The same text sent again later: count from the newest.
+                let later = self.prompts[k + 1..].iter().filter(|p| p.0 == text).count();
+                let find = |log: &ChatLog| {
+                    log.items.iter().enumerate().rev().filter(|(_, it)| matches!(it, log::Item::User { text: t, .. } if *t == text)).nth(later).map(|(i, _)| i)
+                };
+                let at = match self.logs.get(&id).and_then(find) {
+                    Some(i) => Some(i),
+                    None => {
+                        // Older than what is loaded: load back to it.
+                        let log = ChatLog::from_events(&self.app.events_from(&id, seq, 20));
+                        let at = find(&log);
+                        self.logs.insert(id, log);
+                        self.follow = false;
+                        at
+                    }
+                };
+                return match at {
+                    Some(i) => view::scroll_to_item(i),
+                    None => Task::none(),
+                };
+            }
             Msg::Unattach(p) => {
                 let path = p.display().to_string();
                 let text: Vec<String> = self
@@ -3118,6 +3153,33 @@ mod tests {
         };
         assert_eq!(sends(false), 0, "Enter outside the message box sent a message");
         assert_eq!(sends(true), 1, "Enter in the message box should send exactly once");
+    }
+
+    /// Your prompts: kept apart from the log (an old chat's made once from
+    /// it), yours only, and the first one reachable in a long chat.
+    #[test]
+    fn prompts_reach_back_to_the_first() {
+        let app = sample_app(&std::env::temp_dir().join(format!("awak-prompts-test-{}", std::process::id())));
+        let _ = std::fs::remove_file(app.log_path("d4"));
+        app.record("d4", json!({"type": "awak_user", "text": "The very first prompt", "uuid": "p1"}));
+        app.record("d4", json!({"type": "awak_taken", "uuid": "p1"}));
+        app.record("d4", json!({"type": "awak_user", "text": "Jenkins run finished", "from": "jenkins", "uuid": "p2"}));
+        for i in 0..700 {
+            app.record("d4", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("step {i}")}]}}));
+        }
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("d4".into()));
+        assert_eq!(gui.prompts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["The very first prompt"], "yours only, from the whole chat");
+        assert!(app.data.join("prompts/d4.jsonl").is_file(), "kept in its own file");
+        let first_loaded = |g: &Gui| g.logs["d4"].items.iter().any(|i| matches!(i, log::Item::User { text, .. } if text == "The very first prompt"));
+        assert!(!first_loaded(&gui), "a long chat loads only its end");
+        let _ = gui.update(Msg::JumpTo(0));
+        assert!(first_loaded(&gui), "jumping loads back to it");
+        // A new one is added to the file as it is sent, and shows at once.
+        app.record("d4", json!({"type": "awak_user", "text": "A second one", "uuid": "p3"}));
+        let _ = gui.on_bus(Out::Ev { id: "d4".into(), ev: app.events("d4", 1)[0].clone() });
+        assert_eq!(gui.prompts.len(), 2);
+        assert_eq!(app.prompts("d4").len(), 2, "kept in the file");
     }
 
     /// A permission request's toast stays until the chat is answered (or

@@ -88,6 +88,7 @@ pub fn router(web: Web) -> Router {
     let api = Router::new()
         .route("/api/state", post(state))
         .route("/api/events/{id}", post(events))
+        .route("/api/workspaces/{id}/prompts", post(prompts))
         .route("/api/workspaces", post(create))
         .route("/api/ask", post(ask))
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
@@ -309,11 +310,23 @@ fn hostname() -> String {
 #[derive(Deserialize)]
 struct Limit {
     limit: Option<usize>,
+    /// From this event (and a few before it) to the end, instead: to show a
+    /// chat back to an older prompt.
+    from_seq: Option<u64>,
 }
 
 async fn events(State(web): State<Web>, Path(id): Path<String>, Query(q): Query<Limit>) -> Res<Json<Vec<Value>>> {
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
-    Ok(Json(web.app.events(&w.id, q.limit.unwrap_or(800).min(5000))))
+    Ok(Json(match q.from_seq {
+        Some(seq) => web.app.events_from(&w.id, seq, 20),
+        None => web.app.events(&w.id, q.limit.unwrap_or(800).min(5000)),
+    }))
+}
+
+/// Your prompts in a chat, oldest first (kept apart from its log).
+async fn prompts(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    Ok(Json(Value::Array(web.app.prompts(&w.id).into_iter().map(|(text, seq)| json!({"text": text, "seq": seq})).collect())))
 }
 
 async fn create(State(web): State<Web>, Json(b): Json<NewWs>) -> Res<Json<Value>> {

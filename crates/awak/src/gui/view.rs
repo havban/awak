@@ -939,7 +939,7 @@ impl Gui {
         .style(btn(if open { "" } else { "ghost" }))
         .on_press(Msg::ToggleOutputs);
         let tab = iced::widget::tooltip(tab, container(text("Outputs: links and files this chat made").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
-        let mine = log.map_or(0, |l| l.items.iter().filter(|i| matches!(i, Item::User { .. })).count());
+        let mine = self.prompts.len();
         let on = self.prompts_open;
         let prompts = button(
             column![text("💬").size(16), text(if mine > 0 { mine.to_string() } else { String::new() }).size(10.5).color(if on { FG } else { MUTED })]
@@ -964,26 +964,22 @@ impl Gui {
 
     /// Every message you sent in this chat, newest first, filtered by what
     /// is typed; a click scrolls the chat to it, ⧉ copies it.
-    fn prompts_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
+    fn prompts_panel<'a>(&'a self, _log: &'a ChatLog) -> Element<'a, Msg> {
         let head = row![text("YOUR PROMPTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::TogglePrompts)].align_y(Alignment::Center);
         let filter = iced::widget::text_input("Find…", &self.prompts_filter).id(PROMPTS_FILTER_ID).on_input(Msg::PromptsFilter).size(13).padding([5, 8]);
         let words: Vec<String> = self.prompts_filter.to_lowercase().split_whitespace().map(str::to_string).collect();
         let mut list = Column::new().spacing(2);
         let mut n = 0;
-        for (i, it) in log.items.iter().enumerate().rev() {
-            let Item::User { shown, text: full, .. } = it else { continue };
+        // Yours (`prompts`, kept apart from the log), newest first: older ones too.
+        for (k, (full, _)) in self.prompts.iter().enumerate().rev() {
             let hay = full.to_lowercase();
             if !words.iter().all(|w| hay.contains(w)) {
                 continue;
             }
             n += 1;
-            let shown = if shown.trim().is_empty() { full } else { shown };
-            let line = button(text(crate::app::shorten(&shown.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5))
-                .width(Length::Fill)
-                .padding([5, 6])
-                .style(btn("ghost"))
-                .on_press(Msg::JumpTo(i));
-            list = list.push(row![line, button(muted("⧉").size(12)).padding([4, 6]).style(btn("ghost")).on_press(Msg::CopyItem(i))].align_y(Alignment::Start));
+            let body = text(crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5);
+            let line = button(body).width(Length::Fill).padding([5, 6]).style(btn("ghost")).on_press(Msg::JumpTo(k));
+            list = list.push(row![line, button(muted("⧉").size(12)).padding([4, 6]).style(btn("ghost")).on_press(Msg::CopyText(full.clone()))].align_y(Alignment::Start));
         }
         if n == 0 {
             list = list.push(muted(if words.is_empty() { "Nothing sent yet." } else { "No prompt has those words." }).size(12.5));

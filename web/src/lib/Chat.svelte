@@ -154,7 +154,22 @@
     }
   }
   let flash = $state(-1)
-  function jumpTo(i: number) {
+  /** The chat item showing prompt k (the same text sent again later counts from the newest). */
+  function itemOf(k: number): number {
+    const text = stored[k]?.text
+    const later = stored.slice(k + 1).filter((p) => p.text === text).length
+    const hits = items.flatMap((it, i) => (it.k === 'user' && it.text === text ? [i] : [])).reverse()
+    return hits[later] ?? -1
+  }
+  async function jumpTo(k: number) {
+    let i = itemOf(k)
+    if (i < 0 && stored[k]) {
+      // Older than what is loaded: load the chat back to it.
+      s.events[ws.id] = await api('POST', `/api/events/${ws.id}?from_seq=${stored[k].seq}`)
+      await tick()
+      i = itemOf(k)
+    }
+    if (i < 0) return
     scroller?.querySelector(`[data-i="${i}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
     flash = i
     setTimeout(() => { if (flash === i) flash = -1 }, 1500)
@@ -301,7 +316,15 @@
     return { out, waiting: [...queued.values()] }
   })
   const items = $derived(built.out)
-  const myPrompts = $derived(items.flatMap((it, i) => (it.k === 'user' ? [{ i, text: it.text }] : [])).reverse())
+  /** Your prompts in this chat, from awak's own list (the chat loads only its last events): fetched again as you send. */
+  let stored = $state<{ text: string; seq: number }[]>([])
+  const sentByYou = $derived((s.events[ws.id] ?? []).filter((e) => e.type === 'awak_user' && !e.from).length)
+  $effect(() => {
+    const id = ws.id
+    void sentByYou
+    api<{ text: string; seq: number }[]>('POST', `/api/workspaces/${id}/prompts`).then((r) => { if (id === ws.id) stored = r }).catch(() => {})
+  })
+  const myPrompts = $derived(stored.map((p, k) => ({ k, ...p })).reverse())
   const shownPrompts = $derived.by(() => {
     const words = promptsFilter.toLowerCase().split(/\s+/).filter(Boolean)
     return myPrompts.filter((p) => words.every((w) => p.text.toLowerCase().includes(w)))
@@ -631,9 +654,9 @@
   <div class="outputs" role="complementary" aria-label="Your prompts">
     <div class="ohead"><span>YOUR PROMPTS</span><button class="small ghost" onclick={togglePrompts} aria-label="Close">✕</button></div>
     <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" autocomplete="off" />
-    {#each shownPrompts as p (p.i)}
+    {#each shownPrompts as p (p.k)}
       <div class="prompt">
-        <button class="ptext" onclick={() => jumpTo(p.i)} title="Show it in the chat">{p.text}</button>
+        <button class="ptext" onclick={() => jumpTo(p.k)} title="Show it in the chat">{p.text}</button>
         <button class="small ghost" onclick={() => copyPrompt(p.text)} title="Copy" aria-label="Copy">⧉</button>
       </div>
     {:else}

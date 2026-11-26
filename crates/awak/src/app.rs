@@ -407,6 +407,7 @@ impl App {
         self.workspaces.lock().unwrap().retain(|w| w.id != id);
         self.save();
         let _ = std::fs::remove_file(self.log_path(id));
+        let _ = std::fs::remove_file(self.prompts_path(id));
         self.emit(Out::Del { id: id.to_string() });
     }
 
@@ -469,6 +470,16 @@ impl App {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.log_path(id)) {
             let _ = writeln!(f, "{ev}");
         }
+        // Your own prompt: kept for the prompts panel too (once its file is
+        // made; until then prompts() makes it from the log, this one included).
+        if ev["type"] == "awak_user" && ev["from"].is_null() {
+            let path = self.prompts_path(id);
+            if path.exists()
+                && let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path)
+            {
+                let _ = writeln!(f, "{}", json!({"text": ev["text"], "seq": seq}));
+            }
+        }
         self.emit(Out::Ev { id: id.to_string(), ev });
     }
 
@@ -478,6 +489,46 @@ impl App {
         let lines: Vec<&str> = text.lines().collect();
         let start = lines.len().saturating_sub(limit);
         lines[start..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+
+    /// Where a chat's own prompts are kept (prompts()).
+    fn prompts_path(&self, id: &str) -> PathBuf {
+        self.data.join("prompts").join(format!("{id}.jsonl"))
+    }
+
+    /// The prompts you sent in a chat, oldest first: (text, the event's seq,
+    /// to find it in the log). Kept in their own small file as they are sent,
+    /// so the prompts panel never reads the log; one written before that is
+    /// made once from the log. Messages from agents and plugins are not yours.
+    pub fn prompts(&self, id: &str) -> Vec<(String, u64)> {
+        let path = self.prompts_path(id);
+        if !path.exists() {
+            let text = std::fs::read_to_string(self.log_path(id)).unwrap_or_default();
+            let mut out = String::new();
+            for v in text.lines().filter(|l| l.contains("\"awak_user\"")).filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+                if v["type"] == "awak_user" && v["from"].is_null() {
+                    out.push_str(&json!({"text": v["text"], "seq": v["seq"]}).to_string());
+                    out.push('\n');
+                }
+            }
+            let _ = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, out));
+        }
+        std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|v| (v["text"].as_str().unwrap_or("").to_string(), v["seq"].as_u64().unwrap_or(0)))
+            .collect()
+    }
+
+    /// The log from the event `seq` (and `before` events ahead of it) to its
+    /// end: to show a chat back to an older prompt.
+    pub fn events_from(&self, id: &str, seq: u64, before: usize) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.log_path(id)).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let key = format!("\"seq\":{seq}");
+        let at = lines.iter().position(|l| l.contains(&key)).unwrap_or(0);
+        lines[at.saturating_sub(before)..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
     }
 
     /// Asks the GUI to show a notification. The GUI skips it when the user
