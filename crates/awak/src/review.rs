@@ -195,14 +195,17 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
 }
 
 /// How to post to the Slack or Teams link: a tool if there is one, else
-/// the user's browser (signed in there), else the link opened with the
-/// message on the clipboard.
+/// the user's browser, only in the conversation the link opens (checked
+/// before sending), else the link opened with the message on the clipboard.
 fn how_to_post(link: &str) -> String {
     format!(
-        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one. If not, open the link in the \
-user's browser, where they are signed in, and post the message there with the browser control you have (Claude in Chrome, \
-a browser or Playwright tool). With no browser control either, open the link (`open` on macOS, `xdg-open` on Linux), copy \
-the message to the clipboard (`pbcopy`, `wl-copy` or `xclip`) and say it is ready to paste."
+        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one. If not, open exactly that link \
+in the user's browser, where they are signed in, with the browser control you have (Claude in Chrome, a browser or \
+Playwright tool), and post only in the conversation it opens. Before you send, check that the open conversation is the one \
+the link points to (its name or thread), not another chat that happens to be open. Never search for a person or chat by \
+name, never switch to another conversation, and post once. If the link does not open that one conversation, or you are \
+not sure, do not send: open the link (`open` on macOS, `xdg-open` on Linux), copy the message to the clipboard (`pbcopy`, \
+`wl-copy` or `xclip`) and say it is ready to paste. Sending to the wrong person is worse than not sending."
     )
 }
 
@@ -603,6 +606,7 @@ mod tests {
         let t = after_review("https://github.com/a/b/pull/7", Some("https://team.slack.com/archives/C1/p2"));
         assert!(t.contains("post the verdict, in a few lines with the PR link, to https://team.slack.com/archives/C1/p2"), "{t}");
         assert!(t.contains("browser, where they are signed in") && t.contains("pbcopy"), "no tool: the browser, else the clipboard");
+        assert!(t.contains("Never search for a person") && t.contains("worse than not sending"), "only the linked conversation");
         assert!(t.contains("COMMENT"), "a comment-only rule still gives awak inline comments to watch");
     }
 

@@ -17,8 +17,11 @@ add a Slack or Teams link where the result should be posted too.
     - **Your own PR:** it only comments (GitHub does not let authors approve).
 2.  With a Slack or Teams link, it posts the verdict there: with a Slack or
     Teams tool if Claude has one, otherwise in your browser (where you are
-    signed in) through Claude's browser control, otherwise it opens the link
-    and puts the message on the clipboard for you to paste.
+    signed in) through Claude's browser control, only in the conversation the
+    link opens, checked before sending. If the link does not open that one
+    conversation, or Claude is not sure, it does not send: it opens the link
+    and puts the message on the clipboard for you to paste. Use a link to the
+    exact chat or thread.
 3.  While the PR waits for fixes, the review shows as **monitoring**, with how
     many blocking comments are still open. awak only reads GitHub, every five
     minutes; it never runs the review again, so nothing can loop. Once the
