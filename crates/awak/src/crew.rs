@@ -1517,6 +1517,46 @@ esac
 
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
+    /// A job whose account hits its usage limit moves to another account
+    /// and carries on (not just "Claude stopped with an error").
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_at_the_limit_moves_on() {
+        let dir = std::env::temp_dir().join(format!("awak-joblimit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\n\
+            while IFS= read -r line; do\n\
+              case \"$CLAUDE_CONFIG_DIR\" in *cfg-work)\n\
+                echo '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"You’ve hit your 5-hour limit · resets 2:40pm (Asia/Jakarta)\"}]}}'\n\
+                echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"You’ve hit your 5-hour limit · resets 2:40pm (Asia/Jakarta)\",\"is_error\":true}'; exit 1;;\n\
+              esac\n\
+              echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Validated.\",\"is_error\":false}'\n\
+            done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Akira".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        add_job(&app, "Akira", "jira validation skill", "", Some("work".into()), None).unwrap();
+        for _ in 0..100 {
+            let j = jobs_of(&app, &c.id)[0].clone();
+            if j.column == Column::Done && j.result == "Validated." {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let j = jobs_of(&app, &c.id)[0].clone();
+        let w = app.get(j.worker.as_ref().unwrap()).unwrap();
+        let log = std::fs::read_to_string(app.log_path(&w.id)).unwrap();
+        assert_eq!((j.result.as_str(), j.failed), ("Validated.", false), "{log}");
+        assert_ne!(w.account.as_deref(), Some("work"), "moved off the account at its limit");
+        assert!(log.contains("WORK hit its usage limit: moving to"), "it says so");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn job_account_pin_and_move() {
         let dir = std::env::temp_dir().join("awak-jobacct-test");

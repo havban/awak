@@ -1106,6 +1106,21 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                        "num_turns": v["num_turns"], "no_answer": lost}),
             );
             let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+            // The usage limit, and another account will take over (handle ->
+            // switch_after_limit): not an error and not done (a job is not
+            // failed); this Claude stays until the move stops it.
+            let moving_on = app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) && {
+                let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                app.settings().auto_switch_account && app.fresh_account(&from).is_some()
+            };
+            if moving_on {
+                app.update(id, |w| {
+                    w.status = Status::Stopped;
+                    w.activity = "usage limit: moving to another account".into();
+                    w.pending.clear();
+                });
+                return;
+            }
             let w = app.update(id, |w| {
                 if is_error && w.problem.is_none() {
                     w.problem = Some(if text.trim().is_empty() { "Claude stopped with an error".into() } else { shorten(text.trim(), 120) });

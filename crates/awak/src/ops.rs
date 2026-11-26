@@ -292,7 +292,16 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     if app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
         return chat::compact(app, &w, Some(to));
     }
-    move_account(app, id, &to)
+    // Moved because its account hit the limit: it carries on there.
+    let at_limit = w.problem.as_deref().is_some_and(|p| {
+        let p = p.to_lowercase();
+        (p.contains("hit your") && p.contains("limit")) || p.contains("usage limit")
+    });
+    move_account(app, id, &to)?;
+    if at_limit && let Some(w) = app.get(id) {
+        chat::send(app, &w, "The last account hit its usage limit, so this chat moved to another one. Continue where you left off.", None)?;
+    }
+    Ok(())
 }
 
 /// Below this, a conversation moves to another account as it is.
