@@ -325,7 +325,7 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
 
 /// Claude's config folder for an account: its own, or the default
 /// (CLAUDE_CONFIG_DIR if awak was started with one, else ~/.claude).
-fn config_dir(app: &Shared, account: &str) -> std::path::PathBuf {
+pub fn config_dir(app: &Shared, account: &str) -> std::path::PathBuf {
     let env: std::collections::HashMap<_, _> = app.account_env(Some(account)).into_iter().collect();
     match env.get("CLAUDE_CONFIG_DIR").cloned().or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok()) {
         Some(d) => d.into(),

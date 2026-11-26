@@ -146,7 +146,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
 
     let id = w.id.clone();
     let a = app.clone();
-    tokio::spawn(async move {
+    // What Claude says on stderr: shown, and read when it exits (a missing
+    // conversation is said there, not in the result).
+    let errors = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         let mut buf = String::new();
         while let Ok(Some(l)) = lines.next_line().await {
@@ -158,6 +160,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         if !buf.trim().is_empty() {
             a.record(&id, json!({"type": "awak_stderr", "text": buf}));
         }
+        buf
     });
 
     let id = w.id.clone();
@@ -171,7 +174,8 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             }
         }
         let status = child.wait().await.ok();
-        let lost = a.procs.lock().unwrap().remove(&id).is_some_and(|p| p.lost_session);
+        let said = tokio::time::timeout(std::time::Duration::from_secs(3), errors).await.ok().and_then(Result::ok).unwrap_or_default();
+        let lost = a.procs.lock().unwrap().remove(&id).is_some_and(|p| p.lost_session) || said.contains(LOST_SESSION);
         // awak's own stop (Stop, or idle_stop_minutes) ends Claude with a
         // signal: that is "stopped", not an error.
         let stopped = a.get(&id).is_some_and(|w| w.status == Status::Stopped);
@@ -206,6 +210,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What Claude says when the conversation it is to resume is not there.
+const LOST_SESSION: &str = "No conversation found with session ID";
+
 /// Claude could not find the chat's conversation on its account (a move
 /// whose copy went missing, a cleaned-up config folder): copied from
 /// another account that has it, else the chat starts a new conversation.
@@ -225,7 +232,8 @@ fn recover_session(app: &Shared, id: &str) -> bool {
                 x.session_id = None;
                 x.problem = None;
             });
-            app.record(id, json!({"type": "awak_note", "text": format!("This conversation was not found on {name} or any other account, so a new one starts: Claude does not remember the earlier messages (they are still here to read).")}));
+            let looked = crate::ops::config_dir(app, &account).join("projects");
+            app.record(id, json!({"type": "awak_note", "text": format!("This conversation ({sid}) was not found on {name} ({}) or any other account, so a new one starts: Claude does not remember the earlier messages (they are still here to read).", looked.display())}));
         }
     }
     true
@@ -251,7 +259,9 @@ pub fn undelivered(app: &Shared, id: &str) -> Vec<(String, String, Option<String
             (Some("awak_unqueued"), Some(u)) => out.retain(|(x, _, _)| x != u),
             // Not a turn that failed before reading anything (its
             // conversation was missing): that answered nothing.
-            (Some("result"), _) if v["no_answer"] != true => after_answer = out.len(),
+            (Some("result"), _) if v["no_answer"] != true && !(v["subtype"] == "error_during_execution" && v["num_turns"].as_u64().unwrap_or(0) == 0) => {
+                after_answer = out.len()
+            }
             _ => {}
         }
     }
@@ -1014,7 +1024,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             let interrupted = app.procs.lock().unwrap().get_mut(id).map(|p| std::mem::take(&mut p.interrupted)).unwrap_or(false);
             // Resuming a conversation this account does not have: recovered
             // when this Claude exits (recover_session).
-            let lost = v.to_string().contains("No conversation found with session ID");
+            let lost = v.to_string().contains(LOST_SESSION);
             if lost {
                 if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                     p.lost_session = true;
@@ -1445,7 +1455,7 @@ mod tests {
             slug=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\n\
             while IFS= read -r line; do\n\
               if [ -n \"$sid\" ] && [ ! -f \"$CLAUDE_CONFIG_DIR/projects/$slug/$sid.jsonl\" ]; then\n\
-                echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"error_during_execution\\\",\\\"is_error\\\":true,\\\"errors\\\":[\\\"No conversation found with session ID: $sid\\\"]}\"; exit 1\n\
+                echo \"No conversation found with session ID: $sid\" >&2; echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":0}'; exit 1\n\
               fi\n\
               echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Carried on.\",\"is_error\":false}'\n\
             done\n").unwrap();
@@ -1491,7 +1501,7 @@ mod tests {
         send(&app, &app.get("w1").unwrap(), "continue again", None).unwrap();
         assert!(wait_for("Carried on.").await, "carried on in a new conversation");
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
-        assert!(log.contains("not found on WORK or any other account"));
+        assert!(log.contains("was not found on WORK (") && log.contains("or any other account"), "says where it looked");
         stop(&app, "w1");
         let _ = std::fs::remove_dir_all(&dir);
     }
