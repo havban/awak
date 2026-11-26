@@ -62,7 +62,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 workspaces. Press <strong>+ Review</strong> and paste the pull request link. Optionally,
 add a Slack or Teams link where the result should be posted too.</p>
 <ol>
-<li>awak opens a chat for it (<code>review &lt;repo&gt;#&lt;n&gt;</code>) and sends it
+<li>awak opens a chat for it (<code>review &lt;repo&gt;#&lt;n&gt;</code>, in a <code>reviews</code> folder in
+    awak's data folder) and sends it
     <code>/code-review &lt;link&gt;</code>, once, then what to do with the result:<ul>
 <li><strong>Nothing blocking:</strong> it approves (<code>gh pr review --approve</code>).</li>
 <li><strong>Blocking findings:</strong> it posts one review with each blocking finding
@@ -86,7 +87,8 @@ add a Slack or Teams link where the result should be posted too.</p>
     are fixed, and it tells you instead.</li>
 </ol>
 <p>When a review's chat needs you (a permission, a question), its row in the
-sidebar gets the orange ring, as any workspace does. Approved, commented and
+sidebar gets the orange ring, as any workspace does, and you get a
+notification that stays until you answer. Approved, commented and
 closed reviews fold under <strong>History</strong>; their chats are archived once they are
 done. <strong>×</strong> takes a review off the list (its rounds still go in the daily
 log). Every round is kept in <code>reviews.json</code> in awak's data folder:

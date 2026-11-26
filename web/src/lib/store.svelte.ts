@@ -171,6 +171,8 @@ export interface Toast {
   ws: string | null
   title: string
   body: string
+  /** An agent waits for the user: stays until answered or opened. */
+  sticky?: boolean
 }
 
 /** What the main pane shows. */
@@ -368,8 +370,8 @@ let toastId = 0
 export function toast(t: Omit<Toast, 'id'>) {
   const id = ++toastId
   // Newest first; only a few are kept.
-  s.toasts = [{ id, ...t }, ...s.toasts].slice(0, 6)
-  setTimeout(() => dismissToast(id), 7000)
+  s.toasts = [{ id, ...t }, ...s.toasts.filter((x) => !(t.sticky && x.sticky && x.ws === t.ws))].slice(0, 6)
+  if (!t.sticky) setTimeout(() => dismissToast(id), 7000)
 }
 
 export function dismissToast(id: number) {
@@ -384,9 +386,9 @@ export function openWs(id: string | null) {
   else go({ k: 'ws', id: w.id })
 }
 
-function onNotify(m: { id: string | null; title: string; body: string }) {
+function onNotify(m: { id: string | null; title: string; body: string; urgent?: boolean }) {
   if (!document.hidden && m.id && viewWs(s.view) === m.id) return
-  toast({ ws: m.id, title: m.title, body: m.body })
+  toast({ ws: m.id, title: m.title, body: m.body, sticky: !!m.urgent })
 }
 
 function onMessage(m: any) {
@@ -396,6 +398,8 @@ function onMessage(m: any) {
       if (i >= 0) s.workspaces[i] = m.ws
       else s.workspaces.push(m.ws)
       if (viewWs(s.view) === m.ws.id && m.ws.unread > 0 && !document.hidden) markSeen(m.ws.id)
+      // Answered (or back at work): its waiting toast goes; so does it once the chat is open.
+      if (m.ws.status !== 'waiting' || viewWs(s.view) === m.ws.id) s.toasts = s.toasts.filter((x) => !(x.sticky && x.ws === m.ws.id))
       break
     }
     case 'del':

@@ -120,7 +120,7 @@ pub async fn run(app: Shared, push: std::sync::Arc<Push>) {
     let mut rx = app.tx.subscribe();
     loop {
         match rx.recv().await {
-            Ok(Out::Notify { id, title, body }) => {
+            Ok(Out::Notify { id, title, body, .. }) => {
                 let push = push.clone();
                 tokio::spawn(async move { push.send(&title, &body, id.as_deref()).await });
             }

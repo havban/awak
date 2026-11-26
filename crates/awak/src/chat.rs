@@ -940,7 +940,12 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 });
                 app.record(id, json!({"type": "awak_perm", "request": pending.clone()}));
                 let tool = r["tool_name"].as_str().unwrap_or("a tool").to_string();
-                let desc = r["description"].as_str().unwrap_or("").to_string();
+                // What it asks: Claude's description, else the command or file.
+                let desc = [&r["description"], &r["input"]["command"], &r["input"]["file_path"], &r["input"]["url"], &r["input"]["pattern"]]
+                    .iter()
+                    .find_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+                    .map(|s| shorten(s, 160))
+                    .unwrap_or_default();
                 let question = r["input"]["questions"][0]["question"].as_str().map(str::to_string);
                 let w = app.update(id, |w| {
                     w.pending.push(pending);
@@ -957,8 +962,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                         _ => w.name.clone(),
                     };
                     match (tool.as_str(), question) {
-                        ("AskUserQuestion", Some(q)) => app.notify(Some(id), format!("{who} — a question"), q),
-                        _ => app.notify(Some(id), format!("{who} needs permission"), format!("{tool}: {desc}")),
+                        ("AskUserQuestion", Some(q)) => app.notify_urgent(Some(id), format!("{who} — a question"), q),
+                        _ => app.notify_urgent(Some(id), format!("{who} needs permission"), format!("{tool}: {desc}")),
                     }
                 }
             }

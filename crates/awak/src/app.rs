@@ -268,7 +268,8 @@ pub enum Out {
     Ev { id: String, ev: Value },
     /// Streaming text, not stored.
     Delta { id: String, text: String },
-    Notify { id: Option<String>, title: String, body: String },
+    /// `urgent`: the agent waits for the user (a permission, a question).
+    Notify { id: Option<String>, title: String, body: String, urgent: bool },
     Scheds { list: Vec<Schedule> },
     /// Plan usage reported by Claude (subscription logins only).
     Usage { usage: Usage },
@@ -492,7 +493,13 @@ impl App {
     }
 
     pub fn notify(&self, id: Option<&str>, title: String, body: String) {
-        self.emit(Out::Notify { id: id.map(str::to_string), title, body });
+        self.emit(Out::Notify { id: id.map(str::to_string), title, body, urgent: false });
+    }
+
+    /// A notification for an agent that waits for the user (a permission, a
+    /// question): it should reach them even while they work elsewhere.
+    pub fn notify_urgent(&self, id: Option<&str>, title: String, body: String) {
+        self.emit(Out::Notify { id: id.map(str::to_string), title, body, urgent: true });
     }
 
     /// Environment for Claude processes, so they can run `awak` to talk to

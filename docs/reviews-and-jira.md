@@ -6,7 +6,8 @@ Reviews have their own sidebar section, apart from the crew and the
 workspaces. Press **+ Review** and paste the pull request link. Optionally,
 add a Slack or Teams link where the result should be posted too.
 
-1.  awak opens a chat for it (`review <repo>#<n>`) and sends it
+1.  awak opens a chat for it (`review <repo>#<n>`, in a `reviews` folder in
+    awak's data folder) and sends it
     `/code-review <link>`, once, then what to do with the result:
     - **Nothing blocking:** it approves (`gh pr review --approve`).
     - **Blocking findings:** it posts one review with each blocking finding
@@ -28,7 +29,8 @@ add a Slack or Teams link where the result should be posted too.
     are fixed, and it tells you instead.
 
 When a review's chat needs you (a permission, a question), its row in the
-sidebar gets the orange ring, as any workspace does. Approved, commented and
+sidebar gets the orange ring, as any workspace does, and you get a
+notification that stays until you answer. Approved, commented and
 closed reviews fold under **History**; their chats are archived once they are
 done. **×** takes a review off the list (its rounds still go in the daily
 log). Every round is kept in `reviews.json` in awak's data folder:

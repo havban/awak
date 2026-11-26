@@ -159,7 +159,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
 }
 
 /// A review from the Reviews section: its own chat (named after the PR,
-/// in the home folder) is sent `/code-review <link>`. A PR already reviewed
+/// in the reviews folder) is sent `/code-review <link>`. A PR already reviewed
 /// there goes back to its chat.
 pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::Result<crate::app::Workspace> {
     let reply_to = reply_to.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -174,10 +174,9 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
     let ws = match known {
         Some(w) => w,
         None => {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             let w = crate::ops::create(app, crate::ops::NewWs {
                 name: Some(format!("review {}#{number}", repo.rsplit('/').next().unwrap_or(&repo))),
-                cwd: home,
+                cwd: chat_dir(app)?,
                 kind: Some(crate::app::Kind::Chat),
                 ..Default::default()
             })
@@ -230,6 +229,16 @@ about, and nits only in the review's body, never as inline comments: awak counts
 approves the PR when the author has resolved all of them; do not wait or poll.\n\
 Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}"
     )
+}
+
+/// The folder review chats (and the daily log) run in: their own, in awak's
+/// data folder. Not the home folder: there `~/.claude/settings.json` reads
+/// as that folder's project settings, which Claude ignores (with an error)
+/// for an account whose config folder never trusted it.
+fn chat_dir(app: &Shared) -> anyhow::Result<String> {
+    let d = app.data.join("reviews");
+    std::fs::create_dir_all(&d)?;
+    Ok(d.display().to_string())
 }
 
 /// Takes a review off the Reviews list (its rounds still go in the log;
@@ -497,7 +506,7 @@ const LOG_SCHEDULE: &str = "Daily review log";
 const LOG_CHAT: &str = "review-log";
 
 /// The daily Jira log, when it is on in Settings (with a project): a chat for it
-/// (in the home folder, Auto mode) and a schedule (weekdays at the time
+/// (in the reviews folder, Auto mode) and a schedule (weekdays at the time
 /// set). Without a project, the schedule is turned off.
 pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
     let s = app.settings();
@@ -510,13 +519,23 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    let dir = chat_dir(app)?;
     let ws = match app.resolve(LOG_CHAT) {
+        // Made in the home folder before: moved, idle, to start fresh there
+        // (each run stands alone).
+        Some(w) if w.cwd != dir && matches!(w.status, crate::app::Status::Idle | crate::app::Status::Stopped | crate::app::Status::Error) => {
+            crate::ops::stop(app, &w.id);
+            app.update(&w.id, |x| {
+                x.cwd = dir.clone();
+                x.session_id = None;
+            })
+            .unwrap_or(w)
+        }
         Some(w) => w,
         None => {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             crate::ops::create(app, crate::ops::NewWs {
                 name: Some(LOG_CHAT.into()),
-                cwd: home,
+                cwd: dir.clone(),
                 kind: Some(crate::app::Kind::Chat),
                 permission_mode: Some("auto".into()),
                 ..Default::default()
@@ -607,6 +626,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // No gh here: the facts stay empty, the rounds are kept all the same.
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        // Review chats run in their own folder, not the home one.
+        assert!(std::path::Path::new(&chat_dir(&app).unwrap()).starts_with(&dir));
         assert!(report(&app).is_none(), "nothing yet");
         start(&app, "https://github.com/a/b/pull/7/changes", Some("w1".into())).await.unwrap();
         result(&app, "https://github.com/a/b/pull/7", "changes", 2, "Null check missing in parse()").await.unwrap();

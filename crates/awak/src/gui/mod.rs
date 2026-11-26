@@ -483,6 +483,8 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub until: Instant,
+    /// An agent waits for the user: stays until answered or opened.
+    pub sticky: bool,
 }
 
 pub struct NewForm {
@@ -936,6 +938,8 @@ impl Gui {
     }
 
     fn select(&mut self, id: String) -> Task<Msg> {
+        // Opened: its waiting toast has done its job.
+        self.toasts.retain(|t| !(t.sticky && t.ws.as_deref() == Some(id.as_str())));
         self.page = Page::Workspace;
         self.title_edit = false;
         self.crew_sel = None;
@@ -996,23 +1000,47 @@ impl Gui {
         }
     }
 
-    fn notify(&mut self, id: Option<String>, title: String, body: String) {
+    /// A notification: a toast in the window and, when the user is not
+    /// looking, one from the system. `urgent` (an agent waits for a
+    /// permission or an answer): the system one even while the window has
+    /// focus but shows something else, with a sound, the toast until it is
+    /// answered, and the dock icon or taskbar entry asking for attention.
+    fn notify(&mut self, id: Option<String>, title: String, body: String, urgent: bool) -> Task<Msg> {
         let on_ws = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
         let looking = self.focused && on_ws && id.is_some() && id == self.selected;
         if looking {
-            return;
+            return Task::none();
+        }
+        if urgent {
+            self.toasts.retain(|t| !(t.sticky && t.ws == id));
         }
         self.toasts.push(Toast {
             ws: id,
             title: title.clone(),
             body: crate::app::shorten(&body, 180),
             until: Instant::now() + Duration::from_secs(7),
+            sticky: urgent,
         });
-        if !self.focused {
+        if !self.focused || urgent {
             std::thread::spawn(move || {
-                let _ = notify_rust::Notification::new().appname("awak").summary(&title).body(&body).show();
+                let mut n = notify_rust::Notification::new();
+                n.appname("awak").summary(&title).body(&body);
+                if urgent {
+                    #[cfg(target_os = "macos")]
+                    n.sound_name("default");
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    n.sound_name("message-new-instant").urgency(notify_rust::Urgency::Critical);
+                }
+                let _ = n.show();
             });
         }
+        if urgent && !self.focused {
+            return iced::window::latest().then(|w| match w {
+                Some(w) => iced::window::request_user_attention(w, Some(iced::window::UserAttention::Critical)),
+                None => Task::none(),
+            });
+        }
+        Task::none()
     }
 
     fn on_bus(&mut self, out: Out) -> Task<Msg> {
@@ -1028,6 +1056,10 @@ impl Gui {
                 return Task::none();
             }
             Out::Ws { ws } => {
+                // Answered (or gone back to work): its waiting toast goes.
+                if ws.status != Status::Waiting {
+                    self.toasts.retain(|t| !(t.sticky && t.ws.as_deref() == Some(ws.id.as_str())));
+                }
                 if Some(&ws.id) == self.selected.as_ref() && ws.unread > 0 && self.focused && self.page == Page::Workspace {
                     ops::seen(&self.app, &ws.id);
                 }
@@ -1077,7 +1109,7 @@ impl Gui {
                     return self.follow_log();
                 }
             }
-            Out::Notify { id, title, body } => self.notify(id, title, body),
+            Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
             Out::Usage { usage } => self.usage = Some(usage),
@@ -2151,10 +2183,10 @@ impl Gui {
             Msg::Tick => {
                 self.frame = self.frame.wrapping_add(1);
                 let now = Instant::now();
-                self.toasts.retain(|t| t.until > now);
+                self.toasts.retain(|t| t.sticky || t.until > now);
                 return self.restart_if_idle();
             }
-            Msg::Toast(body) => self.notify(None, "awak".into(), body),
+            Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
         }
         Task::none()
     }
@@ -3076,6 +3108,34 @@ mod tests {
         assert_eq!(sends(true), 1, "Enter in the message box should send exactly once");
     }
 
+    /// A permission request's toast stays until the chat is answered (or
+    /// opened); an ordinary one goes after its seconds.
+    #[test]
+    fn waiting_toast_stays_until_answered() {
+        let app = sample_app(&std::env::temp_dir().join(format!("awak-toast-test-{}", std::process::id())));
+        let (mut gui, _) = Gui::new(app);
+        gui.focused = true;
+        let _ = gui.update(Msg::Select("a1".into()));
+        let _ = gui.notify(Some("b2".into()), "reviewer needs permission".into(), "Bash: gh pr diff 7".into(), true);
+        let _ = gui.notify(Some("c3".into()), "docs finished".into(), "Done.".into(), false);
+        for t in gui.toasts.iter_mut() {
+            t.until = Instant::now() - Duration::from_secs(1);
+        }
+        let _ = gui.update(Msg::Tick);
+        assert_eq!(gui.toasts.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["reviewer needs permission"], "only the waiting one stays");
+        // Asked again: still one toast for that chat.
+        let _ = gui.notify(Some("b2".into()), "reviewer needs permission".into(), "Bash: gh pr view 7".into(), true);
+        assert_eq!(gui.toasts.len(), 1);
+        let mut w = gui.app.get("b2").unwrap();
+        w.status = Status::Working;
+        let _ = gui.on_bus(Out::Ws { ws: w });
+        assert!(gui.toasts.is_empty(), "answered: the toast goes");
+        // Looking at that chat: no toast at all.
+        let _ = gui.update(Msg::Select("b2".into()));
+        let _ = gui.notify(Some("b2".into()), "reviewer needs permission".into(), "x".into(), true);
+        assert!(gui.toasts.is_empty());
+    }
+
     #[test]
     fn snapshots() {
         let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into()));
@@ -3090,7 +3150,7 @@ mod tests {
         for c in "Half-typed message".chars() {
             let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
         }
-        gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into());
+        gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into(), false);
         shot(&gui, &out, "toast");
         gui.toasts.clear();
         gui.composer = text_editor::Content::new();
@@ -3346,7 +3406,7 @@ mod tests {
         let _ = gui.update(Msg::TypeAnswer("r2".into(), q2.into(), "security scan".into()));
         shot(&gui, &out, "question");
         gui.page = Page::Workspace;
-        gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into());
+        gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
         let _ = gui.select("c3".into());
         shot(&gui, &out, "terminal-no-tmux");
     }
