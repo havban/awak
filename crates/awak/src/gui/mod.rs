@@ -1154,6 +1154,11 @@ impl Gui {
             Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
+            Out::Reload { id } => {
+                if self.logs.contains_key(&id) {
+                    self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
+                }
+            }
             Out::Usage { usage } => self.usage = Some(usage),
             Out::AccountUsage { account, usage } => {
                 self.usages.insert(account, usage);

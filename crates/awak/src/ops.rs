@@ -413,6 +413,9 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
     }
     let busy = matches!(w.status, Status::Working | Status::Waiting);
     term::stop(app, id);
+    // What it said there and the chat lacks (a session from before the
+    // chat view) is filled in first.
+    let filled = crate::follow::backfill(app, &w);
     let w = app
         .update(id, |x| {
             x.kind = Kind::Chat;
@@ -423,7 +426,8 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
             x.activity.clear();
         })
         .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
-    app.record(id, json!({"type": "awak_note", "text": "Back in chat mode: the same conversation goes on here (Remote Control is off)."}));
+    let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
+    app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}")}));
     if busy {
         chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", None)?;
     }

@@ -27,6 +27,13 @@ static PLACES: Mutex<Option<HashMap<String, Place>>> = Mutex::new(None);
 
 /// Follows every chat-view terminal workspace, a few times a second.
 pub async fn run(app: Shared) {
+    // Chats that came back from Remote Control before awak filled in what
+    // was said there: once, now.
+    for w in app.list().into_iter().filter(|w| w.kind == Kind::Chat && w.session_id.is_some()) {
+        if back_without_replies(&app, &w.id) {
+            backfill(&app, &w);
+        }
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(700));
     loop {
         tick.tick().await;
@@ -108,6 +115,71 @@ pub fn events(v: &Value) -> Vec<Value> {
     }
 }
 
+/// Fills in what a Remote Control session said that the chat's log lacks:
+/// replies and tool calls written to Claude's conversation file after the
+/// log's last one (a session from before the chat view, or while awak was
+/// not looking), each put at its place in time among the prompts and turn
+/// ends. Their number; views reload the log.
+pub fn backfill(app: &Shared, w: &Workspace) -> usize {
+    let Some(file) = transcript(app, w) else { return 0 };
+    let path = app.log_path(&w.id);
+    let Ok(log) = std::fs::read_to_string(&path) else { return 0 };
+    let when = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&chrono::Utc));
+    let mut lines: Vec<(Option<chrono::DateTime<chrono::Utc>>, String)> = log.lines().map(|l| {
+        let v: Value = serde_json::from_str(l).unwrap_or(Value::Null);
+        (v["ts"].as_str().and_then(when), l.to_string())
+    }).collect();
+    // Claude's part of the log ends here; what the file has after it is missing.
+    let last = lines
+        .iter()
+        .filter(|(_, l)| l.contains("\"type\":\"assistant\"") || l.contains("\"tool_result\""))
+        .filter_map(|(t, _)| *t)
+        .max();
+    let Ok(text) = std::fs::read_to_string(&file) else { return 0 };
+    let mut added = vec![];
+    for v in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let Some(t) = v["timestamp"].as_str().and_then(when) else { continue };
+        if last.is_some_and(|l| t <= l) {
+            continue;
+        }
+        for mut ev in events(&v) {
+            ev["ts"] = json!(t.to_rfc3339());
+            added.push((Some(t), ev.to_string()));
+        }
+    }
+    if added.is_empty() {
+        return 0;
+    }
+    let n = added.len();
+    lines.extend(added);
+    // In time order; a line without a time keeps the one before it.
+    let mut at = None;
+    for (t, _) in lines.iter_mut() {
+        match t {
+            Some(x) => at = Some(*x),
+            None => *t = at,
+        }
+    }
+    lines.sort_by_key(|(t, _)| *t);
+    let tmp = path.with_extension("jsonl.tmp");
+    let body: String = lines.into_iter().map(|(_, l)| l + "\n").collect();
+    if std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        return 0;
+    }
+    app.emit(crate::app::Out::Reload { id: w.id.clone() });
+    n
+}
+
+/// The chat came back from Remote Control ("Back in chat mode") after its
+/// last recorded reply, and nothing was filled in then.
+fn back_without_replies(app: &Shared, id: &str) -> bool {
+    let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return false };
+    let lines: Vec<&str> = log.lines().collect();
+    let back = lines.iter().rposition(|l| l.contains("Back in chat mode") && !l.contains("Filled in"));
+    let reply = lines.iter().rposition(|l| l.contains("\"type\":\"assistant\""));
+    back.is_some_and(|b| reply.is_none_or(|r| r < b))
+}
+
 /// Starts following a chat from where its conversation file ends now.
 pub fn reset(id: &str) {
     if let Some(m) = PLACES.lock().unwrap().as_mut() {
@@ -118,6 +190,52 @@ pub fn reset(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Remote Control session from before the chat view: its replies are
+    /// filled in under the prompts they answered, once.
+    #[test]
+    fn replies_are_filled_in_at_their_place() {
+        let dir = std::env::temp_dir().join(format!("awak-backfill-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("cfg");
+        let proj = dir.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        app.save_settings(crate::app::Settings {
+            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string() }],
+            ..Default::default()
+        });
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "gcp", "cwd": proj.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "stopped", "account": "work", "session_id": "s1",
+            "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w.clone());
+        let t = |m: i64| (now - chrono::Duration::minutes(60 - m)).to_rfc3339();
+        // What awak had: the prompts and turn ends only.
+        let log: Vec<String> = [
+            json!({"type": "awak_user", "text": "tell it", "ts": t(0)}),
+            json!({"type": "result", "result": "", "ts": t(2)}),
+            json!({"type": "awak_user", "text": "What's the latest update?", "ts": t(10)}),
+            json!({"type": "result", "result": "", "ts": t(12)}),
+            json!({"type": "awak_note", "text": "Back in chat mode: the same conversation goes on here (Remote Control is off).", "ts": t(20)}),
+        ].iter().map(|v| v.to_string()).collect();
+        std::fs::create_dir_all(app.log_path("w1").parent().unwrap()).unwrap();
+        std::fs::write(app.log_path("w1"), log.join("\n") + "\n").unwrap();
+        let file = cfg.join("projects").join(crate::ops::project_slug(&proj.display().to_string())).join("s1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let say = |m: i64, text: &str| json!({"type": "assistant", "timestamp": t(m), "message": {"content": [{"type": "text", "text": text}]}}).to_string();
+        std::fs::write(&file, [say(1, "Told it."), say(11, "It fixed the list.")].join("\n") + "\n").unwrap();
+        assert!(back_without_replies(&app, "w1"));
+        assert_eq!(backfill(&app, &w), 2);
+        let kinds: Vec<String> = app.events("w1", 20).iter().map(|e| match e["type"].as_str().unwrap() {
+            "assistant" => format!("reply:{}", e["message"]["content"][0]["text"].as_str().unwrap()),
+            "awak_user" => format!("you:{}", e["text"].as_str().unwrap()),
+            other => other.to_string(),
+        }).collect();
+        assert_eq!(kinds, ["you:tell it", "reply:Told it.", "result", "you:What's the latest update?", "reply:It fixed the list.", "result", "awak_note"]);
+        assert_eq!(backfill(&app, &w), 0, "nothing more to fill in: never twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Replies, tool calls and results become chat events; prompts (hooks
     /// record them), sub-agents and Claude's bookkeeping do not.

@@ -377,6 +377,9 @@ pub enum Out {
     Plugins { list: Vec<crate::plugins::View> },
     /// Code reviews changed.
     Reviews { list: Vec<crate::review::Review> },
+    /// A chat's log was rewritten (replies filled in at their place): views
+    /// load it again.
+    Reload { id: String },
     /// A plugin asks for one of its pages to be fetched again.
     PluginPage { plugin: String, page: String },
 }

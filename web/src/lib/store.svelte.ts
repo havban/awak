@@ -448,6 +448,9 @@ function onMessage(m: any) {
       s.crews = m.crews
       s.jobs = m.jobs
       break
+    case 'reload':
+      if (s.events[m.id]) loadEvents(m.id)
+      break
     case 'resync':
       loadState()
       for (const id of Object.keys(s.events)) loadEvents(id)
