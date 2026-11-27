@@ -997,6 +997,12 @@ impl Gui {
                     self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
                     self.prompts = self.app.prompts(&id);
                     self.follow = true;
+                    // Its terminal widget only while the terminal is shown:
+                    // the chat needs none (awak types through tmux and reads
+                    // Claude's file), and a hidden one only costs.
+                    if !self.show_terminal.contains(&id) {
+                        return iced::widget::operation::snap_to_end(view::LOG_ID);
+                    }
                 }
                 self.attach(&w)
             }
@@ -1897,8 +1903,14 @@ impl Gui {
                     .chain(Task::done(Msg::Toast("The job's conversation goes on in the Claude app (Code), as \"awak · <its name>\". When it finishes there, the job is done again here.".into())));
             }
             Msg::ToggleTermView(id) => {
-                if !self.show_terminal.remove(&id) {
-                    self.show_terminal.insert(id);
+                if self.show_terminal.remove(&id) {
+                    // Back to the chat: its terminal widget goes.
+                    self.terms.remove(&id);
+                } else {
+                    self.show_terminal.insert(id.clone());
+                    if let Some(w) = self.app.get(&id) {
+                        return self.attach(&w);
+                    }
                 }
             }
             Msg::ToChat => {

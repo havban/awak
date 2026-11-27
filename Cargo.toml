@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/awak", "crates/awak-plugin", "examples/plugins/hello", "examples/plugins/jenkins"]
-exclude = ["tools"]
+exclude = ["tools", "vendor"]
 resolver = "3"
 
 [profile.release]
@@ -18,3 +18,7 @@ incremental = false
 
 [profile.dev]
 debug = false
+
+# iced_term with a fix for a freeze (vendor/iced_term/AWAK-PATCH.md).
+[patch.crates-io]
+iced_term = { path = "vendor/iced_term" }
