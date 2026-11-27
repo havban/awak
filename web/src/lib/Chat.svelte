@@ -546,9 +546,9 @@
         {#if it.ts}<span class="sent-at" title={new Date(it.ts).toLocaleString()}>{when(it.ts)}</span>{/if}
         {#if it.uuid}
           {#if it.queue === 'lost'}<div class="tick lost" title="Claude is not running; awak sends it when Claude starts again">⚠ not delivered</div>
-          {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title="With Claude; read when its current step ends">✓</div>
+          {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title="With Claude; read when its current step ends"><svg viewBox="0 0 16 11" width="16" height="11" aria-label="sent"><path d="M1.5 6l3 3 7-7.5" /></svg></div>
           {:else if it.queue === 'queued'}<div class="tick waiting" title="Waiting for Claude's next step; you can still edit it">⏳</div>
-          {:else}<div class="tick read" title="Read by Claude">✓✓</div>{/if}
+          {:else}<div class="tick read" title="Read by Claude"><svg viewBox="0 0 16 11" width="16" height="11" aria-label="read"><path d="M1 6l3 3 7-7.5M6.5 8.3l.7.7 7-7.5" /></svg></div>{/if}
         {/if}
         </div>
       </div>
@@ -1311,5 +1311,12 @@
     border-radius: 6px;
     padding: 3px 10px;
     text-decoration: none;
+  }
+  .tick svg path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 </style>

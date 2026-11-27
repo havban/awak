@@ -113,6 +113,17 @@ pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> butt
 
 pub(super) const REVIEW_BOX_ID: &str = "review-box";
 
+/// A messenger's tick: one (with Claude) or two overlapping (read).
+fn ticks<'a>(double: bool, color: Color) -> Element<'a, Msg> {
+    const ONE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 11"><path d="M1.5 6l3 3 7-7.5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+    const TWO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 11"><path d="M1 6l3 3 7-7.5M6.5 8.3l.7.7 7-7.5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(if double { TWO } else { ONE }))
+        .width(16)
+        .height(11)
+        .style(move |_, _| iced::widget::svg::Style { color: Some(color) })
+        .into()
+}
+
 /// Where a chat's Remote Control stands: its dot's color, a word, and what
 /// to do.
 fn rc_state(w: &Workspace) -> (Color, &'static str, &'static str) {
@@ -1509,8 +1520,13 @@ impl Gui {
                 if !at.is_empty() {
                     foot = foot.push(muted(at.as_str()).size(11));
                 }
-                if !mark.is_empty() {
-                    foot = foot.push(text(mark).size(11.5).color(mark_color));
+                // With Claude: one tick; read: two overlapping, as a messenger
+                // draws them (no single character for that).
+                match queue {
+                    Queue::Sent => foot = foot.push(ticks(false, mark_color)),
+                    Queue::Taken => foot = foot.push(ticks(true, mark_color)),
+                    _ if !mark.is_empty() => foot = foot.push(text(mark).size(11.5).color(mark_color)),
+                    _ => {}
                 }
                 c = c.push(foot);
                 container(c).align_right(Length::Fill).into()
