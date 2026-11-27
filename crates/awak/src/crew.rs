@@ -306,6 +306,65 @@ and dated, instead of only in your own memory; notes about your own work stay in
     }
 }
 
+/// Watches the crew's shared memory (TEAM.md): when it changes (and then
+/// stays the same a few seconds, so a burst of edits counts once), the crew
+/// chats at work are told to read it again now, and idle ones before their
+/// next message (no turn is started just for it).
+#[derive(Default)]
+pub struct TeamWatch {
+    seen: Option<std::time::SystemTime>,
+    changed: Option<(std::time::SystemTime, std::time::Instant)>,
+}
+
+impl TeamWatch {
+    pub fn check(&mut self, app: &Shared) {
+        let Ok(at) = std::fs::metadata(team_memory_path(app)).and_then(|m| m.modified()) else { return };
+        let Some(seen) = self.seen else {
+            self.seen = Some(at);
+            return;
+        };
+        if at == seen {
+            self.changed = None;
+            return;
+        }
+        match self.changed {
+            Some((t, since)) if t == at && since.elapsed() >= Duration::from_secs(8) => {
+                self.seen = Some(at);
+                self.changed = None;
+                team_changed(app);
+            }
+            Some((t, _)) if t == at => {}
+            _ => self.changed = Some((at, std::time::Instant::now())),
+        }
+    }
+}
+
+/// What a crew chat is told when the shared memory changed.
+pub fn team_note(app: &Shared) -> String {
+    format!(
+        "The crew's shared memory changed: read {} again now and follow it from here on (its rules apply to what you do next, \
+including work already under way).",
+        team_memory_path(app).display()
+    )
+}
+
+/// TEAM.md changed: crew chats at work hear it now, idle ones before their
+/// next message.
+fn team_changed(app: &Shared) {
+    let note = team_note(app);
+    for w in app.list().into_iter().filter(|w| w.crew.is_some() && !w.archived) {
+        let working = matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting);
+        if working {
+            let (a, id, n) = (app.clone(), w.id.clone(), note.clone());
+            tokio::spawn(async move {
+                let _ = ops::deliver(&a, &id, &n, Some("awak")).await;
+            });
+        } else if !w.team_stale {
+            app.update(&w.id, |x| x.team_stale = true);
+        }
+    }
+}
+
 /// A crew member's memory with the shared one after it, for the Memory tab.
 pub fn memory_view(app: &Shared, crew: &str) -> String {
     let own = std::fs::read_to_string(memory_path(app, crew)).unwrap_or_else(|_| "(no memory yet)".into());
@@ -1115,8 +1174,11 @@ pub async fn run(app: Shared) {
 
     let mut rx = app.tx.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(60));
+    let mut team_tick = tokio::time::interval(Duration::from_secs(5));
+    let mut team = TeamWatch::default();
     loop {
         tokio::select! {
+            _ = team_tick.tick() => team.check(&app),
             m = rx.recv() => match m {
                 Ok(Out::Done { id, text }) => {
                     let job = app.get(&id).and_then(|w| w.job);
@@ -1542,6 +1604,26 @@ esac
 
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
+    /// TEAM.md changed: idle crew chats hear it before their next message
+    /// (none is woken for it); chats outside the crew are left alone.
+    #[test]
+    fn team_memory_changes_reach_the_crew() {
+        let dir = std::env::temp_dir().join(format!("awak-team-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = Utc::now();
+        for (id, crew) in [("desk1", Some("c1")), ("plain", None)] {
+            let w: crate::app::Workspace = serde_json::from_value(serde_json::json!({"id": id, "name": id, "cwd": "/tmp", "kind": "chat",
+                "permission_mode": "default", "status": "idle", "crew": crew, "created_at": now, "updated_at": now})).unwrap();
+            app.insert(w);
+        }
+        team_changed(&app);
+        assert!(app.get("desk1").unwrap().team_stale, "the idle crew chat hears it before its next message");
+        assert!(!app.get("plain").unwrap().team_stale, "not a crew chat");
+        assert!(team_note(&app).contains("TEAM.md") && team_note(&app).contains("read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A crew member's account: Auto starts each job on the account with the
     /// most room left; an unknown one is refused.
     #[tokio::test(flavor = "multi_thread")]

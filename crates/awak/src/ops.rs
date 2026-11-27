@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -179,6 +179,20 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
     // Talking to a finished job's sub-agent: the job is in progress again.
     crate::crew::reopen_for(app, &w.id);
+    // The shared memory changed while it was idle: it hears that first.
+    let w = if w.team_stale && from != Some("awak") {
+        let note = crate::crew::team_note(app);
+        match w.kind {
+            Kind::Chat => chat::send(app, &w, &format!("[from awak] {note}"), Some("awak"))?,
+            Kind::Terminal => {
+                let (a, w2) = (app.clone(), w.clone());
+                tokio::task::spawn_blocking(move || term::send(&a, &w2, &format!("[from awak] {note}"))).await??;
+            }
+        }
+        app.update(&w.id, |x| x.team_stale = false).unwrap_or(w)
+    } else {
+        w
+    };
     let body = match from {
         Some(f) => format!("[from {f}] {text}"),
         None => text.to_string(),
@@ -403,6 +417,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
         .update(id, |x| {
             x.kind = Kind::Chat;
             x.remote_control = false;
+            x.chat_view = false;
             x.remote_url = None;
             x.status = Status::Stopped;
             x.activity.clear();
@@ -434,9 +449,12 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     } else {
         term::stop(app, id);
     }
+    // It stays a chat to look at (follow.rs): its replies keep coming in here.
+    crate::follow::reset(id);
     let w = app.update(id, |w| {
         w.kind = Kind::Terminal;
         w.remote_control = true;
+        w.chat_view = true;
     })
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
@@ -589,25 +607,48 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
                 .map(str::to_string)
                 .or_else(|| p["transcript_path"].as_str().and_then(last_reply))
                 .unwrap_or_default();
-            app.record(&w.id, json!({"type": "result", "result": text}));
-            app.update(&w.id, |w| {
-                w.status = Status::Idle;
-                w.activity.clear();
-                w.unread += 1;
-                if !text.trim().is_empty() {
-                    w.preview = shorten(&text, 160);
-                }
-                w.branch = git_branch(&w.cwd);
-            });
-            // A job's crew member says it (crew::finish), so not twice.
-            if w.job.is_none() {
-                app.notify(Some(&w.id), format!("{} finished", w.name), shorten(&text, 200));
+            if w.chat_view {
+                // Claude ends the turn a moment before it writes its last
+                // reply to the file: the reply first, then the turn's end.
+                let a = app.clone();
+                tokio::spawn(async move {
+                    for _ in 0..30 {
+                        crate::follow::step(&a, &w);
+                        let last = a.events(&w.id, 5).iter().rev().find(|e| e["type"] == "assistant").map(|e| crate::chat::text_of(&e["message"]["content"]));
+                        if text.trim().is_empty() || last.is_some_and(|l| l.trim() == text.trim()) {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    end_turn(&a, &w, text);
+                });
+            } else {
+                end_turn(app, &w, text);
             }
-            app.emit(Out::Done { id: w.id.clone(), text });
         }
         _ => {}
     }
     Ok(())
+}
+
+/// A terminal workspace's turn ended (its Stop hook): the reply recorded
+/// as the turn's end, the workspace idle, and its notification.
+fn end_turn(app: &Shared, w: &Workspace, text: String) {
+    app.record(&w.id, json!({"type": "result", "result": text}));
+    app.update(&w.id, |w| {
+        w.status = Status::Idle;
+        w.activity.clear();
+        w.unread += 1;
+        if !text.trim().is_empty() {
+            w.preview = shorten(&text, 160);
+        }
+        w.branch = git_branch(&w.cwd);
+    });
+    // A job's crew member says it (crew::finish), so not twice.
+    if w.job.is_none() {
+        app.notify(Some(&w.id), format!("{} finished", w.name), shorten(&text, 200));
+    }
+    app.emit(Out::Done { id: w.id.clone(), text });
 }
 
 pub fn save_schedule(app: &Shared, mut s: Schedule) -> anyhow::Result<Schedule> {

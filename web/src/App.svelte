@@ -149,7 +149,7 @@
         {#key v.id}<CrewPage crew={crewById(v.id)!} tab={v.tab} />{/key}
       {:else if ws}
         {#key ws.id}
-          {#if ws.kind === 'chat'}<Chat {ws} />{:else}<Terminal {ws} />{/if}
+          {#if ws.kind === 'chat' || (ws.chat_view && !s.showTerminal[ws.id])}<Chat {ws} />{:else}<Terminal {ws} />{/if}
         {/key}
       {:else}
         <TopBar title="awak" sub={s.host ? `agents run on ${s.host}` : ''} />

@@ -197,7 +197,7 @@ impl Gui {
             Page::Crew => self.crew_view(),
             Page::Team => self.team_view(),
             Page::Workspace => match self.current() {
-                Some(w) if w.kind == Kind::Chat => self.chat_view(w),
+                Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
                 None => self.empty_view(),
             },
@@ -575,7 +575,9 @@ impl Gui {
         let active = self.page == Page::Workspace && self.selected.as_deref() == Some(&w.id);
         let ring = w.status == Status::Waiting;
         let mut top = row![dot(w.status), text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
-        if w.kind == Kind::Terminal {
+        if w.chat_view {
+            top = top.push(muted("📱").size(10.5));
+        } else if w.kind == Kind::Terminal {
             top = top.push(muted("tty").size(10.5));
         }
         top = top.push(space().width(Length::Fill));
@@ -734,6 +736,10 @@ impl Gui {
             bar = bar.push(
                 button(text("📱 Remote Control").size(12.5)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenUrl(url.clone())),
             );
+        }
+        if w.chat_view {
+            let label = if self.show_terminal.contains(&w.id) { "Chat" } else { "Terminal" };
+            bar = bar.push(small(label, "ghost", Msg::ToggleTermView(w.id.clone())));
         }
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
@@ -917,10 +923,41 @@ impl Gui {
                 Some(l) if self.prompts_open => self.prompts_panel(l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// A Remote Control chat waiting for an answer: its question or
+    /// permission is in the terminal and on the phone, not here.
+    fn waiting_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        if !(w.chat_view && w.status == Status::Waiting) {
+            return Column::new().into();
+        }
+        let what = if w.activity.is_empty() { "Claude is waiting for you".to_string() } else { w.activity.clone() };
+        container(
+            row![
+                column![
+                    text(what).size(13).font(BOLD).color(ORANGE),
+                    text("Answer it in the Claude app on your phone, or in this chat's terminal.").size(12.5),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                small("Show terminal", "primary", Msg::ToggleTermView(w.id.clone())),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     /// MCP servers this chat's Claude could not use (Slack signed out,

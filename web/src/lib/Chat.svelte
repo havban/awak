@@ -692,6 +692,14 @@
 </div>
 </div>
 
+{#if ws.chat_view && ws.status === 'waiting'}
+  <!-- Remote Control: its question or permission is in the terminal and on the phone. -->
+  <div class="switchbar">
+    <b>{ws.activity || 'Claude is waiting for you'}</b>
+    <div class="muted small">Answer it in the Claude app on your phone, or in this chat's terminal.</div>
+    <button class="primary small" onclick={() => (s.showTerminal[ws.id] = true)}>Show terminal</button>
+  </div>
+{/if}
 {#if ws.moving_to}
   <!-- Switching account, step by step. -->
   <div class="switchbar">

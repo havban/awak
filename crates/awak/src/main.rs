@@ -19,6 +19,7 @@ mod crew;
 mod gui;
 mod icon;
 mod install;
+mod follow;
 mod ipc;
 mod ops;
 mod outputs;
@@ -343,6 +344,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(crew::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(review::run(app.clone()));
+            rt.spawn(follow::run(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
@@ -390,6 +392,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(review::run(app.clone()));
+    tokio::spawn(follow::run(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
     tokio::spawn(ops::idle_reaper(app.clone()));

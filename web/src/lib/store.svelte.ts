@@ -14,6 +14,8 @@ export interface Ws {
   ask_trust?: boolean
   /** Switching to this account (compacting first). */
   moving_to?: string | null
+  /** A terminal workspace shown as a chat (Remote Control kept). */
+  chat_view?: boolean
   /** MCP servers it could not use: [name, needs-auth | failed | missing]. */
   mcp_issues?: [string, string][]
   /** Remote Control address (terminal workspaces started with it). */
@@ -215,6 +217,8 @@ export const s = $state({
   terminal: false,
   workspaces: [] as Ws[],
   reviews: [] as Review[],
+  /** Chat-view terminal workspaces shown as their terminal for now. */
+  showTerminal: {} as Record<string, boolean>,
   schedules: [] as Schedule[],
   crews: [] as Crew[],
   jobs: [] as Job[],

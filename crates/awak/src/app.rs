@@ -103,6 +103,14 @@ pub struct Workspace {
     /// post where no Slack/Teams tool is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chrome: bool,
+    /// A terminal workspace shown as a chat (follow.rs): Remote Control
+    /// with the chat view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat_view: bool,
+    /// The crew's shared memory (TEAM.md) changed since this crew chat last
+    /// heard: it is told before its next message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team_stale: bool,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

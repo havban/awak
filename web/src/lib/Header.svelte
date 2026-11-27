@@ -91,6 +91,7 @@
   <!-- On a phone these go on a second row, so the title keeps the first. -->
   <div class="ctl">
   {#if ws.remote_url}<a class="rc" href={ws.remote_url} target="_blank" rel="noopener" title="Open this session in the Claude app or claude.ai/code">📱 Remote Control</a>{/if}
+  {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
   {#if ws.kind === 'chat' && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
       title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Claude account (the conversation moves with it)'}>

@@ -268,6 +268,8 @@ pub enum Msg {
     ToPhone,
     /// A terminal workspace back to a chat (the same conversation).
     ToChat,
+    /// A chat-view terminal workspace: show its terminal, or its chat.
+    ToggleTermView(String),
     /// Continue a job's conversation on the phone (from its board card).
     JobToPhone(String),
     /// Trust this workspace (true asks first), stop trusting, or confirm.
@@ -609,6 +611,8 @@ pub struct Gui {
     /// The open chat's prompts, yours only (text, seq), from their own file
     /// (App::prompts): a chat view loads only its last events.
     pub prompts: Vec<(String, u64)>,
+    /// Chat-view terminal workspaces shown as their terminal for now.
+    pub show_terminal: std::collections::HashSet<String>,
     /// The header's title is being edited (into `rename`).
     pub title_edit: bool,
     pub model: String,
@@ -766,6 +770,7 @@ impl Gui {
             prompts_open: false,
             prompts_filter: String::new(),
             prompts: vec![],
+            show_terminal: Default::default(),
             title_edit: false,
             model: String::new(),
             confirm_delete: false,
@@ -986,7 +991,15 @@ impl Gui {
                 self.follow = true;
                 iced::widget::operation::snap_to_end(view::LOG_ID)
             }
-            Kind::Terminal => self.attach(&w),
+            Kind::Terminal => {
+                // Remote Control with the chat view: its log too.
+                if w.chat_view {
+                    self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
+                    self.prompts = self.app.prompts(&id);
+                    self.follow = true;
+                }
+                self.attach(&w)
+            }
         }
     }
 
@@ -1878,6 +1891,11 @@ impl Gui {
                 return Task::perform(async move { ops::to_phone(&app, &ws).await.map_err(|e| e.to_string()) }, Msg::Done)
                     .chain(Task::done(Msg::Toast("The job's conversation goes on in the Claude app (Code), as \"awak · <its name>\". When it finishes there, the job is done again here.".into())));
             }
+            Msg::ToggleTermView(id) => {
+                if !self.show_terminal.remove(&id) {
+                    self.show_terminal.insert(id);
+                }
+            }
             Msg::ToChat => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 self.menu = false;
@@ -2429,7 +2447,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -3283,6 +3301,23 @@ mod tests {
         shot(&gui, &out, "empty");
         let _ = gui.update(Msg::Select("a1".into()));
         shot(&gui, &out, "chat");
+        // A Remote Control chat (a terminal shown as a chat), waiting for an
+        // answer given on the phone or in its terminal.
+        gui.app.update("c3", |w| {
+            w.chat_view = true;
+            w.remote_control = true;
+            w.remote_url = Some("https://claude.ai/code/session_x".into());
+            w.status = Status::Waiting;
+            w.activity = "Claude needs your permission to use Bash".into();
+        });
+        for e in [json!({"type": "awak_user", "text": "Run the unit tests"}), json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Running them now."}, {"type": "tool_use", "id": "rt1", "name": "Bash", "input": {"command": "npm test"}}]}})] {
+            gui.app.record("c3", e);
+        }
+        let ws = gui.app.get("c3").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
+        let _ = gui.update(Msg::Select("c3".into()));
+        shot(&gui, &out, "rc-chat");
+        let _ = gui.update(Msg::Select("a1".into()));
         // Switching account: the menu is off and the steps show.
         gui.app.update("a1", |w| w.moving_to = Some("work".into()));
         let ws = gui.app.get("a1").unwrap();
