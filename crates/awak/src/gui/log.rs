@@ -8,7 +8,7 @@ use serde_json::Value;
 pub enum Item {
     /// `text` as sent; `shown` without the attached files' paths, which
     /// show as thumbnails or chips (`files`).
-    User { text: String, from: Option<String>, shown: String, files: Vec<std::path::PathBuf>, queue: Queue },
+    User { text: String, from: Option<String>, shown: String, files: Vec<std::path::PathBuf>, queue: Queue, at: String },
     Text { raw: String, rich: super::rich::Rich },
     Thinking(String),
     Tool { name: String, summary: String, input: Value, result: Option<(String, bool)> },
@@ -149,6 +149,14 @@ pub fn tool_summary(name: &str, i: &Value) -> String {
     .next()
     .unwrap_or("")
     .to_string()
+}
+
+/// When an event was recorded, in local time: "14:32" today, else with
+/// the day ("Wed 26 Nov 14:32").
+pub fn when(ev: &Value) -> String {
+    let Some(t) = ev["ts"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) else { return String::new() };
+    let t = t.with_timezone(&chrono::Local);
+    if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %d %b %H:%M").to_string() }
 }
 
 fn duration(ms: Option<u64>) -> String {
@@ -333,9 +341,9 @@ impl ChatLog {
                         } else {
                             Queue::Queued
                         };
-                        self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue }));
+                        self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue, at: when(ev) }));
                     }
-                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Old }),
+                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Old, at: when(ev) }),
                 }
             }
             "assistant" => {
@@ -511,6 +519,10 @@ impl ChatLog {
                     "done".to_string()
                 };
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
+                let at = when(ev);
+                if !at.is_empty() {
+                    label.push_str(&format!(" · {at}"));
+                }
                 self.items.push(Item::Result { label, err });
             }
             "awak_sent" => {

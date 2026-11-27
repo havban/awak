@@ -46,7 +46,7 @@
   let stick = true
 
   type Item =
-    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean }
+    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean; ts?: string }
     | { k: 'text'; text: string }
     | { k: 'thinking'; text: string }
     | { k: 'tool'; block: any; result?: any }
@@ -196,7 +196,7 @@
       switch (ev.type) {
         case 'awak_user': {
           // With an id, it waits until Claude says it took it (older messages have none).
-          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false }
+          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false, ts: ev.ts }
           // Until Claude takes it, it waits below the chat.
           if (ev.uuid) queued.set(ev.uuid, u)
           else out.push(u)
@@ -505,6 +505,14 @@
     const s = Math.round(ms / 1000)
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
   }
+  /** When something was sent: "14:32" today, else with the day. */
+  function when(ts: string | undefined): string {
+    if (!ts) return ''
+    const d = new Date(ts)
+    if (isNaN(d.getTime())) return ''
+    const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`
+  }
 </script>
 
 {#if header}<Header {ws} />{/if}
@@ -521,13 +529,16 @@
           <!-- Commands, @-files and links stand out; links open. -->
           <div class="bubble {it.queue}">{#each messageParts(a.rest, known) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
         {/if}
-        <!-- Where it is, as a messenger shows it: ⏳ waiting in awak, ✓ with Claude, ✓✓ read. -->
+        <!-- When it was sent, then where it is, as a messenger shows it: ⏳ waiting in awak, ✓ with Claude, ✓✓ read. -->
+        <div class="foot">
+        {#if it.ts}<span class="sent-at" title={new Date(it.ts).toLocaleString()}>{when(it.ts)}</span>{/if}
         {#if it.uuid}
           {#if it.queue === 'lost'}<div class="tick lost" title="Claude is not running; awak sends it when Claude starts again">⚠ not delivered</div>
           {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title="With Claude; read when its current step ends">✓</div>
           {:else if it.queue === 'queued'}<div class="tick waiting" title="Waiting for Claude's next step; you can still edit it">⏳</div>
           {:else}<div class="tick read" title="Read by Claude">✓✓</div>{/if}
         {/if}
+        </div>
       </div>
     {:else if it.k === 'text'}
       <div class="reply">
@@ -569,6 +580,7 @@
             ? `still working: waiting for ${it.ev.background ?? 1} background task${(it.ev.background ?? 1) === 1 ? '' : 's'}`
             : 'done'}
         {#if it.ev.duration_ms}· {ago(it.ev.duration_ms)}{/if}
+        {#if it.ev.ts}<span title={new Date(it.ev.ts).toLocaleString()}>· {when(it.ev.ts)}</span>{/if}
       </div>
     {:else if it.k === 'sys'}
       <div class="sys" class:err={it.err}>{it.text}</div>
@@ -1190,5 +1202,15 @@
   .trustbar span {
     flex: 1;
     min-width: 200px;
+  }
+  .foot {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .sent-at {
+    font-size: 11px;
+    color: var(--muted);
   }
 </style>

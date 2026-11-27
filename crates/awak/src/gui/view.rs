@@ -1286,7 +1286,7 @@ impl Gui {
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         match it {
             Item::Agent { id } => self.sub_card(log, id),
-            Item::User { from, shown, files, queue, .. } => {
+            Item::User { from, shown, files, queue, at, .. } => {
                 let mut c = column![].spacing(4).align_x(Alignment::End);
                 if let Some(f) = from {
                     c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
@@ -1346,9 +1346,15 @@ impl Gui {
                     let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14);
                     c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, border)));
                 }
-                if !mark.is_empty() {
-                    c = c.push(text(mark).size(11.5).color(mark_color));
+                // When it was sent, then where it is.
+                let mut foot = row![].spacing(6).align_y(Alignment::Center);
+                if !at.is_empty() {
+                    foot = foot.push(muted(at.as_str()).size(11));
                 }
+                if !mark.is_empty() {
+                    foot = foot.push(text(mark).size(11.5).color(mark_color));
+                }
+                c = c.push(foot);
                 container(c).align_right(Length::Fill).into()
             }
             // Selectable as it is: drag, then Cmd/Ctrl+C (rich.rs).

@@ -3155,6 +3155,21 @@ mod tests {
         assert_eq!(sends(true), 1, "Enter in the message box should send exactly once");
     }
 
+    /// Your messages and each turn's end say when (today: just the time).
+    #[test]
+    fn messages_show_when() {
+        let now = chrono::Utc::now().to_rfc3339();
+        let log = ChatLog::from_events(&[
+            json!({"type": "awak_user", "text": "hi", "ts": now}),
+            json!({"type": "result", "subtype": "success", "is_error": false, "duration_ms": 61000, "ts": now}),
+        ]);
+        let hm = chrono::Local::now().format("%H:%M").to_string();
+        assert!(matches!(&log.items[0], log::Item::User { at, .. } if *at == hm));
+        assert!(matches!(&log.items[1], log::Item::Result { label, .. } if *label == format!("done · 1m 1s · {hm}")));
+        let old = log::when(&json!({"ts": "2026-01-05T10:00:00Z"}));
+        assert!(old.contains("Jan") && old.contains(':'), "{old}");
+    }
+
     /// Your prompts: kept apart from the log (an old chat's made once from
     /// it), yours only, and the first one reachable in a long chat.
     #[test]
