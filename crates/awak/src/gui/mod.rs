@@ -3385,6 +3385,7 @@ mod tests {
         // A review whose chat asks for a permission: ringed, "has a question".
         gui.reviews[2].workspace = gui.workspaces.iter().find(|w| w.status == Status::Waiting).map(|w| w.id.clone());
         assert!(gui.reviews[2].workspace.is_some(), "the sample has a chat waiting on the user");
+        gui.reviews[3].repo = "acme/jenkins-ci-automation".into();
         gui.review_box = Some("https://github.com/acme/api/pull/92".into());
         gui.show_old_reviews = true;
         shot(&gui, &out, "reviews");

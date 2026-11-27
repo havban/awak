@@ -17,7 +17,8 @@
       .join(' · ')
   }
   const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && !w.archived && !w.review))
-  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived))
+  // A review's chat is reached from its review (History), not here.
+  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived && !w.review))
 
   // Open reviews on the list; finished ones (approved, commented, closed)
   // under History, newest first, their chats archived once done.

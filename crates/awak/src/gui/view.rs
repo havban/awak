@@ -271,7 +271,8 @@ impl Gui {
             list = list.push(self.ws_card(w));
         }
         // Archived workspaces: folded, out of the way.
-        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived).collect();
+        // A review's chat is reached from its review (History), not here.
+        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived && !w.review).collect();
         if !archived.is_empty() {
             let arrow = if self.show_archived_ws { "▾" } else { "▸" };
             list = list.push(
@@ -384,7 +385,11 @@ impl Gui {
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
             let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 60) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
-            let mut top = row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5), space().width(Length::Fill)].spacing(7).align_y(Alignment::Center);
+            // Name on the first line, where it stands on the second: a narrow
+            // sidebar has no room for both side by side.
+            let mut top = row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5).wrapping(iced::widget::text::Wrapping::None), space().width(Length::Fill)]
+                .spacing(7)
+                .align_y(Alignment::Center);
             if let Some(w) = chat.filter(|w| w.unread > 0) {
                 top = top.push(
                     container(text(w.unread.to_string()).size(11).font(BOLD).color(color!(0x111111)))
@@ -392,8 +397,13 @@ impl Gui {
                         .style(|_| container::Style { background: Some(ACCENT.into()), border: Border { radius: Radius::new(9), ..Border::default() }, ..container::Style::default() }),
                 );
             }
-            top = top.push(text(label).size(11.5).color(color));
-            let mut body = column![top, muted(format!("{title}{by}")).size(11.5).wrapping(iced::widget::text::Wrapping::None)].spacing(2);
+            let state = iced::widget::rich_text::<String, Msg, Theme, iced::Renderer>([
+                iced::widget::span(label).color(color),
+                iced::widget::span(if title.is_empty() && by.is_empty() { String::new() } else { format!(" · {title}{by}") }).color(MUTED),
+            ])
+            .size(11.5)
+            .wrapping(iced::widget::text::Wrapping::None);
+            let mut body = column![top, state].spacing(2);
             match chat {
                 // Waiting: the label already says so; the line only for what it asks.
                 Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
