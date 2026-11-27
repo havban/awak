@@ -138,6 +138,7 @@ export interface Settings {
   jira_for_jobs: boolean
   review_log: boolean
   review_log_time: string
+  review_account: string
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

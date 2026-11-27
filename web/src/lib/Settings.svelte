@@ -160,6 +160,13 @@
             {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
           </select>
         </label>
+        <label class="field">Reviews use (where Slack/Teams is signed in)
+          <select bind:value={f.review_account}>
+            <option value="">Same as new workspaces</option>
+            <option value="auto">Auto</option>
+            {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
+          </select>
+        </label>
       </div>
     </section>
 

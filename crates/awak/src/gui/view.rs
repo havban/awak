@@ -1896,6 +1896,14 @@ impl Gui {
             row![
                 column![muted("New workspaces and crew use").size(13), pick(&s.account, SettingsField::Account)].spacing(4).width(Length::Fill),
                 column![muted("Quick prompts use").size(13), pick(&s.quick_account, SettingsField::QuickAccount)].spacing(4).width(Length::Fill),
+                column![muted("Reviews use (where Slack/Teams is signed in)").size(13), {
+                    let mut rc = self.account_choices(true);
+                    rc[0].1 = "Same as new workspaces".into();
+                    let sel = rc.iter().find(|c| c.0 == s.review_account).cloned();
+                    pick_list(rc, sel, |c: Choice| Msg::SetField(SettingsField::ReviewAccount(c.0))).text_size(14)
+                }]
+                .spacing(4)
+                .width(Length::Fill),
             ]
             .spacing(12),
         )

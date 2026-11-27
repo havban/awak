@@ -530,6 +530,7 @@ impl SchedForm {
 pub enum SettingsField {
     Account(String),
     QuickAccount(String),
+    ReviewAccount(String),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -1479,6 +1480,7 @@ impl Gui {
                     SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
                     SettingsField::Account(a) => s.account = a,
                     SettingsField::QuickAccount(a) => s.quick_account = a,
+                    SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,

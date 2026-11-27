@@ -178,6 +178,7 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
                 name: Some(format!("review {}#{number}", repo.rsplit('/').next().unwrap_or(&repo))),
                 cwd: chat_dir(app)?,
                 kind: Some(crate::app::Kind::Chat),
+                account: Some(app.settings().review_account).filter(|a| !a.trim().is_empty()),
                 ..Default::default()
             })
             .await?;
