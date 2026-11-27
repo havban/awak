@@ -187,11 +187,15 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         }
         let status = child.wait().await.ok();
         let said = tokio::time::timeout(std::time::Duration::from_secs(3), errors).await.ok().and_then(Result::ok).unwrap_or_default();
-        let lost = a.procs.lock().unwrap().remove(&id).is_some_and(|p| p.lost_session) || said.contains(LOST_SESSION);
+        let gone = a.procs.lock().unwrap().remove(&id);
+        // awak closed it on purpose (a finished job's one-time session, a
+        // stop, a move): already out of the list. Its exit code says nothing.
+        let closed_by_awak = gone.is_none();
+        let lost = gone.is_some_and(|p| p.lost_session) || said.contains(LOST_SESSION);
         // awak's own stop (Stop, or idle_stop_minutes) ends Claude with a
         // signal: that is "stopped", not an error.
         let stopped = a.get(&id).is_some_and(|w| w.status == Status::Stopped);
-        let ok = stopped || status.is_some_and(|s| s.success());
+        let ok = stopped || closed_by_awak || status.is_some_and(|s| s.success());
         let detail = if ok { None } else { status.map(exit_detail) };
         a.update(&id, |w| {
             w.pending.clear();
@@ -1749,6 +1753,35 @@ mod tests {
         crate::ops::interrupt(&app, "w1");
         assert_eq!(dones(&mut bus), 1, "Stop ends the wait: done");
         assert_eq!(app.get("w1").unwrap().waiting_for, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A job's one-time session closed by awak when its job is done: however
+    /// Claude exits then, it is no error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_finished_job_closing_is_no_error() {
+        let dir = std::env::temp_dir().join(format!("awak-close-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}'; done\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "gcp", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "stopped", "oneshot": true, "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "do the job", None).unwrap();
+        for _ in 0..100 {
+            if app.get("w1").unwrap().status == Status::Stopped && !running(&app, "w1") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.status, w.problem.as_deref(), w.preview.as_str()), (Status::Stopped, None, "Done."), "{:?}", w.problem);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
