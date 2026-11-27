@@ -703,7 +703,20 @@ impl Gui {
             let choices = self.account_choices(false);
             let current = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
             let selected = choices.iter().find(|c| c.0 == current).cloned();
-            right = right.push(pick_list(choices, selected, Msg::SetAccount).text_size(13).padding([5, 8]));
+            // Busy or switching: it can not move now, so no menu (it would
+            // only answer with an error).
+            let busy = w.moving_to.is_some() || matches!(w.status, Status::Working | Status::Waiting);
+            if busy {
+                let why = if w.moving_to.is_some() { "switching account" } else { "change it when the chat is idle" };
+                let label = selected.as_ref().map(|c| c.1.clone()).unwrap_or_default();
+                right = right.push(iced::widget::tooltip(
+                    container(muted(label).size(13)).padding([5, 8]).style(panel(PANEL2, BORDER)),
+                    container(text(format!("Account: {why}")).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Bottom,
+                ));
+            } else {
+                right = right.push(pick_list(choices, selected, Msg::SetAccount).text_size(13).padding([5, 8]));
+            }
         }
         right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
         let mut bar = bar.push(right);
@@ -891,10 +904,37 @@ impl Gui {
                 Some(l) if self.prompts_open => self.prompts_panel(l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.trust_bar(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.switch_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// A chat switching account, step by step: compacting on the old account
+    /// (so the new one starts from the summary), then moving and carrying on.
+    fn switch_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let Some(to) = &w.moving_to else { return Column::new().into() };
+        let name = |a: Option<&str>| self.app.account(a).map(|x| x.name).unwrap_or_else(|| "Default".into());
+        let (from, to) = (name(w.account.as_deref()), name(Some(to)));
+        let spin = ["◐", "◓", "◑", "◒"][(self.frame / 4 % 4) as usize];
+        container(
+            column![
+                text(format!("{spin} Switching this chat from {from} to {to}")).size(13).font(BOLD).color(ORANGE),
+                text(format!("1. Compacting the conversation on {from}, so {to} starts from a summary   (now)")).size(12.5),
+                muted(format!("2. Moving it to {to}")).size(12.5),
+                muted("3. Carrying on there (your queued messages go next)").size(12.5),
+            ]
+            .spacing(3),
+        )
+        .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     /// Claude ignores this folder's own settings until its account trusts
@@ -1791,9 +1831,25 @@ impl Gui {
     fn accounts_section(&self) -> Element<'_, Msg> {
         let s = &self.settings;
         let pct = |id: &str| {
-            self.usages.get(id).and_then(|u| u.five_hour).map(|(u, _)| format!("5 h {:.0}%", u * 100.0)).unwrap_or_else(|| "5 h –".into())
+            self.usages.get(id).and_then(|u| u.five_hour).map(|_| format!("5 h {:.0}%", self.app.used(id).0 * 100.0)).unwrap_or_else(|| "5 h –".into())
         };
         let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
+        // Up to how much of its 5-hour window it is used (empty: all of it).
+        let cap = |id: &str| -> Element<'_, Msg> {
+            let id2 = id.to_string();
+            let v = s.account_caps.get(id).map(|p| p.to_string()).unwrap_or_default();
+            iced::widget::tooltip(
+                row![
+                    text_input("100", &v).on_input(move |x| Msg::AccountCap(id2.clone(), x)).size(13).width(46).style(input_style),
+                    muted("% cap").size(12),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+                container(text("Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.").size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Top,
+            )
+            .into()
+        };
         let mut col = column![
             column![
                 text("Claude accounts").font(BOLD).size(16),
@@ -1802,7 +1858,7 @@ impl Gui {
             .spacing(2),
         ]
         .spacing(10);
-        let mut default = row![text("Default").font(BOLD).size(14), muted("~/.claude").size(12.5), space().width(Length::Fill), muted(pct("default")).size(12.5), self.account_state("default")]
+        let mut default = row![text("Default").font(BOLD).size(14), muted("~/.claude").size(12.5), space().width(Length::Fill), muted(pct("default")).size(12.5), cap("default"), self.account_state("default")]
             .spacing(10)
             .align_y(Alignment::Center);
         if matches!(self.account_status.get("default"), Some(Some(st)) if !st.logged_in) {
@@ -1819,7 +1875,7 @@ impl Gui {
             .spacing(8)
             .align_y(Alignment::Center);
             if !a.id.is_empty() && saved.iter().any(|x| x.id == a.id) {
-                r = r.push(muted(pct(&a.id)).size(12.5)).push(self.account_state(&a.id)).push(small(
+                r = r.push(muted(pct(&a.id)).size(12.5)).push(cap(&a.id)).push(self.account_state(&a.id)).push(small(
                     if signed_in(&a.id) { "Open" } else { "Sign in" },
                     "",
                     Msg::AccountSignIn(a.id.clone()),

@@ -12,6 +12,8 @@ export interface Ws {
   review?: boolean
   /** Its folder has Claude settings its account has not trusted: ask. */
   ask_trust?: boolean
+  /** Switching to this account (compacting first). */
+  moving_to?: string | null
   /** Remote Control address (terminal workspaces started with it). */
   remote_url?: string | null
   /** awak allows every action here without asking. */
@@ -131,6 +133,7 @@ export interface Settings {
   compact_on_switch: boolean
   keep_free: boolean
   auto_switch_account: boolean
+  account_caps: Record<string, number>
   jira_project: string
   jira_for_jobs: boolean
   review_log: boolean

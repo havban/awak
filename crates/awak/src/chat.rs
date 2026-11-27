@@ -1142,6 +1142,23 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 app.notify(Some(id), format!("{} finished", w.name), shorten(&text, 200));
             }
             app.emit(Out::Done { id: id.to_string(), text });
+            // Its account reached the cap set for it: off to the one with the
+            // most room, compacting here first (the cap leaves room for it).
+            if let Some(w) = app.get(id).filter(|w| !w.oneshot && w.moving_to.is_none()) {
+                let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                if app.settings().auto_switch_account && app.at_cap(&from) {
+                    if let Some(to) = app.fresh_account(&from) {
+                        let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
+                        app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(&from), app.cap(&from) * 100.0, name(&to))}));
+                        let (a, id) = (app.clone(), id.to_string());
+                        tokio::spawn(async move {
+                            if let Err(e) = crate::ops::set_account(&a, &id, &to) {
+                                a.record(&id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+                            }
+                        });
+                    }
+                }
+            }
             if app.get(id).is_some_and(|w| w.oneshot) {
                 // Dropping the stdin sender closes Claude's input; it exits.
                 app.procs.lock().unwrap().remove(id);
@@ -1176,7 +1193,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1208,7 +1225,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1269,7 +1286,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1370,7 +1387,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1434,7 +1451,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1521,6 +1538,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An account's cap (Settings): past it, it is not picked, and a chat on
+    /// it moves to the one with the most room when its turn ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_capped_account_hands_over() {
+        let dir = std::env::temp_dir().join(format!("awak-cap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}'; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        // "jobs" is kept for scheduled work: capped at 70%.
+        let caps = [("work".to_string(), 90u8), ("jobs".to_string(), 70u8)].into_iter().collect();
+        app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("jobs")], account_caps: caps, ..Default::default() });
+        let later = chrono::Utc::now().timestamp() + 3600;
+        let usage = |p: f64| crate::app::Usage { five_hour: Some((p, later)), seven_day: None };
+        app.set_usage(Some("default"), usage(0.5));
+        app.set_usage(Some("work"), usage(0.92));
+        app.set_usage(Some("jobs"), usage(0.65));
+        assert!(app.at_cap("work") && !app.at_cap("jobs") && !app.at_cap("default"));
+        // Room: default 0.50, jobs 0.05, work none.
+        assert_eq!(app.resolve_account("auto"), "default");
+        assert_eq!(app.fresh_account("work").as_deref(), Some("default"));
+        app.set_usage(Some("jobs"), usage(0.71));
+        app.set_usage(Some("default"), usage(0.98));
+        assert_eq!(app.fresh_account("work"), None, "every other one is past its cap or nearly used up");
+        app.set_usage(Some("default"), usage(0.5));
+
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "chat", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "stopped", "account": "work", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "hello", None).unwrap();
+        for _ in 0..100 {
+            if app.get("w1").unwrap().account.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let w = app.get("w1").unwrap();
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
+        assert_eq!(w.account, None, "moved to Default: {log}");
+        assert!(log.contains("WORK reached the 90% of its 5-hour window set for it: switching this chat to Default"), "{log}");
+        assert_eq!(w.moving_to, None);
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn log_uuid(app: &Shared, text: &str) -> String {
         std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -1538,7 +1605,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

@@ -159,6 +159,8 @@ pub enum Msg {
     KnowledgeIndexes(Vec<crate::rag::Status>),
     AccountAdd,
     AccountName(usize, String),
+    /// An account's cap on its 5-hour window, in percent (empty: none).
+    AccountCap(String, String),
     AccountDir(usize, String),
     AccountRemove(usize),
     AccountCheck(String),
@@ -888,7 +890,10 @@ impl Gui {
         }
         v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
         for a in self.app.accounts() {
-            let used = self.usages.get(&a.id).and_then(|u| u.five_hour).map(|(u, _)| format!(" · {:.0}% of 5 h", u * 100.0)).unwrap_or_default();
+            // As the sidebar shows it: a window past its reset is empty again.
+            let cap = self.app.cap(&a.id);
+            let cap = if cap < 1.0 { format!(" (cap {:.0}%)", cap * 100.0) } else { String::new() };
+            let used = self.usages.get(&a.id).and_then(|u| u.five_hour).map(|_| format!(" · {:.0}% of 5 h{cap}", self.app.used(&a.id).0 * 100.0)).unwrap_or_default();
             v.push(Choice(a.id, format!("{}{used}", a.name)));
         }
         v
@@ -1407,6 +1412,17 @@ impl Gui {
             }
             Msg::KnowledgeIndexes(ix) => self.knowledge.indexes = Some(ix),
             Msg::AccountAdd => self.settings.accounts.push(crate::app::Account::default()),
+            Msg::AccountCap(id, v) => {
+                let v: String = v.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+                match v.parse::<u8>() {
+                    Ok(p) if (1..100).contains(&p) => {
+                        self.settings.account_caps.insert(id, p);
+                    }
+                    _ => {
+                        self.settings.account_caps.remove(&id);
+                    }
+                }
+            }
             Msg::AccountName(i, v) => {
                 if let Some(a) = self.settings.accounts.get_mut(i) {
                     a.name = v;
@@ -2313,7 +2329,8 @@ impl Gui {
         // nothing ticks when idle.
         let running = self.jobs.iter().any(|j| j.column == crate::crew::Column::Doing);
         let waiting_to_restart = self.restart_when_idle && matches!(self.update, Update::Ready(_));
-        if !self.toasts.is_empty() || running || waiting_to_restart {
+        let switching = self.workspaces.iter().any(|w| w.moving_to.is_some());
+        if !self.toasts.is_empty() || running || waiting_to_restart || switching {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick));
         }
         for t in self.terms.values() {
@@ -2381,7 +2398,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -3235,6 +3252,14 @@ mod tests {
         shot(&gui, &out, "empty");
         let _ = gui.update(Msg::Select("a1".into()));
         shot(&gui, &out, "chat");
+        // Switching account: the menu is off and the steps show.
+        gui.app.update("a1", |w| w.moving_to = Some("work".into()));
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
+        shot(&gui, &out, "switching");
+        gui.app.update("a1", |w| w.moving_to = None);
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
         // A notification while typing: top right, the message box stays clear.
         for c in "Half-typed message".chars() {
             let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));

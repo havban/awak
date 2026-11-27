@@ -95,6 +95,10 @@ pub struct Workspace {
     /// trusted (Claude ignores them): the chat asks (trust.rs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_trust: bool,
+    /// Moving to this account (compacting first): its account can not be
+    /// changed meanwhile, and the chat shows the steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_to: Option<String>,
     /// Why Claude could not go on (the usage limit, sign-in, billing, an API
     /// error, a crash), for the sidebar; cleared by the next message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +212,11 @@ pub struct Settings {
     /// When a chat's account hits its usage limit, move the chat to the
     /// account with the most plan left and carry on.
     pub auto_switch_account: bool,
+    /// How much of its 5-hour window each account may use, in percent, by
+    /// account id (none: 100). Past it, awak moves chats off it (compacting
+    /// on it first) and picks it for nothing new: a buffer to compact with,
+    /// or plan kept for other work (scheduled jobs).
+    pub account_caps: std::collections::HashMap<String, u8>,
     /// Jira project key used by default (crew jobs' tickets, the review
     /// log); empty: none.
     pub jira_project: String,
@@ -245,6 +254,7 @@ impl Default for Settings {
             remote_control: false,
             keep_free: true,
             auto_switch_account: true,
+            account_caps: Default::default(),
             jira_project: String::new(),
             jira_for_jobs: false,
             review_log: false,
@@ -601,18 +611,39 @@ impl App {
         if wanted != AUTO_ACCOUNT {
             return if all.iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
         }
-        let usages = self.usages.lock().unwrap().clone();
-        let now = Utc::now().timestamp();
-        // A window that has reset is empty again.
-        let used = |w: Option<(f64, i64)>| w.filter(|(_, reset)| *reset == 0 || *reset > now).map(|(u, _)| u).unwrap_or(0.0);
-        all.iter()
-            .map(|a| {
-                let u = usages.get(&a.id).cloned().unwrap_or_default();
-                (a.id.clone(), used(u.five_hour), used(u.seven_day))
-            })
-            .min_by(|x, y| (x.1, x.2).partial_cmp(&(y.1, y.2)).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|x| x.0)
+        // The most room left under its cap (then the week); all past their
+        // caps: the least used.
+        let room: Vec<(String, f64, f64)> = all.iter().map(|a| (a.id.clone(), self.room(&a.id), self.used(&a.id).1)).collect();
+        room.iter()
+            .filter(|x| x.1 > 0.0)
+            .max_by(|x, y| (x.1, -x.2).partial_cmp(&(y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
+            .or_else(|| room.iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal)))
+            .map(|x| x.0.clone())
             .unwrap_or_else(|| DEFAULT_ACCOUNT.into())
+    }
+
+    /// An account's cap on its 5-hour window, 0.0 to 1.0 (Settings).
+    pub fn cap(&self, account: &str) -> f64 {
+        self.settings.lock().unwrap().account_caps.get(account).map(|p| (*p).clamp(1, 100) as f64 / 100.0).unwrap_or(1.0)
+    }
+
+    /// Share of its 5-hour and weekly windows an account used, as it last
+    /// reported (a window that has reset is empty again).
+    pub fn used(&self, account: &str) -> (f64, f64) {
+        let now = Utc::now().timestamp();
+        let u = self.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
+        let used = |w: Option<(f64, i64)>| w.filter(|(_, reset)| *reset == 0 || *reset > now).map(|(u, _)| u).unwrap_or(0.0);
+        (used(u.five_hour), used(u.seven_day))
+    }
+
+    /// How much of its 5-hour window an account has left under its cap.
+    pub fn room(&self, account: &str) -> f64 {
+        self.cap(account) - self.used(account).0
+    }
+
+    /// The account reached its cap (below 100%): time to move off it.
+    pub fn at_cap(&self, account: &str) -> bool {
+        self.cap(account) < 1.0 && self.room(account) <= 0.0
     }
 
     /// An account hit its usage limit: until its 5-hour window resets (as
@@ -628,19 +659,15 @@ impl App {
     /// accounts at their limit and ones nearly used up. None: no other.
     pub fn fresh_account(&self, from: &str) -> Option<String> {
         let now = Utc::now().timestamp();
-        let usages = self.usages.lock().unwrap().clone();
         let limited = self.limited.lock().unwrap().clone();
-        let used = |w: Option<(f64, i64)>| w.filter(|(_, reset)| *reset == 0 || *reset > now).map(|(u, _)| u).unwrap_or(0.0);
         self.accounts()
             .into_iter()
             .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
-            .map(|a| {
-                let u = usages.get(&a.id).cloned().unwrap_or_default();
-                (a.id, used(u.five_hour), used(u.seven_day))
-            })
-            .filter(|(_, five, week)| *five < 0.97 && *week < 0.99)
-            .min_by(|x, y| (x.1, x.2).partial_cmp(&(y.1, y.2)).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|x| x.0)
+            .map(|a| (self.room(&a.id), self.used(&a.id).1, a.id))
+            // Room under its cap (and under the limit), and week left.
+            .filter(|(room, week, id)| *room > 0.0 && self.used(id).0 < 0.97 && *week < 0.99)
+            .max_by(|x, y| (x.0, -x.1).partial_cmp(&(y.0, -y.1)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|x| x.2)
     }
 
     /// Stores an account's plan usage as Claude reported it.

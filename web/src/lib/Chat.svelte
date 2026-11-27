@@ -687,6 +687,17 @@
 </div>
 </div>
 
+{#if ws.moving_to}
+  <!-- Switching account, step by step. -->
+  <div class="switchbar">
+    <b><span class="spin"></span> Switching this chat from {accountName(ws.account)} to {accountName(ws.moving_to)}</b>
+    <ol>
+      <li class="now">Compacting the conversation on {accountName(ws.account)}, so {accountName(ws.moving_to)} starts from a summary</li>
+      <li>Moving it to {accountName(ws.moving_to)}</li>
+      <li>Carrying on there (your queued messages go next)</li>
+    </ol>
+  </div>
+{/if}
 {#if ws.ask_trust}
   <!-- Claude ignores this folder's own settings until its account trusts it (a dialog -p never shows). -->
   <div class="trustbar">
@@ -1212,5 +1223,22 @@
   .sent-at {
     font-size: 11px;
     color: var(--muted);
+  }
+  .switchbar {
+    padding: 8px 16px;
+    background: var(--panel2);
+    border-top: 1px solid var(--orange);
+    font-size: 13px;
+  }
+  .switchbar b {
+    color: var(--orange);
+  }
+  .switchbar ol {
+    margin: 4px 0 0;
+    padding-left: 20px;
+    color: var(--muted);
+  }
+  .switchbar li.now {
+    color: var(--fg);
   }
 </style>

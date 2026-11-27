@@ -92,7 +92,8 @@
   <div class="ctl">
   {#if ws.remote_url}<a class="rc" href={ws.remote_url} target="_blank" rel="noopener" title="Open this session in the Claude app or claude.ai/code">📱 Remote Control</a>{/if}
   {#if ws.kind === 'chat' && s.accounts.length > 1}
-    <select value={ws.account || 'default'} onchange={setAccount} title="Claude account (the conversation moves with it)">
+    <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
+      title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Claude account (the conversation moves with it)'}>
       {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
     </select>
   {/if}

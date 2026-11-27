@@ -29,7 +29,8 @@
   }
   const pct = (id: string, k: 'five_hour' | 'seven_day') => {
     const u = s.usages[id]?.[k]
-    return u ? `${Math.round(u[0] * 100)}%` : '–'
+    // A window past its reset is empty again.
+    return u ? `${u[1] > 0 && u[1] * 1000 <= Date.now() ? 0 : Math.round(u[0] * 100)}%` : '–'
   }
 
   let f: Settings = $state({ ...s.settings! })
@@ -107,12 +108,25 @@
 
     <section class="card">
       <h3>Claude accounts</h3>
+      {#snippet capBox(id: string)}
+        <label class="cap small" title="Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.">
+          <input type="number" min="1" max="100" placeholder="100" value={f.account_caps?.[id] ?? ''}
+            oninput={(e) => {
+              const n = Number(e.currentTarget.value)
+              const caps = { ...(f.account_caps ?? {}) }
+              if (n >= 1 && n < 100) caps[id] = Math.round(n)
+              else delete caps[id]
+              f.account_caps = caps
+            }} />% cap
+        </label>
+      {/snippet}
       <p class="muted small">Each account signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side. “Auto” starts new work on the account with the most plan left.</p>
       {#each s.accounts.filter((a) => a.id === 'default') as a}
         {@const st = status[a.id]}
         <div class="acct">
           <div class="grow"><b>Default</b> <span class="muted small">~/.claude</span></div>
           <span class="muted small">5 h {pct(a.id, 'five_hour')} · week {pct(a.id, 'seven_day')}</span>
+          {@render capBox(a.id)}
           {#if st === 'checking'}<span class="muted small">checking…</span>
           {:else if st}<span class="small" class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}
           {#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}
@@ -126,6 +140,7 @@
           <input class="grow" bind:value={a.config_dir} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
           {#if saved}
             <span class="muted small">5 h {pct(saved.id, 'five_hour')}</span>
+            {@render capBox(saved.id)}
             {#if st === 'checking'}<span class="muted small">checking…</span>
             {:else if st}<span class="small" class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}
             <button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>
@@ -277,4 +292,5 @@
     padding-top: 10px;
   }
   .time { width: 4.5em; padding: 2px 6px; }
+  .cap input { width: 4.2em; padding: 2px 4px; }
 </style>

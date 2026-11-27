@@ -3,9 +3,13 @@
 
   /** An account id, "default", "auto", or "" (use the setting). */
   let { value = $bindable(), inherit = false, label = 'Claude account', inheritLabel = 'From settings' }: { value: string; inherit?: boolean; label?: string; inheritLabel?: string } = $props()
+  // As the sidebar shows it: a window past its reset is empty again.
   const used = (id: string) => {
     const u = s.usages[id]?.five_hour
-    return u ? ` · ${Math.round(u[0] * 100)}% of 5 h used` : ''
+    if (!u) return ''
+    const pct = u[1] > 0 && u[1] * 1000 <= Date.now() ? 0 : Math.round(u[0] * 100)
+    const cap = s.settings?.account_caps?.[id]
+    return ` · ${pct}% of 5 h used${cap && cap < 100 ? ` (cap ${cap}%)` : ''}`
   }
 </script>
 

@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -289,8 +289,16 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     }
     // A long conversation is compacted on the old account first, so the new
     // one starts from the summary; the move happens when that is done.
+    if w.moving_to.is_some() {
+        bail!("{} is already switching account", w.name);
+    }
     if app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
-        return chat::compact(app, &w, Some(to));
+        app.update(id, |x| x.moving_to = Some(to.clone()));
+        if let Err(e) = chat::compact(app, &w, Some(to)) {
+            app.update(id, |x| x.moving_to = None);
+            return Err(e);
+        }
+        return Ok(());
     }
     // Moved because its account hit the limit: it carries on there.
     let at_limit = w.problem.as_deref().is_some_and(|p| {
@@ -329,6 +337,11 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     let name = app.accounts().into_iter().find(|a| a.id == to).map(|a| a.name).unwrap_or(to);
     let note = if moved || w.session_id.is_none() { format!("Account: {name}") } else { format!("Account: {name} (a new conversation: the old one was not found)") };
     app.record(id, json!({"type": "awak_note", "text": note}));
+    // A switch (with its compaction) is done.
+    if w.moving_to.is_some() {
+        app.update(id, |x| x.moving_to = None);
+        app.notify(Some(id), format!("{} moved to {name}", w.name), "The account switch is done; the chat carries on there.".into());
+    }
     Ok(())
 }
 
