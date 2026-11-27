@@ -436,6 +436,23 @@ pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     if w.waiting_for.is_some() {
         app.update(&w.id, |x| x.waiting_for = None);
     }
+    // Claude asked a question and waits for the answer: what you type is it
+    // (as "Other" in Claude's own interface), not another message.
+    if from.is_none()
+        && let Some(q) = w.pending.iter().find(|p| p["tool_name"] == "AskUserQuestion" && running(app, &w.id)).cloned()
+    {
+        let answers: serde_json::Map<String, Value> = q["input"]["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["question"].as_str().map(|t| (t.to_string(), json!(text.trim()))))
+            .collect();
+        let mut input = q["input"].clone();
+        input["answers"] = Value::Object(answers);
+        let req = q["request_id"].as_str().unwrap_or("").to_string();
+        app.record(&w.id, json!({"type": "awak_user", "text": text}));
+        return answer(app, &w.id, &req, "allow", None, Some(input));
+    }
     // Claude is starting: messages the last one never read go first.
     if !running(app, &w.id) {
         redeliver(app, &w.id);
@@ -448,8 +465,12 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     app.update(&w.id, |w| w.problem = None);
     // Not while a compaction is still on its way (a message sent right
     // after another): that one already covers it.
-    let pending = app.procs.lock().unwrap().get(&w.id).is_some_and(|p| p.compacting);
-    if too_big(app, w) && !pending {
+    // Not in the middle of a turn either: Claude would take /compact as a
+    // new message and drop what it was doing (a question waiting for its
+    // answer came back as an error). Between turns only; Claude compacts
+    // by itself if it runs out of room meanwhile.
+    let (pending, mid_turn) = app.procs.lock().unwrap().get(&w.id).map_or((false, false), |p| (p.compacting, p.busy));
+    if too_big(app, w) && !pending && !mid_turn {
         compact(app, w, None)?;
     }
     ensure(app, w)?;
@@ -1782,6 +1803,66 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let w = app.get("w1").unwrap();
         assert_eq!((w.status, w.problem.as_deref(), w.preview.as_str()), (Status::Stopped, None, "Done."), "{:?}", w.problem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat over the compaction size is compacted between turns, never in
+    /// the middle of one (Claude would drop a question waiting for its
+    /// answer).
+    #[test]
+    fn no_compaction_mid_turn() {
+        let dir = std::env::temp_dir().join(format!("awak-midcompact-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "gcp", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "waiting", "session_id": "s1", "context_tokens": 200000,
+            "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        // Mid-turn: a question waits for its answer (a tool step).
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, held: Default::default() });
+        let sent = |rx: &mut mpsc::UnboundedReceiver<String>| {
+            let mut v = vec![];
+            while let Ok(m) = rx.try_recv() {
+                let m: Value = serde_json::from_str(m.trim()).unwrap_or(Value::Null);
+                v.push(m["message"]["content"].as_str().unwrap_or("").to_string());
+            }
+            v
+        };
+        send(&app, &app.get("w1").unwrap(), "232 approved", None).unwrap();
+        assert_eq!(sent(&mut rx), ["232 approved"], "no /compact mid-turn");
+        // Between turns: compacted first, then the message.
+        if let Some(p) = app.procs.lock().unwrap().get_mut("w1") {
+            p.busy = false;
+            p.in_tool = false;
+        }
+        send(&app, &app.get("w1").unwrap(), "next", None).unwrap();
+        assert_eq!(sent(&mut rx).first().map(String::as_str), Some("/compact"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A question Claude waits on is answered by what you type.
+    #[test]
+    fn typing_answers_a_question() {
+        let dir = std::env::temp_dir().join(format!("awak-typed-answer-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let ask = json!({"request_id": "r1", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Which PR is approved?", "options": [{"label": "231"}, {"label": "232"}]}]}});
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "gcp", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "waiting", "session_id": "s1", "pending": [ask],
+            "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, held: Default::default() });
+        send(&app, &app.get("w1").unwrap(), "232 approved", None).unwrap();
+        let out: Value = serde_json::from_str(rx.try_recv().unwrap().trim()).unwrap();
+        assert_eq!(out["type"], "control_response");
+        assert_eq!(out["response"]["response"]["updatedInput"]["answers"]["Which PR is approved?"], "232 approved");
+        assert!(rx.try_recv().is_err(), "not also sent as a message");
+        let w = app.get("w1").unwrap();
+        assert!(w.pending.is_empty() && w.status == Status::Working);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
