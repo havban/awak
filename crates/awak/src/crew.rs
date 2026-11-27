@@ -375,6 +375,21 @@ pub fn memory_view(app: &Shared, crew: &str) -> String {
     format!("{}\n\n---\n\n{}\n\n_Shared by the whole crew: {}_", own.trim_end(), team.trim(), team_memory_path(app).display())
 }
 
+/// What a chat is called where people see it (awak's header, the Claude
+/// app's Remote Control list): a job's title, a crew member's name for
+/// their own chat, else the workspace's name.
+pub fn title_of(app: &Shared, w: &crate::app::Workspace) -> String {
+    if let Some(job) = &w.job
+        && let Some(t) = app.jobs.lock().unwrap().iter().find(|j| &j.id == job).map(|j| j.title.clone())
+    {
+        return t;
+    }
+    if let Some(c) = w.crew.as_deref().and_then(|c| get(app, c)) {
+        return c.name;
+    }
+    w.name.clone()
+}
+
 pub fn get(app: &Shared, id: &str) -> Option<Crew> {
     app.crews.lock().unwrap().iter().find(|c| c.id == id).cloned()
 }
@@ -1604,6 +1619,25 @@ esac
 
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
+    /// A chat's title where people see it: a job's title, a crew member's
+    /// name for their own chat, else its name.
+    #[test]
+    fn chats_are_titled_as_shown() {
+        let dir = std::env::temp_dir().join(format!("awak-title-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = Utc::now();
+        let ws = |job: Option<&str>| -> crate::app::Workspace {
+            serde_json::from_value(serde_json::json!({"id": "w", "name": "haruka-job", "cwd": "/tmp", "kind": "chat",
+                "permission_mode": "default", "status": "idle", "job": job, "created_at": now, "updated_at": now})).unwrap()
+        };
+        app.jobs.lock().unwrap().push(serde_json::from_value(serde_json::json!({"id": "j1", "crew": "c1", "title": "GCP Cost reduction",
+            "prompt": "", "column": "doing", "created_at": now})).unwrap());
+        assert_eq!(title_of(&app, &ws(Some("j1"))), "GCP Cost reduction");
+        assert_eq!(title_of(&app, &ws(None)), "haruka-job");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// TEAM.md changed: idle crew chats hear it before their next message
     /// (none is woken for it); chats outside the crew are left alone.
     #[test]

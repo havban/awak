@@ -99,7 +99,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
     if remote {
-        c.args(["--remote-control", &format!("awak · {}", w.name)]);
+        c.args(["--remote-control", &format!("awak · {}", crate::crew::title_of(app, w))]);
     }
     let st = c.status()?;
     if !st.success() {
