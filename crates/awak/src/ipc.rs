@@ -18,6 +18,19 @@ pub fn socket_path(data: &Path) -> PathBuf {
 
 /// Binds the socket, refusing to start a second copy of the app.
 pub async fn bind(path: &Path) -> anyhow::Result<UnixListener> {
+    // One awak per data folder: an exclusive lock the system lets go of when
+    // the process ends (a force-quit too). The socket alone is not enough: a
+    // frozen awak does not answer on it, and a second one would start.
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"))?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            bail!("awak is already running (it may not be responding: quit it, or force-quit it, first)");
+        }
+        // Held for as long as this awak runs.
+        std::mem::forget(lock);
+    }
     if path.exists() {
         if UnixStream::connect(path).await.is_ok() {
             bail!("awak is already running (socket {})", path.display());
@@ -258,6 +271,23 @@ pub async fn call(path: &Path, req: Value) -> anyhow::Result<Value> {
 /// with haiku): `cargo test --profile deploy -- --ignored ipc_roundtrip`.
 #[cfg(test)]
 mod tests {
+    /// A second awak on the same data folder is refused, even when the
+    /// first one does not answer on its socket (frozen).
+    #[tokio::test]
+    async fn one_awak_per_data_folder() {
+        let dir = std::env::temp_dir().join(format!("awak-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("awak.sock");
+        let first = bind(&sock).await.unwrap();
+        // Frozen: its socket gone or unanswered; the lock still holds.
+        drop(first);
+        let _ = std::fs::remove_file(&sock);
+        let e = bind(&sock).await.unwrap_err().to_string();
+        assert!(e.contains("already running"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[tokio::test(flavor = "multi_thread")]
