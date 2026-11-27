@@ -234,7 +234,8 @@
         <div class="line">
           <span class="dot {w.status}" title={statusLabel(w)}></span>
           <span class="name">{w.name}</span>
-          {#if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
+          {#if w.remote_control}<span class="rcmark" title={w.remote_url && w.status !== 'stopped' && w.status !== 'error' ? 'Remote Control connected' : 'Remote Control'}><i class:ok={!!w.remote_url && w.status !== 'stopped' && w.status !== 'error'}></i>📱</span>
+          {:else if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
           <span class="grow"></span>
           {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
         </div>
@@ -621,4 +622,7 @@
   .rmark.approved, .rstate.approved { color: var(--green, #6fcf8e); }
   .rmark.asks, .rstate.asks { color: var(--orange, #f0a04b); }
   .rstate { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .rcmark { font-size: 11px; display: inline-flex; align-items: center; gap: 3px; }
+  .rcmark i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .rcmark i.ok { background: var(--green, #6fcf8e); }
 </style>

@@ -16,6 +16,8 @@ export interface Ws {
   moving_to?: string | null
   /** A terminal workspace shown as a chat (Remote Control kept). */
   chat_view?: boolean
+  /** Started with Claude's Remote Control. */
+  remote_control?: boolean
   /** MCP servers it could not use: [name, needs-auth | failed | missing]. */
   mcp_issues?: [string, string][]
   /** Remote Control address (terminal workspaces started with it). */

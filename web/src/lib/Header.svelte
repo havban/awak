@@ -90,7 +90,15 @@
   </div>
   <!-- On a phone these go on a second row, so the title keeps the first. -->
   <div class="ctl">
-  {#if ws.remote_url}<a class="rc" href={ws.remote_url} target="_blank" rel="noopener" title="Open this session in the Claude app or claude.ai/code">📱 Remote Control</a>{/if}
+  <!-- The phone (Claude's Remote Control): start it, or where it stands (green: connected, orange: connecting, grey: off). -->
+  {#if ws.kind === 'chat' && (!ws.oneshot || ws.job)}
+    <button class="small phone" onclick={() => act('phone')} title="Continue on phone: Remote Control in the Claude app. The chat stays here too.">📱 Phone</button>
+  {:else if ws.remote_control}
+    {@const on = ws.status !== 'stopped' && ws.status !== 'error'}
+    {@const st = ws.remote_url && on ? 'ok' : on ? 'wait' : 'off'}
+    <a class="rc {st}" href={ws.remote_url ?? undefined} target="_blank" rel="noopener"
+      title={st === 'ok' ? 'Connected: open it in the Claude app or at claude.ai/code' : st === 'wait' ? 'Connecting: Claude is starting Remote Control' : 'Not running: it starts again with your next message'}><i class="rcdot"></i>📱 Remote Control</a>
+  {/if}
   {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
   {#if ws.kind === 'chat' && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
@@ -118,7 +126,6 @@
             else if (confirm("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.")) act('trust')
           }}>{ws.trusted ? 'Stop trusting' : 'Trust this workspace…'}</button>{/if}
         {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r })) }}>Always allowed: {r.replace(/^Bash:/, '')} ✕</button>{/each}
-        {#if ws.kind === 'chat'}<button onclick={() => act('phone')} title="Reopens this conversation in an interactive Claude with Remote Control, for the Claude app">Continue on phone (Remote Control)</button>{/if}
         {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal Claude; the same conversation goes on here in chat mode (Remote Control ends)">Back to chat mode</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
@@ -288,4 +295,7 @@
   .trusted {
     color: var(--orange, #f0a04b);
   }
+  .rcdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: var(--muted); vertical-align: middle; }
+  .rc.ok .rcdot { background: var(--green, #6fcf8e); }
+  .rc.wait .rcdot { background: var(--orange, #f0a04b); }
 </style>

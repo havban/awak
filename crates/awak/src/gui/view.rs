@@ -112,6 +112,17 @@ pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> butt
 }
 
 pub(super) const REVIEW_BOX_ID: &str = "review-box";
+
+/// Where a chat's Remote Control stands: its dot's color, a word, and what
+/// to do.
+fn rc_state(w: &Workspace) -> (Color, &'static str, &'static str) {
+    let running = !matches!(w.status, Status::Stopped | Status::Error);
+    match (&w.remote_url, running) {
+        (Some(_), true) => (GREEN, "Connected", "Open it in the Claude app or at claude.ai/code; a click opens it."),
+        (None, true) => (ORANGE, "Connecting", "Claude is starting Remote Control."),
+        _ => (MUTED, "Not running", "It starts again with your next message."),
+    }
+}
 pub(super) const PROMPTS_FILTER_ID: &str = "prompts-filter";
 
 /// The id of a message in the chat log (its container), to scroll to it.
@@ -575,8 +586,8 @@ impl Gui {
         let active = self.page == Page::Workspace && self.selected.as_deref() == Some(&w.id);
         let ring = w.status == Status::Waiting;
         let mut top = row![dot(w.status), text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
-        if w.chat_view {
-            top = top.push(muted("📱").size(10.5));
+        if w.remote_control {
+            top = top.push(row![text("●").size(9).color(rc_state(w).0), muted("📱").size(10.5)].spacing(2).align_y(Alignment::Center));
         } else if w.kind == Kind::Terminal {
             top = top.push(muted("tty").size(10.5));
         }
@@ -732,10 +743,26 @@ impl Gui {
         }
         right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
         let mut bar = bar.push(right);
-        if let Some(url) = &w.remote_url {
-            bar = bar.push(
-                button(text("📱 Remote Control").size(12.5)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenUrl(url.clone())),
-            );
+        // The phone (Claude's Remote Control): to start it on a chat, or
+        // where it stands (green: connected, orange: connecting, grey: off).
+        if w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) {
+            bar = bar.push(iced::widget::tooltip(
+                button(text("📱 Phone").size(12.5)).padding([4, 10]).style(btn("")).on_press(Msg::ToPhone),
+                container(text("Continue on phone: Remote Control in the Claude app. The chat stays here too.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
+        } else if w.remote_control {
+            let (color, label, tip) = rc_state(w);
+            let b = button(row![text("●").size(12).color(color), text("📱 Remote Control").size(12.5)].spacing(5).align_y(Alignment::Center)).padding([4, 10]).style(btn(""));
+            let b = match &w.remote_url {
+                Some(url) => b.on_press(Msg::OpenUrl(url.clone())),
+                None => b,
+            };
+            bar = bar.push(iced::widget::tooltip(
+                b,
+                container(text(format!("{label}. {tip}")).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
         }
         if w.chat_view {
             let label = if self.show_terminal.contains(&w.id) { "Chat" } else { "Terminal" };
@@ -767,7 +794,6 @@ impl Gui {
                 actions = actions.push(small("Keep as workspace", "", Msg::Keep));
             }
             if w.kind == Kind::Chat {
-                actions = actions.push(small("Continue on phone", "", Msg::ToPhone));
                 actions = actions.push(if w.trusted { small("Stop trusting", "", Msg::Trust(false)) } else { small("Trust this workspace…", "", Msg::Trust(true)) });
             }
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
