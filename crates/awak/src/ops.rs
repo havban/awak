@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -512,6 +512,18 @@ pub fn seen(app: &Shared, id: &str) {
 }
 
 pub fn interrupt(app: &Shared, id: &str) {
+    // Waiting for a message (`awak wait`): Stop ends the wait, and the turn
+    // that ended before it counts as done.
+    if app.get(id).is_some_and(|w| w.waiting_for.is_some()) {
+        let w = app.update(id, |x| {
+            x.waiting_for = None;
+            x.status = if crate::chat::running_pub(app, id) { Status::Idle } else { Status::Stopped };
+            x.activity.clear();
+        });
+        app.record(id, json!({"type": "awak_note", "text": "Stopped waiting."}));
+        app.emit(Out::Done { id: id.to_string(), text: w.map(|w| w.preview).unwrap_or_default() });
+        return;
+    }
     match app.get(id).map(|w| w.kind) {
         Some(Kind::Chat) => {
             chat::interrupt(app, id);
@@ -639,6 +651,18 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
 /// as the turn's end, the workspace idle, and its notification.
 fn end_turn(app: &Shared, w: &Workspace, text: String) {
     app.record(&w.id, json!({"type": "result", "result": text}));
+    // Waiting for something that will message it (`awak wait`): not done.
+    if let Some(what) = app.get(&w.id).and_then(|x| x.waiting_for) {
+        app.update(&w.id, |x| {
+            x.status = Status::Working;
+            x.activity = format!("Waiting for {what}");
+            x.unread += 1;
+            if !text.trim().is_empty() {
+                x.preview = shorten(&text, 160);
+            }
+        });
+        return;
+    }
     app.update(&w.id, |w| {
         w.status = Status::Idle;
         w.activity.clear();

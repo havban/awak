@@ -68,6 +68,11 @@ fn write(app: &Shared, id: &str, msg: Value) -> bool {
     }
 }
 
+/// Whether a chat's Claude runs.
+pub fn running_pub(app: &Shared, id: &str) -> bool {
+    running(app, id)
+}
+
 fn running(app: &Shared, id: &str) -> bool {
     app.procs.lock().unwrap().contains_key(id)
 }
@@ -423,6 +428,10 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
 /// Sends a user message, starting Claude if needed. A chat grown past the
 /// compaction limit is compacted first (the message waits behind it).
 pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyhow::Result<()> {
+    // What it waited for (or the user) has written: it is at work again.
+    if w.waiting_for.is_some() {
+        app.update(&w.id, |x| x.waiting_for = None);
+    }
     // Claude is starting: messages the last one never read go first.
     if !running(app, &w.id) {
         redeliver(app, &w.id);
@@ -867,8 +876,16 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 app.record(id, e);
             }
             "task_summary" => {
-                let d = v["detail"].as_str().unwrap_or("").to_string();
-                app.update(id, |w| w.activity = d);
+                // Claude's summary of what it is doing (it can come empty,
+                // after a turn): not over a wait (`awak wait`).
+                let d = v["detail"].as_str().unwrap_or("").trim().to_string();
+                if !d.is_empty() {
+                    app.update(id, |w| {
+                        if w.waiting_for.is_none() {
+                            w.activity = d;
+                        }
+                    });
+                }
             }
             _ => {}
         },
@@ -1162,6 +1179,20 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 });
                 return;
             }
+            // The agent waits for something that will message it (`awak
+            // wait`): the turn's reply is kept, but it is not done.
+            if !is_error && let Some(what) = app.get(id).and_then(|w| w.waiting_for) {
+                app.update(id, |w| {
+                    w.status = Status::Working;
+                    w.activity = format!("Waiting for {what}");
+                    w.pending.clear();
+                    w.unread += 1;
+                    if !text.trim().is_empty() {
+                        w.preview = shorten(&text, 160);
+                    }
+                });
+                return;
+            }
             let w = app.update(id, |w| {
                 if is_error && w.problem.is_none() {
                     w.problem = Some(if text.trim().is_empty() { "Claude stopped with an error".into() } else { shorten(text.trim(), 120) });
@@ -1234,7 +1265,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1266,7 +1297,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1327,7 +1358,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1428,7 +1459,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1492,7 +1523,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1688,6 +1719,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `awak wait`: a turn that ends waiting for a message (a build a plugin
+    /// reports) is not done; Stop ends the wait, and then it is.
+    #[test]
+    fn waiting_for_a_message_is_not_done() {
+        let dir = std::env::temp_dir().join(format!("awak-wait-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "gcp", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "job": "j1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let mut bus = app.tx.subscribe();
+        let dones = |bus: &mut tokio::sync::broadcast::Receiver<crate::app::Out>| {
+            let mut n = 0;
+            while let Ok(o) = bus.try_recv() {
+                if matches!(o, crate::app::Out::Done { .. }) {
+                    n += 1;
+                }
+            }
+            n
+        };
+        app.update("w1", |w| w.waiting_for = Some("PR-423 build #15".into()));
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "I'm waiting for the result of PR-423 #15.", "is_error": false}));
+        handle(&app, "w1", json!({"type": "system", "subtype": "task_summary", "detail": ""}));
+        assert_eq!(dones(&mut bus), 0, "waiting: not done");
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.status, w.activity.as_str()), (Status::Working, "Waiting for PR-423 build #15"));
+        crate::ops::interrupt(&app, "w1");
+        assert_eq!(dones(&mut bus), 1, "Stop ends the wait: done");
+        assert_eq!(app.get("w1").unwrap().waiting_for, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn log_uuid(app: &Shared, text: &str) -> String {
         std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -1705,7 +1769,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

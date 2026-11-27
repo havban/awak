@@ -138,6 +138,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PluginCmd,
     },
+    /// Before ending your turn: you wait for something that will message
+    /// you (a build, a review, another agent). You show as waiting for it,
+    /// not done, until a message arrives. Run by agents.
+    Wait { what: Vec<String> },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -623,6 +627,12 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 println!("{} rounds marked as logged in {ticket}.", n);
             }
         },
+        Cmd::Wait { what } => {
+            let ws = me().ok_or_else(|| anyhow::anyhow!("awak wait is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+            let what = what.join(" ");
+            call(json!({"op": "wait", "workspace": ws, "what": what})).await?;
+            println!("Waiting for {}: end your turn now; a message wakes you.", if what.trim().is_empty() { "a message" } else { what.trim() });
+        }
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;
             call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;

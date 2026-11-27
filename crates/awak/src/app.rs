@@ -111,6 +111,10 @@ pub struct Workspace {
     /// heard: it is told before its next message.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub team_stale: bool,
+    /// The agent ended its turn waiting for something that will message it
+    /// (`awak wait`): not done (a job stays in progress) until a message comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -801,6 +805,9 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\
 - `awak new --name <name> --cwd <dir> \"prompt\"` starts a new agent.\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
+- `awak wait \"<what>\"`: run it right before you end a turn to wait for something that will message you (a build a \
+plugin reports, a review, another agent's reply), e.g. `awak wait \"PR-423 build #15\"`. Your work then shows as waiting \
+for it, not done (a crew job stays in progress), until a message arrives. Do not use it for your own background tasks.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id

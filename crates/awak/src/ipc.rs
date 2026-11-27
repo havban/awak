@@ -206,6 +206,13 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 d => Err(anyhow!("review: unknown {d}")),
             }
         }
+        "wait" => {
+            // The agent ends its turn waiting for something that will message it.
+            let w = app.resolve(need("workspace")?).ok_or_else(|| anyhow!("no such workspace"))?;
+            let what = need("what")?.trim().to_string();
+            app.update(&w.id, |x| x.waiting_for = Some(if what.is_empty() { "a message".into() } else { what }));
+            Ok(Value::Null)
+        }
         "notify" => {
             let w = s(req, "workspace").and_then(|k| app.resolve(k));
             let title = s(req, "title")
