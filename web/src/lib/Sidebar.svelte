@@ -134,15 +134,17 @@
         <!-- Pinned jobs, and a failed one until its chat is opened. -->
         {#each [...jobs.filter((j) => j.pinned && j.column === 'backlog'), ...jobs.filter((j) => (j.pinned || (j.failed && j.error_seen === false)) && (j.column === 'done' || j.column === 'review'))] as j (j.id)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="sub pinned" class:open={!!j.worker && isWs(j.worker)} class:error={!!problemOf(wsById(j.worker)) || j.failed} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
+          <div class="sub pinned jobline" class:open={!!j.worker && isWs(j.worker)} class:error={!!problemOf(wsById(j.worker)) || j.failed} title={j.column === 'backlog' ? 'Pinned: open the board (right click: more)' : 'Pinned: open its chat (right click: more)'}
             oncontextmenu={(e) => openMenu(e, j, c.id)}
             onclick={(e) => { e.stopPropagation(); if (j.column === 'backlog') go({ k: 'crew', id: c.id, tab: 'board' }); else if (j.worker) go({ k: 'ws', id: j.worker }) }}
           >{j.pinned ? '📌' : '⚠'} {j.title} · {j.column === 'backlog' ? 'queued' : problemOf(wsById(j.worker)) || (j.failed ? 'did not finish' : j.column === 'review' ? 'to review' : 'done')}</div>
         {/each}
         {#each doing as j (j.id)}
           {@const w = wsById(j.worker)}
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="sub {problemOf(w) ? 'error' : (w?.status ?? '')}" class:open={!!j.worker && isWs(j.worker)} oncontextmenu={(e) => openMenu(e, j, c.id)}>{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="sub jobline {problemOf(w) ? 'error' : (w?.status ?? '')}" class:open={!!j.worker && isWs(j.worker)} oncontextmenu={(e) => openMenu(e, j, c.id)}
+            title="Open its chat (right click: more)"
+            onclick={(e) => { e.stopPropagation(); if (j.worker) go({ k: 'ws', id: j.worker }); else go({ k: 'crew', id: c.id, tab: 'board' }) }}>{j.pinned ? '📌' : '↳'} {j.title}{problemOf(w) ? ' · ' + problemOf(w) : w?.activity ? ' · ' + w.activity : ''}</div>
         {:else}
           {#if desk?.status === 'working' || desk?.status === 'waiting'}
             <div class="sub {desk.status}">{desk.activity || statusLabel(desk)}</div>
@@ -625,4 +627,29 @@
   .rcmark { font-size: 11px; display: inline-flex; align-items: center; gap: 3px; }
   .rcmark i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
   .rcmark i.ok { background: var(--green, #6fcf8e); }
+  .sub.jobline {
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  .sub.jobline:hover {
+    background: var(--panel2);
+  }
+  /* A phone (or any touch screen): job rows big enough to tap. */
+  @media (pointer: coarse), (max-width: 640px) {
+    .sub.jobline {
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      min-height: 44px;
+      margin: 4px 0 4px 2px;
+      padding: 12px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--panel2);
+      font-size: 15px;
+      line-height: 1.3;
+    }
+    .sub.jobline.open {
+      border-color: var(--accent);
+    }
+  }
 </style>
