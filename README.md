@@ -85,6 +85,15 @@ localhost and a Tailscale address, never on a public one. A systemd user
 service (`systemctl --user enable --now awak`) keeps it running; see the
 example in `deploy/awak.service`.
 
+Behind a reverse proxy, pass the visitor's `Host` on (or set
+`X-Forwarded-Host`) and set `X-Forwarded-Proto: https`. awak refuses browser
+requests whose `Origin` is not its own address, because a page on another
+subdomain of the same domain counts as the same site and would otherwise get
+the sign-in cookie sent along. If your proxy rewrites the Host, list the
+address you open awak at in `AWAK_ORIGINS` (comma separated, e.g.
+`AWAK_ORIGINS=https://awak.example.com`); refused requests are logged with
+the origin and host seen.
+
 On the iPad, open `http://<machine>:3200` in Safari, sign in with the token,
 then Share → **Add to Home Screen**. It opens full screen with its own icon.
 
