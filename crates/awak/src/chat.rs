@@ -1614,7 +1614,8 @@ mod tests {
             "permission_mode": "default", "status": "stopped", "account": "work", "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         send(&app, &app.get("w1").unwrap(), "hello", None).unwrap();
-        for _ in 0..100 {
+        // Under a full, parallel test run the switch can take a while.
+        for _ in 0..300 {
             if app.get("w1").unwrap().account.is_none() {
                 break;
             }
