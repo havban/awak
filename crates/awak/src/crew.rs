@@ -993,6 +993,31 @@ pub fn reopen_for(app: &Shared, worker: &str) {
 /// there). Claude keeps conversations per folder, so their chat starts a new
 /// conversation; their memory file carries over. Running jobs finish where
 /// they started.
+/// The account a crew member's new jobs start on: an id, "auto" (the one
+/// with the most room left when each job starts), or None (Settings).
+/// Their own chat moves with it when it is idle (else it stays, and says so).
+pub fn set_account(app: &Shared, id: &str, account: Option<String>) -> anyhow::Result<Crew> {
+    let account = account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    if let Some(a) = account.as_deref().filter(|a| *a != crate::app::AUTO_ACCOUNT)
+        && !app.accounts().iter().any(|x| x.id == a)
+    {
+        bail!("no such account");
+    }
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.account = account.clone();
+        c.clone()
+    };
+    app.save_crew();
+    broadcast(app);
+    let wanted = account.unwrap_or_else(|| app.settings().account);
+    if let Err(e) = ops::set_account(app, &c.desk, &wanted) {
+        app.record(&c.desk, serde_json::json!({"type": "awak_note", "text": format!("New jobs use the new account; this chat stays where it is for now ({e}).")}));
+    }
+    Ok(c)
+}
+
 pub fn set_folder(app: &Shared, id: &str, folder: &str) -> anyhow::Result<Crew> {
     let dir = std::fs::canonicalize(ops::expand(folder.trim())).map_err(|e| anyhow!("{folder}: {e}"))?;
     if !dir.is_dir() {
@@ -1517,6 +1542,33 @@ esac
 
     /// A job on its own account, its chat named after it, pinned when done;
     /// then its chat moves to another account and keeps its conversation.
+    /// A crew member's account: Auto starts each job on the account with the
+    /// most room left; an unknown one is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crew_account_auto_picks_by_room() {
+        let dir = std::env::temp_dir().join(format!("awak-crewacct-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let claude = fake_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
+        let later = chrono::Utc::now().timestamp() + 3600;
+        app.set_usage(Some("default"), crate::app::Usage { five_hour: Some((0.9, later)), seven_day: None });
+        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
+        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.1, later)), seven_day: None });
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        assert!(set_account(&app, &c.id, Some("nope".into())).is_err());
+        assert_eq!(set_account(&app, &c.id, Some("auto".into())).unwrap().account.as_deref(), Some("auto"));
+        add_job(&app, "Haruka", "Check the build", "", None, None).unwrap();
+        wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
+        let w = app.get(jobs_of(&app, &c.id)[0].worker.as_ref().unwrap()).unwrap();
+        assert_eq!(w.account.as_deref(), Some("home"), "the most room left");
+        assert_eq!(set_account(&app, &c.id, Some(String::new())).unwrap().account, None, "back to Settings");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A job whose account hits its usage limit moves to another account
     /// and carries on (not just "Claude stopped with an error").
     #[tokio::test(flavor = "multi_thread")]

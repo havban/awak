@@ -322,6 +322,17 @@
           </form>
           <p class="muted small">Where {crew.name} and their jobs work, and what their search covers. Their chat starts a new conversation there; their memory stays.</p>
         </div>
+        {#if s.accounts.length > 1}
+          <div class="card">
+            <h3>Claude account</h3>
+            <select value={crew.account ?? ''} onchange={(e) => run(api('POST', `/api/crew/${crew.id}/account`, { account: e.currentTarget.value || null }))}>
+              <option value="">Settings ({accountName(s.settings?.account)})</option>
+              <option value="auto">Auto: the most room left when each job starts</option>
+              {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
+            </select>
+            <p class="muted small">The account {crew.name}'s new jobs start on (a job can pick another). Auto keeps them going when one account runs low: each job takes the account with the most room left, within your caps, and a job that hits its limit moves on by itself.</p>
+          </div>
+        {/if}
       {/if}
       <div class="card">
         <h3>Role</h3>

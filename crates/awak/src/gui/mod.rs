@@ -95,6 +95,8 @@ pub enum Msg {
     CrewTab(CrewTab),
     JobTitle(String),
     JobAccount(Choice),
+    /// The crew member's account (new jobs, their chat).
+    CrewAccount(Choice),
     /// Move the open chat to another Claude account.
     SetAccount(Choice),
     /// Archive (hide) the open workspace, or bring one back.
@@ -2217,6 +2219,7 @@ impl Gui {
             | Msg::CrewTab(_)
             | Msg::JobTitle(_)
             | Msg::JobAccount(_)
+            | Msg::CrewAccount(_)
             | Msg::JobPrompt(_)
             | Msg::JobDialog(_)
             | Msg::JobPin(_)

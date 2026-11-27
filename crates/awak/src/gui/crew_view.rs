@@ -349,6 +349,13 @@ impl Gui {
                 self.refresh_sugg(super::SuggFor::JobTitle);
             }
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
+            Msg::CrewAccount(a) => {
+                if let Some(c) = self.crew().cloned() {
+                    if let Err(e) = crew::set_account(&self.app, &c.id, Some(a.0)) {
+                        return Task::done(Msg::Toast(e.to_string()));
+                    }
+                }
+            }
             Msg::JobPrompt(a) => {
                 self.job_prompt.perform(a);
                 self.refresh_sugg(super::SuggFor::JobPrompt);
@@ -579,6 +586,19 @@ Include the results of finished jobs. Use `awak job list` for your board."
         ]
         .spacing(12)
         .align_y(Alignment::Center);
+        if c.active() && !self.confirm_fire && self.app.accounts().len() > 1 {
+            // Their account: Auto starts each job on the one with the most
+            // room left, so running out of plan on one does not stop them.
+            let mut choices = self.account_choices(true);
+            choices[0].1 = format!("Settings ({})", self.account_name(Some(self.app.settings().account.as_str())));
+            let current = c.account.clone().unwrap_or_default();
+            let sel = choices.iter().find(|x| x.0 == current).cloned();
+            header = header.push(iced::widget::tooltip(
+                pick_list(choices, sel, Msg::CrewAccount).text_size(13).padding([4, 8]),
+                container(text("The account new jobs start on (a job can pick another). Auto: the one with the most room left.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
+        }
         if c.active() && !self.confirm_fire {
             header = header
                 .push(small("Character…", "ghost", Msg::CharEdit(self.char_edit.is_none())))

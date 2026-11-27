@@ -114,6 +114,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/character/suggest", post(character_suggest))
         .route("/api/crew/{id}/character", post(character_set))
         .route("/api/crew/{id}/folder", post(crew_folder))
+        .route("/api/crew/{id}/account", post(crew_account))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
@@ -670,6 +671,17 @@ struct Folder {
 
 async fn crew_folder(State(web): State<Web>, Path(id): Path<String>, Json(f): Json<Folder>) -> Res<Json<Value>> {
     let c = crew::set_folder(&web.app, &id, &f.cwd).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct CrewAccount {
+    /// An account id, "auto", or empty/none: Settings.
+    account: Option<String>,
+}
+
+async fn crew_account(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CrewAccount>) -> Res<Json<Value>> {
+    let c = crew::set_account(&web.app, &id, b.account).map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 
