@@ -99,6 +99,14 @@ pub struct Workspace {
     /// changed meanwhile, and the chat shows the steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
+    /// Claude in Chrome for this chat (`claude --chrome`): review chats, to
+    /// post where no Slack/Teams tool is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chrome: bool,
+    /// MCP servers this chat's Claude could not use when it started: (name,
+    /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_issues: Vec<(String, String)>,
     /// Why Claude could not go on (the usage limit, sign-in, billing, an API
     /// error, a crash), for the sidebar; cleared by the next message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +164,63 @@ pub struct Account {
     pub name: String,
     /// Config folder, e.g. ~/.claude-work. Empty: the default (~/.claude).
     pub config_dir: String,
+}
+
+/// An MCP server's name as people know it: "plugin:slack:slack" is Slack,
+/// "claude.ai Slack" (a claude.ai connector) too.
+pub fn mcp_name(name: &str) -> String {
+    let base = name.strip_prefix("claude.ai ").unwrap_or(name);
+    let base = base.rsplit(':').next().unwrap_or(base);
+    if base.contains("chrome") {
+        return "Claude in Chrome".into();
+    }
+    let mut c = base.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// What a chat is about, lower case: its last prompts and its review's
+/// post-to link (to tell which MCP servers matter to it).
+pub fn chat_topics(app: &App, id: &str) -> String {
+    let mut t: String = app.prompts(id).iter().rev().take(3).map(|p| p.0.to_lowercase()).collect::<Vec<_>>().join(" ");
+    for r in crate::review::load_from(&app.data).into_iter().filter(|r| r.workspace.as_deref() == Some(id)) {
+        t.push(' ');
+        t.push_str(&r.reply_to.unwrap_or_default().to_lowercase());
+    }
+    t
+}
+
+/// A server matters to a chat about `about`: its name (or a word of it, as
+/// "drive" of Google Drive) is in it.
+pub fn mcp_relevant(name: &str, about: &str) -> bool {
+    let n = mcp_name(name).to_lowercase();
+    let words: Vec<&str> = n.split_whitespace().filter(|w| w.len() >= 4 && *w != "claude" && *w != "google").collect();
+    about.contains(&n) || words.iter().any(|w| about.contains(w)) || (n == "teams" && about.contains("microsoft"))
+}
+
+/// What is wrong with an MCP server in a chat, and how to connect it:
+/// (headline, steps). A claude.ai connector is connected at claude.ai.
+pub fn mcp_guidance(server: &str, status: &str, account: &str) -> (String, String) {
+    let name = mcp_name(server);
+    if server.starts_with("claude.ai ") {
+        return (
+            format!("{name} (a claude.ai connector) is not connected for {account}"),
+            format!("Open claude.ai's connector settings signed in as the {account} account, connect {name} there, then send your message again."),
+        );
+    }
+    match status {
+        "needs-auth" => (
+            format!("{name} is not signed in on {account}"),
+            format!("Connect opens Claude for {account} and types /mcp: choose {name}, press Authenticate, and finish the sign-in in the browser. Then send your message again; this chat picks it up from its next start."),
+        ),
+        "missing" => (
+            format!("{name} is not connected"),
+            "In Chrome: install the Claude in Chrome extension (Get Claude in Chrome), sign in to it with the same Claude account, and keep Chrome open. Then send your message again.".into(),
+        ),
+        _ => (
+            format!("{name} could not start on {account}"),
+            format!("Connect opens Claude for {account} and types /mcp, where {name} shows why (often a sign-in to renew: choose it and Authenticate)."),
+        ),
+    }
 }
 
 /// The default login (~/.claude), always available.
@@ -230,6 +295,8 @@ pub struct Settings {
     /// Account review chats start on (an id or "auto"); empty: the one for
     /// new workspaces. Pin it to the account where Slack or Teams is signed in.
     pub review_account: String,
+    /// Claude in Chrome (browser control) in every chat, not only reviews.
+    pub chrome_in_chats: bool,
 }
 
 impl Default for Settings {
@@ -263,6 +330,7 @@ impl Default for Settings {
             review_log: false,
             review_log_time: "17:30".into(),
             review_account: String::new(),
+            chrome_in_chats: false,
         }
     }
 }

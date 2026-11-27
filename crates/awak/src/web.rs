@@ -101,6 +101,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}/do/{action}", post(action))
         .route("/api/workspaces/{id}/queued", post(queued))
         .route("/api/workspaces/{id}/trust-folder", post(trust_folder))
+        .route("/api/workspaces/{id}/mcp", post(mcp_fix))
         .route("/api/schedules", post(sched_save))
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
@@ -405,6 +406,22 @@ struct QueuedBody {
 
 /// A message waiting for Claude's current turn: back to be edited (its text
 /// is the answer), or sent now.
+#[derive(Deserialize)]
+struct McpBody {
+    connect: bool,
+}
+
+/// An MCP server the chat could not use: open Claude to connect it (a
+/// terminal workspace, returned), or not now.
+async fn mcp_fix(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<McpBody>) -> Res<Json<Value>> {
+    if b.connect {
+        let w = ops::connect_mcp(&web.app, &id).await.map_err(bad)?;
+        return Ok(Json(serde_json::to_value(w).unwrap_or_default()));
+    }
+    web.app.update(&id, |w| w.mcp_issues.clear());
+    Ok(Json(Value::Null))
+}
+
 #[derive(Deserialize)]
 struct TrustBody {
     accept: bool,

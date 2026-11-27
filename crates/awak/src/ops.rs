@@ -124,7 +124,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -755,6 +755,29 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     let s = |k: &str| v[k].as_str().map(str::to_string);
     Ok(AccountStatus { logged_in: v["loggedIn"].as_bool().unwrap_or(false), email: s("email"), expires: s("loginExpiresAt"), method: s("authMethod") })
+}
+
+/// Connecting an MCP server (signing in to Slack, say) needs Claude's own
+/// interface: opens it for the chat's account in its folder, in a terminal
+/// workspace, and types `/mcp`, where the server's Authenticate is.
+pub async fn connect_mcp(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    if !term::available() {
+        bail!("connecting from awak needs tmux (macOS: brew install tmux); or run `claude` in a terminal and type /mcp");
+    }
+    let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    let name = format!("connect-{account}");
+    if let Some(t) = app.resolve(&name).filter(|t| t.kind == Kind::Terminal) {
+        delete(app, &t.id);
+    }
+    let t = create(app, NewWs { name: Some(name), cwd: w.cwd.clone(), kind: Some(Kind::Terminal), account: Some(account), ..NewWs::default() }).await?;
+    let (a, t2) = (app.clone(), t.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let _ = tokio::task::spawn_blocking(move || term::send(&a, &t2, "/mcp")).await;
+    });
+    app.update(id, |x| x.mcp_issues.clear());
+    Ok(t)
 }
 
 /// Signing in needs Claude's own interface: opens it in a terminal

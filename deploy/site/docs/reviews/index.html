@@ -49,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#the-daily-review-log">The daily review log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-review-log">The daily review log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -96,6 +96,26 @@ closed reviews fold under <strong>History</strong>; their chats are archived onc
 done. <strong>×</strong> takes a review off the list (its rounds still go in the daily
 log). Every round is kept in <code>reviews.json</code> in awak's data folder:
 <code>awak review list</code> shows them.</p>
+<h2 id="connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</h2>
+<p>Review chats post their verdict with whatever Claude can use on the
+chat's account. Choose that account in Settings → <strong>Reviews use</strong>: it
+should be the account where Slack or Teams is signed in.</p>
+<ul>
+<li><strong>A Slack or Teams plugin (MCP server) signed out:</strong> when Claude starts,
+  it reports each server. If one the chat is about (named in your prompt
+  or the review's post-to link) needs a sign-in or failed, the chat shows
+  a bar. <strong>Connect…</strong> opens Claude for that account in a terminal
+  workspace and types <code>/mcp</code>. Choose the server, press Authenticate, and
+  finish in the browser. Sign-ins are per account: each account needs its
+  own.</li>
+<li><strong>A claude.ai connector</strong> (e.g. claude.ai Slack) is connected at
+  claude.ai → Settings → Connectors, signed in as that account.</li>
+<li><strong>Claude in Chrome:</strong> review chats start Claude with it (<code>--chrome</code>);
+  Settings can turn it on for every chat. It needs the Claude in Chrome
+  extension in Chrome on the computer running awak, signed in with the
+  same Claude account, and Chrome open. Claude reaches the extension only
+  when it uses it; if the extension is missing, the chat says so.</li>
+</ul>
 <h2 id="the-daily-review-log">The daily review log</h2>
 <p>In Settings, set the <strong>Jira project</strong> (its key) and turn on <strong>Daily review
 log</strong> (weekdays, at the time you choose). At that time a <code>review-log</code>

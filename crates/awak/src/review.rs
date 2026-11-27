@@ -80,7 +80,12 @@ fn path(app: &Shared) -> std::path::PathBuf {
 }
 
 pub fn load(app: &Shared) -> Vec<Review> {
-    std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    load_from(&app.data)
+}
+
+/// The reviews kept in a data folder.
+pub fn load_from(data: &std::path::Path) -> Vec<Review> {
+    std::fs::read_to_string(data.join("reviews.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 fn save(app: &Shared, list: &[Review]) -> anyhow::Result<()> {
@@ -172,6 +177,8 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
     let canonical = format!("https://github.com/{repo}/pull/{number}");
     let known = load(app).into_iter().find(|r| r.url == canonical).and_then(|r| r.workspace).and_then(|w| app.get(&w));
     let ws = match known {
+        // A review chat from before reviews had Claude in Chrome: on from now.
+        Some(w) if !w.chrome => app.update(&w.id, |x| x.chrome = true).unwrap_or(w),
         Some(w) => w,
         None => {
             let w = crate::ops::create(app, crate::ops::NewWs {
@@ -182,7 +189,12 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
                 ..Default::default()
             })
             .await?;
-            app.update(&w.id, |x| x.review = true).unwrap_or(w)
+            // Claude in Chrome: to post where no Slack/Teams tool is.
+            app.update(&w.id, |x| {
+                x.review = true;
+                x.chrome = true;
+            })
+            .unwrap_or(w)
         }
     };
     start(app, &canonical, Some(ws.id.clone())).await?;
@@ -206,7 +218,9 @@ Playwright tool), and post only in the conversation it opens. Before you send, c
 the link points to (its name or thread), not another chat that happens to be open. Never search for a person or chat by \
 name, never switch to another conversation, and post once. If the link does not open that one conversation, or you are \
 not sure, do not send: open the link (`open` on macOS, `xdg-open` on Linux), copy the message to the clipboard (`pbcopy`, \
-`wl-copy` or `xclip`) and say it is ready to paste. Sending to the wrong person is worse than not sending."
+`wl-copy` or `xclip`) and say it is ready to paste. Sending to the wrong person is worse than not sending. If a Slack or \
+Teams tool says it is not signed in, or Claude in Chrome says its extension is not connected, say exactly that, so the user \
+knows what to connect (awak shows them how)."
     )
 }
 

@@ -904,10 +904,52 @@ impl Gui {
                 Some(l) if self.prompts_open => self.prompts_panel(l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.switch_bar(w), self.trust_bar(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// MCP servers this chat's Claude could not use (Slack signed out,
+    /// Claude in Chrome not there), each with how to connect it.
+    fn mcp_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        if w.mcp_issues.is_empty() {
+            return Column::new().into();
+        }
+        let account = self.app.account(w.account.as_deref()).map(|a| a.name).unwrap_or_else(|| "Default".into());
+        let mut col = column![].spacing(6);
+        let mut sign_in = false;
+        let mut connectors = false;
+        for (name, status) in &w.mcp_issues {
+            let (what, how) = crate::app::mcp_guidance(name, status, &account);
+            if name.starts_with("claude.ai ") {
+                connectors = true;
+            } else {
+                sign_in |= !name.contains("chrome");
+            }
+            col = col.push(column![text(what).size(13).font(BOLD).color(ORANGE), text(how).size(12.5)].spacing(2));
+        }
+        let mut buttons = row![].spacing(8);
+        if sign_in {
+            buttons = buttons.push(small("Connect…", "primary", Msg::McpConnect(w.id.clone())));
+        }
+        if connectors {
+            buttons = buttons.push(small("claude.ai connectors", "", Msg::OpenUrl("https://claude.ai/settings/connectors".into())));
+        }
+        if w.mcp_issues.iter().any(|(n, _)| n.contains("chrome")) {
+            buttons = buttons.push(small("Get Claude in Chrome", "", Msg::OpenUrl("https://claude.ai/chrome".into())));
+        }
+        buttons = buttons.push(small("Not now", "ghost", Msg::McpDismiss(w.id.clone())));
+        container(column![col, buttons].spacing(8))
+            .padding([8, 16])
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL2.into()),
+                border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+                text_color: Some(FG),
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// A chat switching account, step by step: compacting on the old account
@@ -2008,6 +2050,10 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            iced::widget::checkbox(s.chrome_in_chats)
+                .label("Claude in Chrome in every chat (browser control, with the Chrome extension on this computer). Review chats always have it, to post where no Slack or Teams tool is")
+                .on_toggle(|on| Msg::SetField(SettingsField::ChromeInChats(on)))
+                .text_size(14),
             iced::widget::checkbox(s.keep_free)
                 .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
                 .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))

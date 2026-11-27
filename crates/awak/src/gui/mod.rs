@@ -203,6 +203,9 @@ pub enum Msg {
     CopyText(String),
     /// The chat's folder trust (Claude's dialog, asked here): yes, or not now.
     TrustFolder(String, bool),
+    /// An MCP server this chat could not use: open Claude to connect it, or not now.
+    McpConnect(String),
+    McpDismiss(String),
     PromptsFilter(String),
     /// Jump to a prompt (its place in `prompts`), loading further back if needed.
     JumpTo(usize),
@@ -531,6 +534,7 @@ pub enum SettingsField {
     Account(String),
     QuickAccount(String),
     ReviewAccount(String),
+    ChromeInChats(bool),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -1481,6 +1485,7 @@ impl Gui {
                     SettingsField::Account(a) => s.account = a,
                     SettingsField::QuickAccount(a) => s.quick_account = a,
                     SettingsField::ReviewAccount(a) => s.review_account = a,
+                    SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -1621,6 +1626,13 @@ impl Gui {
             }
             Msg::PromptsFilter(v) => self.prompts_filter = v,
             Msg::CopyText(t) => return iced::clipboard::write(t).chain(Task::done(Msg::Toast("Copied".into()))),
+            Msg::McpConnect(id) => {
+                let app = self.app.clone();
+                return Task::perform(async move { ops::connect_mcp(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, Msg::Created);
+            }
+            Msg::McpDismiss(id) => {
+                self.app.update(&id, |w| w.mcp_issues.clear());
+            }
             Msg::TrustFolder(id, yes) => {
                 if !yes {
                     crate::trust::dismiss(&self.app, &id);
@@ -2400,7 +2412,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

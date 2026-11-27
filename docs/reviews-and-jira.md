@@ -39,6 +39,27 @@ done. **×** takes a review off the list (its rounds still go in the daily
 log). Every round is kept in `reviews.json` in awak's data folder:
 `awak review list` shows them.
 
+## Connecting Slack, Teams and Chrome
+
+Review chats post their verdict with whatever Claude can use on the
+chat's account. Choose that account in Settings → **Reviews use**: it
+should be the account where Slack or Teams is signed in.
+
+- **A Slack or Teams plugin (MCP server) signed out:** when Claude starts,
+  it reports each server. If one the chat is about (named in your prompt
+  or the review's post-to link) needs a sign-in or failed, the chat shows
+  a bar. **Connect…** opens Claude for that account in a terminal
+  workspace and types `/mcp`. Choose the server, press Authenticate, and
+  finish in the browser. Sign-ins are per account: each account needs its
+  own.
+- **A claude.ai connector** (e.g. claude.ai Slack) is connected at
+  claude.ai → Settings → Connectors, signed in as that account.
+- **Claude in Chrome:** review chats start Claude with it (`--chrome`);
+  Settings can turn it on for every chat. It needs the Claude in Chrome
+  extension in Chrome on the computer running awak, signed in with the
+  same Claude account, and Chrome open. Claude reaches the extension only
+  when it uses it; if the extension is missing, the chat says so.
+
 ## The daily review log
 
 In Settings, set the **Jira project** (its key) and turn on **Daily review

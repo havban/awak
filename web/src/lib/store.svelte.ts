@@ -14,6 +14,8 @@ export interface Ws {
   ask_trust?: boolean
   /** Switching to this account (compacting first). */
   moving_to?: string | null
+  /** MCP servers it could not use: [name, needs-auth | failed | missing]. */
+  mcp_issues?: [string, string][]
   /** Remote Control address (terminal workspaces started with it). */
   remote_url?: string | null
   /** awak allows every action here without asking. */
@@ -139,6 +141,7 @@ export interface Settings {
   review_log: boolean
   review_log_time: string
   review_account: string
+  chrome_in_chats: boolean
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

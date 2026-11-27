@@ -98,6 +98,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(m) = &w.model {
         cmd.args(["--model", m]);
     }
+    if w.chrome || app.settings().chrome_in_chats {
+        cmd.arg("--chrome");
+    }
     if let Some(s) = &w.session_id {
         cmd.args(["--resume", s]);
     }
@@ -757,6 +760,28 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     // last turn's; one in this turn sets it again.
                     w.problem = None;
                 });
+                // MCP servers it could not use (signed out, failed), and Claude
+                // in Chrome when asked for and not there: the chat says how
+                // to connect them.
+                // Only those the chat is about (its last prompts, its review's
+                // post-to link name them): connectors never connected
+                // (Gmail, say) report "needs-auth" every time.
+                let about = crate::app::chat_topics(app, id);
+                let mut issues: Vec<(String, String)> = v["mcp_servers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| Some((m["name"].as_str()?.to_string(), m["status"].as_str()?.to_string())))
+                    .filter(|(name, st)| (st == "needs-auth" || st == "failed") && crate::app::mcp_relevant(name, &about))
+                    .collect();
+                let wants_chrome = app.get(id).is_some_and(|w| w.chrome) || app.settings().chrome_in_chats;
+                let has_chrome = v["mcp_servers"].as_array().into_iter().flatten().any(|m| m["name"].as_str().is_some_and(|n| n.contains("chrome")) && m["status"] != "failed");
+                if wants_chrome && !has_chrome && !issues.iter().any(|(n, _)| n.contains("chrome")) {
+                    issues.push(("claude-in-chrome".into(), "missing".into()));
+                }
+                if app.get(id).is_some_and(|w| w.mcp_issues != issues) {
+                    app.update(id, |w| w.mcp_issues = issues);
+                }
                 if let (Some(cwd), Some(list)) = (v["cwd"].as_str(), v["slash_commands"].as_array()) {
                     crate::complete::learn(app, cwd, list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
                 }
@@ -1193,7 +1218,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1225,7 +1250,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1286,7 +1311,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1387,7 +1412,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1451,7 +1476,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1588,6 +1613,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A chat with Claude in Chrome starts Claude with it, and says which
+    /// MCP servers it could not use (Slack signed out, no Chrome) so the
+    /// user can connect them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn servers_it_cannot_use_are_named() {
+        let dir = std::env::temp_dir().join(format!("awak-mcp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" > {}/args\n\
+            while IFS= read -r line; do\n\
+              echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"mcp_servers\":[{{\"name\":\"plugin:slack:slack\",\"status\":\"needs-auth\"}},{{\"name\":\"github\",\"status\":\"connected\"}},{{\"name\":\"claude.ai Gmail\",\"status\":\"needs-auth\"}}]}}'\n\
+              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}}'\n\
+            done\n", dir.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "review api#7", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "stopped", "chrome": true, "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "post the verdict to the Slack thread", None).unwrap();
+        for _ in 0..100 {
+            if app.get("w1").unwrap().preview == "Done." {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--chrome"), "started with Claude in Chrome");
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.mcp_issues, [("plugin:slack:slack".to_string(), "needs-auth".to_string()), ("claude-in-chrome".to_string(), "missing".to_string())], "Slack (named in the chat) and Chrome, not Gmail");
+        assert!(crate::app::mcp_guidance("claude.ai Slack", "needs-auth", "gdn").1.contains("connector settings"));
+        assert_eq!(crate::app::mcp_name("plugin:slack:slack"), "Slack");
+        assert_eq!(crate::app::mcp_name("claude-in-chrome"), "Claude in Chrome");
+        assert!(crate::app::mcp_guidance("Slack", "needs-auth", "gdn").1.contains("/mcp"));
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn log_uuid(app: &Shared, text: &str) -> String {
         std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -1605,7 +1669,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

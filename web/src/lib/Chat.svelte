@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, go, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -505,6 +505,11 @@
     const s = Math.round(ms / 1000)
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
   }
+  /** An MCP server's name as people know it: "plugin:slack:slack" is Slack. */
+  function mcpName(n: string): string {
+    const base = n.replace(/^claude\.ai /, '').split(':').pop() ?? n
+    return base.includes('chrome') ? 'Claude in Chrome' : base.charAt(0).toUpperCase() + base.slice(1)
+  }
   /** When something was sent: "14:32" today, else with the day. */
   function when(ts: string | undefined): string {
     if (!ts) return ''
@@ -696,6 +701,33 @@
       <li>Moving it to {accountName(ws.moving_to)}</li>
       <li>Carrying on there (your queued messages go next)</li>
     </ol>
+  </div>
+{/if}
+{#if ws.mcp_issues?.length}
+  <!-- Servers its Claude could not use (Slack signed out, Claude in Chrome not there), and how to connect them. -->
+  <div class="mcpbar">
+    {#each ws.mcp_issues as [name, status] (name)}
+      {@const shown = mcpName(name)}
+      {@const acct = accountName(ws.account)}
+      <div>
+        <b>{name.startsWith('claude.ai ') ? `${shown} (a claude.ai connector) is not connected for ${acct}` : status === 'needs-auth' ? `${shown} is not signed in on ${acct}` : status === 'missing' ? `${shown} is not connected` : `${shown} could not start on ${acct}`}</b>
+        <div class="muted small">{name.startsWith('claude.ai ')
+          ? `Open claude.ai's connector settings signed in as the ${acct} account, connect ${shown} there, then send your message again.`
+          : status === 'missing'
+          ? 'In Chrome: install the Claude in Chrome extension (Get Claude in Chrome), sign in to it with the same Claude account, and keep Chrome open. Then send your message again.'
+          : status === 'needs-auth'
+            ? `Connect opens Claude for ${acct} and types /mcp: choose ${shown}, press Authenticate, and finish the sign-in in the browser. Then send your message again.`
+            : `Connect opens Claude for ${acct} and types /mcp, where ${shown} shows why (often a sign-in to renew: choose it and Authenticate).`}</div>
+      </div>
+    {/each}
+    <div class="row">
+      {#if ws.mcp_issues.some(([n]) => !n.includes('chrome') && !n.startsWith('claude.ai '))}
+        <button class="primary small" onclick={async () => { const t = await run(api<Ws>('POST', `/api/workspaces/${ws.id}/mcp`, { connect: true })); if (t) go({ k: 'ws', id: t.id }) }}>Connect…</button>
+      {/if}
+      {#if ws.mcp_issues.some(([n]) => n.includes('chrome'))}<a class="btnlink small" href="https://claude.ai/chrome" target="_blank" rel="noopener noreferrer">Get Claude in Chrome</a>{/if}
+      {#if ws.mcp_issues.some(([n]) => n.startsWith('claude.ai '))}<a class="btnlink small" href="https://claude.ai/settings/connectors" target="_blank" rel="noopener noreferrer">claude.ai connectors</a>{/if}
+      <button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/mcp`, { connect: false }))}>Not now</button>
+    </div>
   </div>
 {/if}
 {#if ws.ask_trust}
@@ -1240,5 +1272,29 @@
   }
   .switchbar li.now {
     color: var(--fg);
+  }
+  .mcpbar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 16px;
+    background: var(--panel2);
+    border-top: 1px solid var(--orange);
+    font-size: 13px;
+  }
+  .mcpbar b {
+    color: var(--orange);
+  }
+  .mcpbar .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .btnlink {
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 10px;
+    text-decoration: none;
   }
 </style>
