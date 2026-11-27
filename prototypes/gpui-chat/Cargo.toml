@@ -1,0 +1,19 @@
+[package]
+name = "gpui-chat"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A test: one awak chat log shown with GPUI (Zed's UI framework), to compare with awak's iced view."
+
+[dependencies]
+gpui = "0.2.2"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# xattr 0.2.3 (needed by gpui) does not build with newer libc on Linux.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/awak", "crates/awak-plugin", "examples/plugins/hello", "examples/plugins/jenkins"]
-exclude = ["tools", "vendor"]
+exclude = ["tools", "vendor", "prototypes"]
 resolver = "3"
 
 [profile.release]
