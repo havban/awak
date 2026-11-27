@@ -266,6 +266,8 @@ pub enum Msg {
     PluginRemove(String),
     /// Reopen this chat with Remote Control (the Claude app on a phone).
     ToPhone,
+    /// A terminal workspace back to a chat (the same conversation).
+    ToChat,
     /// Continue a job's conversation on the phone (from its board card).
     JobToPhone(String),
     /// Trust this workspace (true asks first), stop trusting, or confirm.
@@ -1875,6 +1877,15 @@ impl Gui {
                 let app = self.app.clone();
                 return Task::perform(async move { ops::to_phone(&app, &ws).await.map_err(|e| e.to_string()) }, Msg::Done)
                     .chain(Task::done(Msg::Toast("The job's conversation goes on in the Claude app (Code), as \"awak · <its name>\". When it finishes there, the job is done again here.".into())));
+            }
+            Msg::ToChat => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                self.menu = false;
+                self.terms.remove(&id);
+                if let Err(e) = ops::to_chat(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+                return self.select(id);
             }
             Msg::ToPhone => {
                 let Some(id) = self.selected.clone() else { return Task::none() };

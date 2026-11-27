@@ -1668,6 +1668,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// From Remote Control (a terminal workspace) back to chat mode: the same
+    /// conversation, Remote Control off.
+    #[test]
+    fn back_to_chat_mode() {
+        let dir = std::env::temp_dir().join(format!("awak-tochat-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "ai agent fix", "cwd": "/tmp", "kind": "terminal",
+            "permission_mode": "default", "status": "idle", "session_id": "s-77", "remote_control": true,
+            "remote_url": "https://claude.ai/code/x", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        crate::ops::to_chat(&app, "w1").unwrap();
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.kind, w.session_id.as_deref(), w.remote_control, w.remote_url.is_none()), (Kind::Chat, Some("s-77"), false, true));
+        assert!(crate::ops::to_chat(&app, "w1").is_err(), "a chat already");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn log_uuid(app: &Shared, text: &str) -> String {
         std::fs::read_to_string(app.log_path("w1")).unwrap().lines().rev()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

@@ -767,6 +767,9 @@ impl Gui {
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
+            if w.kind == Kind::Terminal {
+                actions = actions.push(small("Back to chat mode", "", Msg::ToChat));
+            }
             if w.status != Status::Stopped {
                 actions = actions.push(small("Stop process", "", Msg::StopProcess));
             }

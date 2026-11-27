@@ -546,6 +546,7 @@ async fn action(State(web): State<Web>, Path((id, action)): Path<(String, String
         "trust" => ops::trust(app, &w.id, true),
         "untrust" => ops::trust(app, &w.id, false),
         "phone" => ops::to_phone(app, &w.id).await.map_err(bad)?,
+        "chat" => ops::to_chat(app, &w.id).map_err(bad)?,
         "unarchive" => ops::archive(app, &w.id, false),
         "start" if w.kind == Kind::Terminal => {
             let (a, w2) = (app.clone(), w.clone());

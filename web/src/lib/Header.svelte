@@ -118,6 +118,7 @@
           }}>{ws.trusted ? 'Stop trusting' : 'Trust this workspace…'}</button>{/if}
         {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r })) }}>Always allowed: {r.replace(/^Bash:/, '')} ✕</button>{/each}
         {#if ws.kind === 'chat'}<button onclick={() => act('phone')} title="Reopens this conversation in an interactive Claude with Remote Control, for the Claude app">Continue on phone (Remote Control)</button>{/if}
+        {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal Claude; the same conversation goes on here in chat mode (Remote Control ends)">Back to chat mode</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
           <button onclick={() => act('start')}>Start Claude</button>

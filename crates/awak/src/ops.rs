@@ -388,6 +388,33 @@ pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<Str
     None
 }
 
+/// Back from a terminal workspace (Continue on phone, Remote Control) to a
+/// chat: the terminal Claude closes and the same conversation goes on in
+/// chat mode. At work: its current step is cut short and Claude is told to
+/// go on.
+pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    if w.kind != Kind::Terminal {
+        bail!("{} is a chat already", w.name);
+    }
+    let busy = matches!(w.status, Status::Working | Status::Waiting);
+    term::stop(app, id);
+    let w = app
+        .update(id, |x| {
+            x.kind = Kind::Chat;
+            x.remote_control = false;
+            x.remote_url = None;
+            x.status = Status::Stopped;
+            x.activity.clear();
+        })
+        .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    app.record(id, json!({"type": "awak_note", "text": "Back in chat mode: the same conversation goes on here (Remote Control is off)."}));
+    if busy {
+        chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", None)?;
+    }
+    Ok(())
+}
+
 /// Reopens a chat as a terminal workspace with Remote Control, so it can go
 /// on from the Claude app on a phone: the same conversation (resumed), in an
 /// interactive Claude, which Remote Control needs.
