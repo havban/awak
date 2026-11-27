@@ -125,6 +125,8 @@ pub enum Msg {
     JobPin(bool),
     JobJira(bool),
     JobJiraProject(String),
+    /// The project typed in the job form becomes the Settings default.
+    JobJiraDefault,
     AddJob,
     Feedback(String, String),
     SendBack(String),
@@ -2225,6 +2227,7 @@ impl Gui {
             | Msg::JobPin(_)
             | Msg::JobJira(_)
             | Msg::JobJiraProject(_)
+            | Msg::JobJiraDefault
             | Msg::AddJob
             | Msg::Feedback(..)
             | Msg::SendBack(_)

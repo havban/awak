@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, ago, api, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
+  import { accountName, ago, api, toast, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
   import { md } from './format'
   import { attachable } from './attach'
   import AccountSelect from './AccountSelect.svelte'
@@ -33,6 +33,16 @@
       jiraProject = st.jira_project
     }
   })
+  /** The project typed here becomes the default (Settings). */
+  async function setJiraDefault() {
+    if (!s.settings) return
+    const key = jiraProject.trim().toUpperCase()
+    const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, jira_project: key }))
+    if (r) {
+      s.settings = { ...s.settings, jira_project: key }
+      toast({ ws: null, title: 'Jira', body: `${key} is the default Jira project now` })
+    }
+  }
   // `/` and `@` completion in the job's title and instructions, from the crew member's folder.
   let titleBox = $state<HTMLInputElement>()
   let detailsBox = $state<HTMLTextAreaElement>()
@@ -214,7 +224,8 @@
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
               <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
-              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />{/if}
+              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
+                {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
             </div>
           {/if}
         </form>
@@ -228,7 +239,8 @@
               <AccountSelect bind:value={jobAccount} inherit label="Runs on" inheritLabel={`${crew.name}'s account (${accountName(crew.account)})`} />
               <label class="check"><input type="checkbox" bind:checked={pinNew} /> 📌 Pin to sidebar</label>
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
-              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />{/if}
+              {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
+                {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
             </div>
             <Suggestions c={detailsC} onpick={(i) => detailsC.pick(i, detailsBox)} />
             <textarea bind:value={details} bind:this={detailsBox} use:attachable autocomplete="off"

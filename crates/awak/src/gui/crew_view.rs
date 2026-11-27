@@ -363,6 +363,13 @@ impl Gui {
             Msg::JobPin(on) => self.job_pin = on,
             Msg::JobJira(on) => self.job_jira = on,
             Msg::JobJiraProject(p) => self.job_jira_project = p.trim().to_uppercase(),
+            Msg::JobJiraDefault => {
+                let mut s = self.app.settings();
+                s.jira_project = self.job_jira_project.clone();
+                self.app.save_settings(s.clone());
+                self.settings.jira_project = s.jira_project.clone();
+                return Task::done(Msg::Toast(format!("{} is the default Jira project now", s.jira_project)));
+            }
             Msg::JobDialog(open) => {
                 self.job_dialog = open;
                 if open {
@@ -922,13 +929,17 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let pin = iced::widget::checkbox(self.job_pin).label("📌 Pin to sidebar").on_toggle(Msg::JobPin).text_size(13);
         let jira = iced::widget::checkbox(self.job_jira).label("🎫 Jira ticket").on_toggle(Msg::JobJira).text_size(13);
         let jira: Element<'a, Msg> = if self.job_jira {
-            row![
+            let mut r = row![
                 jira,
                 iced::widget::text_input("Project key", &self.job_jira_project).on_input(Msg::JobJiraProject).size(13).padding([3, 6]).width(110),
             ]
             .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
+            .align_y(Alignment::Center);
+            // Not the default yet: one click makes it so.
+            if !self.job_jira_project.is_empty() && self.job_jira_project != self.app.settings().jira_project {
+                r = r.push(button(text("Set as default").size(12)).padding([2, 6]).style(super::view::btn("ghost")).on_press(Msg::JobJiraDefault));
+            }
+            r.into()
         } else {
             jira.into()
         };

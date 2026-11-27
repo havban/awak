@@ -32,6 +32,10 @@ pub struct ChatProc {
     limit_hit: bool,
     /// Claude could not find the conversation it was to resume.
     lost_session: bool,
+    /// Tasks started and not finished (sub-agents, background shells,
+    /// monitors), by id: a turn that ends while one runs is not done, even
+    /// when Claude's background list does not name it.
+    tasks: std::collections::HashSet<String>,
     /// One of Claude's own steps (a tool) is running: a message written now
     /// is read as soon as it ends, so new messages go straight to Claude.
     in_tool: bool,
@@ -135,7 +139,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
     let born = std::time::Instant::now();
 
     tokio::spawn(async move {
@@ -819,6 +823,18 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // Sub-agents (Agent tool): started, progress, done. Kept for the
             // chat's nested view, and the latest progress is the activity.
             "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+                if let Some(t) = v["task_id"].as_str() {
+                    let st = v["patch"]["status"].as_str().or(v["status"].as_str()).unwrap_or("");
+                    if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                        // A forked command (/code-review) ends within its turn.
+                        let forked = v["tool_use_id"].is_null() && v["description"].as_str().is_some_and(|d| d.starts_with('/'));
+                        if v["subtype"] == "task_started" && !forked {
+                            p.tasks.insert(t.to_string());
+                        } else if matches!(st, "completed" | "failed" | "killed" | "stopped") {
+                            p.tasks.remove(t);
+                        }
+                    }
+                }
                 if v["subtype"] == "task_progress" {
                     let d = v["description"].as_str().unwrap_or("").to_string();
                     if !d.is_empty() {
@@ -1107,7 +1123,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 }
                 return;
             }
-            let background = app.procs.lock().unwrap().get(id).map(|p| p.background).unwrap_or(0);
+            let background = app.procs.lock().unwrap().get(id).map(|p| p.background.max(p.tasks.len())).unwrap_or(0);
             if background > 0 && !is_error {
                 // The turn ended but sub-agents still run; Claude continues
                 // when they report back. Keep the reply, but this is not done:
@@ -1316,7 +1332,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
         let w = app.get("w1").unwrap();
         let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
@@ -1674,7 +1690,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;
@@ -1701,6 +1717,15 @@ mod tests {
         assert!(app.procs.lock().unwrap().contains_key("w1"), "the one-time session must stay open");
 
         handle(&app, "w1", json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
+        // A background shell or monitor Claude's list does not name: its
+        // start and end are enough. A forked command (/code-review) ends
+        // within its turn, so it does not hold the turn open.
+        handle(&app, "w1", json!({"type": "system", "subtype": "task_started", "task_id": "b1", "task_type": "local_bash", "description": "Wait for the build"}));
+        handle(&app, "w1", json!({"type": "system", "subtype": "task_started", "task_id": "f9", "description": "/code-review"}));
+        handle(&app, "w1", json!({"type": "result", "result": "Waiting for the build.", "is_error": false}));
+        assert_eq!(done(&mut bus), 0, "a background shell still runs: not done");
+        assert_eq!(app.get("w1").unwrap().status, Status::Working);
+        handle(&app, "w1", json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed"}));
         handle(&app, "w1", json!({"type": "result", "result": "Here is the research.", "is_error": false,
             "usage": {"input_tokens": 10, "cache_creation_input_tokens": 90, "cache_read_input_tokens": 500, "output_tokens": 40}}));
         assert_eq!(done(&mut bus), 1, "the follow-up turn is the real end");
