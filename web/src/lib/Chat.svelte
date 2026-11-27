@@ -413,6 +413,13 @@
   }
   let sendBtn: HTMLButtonElement | undefined = $state()
   let box: HTMLTextAreaElement | undefined = $state()
+  // Opened (from the sidebar, say): the message box gets the cursor, to type
+  // at once. Not on a touch screen, where that would pop the keyboard up.
+  $effect(() => {
+    void ws.id
+    const touch = window.matchMedia?.('(pointer: coarse)').matches
+    if (box && !touch) untrack(() => setTimeout(() => box?.focus({ preventScroll: true }), 0))
+  })
 
   // Completion, like Claude Code's prompt: `/` at the start of the message
   // suggests commands and skills, `@` suggests paths in the folder.

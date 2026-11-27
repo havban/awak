@@ -984,12 +984,13 @@ impl Gui {
         self.model = w.model.clone().unwrap_or_default();
         self.sched.ws = Some(WsChoice { id: w.id.clone(), name: w.name.clone() });
         match w.kind {
+            // Opened: at its end, with the message box focused to type at once.
             Kind::Chat => {
                 let log = ChatLog::from_events(&self.app.events(&id, 600));
                 self.prompts = self.app.prompts(&id);
                 self.logs.insert(id, log);
                 self.follow = true;
-                iced::widget::operation::snap_to_end(view::LOG_ID)
+                Task::batch([iced::widget::operation::snap_to_end(view::LOG_ID), iced::widget::operation::focus(view::COMPOSER_ID)])
             }
             Kind::Terminal => {
                 // Remote Control with the chat view: its log too.
@@ -1001,7 +1002,7 @@ impl Gui {
                     // the chat needs none (awak types through tmux and reads
                     // Claude's file), and a hidden one only costs.
                     if !self.show_terminal.contains(&id) {
-                        return iced::widget::operation::snap_to_end(view::LOG_ID);
+                        return Task::batch([iced::widget::operation::snap_to_end(view::LOG_ID), iced::widget::operation::focus(view::COMPOSER_ID)]);
                     }
                 }
                 self.attach(&w)
