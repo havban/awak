@@ -553,6 +553,7 @@ pub enum SettingsField {
     JiraForJobs(bool),
     ReviewLog(bool),
     ReviewLogTime(String),
+    ReviewThreadMinutes(String),
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
@@ -1527,6 +1528,13 @@ impl Gui {
                     SettingsField::JiraForJobs(on) => s.jira_for_jobs = on,
                     SettingsField::ReviewLog(on) => s.review_log = on,
                     SettingsField::ReviewLogTime(v) => s.review_log_time = v,
+                    SettingsField::ReviewThreadMinutes(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.review_thread_minutes = n;
+                        } else if v.trim().is_empty() {
+                            s.review_thread_minutes = 0;
+                        }
+                    }
                     SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,

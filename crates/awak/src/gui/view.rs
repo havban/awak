@@ -2143,6 +2143,17 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            row![
+                text("While a review waits for fixes, read its Slack or Teams thread and act on what is new, every").size(14),
+                iced::widget::text_input("30", &s.review_thread_minutes.to_string())
+                    .on_input(|v| Msg::SetField(SettingsField::ReviewThreadMinutes(v)))
+                    .size(13.5)
+                    .padding([3, 6])
+                    .width(50),
+                text("minutes (0: never)").size(14),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             iced::widget::checkbox(s.chrome_in_chats)
                 .label("Claude in Chrome in every chat (browser control, with the Chrome extension on this computer). Review chats always have it, to post where no Slack or Teams tool is")
                 .on_toggle(|on| Msg::SetField(SettingsField::ChromeInChats(on)))

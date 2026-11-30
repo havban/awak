@@ -144,6 +144,7 @@ export interface Settings {
   jira_for_jobs: boolean
   review_log: boolean
   review_log_time: string
+  review_thread_minutes: number
   review_account: string
   chrome_in_chats: boolean
   auto_approve_readonly: boolean

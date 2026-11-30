@@ -73,6 +73,9 @@ pub struct Review {
     /// Taken off the Reviews list.
     #[serde(default)]
     pub dismissed: bool,
+    /// When its chat was last asked to read the `reply_to` thread.
+    #[serde(default)]
+    pub thread_checked: Option<DateTime<Utc>>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -152,6 +155,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 updated_at: now,
                 rounds: vec![],
                 dismissed: false,
+                thread_checked: None,
                 reply_to: None,
                 blockers: None,
             };
@@ -390,6 +394,7 @@ pub async fn run(app: Shared) {
             tracing::warn!("daily review log: {e:#}");
         }
         tidy(&app);
+        watch_threads(&app).await;
         if n % 5 == 0 {
             check(&app).await;
         }
@@ -436,6 +441,63 @@ pub async fn check(app: &Shared) {
             app.notify(r.workspace.as_deref(), "Could not approve".into(), format!("{}: {e:#}", r.url));
         }
     }
+}
+
+/// While a review waits for fixes, its chat reads the Slack or Teams thread
+/// now and then (Settings) and acts on what is new there. One message per
+/// interval, never sent in answer to its reply, so it can not loop; it stops
+/// when the review is approved, closed or dismissed.
+async fn watch_threads(app: &Shared) {
+    use crate::app::Status;
+    let every = app.settings().review_thread_minutes;
+    if every == 0 {
+        return;
+    }
+    let now = Utc::now();
+    for r in load(app).into_iter().filter(|r| !r.dismissed && r.state == State::WaitingFix) {
+        let (Some(link), Some(ws)) = (r.reply_to.as_deref(), r.workspace.as_deref()) else { continue };
+        if now - r.thread_checked.unwrap_or(r.updated_at) < chrono::Duration::minutes(every.into()) {
+            continue;
+        }
+        // Busy: it asks again at the next minute it is free.
+        let Some(w) = app.get(ws) else { continue };
+        if matches!(w.status, Status::Working | Status::Waiting) || !w.pending.is_empty() || w.moving_to.is_some() {
+            continue;
+        }
+        update(app, &r.url, |x| x.thread_checked = Some(now));
+        if let Err(e) = crate::ops::deliver(app, ws, &thread_prompt(&r, link), Some("awak review")).await {
+            tracing::warn!("review thread {}: {e:#}", r.url);
+        }
+    }
+}
+
+/// What a review chat is asked when it reads its thread (watch_threads).
+fn thread_prompt(r: &Review, link: &str) -> String {
+    let blockers = match r.blockers {
+        Some((open, total)) => format!(" On GitHub, {open} of its {total} blocking comments are unresolved."),
+        None => String::new(),
+    };
+    format!(
+        "Check the discussion of {url} at {link}, and act on its latest state.{blockers} Read it the way you post there: a \
+Slack or Teams tool if you have one, else exactly that link in the user's browser, in a new tab that you close again \
+afterwards. Only what was written there since your last check in this chat (or since you posted the verdict) counts; \
+messages marked as posted by Claude are yours.\n\
+- Nothing new: reply only \"No update.\" and do nothing else.\n\
+- The user's own messages there to someone else (e.g. asking the author to resolve the comments) are not tasks for \
+you: they show what the user wants and who does it. Do not do it for that person, and do not repeat it.\n\
+- The author says it is fixed or updated, and nobody has answered yet: look at the new commits for the blocking \
+findings. Say in the thread which are fixed and which are not (reply on GitHub to those), and ask the author to resolve \
+the fixed ones; awak approves the PR once all are resolved. Resolve them yourself only if the user asked you to.\n\
+- A question or disagreement about a finding: answer it, on GitHub or in the thread where it was asked. If they are \
+right, say so.\n\
+- The user asks you to do something (approve, drop a finding, stop): do that, and run `awak review result` if the \
+verdict changes.\n\
+- It was merged, closed or abandoned: say so, and stop.\n\
+- Waiting on the author (the user or you already answered their latest message): reply only \"No update.\"\n\
+If you answer in the thread, post once, in that conversation only and in its language, by the same rules as before (it \
+says it was posted by Claude). Then reply here with a few lines on what changed.",
+        url = r.url
+    )
 }
 
 /// Approved reviews leave the Reviews list; their chats are archived once
@@ -630,6 +692,16 @@ mod tests {
     }
 
     /// Only the threads we started count, and only unresolved ones block.
+    #[test]
+    fn a_thread_check_cannot_loop() {
+        let t = thread_prompt(&serde_json::from_value(serde_json::json!({"url": "https://github.com/o/r/pull/7", "repo": "o/r", "number": 7,
+            "state": "waiting_fix", "blockers": [1, 2], "started_at": "2026-11-30T00:00:00Z", "updated_at": "2026-11-30T00:00:00Z"})).unwrap(),
+            "https://example.slack.com/archives/C1/p1");
+        assert!(t.contains("1 of its 2 blocking comments") && t.contains("example.slack.com"));
+        assert!(t.contains("No update.") && t.contains("posted by Claude are yours"), "nothing new: nothing done; its own posts are not news");
+        assert!(t.contains("are not tasks for"), "the user's words to the author are the author's to act on");
+    }
+
     #[test]
     fn blockers_are_our_unresolved_threads() {
         let t = |who: &str, done: bool| json!({"isResolved": done, "comments": {"nodes": [{"author": {"login": who}}]}});
