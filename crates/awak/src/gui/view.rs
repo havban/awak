@@ -733,7 +733,7 @@ impl Gui {
             bar = bar.push(button(text(format!("‹ {}'s board", c.name)).size(13)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenCrew(c.id.clone())));
         }
         let mut right = row![title].spacing(8).align_y(Alignment::Center);
-        if w.kind == Kind::Chat && self.app.accounts().len() > 1 {
+        if (w.kind == Kind::Chat || w.chat_view) && self.app.accounts().len() > 1 {
             let choices = self.account_choices(false);
             let current = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
             let selected = choices.iter().find(|c| c.0 == current).cloned();
@@ -811,7 +811,8 @@ impl Gui {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
             if w.kind == Kind::Terminal {
-                actions = actions.push(small("Back to chat mode", "", Msg::ToChat));
+                // Shown as a chat already: what it does is end the phone.
+                actions = actions.push(small(if w.chat_view { "Stop Remote Control" } else { "Back to chat mode" }, "", Msg::ToChat));
             }
             if w.status != Status::Stopped {
                 actions = actions.push(small("Stop process", "", Msg::StopProcess));

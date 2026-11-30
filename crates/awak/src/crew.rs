@@ -1788,9 +1788,22 @@ esac
         crate::chat::compact(&app, &app.get(&w.id).unwrap(), Some("work".into())).unwrap();
         wait_for("moved after compacting", || app.get(&w.id).unwrap().account.as_deref() == Some("work")).await;
         assert_eq!(jobs_of(&app, &c.id)[0].column, Column::Done, "compacting reopened the job");
+
+        // On Remote Control (shown as a chat): changing the account ends it
+        // and moves the chat.
+        app.update(&w.id, |x| {
+            x.kind = crate::app::Kind::Terminal;
+            x.chat_view = true;
+            x.remote_control = true;
+            x.status = crate::app::Status::Idle;
+        });
+        ops::set_account(&app, &w.id, "home").unwrap();
+        let moved = app.get(&w.id).unwrap();
+        assert_eq!((moved.kind, moved.chat_view, moved.remote_control), (crate::app::Kind::Chat, false, false), "Remote Control ended");
+        assert_eq!(moved.account.as_deref(), Some("home"));
         // Busy chats do not move.
         app.update(&w.id, |x| x.status = crate::app::Status::Working);
-        assert!(ops::set_account(&app, &w.id, "home").is_err());
+        assert!(ops::set_account(&app, &w.id, "work").is_err());
     }
 
     /// A failed job stays in the sidebar until its chat is opened; a job

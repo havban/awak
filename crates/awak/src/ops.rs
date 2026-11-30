@@ -289,7 +289,21 @@ pub fn set_model(app: &Shared, id: &str, model: &str) {
 /// starts a new conversation. A running Claude is stopped (it resumes with
 /// the next message), unless it is busy.
 pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    // On Remote Control (a chat shown over a terminal): that ends, and the
+    // chat moves as a chat. The phone starts again with 📱 Phone.
+    if w.kind == Kind::Terminal && w.chat_view {
+        let to = app.resolve_account(wanted.trim());
+        if to == w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into()) {
+            return Ok(());
+        }
+        if matches!(w.status, Status::Working | Status::Waiting) {
+            bail!("{} is busy; stop it or wait, then change the account", w.name);
+        }
+        to_chat(app, id)?;
+        app.record(id, json!({"type": "awak_note", "text": "Remote Control stopped to change the account: use 📱 Phone to continue on the phone again."}));
+        w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    }
     if w.kind != Kind::Chat {
         bail!("only chats can change account; a terminal keeps the one it started with");
     }

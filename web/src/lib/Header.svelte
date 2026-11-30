@@ -100,7 +100,7 @@
       title={st === 'ok' ? 'Connected: open it in the Claude app or at claude.ai/code' : st === 'wait' ? 'Connecting: Claude is starting Remote Control' : 'Not running: it starts again with your next message'}><i class="rcdot"></i>📱 Remote Control</a>
   {/if}
   {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
-  {#if ws.kind === 'chat' && s.accounts.length > 1}
+  {#if (ws.kind === 'chat' || ws.chat_view) && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
       title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Claude account (the conversation moves with it)'}>
       {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
@@ -126,7 +126,7 @@
             else if (confirm("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.")) act('trust')
           }}>{ws.trusted ? 'Stop trusting' : 'Trust this workspace…'}</button>{/if}
         {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r })) }}>Always allowed: {r.replace(/^Bash:/, '')} ✕</button>{/each}
-        {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal Claude; the same conversation goes on here in chat mode (Remote Control ends)">Back to chat mode</button>{/if}
+        {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal Claude; the same conversation goes on here in chat mode (Remote Control ends)">{ws.chat_view ? 'Stop Remote Control' : 'Back to chat mode'}</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
           <button onclick={() => act('start')}>Start Claude</button>
