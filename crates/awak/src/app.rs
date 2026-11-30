@@ -323,6 +323,8 @@ pub struct Settings {
     pub review_inbox_minutes: u32,
     /// Where to look (channels, chats), in words; empty: everywhere.
     pub review_inbox_where: String,
+    /// Answer messages that mention the user in Slack and Teams (replies).
+    pub auto_reply: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
 }
@@ -363,6 +365,7 @@ impl Default for Settings {
             review_inbox: false,
             review_inbox_minutes: 5,
             review_inbox_where: String::new(),
+            auto_reply: false,
         }
     }
 }
@@ -401,6 +404,8 @@ pub enum Out {
     Plugins { list: Vec<crate::plugins::View> },
     /// Code reviews changed.
     Reviews { list: Vec<crate::review::Review> },
+    /// Auto replies changed.
+    Replies { list: Vec<crate::replies::Reply> },
     /// A chat's log was rewritten (replies filled in at their place): views
     /// load it again.
     Reload { id: String },

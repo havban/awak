@@ -27,6 +27,8 @@
   const currentReviews = $derived(shownReviews.filter(open))
   const oldReviews = $derived(shownReviews.filter((r) => !open(r)))
   let showOldReviews = $state(false)
+  /** Auto replies waiting for the user's approval. */
+  const toApprove = $derived(s.replies.filter((r) => r.state === 'pending' || r.state === 'failed').length)
   /** Auto review on or off (Settings: review requests). */
   async function toggleAuto() {
     if (!s.settings) return
@@ -234,6 +236,10 @@
         {#each oldReviews as r (r.url)}{@render reviewItem(r)}{/each}
       {/if}
     {/if}
+    <!-- Auto replies to mentions: those waiting for you, and the page with them all. -->
+    <button class="item small-item" class:active={active({ k: 'replies' })} onclick={() => go({ k: 'replies' })}>
+      <div class="line" class:asks={toApprove > 0}>💬 Replies{toApprove ? ` · ${toApprove} to approve` : ''}</div>
+    </button>
     {#each reviewChats as w (w.id)}
       <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
         <div class="line"><span class="dot {w.status}" title={statusLabel(w)}></span><span class="name">{w.name}</span><span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
@@ -423,6 +429,7 @@
   }
   .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
   .auto.on i { background: var(--green, #4caf7a); }
+  .asks { color: var(--orange, #e8a15c); }
   .section button {
     text-transform: none;
     letter-spacing: 0;

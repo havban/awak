@@ -188,6 +188,23 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let crew = crew_of(app, req)?;
             Ok(json!({"crew": crate::crew::summary(app, &crew), "jobs": crate::crew::jobs_of(app, &crew.id)}))
         }
+        "reply" => match need("do")? {
+            "draft" => {
+                let had = |link: &str| crate::replies::load(app).into_iter().any(|r| r.link == link.trim());
+                let link = need("link")?.to_string();
+                let before = had(&link);
+                let d: crate::replies::Draft = serde_json::from_value(req.clone())?;
+                let (r, send) = crate::replies::draft(app, d)?;
+                Ok(json!({"reply": r, "send": send, "had": before}))
+            }
+            "sent" => Ok(serde_json::to_value(crate::replies::sent(app, need("id")?, s(req, "error").map(str::to_string))?)?),
+            "list" => {
+                let mut list = crate::replies::load(app);
+                list.reverse();
+                Ok(json!(list.iter().map(crate::replies::summary).collect::<Vec<_>>()))
+            }
+            d => Err(anyhow!("reply: unknown {d}")),
+        },
         "review" => {
             let url = || need("url");
             match need("do")? {

@@ -218,6 +218,7 @@ impl Gui {
             Page::Hire => self.hire_view(),
             Page::Crew => self.crew_view(),
             Page::Team => self.team_view(),
+            Page::Replies => self.replies_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -495,6 +496,24 @@ impl Gui {
                     col = col.push(line(r));
                 }
             }
+        }
+        // Auto replies: those waiting for you, and the page with them all.
+        {
+            let waiting = self.replies.iter().filter(|r| matches!(r.state, crate::replies::State::Pending | crate::replies::State::Failed)).count();
+            let label = if waiting > 0 { format!("💬 Replies · {waiting} to approve") } else { "💬 Replies".into() };
+            let active = self.page == Page::Replies;
+            col = col.push(
+                button(text(label).size(12.5).color(if waiting > 0 { ORANGE } else { FG }))
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .style(move |_, status| button::Style {
+                        background: Some(if active || matches!(status, button::Status::Hovered) { PANEL2 } else { Color::TRANSPARENT }.into()),
+                        text_color: FG,
+                        border: Border { radius: Radius::new(8), ..Border::default() },
+                        ..button::Style::default()
+                    })
+                    .on_press(Msg::ShowReplies),
+            );
         }
         // The chats under Reviews that are not one review's: the daily log.
         for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)) {
@@ -1835,6 +1854,79 @@ impl Gui {
             create = create.on_press(Msg::Create);
         }
         col = col.push(create);
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    /// Auto replies to mentions in Slack and Teams: the switch, the ones
+    /// waiting for approval (editable), and what was sent.
+    fn replies_view(&self) -> Element<'_, Msg> {
+        use crate::replies::State as S;
+        let on = self.app.settings().auto_reply;
+        let when = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).format("%a %d %b %H:%M").to_string();
+        let mut col = column![
+            row![
+                small("‹ Back", "ghost", Msg::Back),
+                text("Replies").font(BOLD).size(20),
+                space().width(Length::Fill),
+                button(row![text("●").size(12).color(if on { GREEN } else { MUTED }), text(if on { "Auto reply on" } else { "Auto reply off" }).size(13)].spacing(6).align_y(Alignment::Center))
+                    .padding([4, 10])
+                    .style(btn(""))
+                    .on_press(Msg::AutoReply(!on)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            muted(format!(
+                "Every {} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.",
+                self.app.settings().review_inbox_minutes.max(5)
+            ))
+            .size(13),
+        ]
+        .spacing(10)
+        .max_width(820);
+        let head = |r: &crate::replies::Reply| -> iced::widget::Row<'_, Msg> {
+            let mut h = row![text(if r.from.is_empty() { "Someone".to_string() } else { r.from.clone() }).font(BOLD).size(14)].spacing(8).align_y(Alignment::Center);
+            let place = [r.app.as_str(), r.place.as_str(), if r.kind == "dm" { "direct message" } else { "" }].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+            h = h.push(muted(place).size(12.5)).push(space().width(Length::Fill)).push(muted(when(r.at)).size(12));
+            h.push(small("Open", "ghost", Msg::OpenUrl(r.link.clone())))
+        };
+        let waiting: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Pending | S::Failed)).collect();
+        col = col.push(text(format!("Waiting for you ({})", waiting.len())).font(BOLD).size(16));
+        if waiting.is_empty() {
+            col = col.push(muted("Nothing to approve.").size(13));
+        }
+        for r in waiting {
+            let draft = self.reply_edits.get(&r.id).cloned().unwrap_or_else(|| r.text.clone());
+            let id = r.id.clone();
+            let mut card = column![head(r)].spacing(6);
+            if !r.message.is_empty() {
+                card = card.push(muted(format!("“{}”", r.message)).size(13));
+            }
+            if let Some(e) = &r.error {
+                card = card.push(text(format!("Not sent: {e}")).size(12.5).color(RED));
+            }
+            card = card.push(text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style));
+            card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
+            col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
+        }
+        let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending | S::Discarded)).collect();
+        col = col.push(rule::horizontal(1)).push(text(format!("Sent ({})", done.len())).font(BOLD).size(16));
+        if done.is_empty() {
+            col = col.push(muted("Nothing sent yet.").size(13));
+        }
+        for r in done.into_iter().take(200) {
+            let (label, color) = match r.state {
+                S::Sending => ("sending…", ORANGE),
+                S::Discarded => ("discarded", MUTED),
+                _ if r.auto => ("sent by itself", GREEN),
+                _ => ("sent, approved", GREEN),
+            };
+            let mut card = column![head(r)].spacing(6);
+            if !r.message.is_empty() {
+                card = card.push(muted(format!("“{}”", r.message)).size(13));
+            }
+            card = card.push(text(&r.text).size(14)).push(text(label).size(12).color(color));
+            col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
+        }
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 

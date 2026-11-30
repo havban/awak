@@ -107,6 +107,12 @@ pub enum Msg {
     ReviewReply(String),
     ReviewOpen,
     ReviewDismiss(String),
+    /// The Replies page (auto replies to mentions).
+    ShowReplies,
+    AutoReply(bool),
+    ReplyEdit(String, String),
+    ReplySend(String),
+    ReplyDiscard(String),
     /// Auto review (Settings: review requests) on or off.
     AutoReview(bool),
     ToggleOldReviews,
@@ -354,6 +360,8 @@ pub enum Page {
     Team,
     /// A plugin's page (which: `Gui::plugin_page`).
     Plugin,
+    /// Auto replies: waiting for approval, and sent.
+    Replies,
 }
 
 /// A crew member's character change, asked in words (crew page).
@@ -678,6 +686,9 @@ pub struct Gui {
     pub show_archived_ws: bool,
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
+    pub replies: Vec<crate::replies::Reply>,
+    /// Replies being edited before sending: id → text.
+    pub reply_edits: HashMap<String, String>,
     pub review_box: Option<String>,
     /// Where the new review's result is posted too (Slack, Teams link).
     pub review_reply: String,
@@ -842,6 +853,8 @@ impl Gui {
             show_archived: false,
             show_archived_ws: false,
             reviews: crate::review::load(&app),
+            replies: crate::replies::load(&app),
+            reply_edits: HashMap::new(),
             review_box: None,
             review_reply: String::new(),
             show_old_reviews: false,
@@ -1167,6 +1180,7 @@ impl Gui {
             Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
+            Out::Replies { list } => self.replies = list,
             Out::Reload { id } => {
                 if self.logs.contains_key(&id) {
                     self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
@@ -2235,6 +2249,34 @@ impl Gui {
                 } else {
                     "Auto review off.".into()
                 }));
+            }
+            Msg::ShowReplies => {
+                self.menu = false;
+                self.page = Page::Replies;
+            }
+            Msg::AutoReply(on) => {
+                let mut s = self.app.settings();
+                s.auto_reply = on;
+                self.settings.auto_reply = on;
+                self.app.save_settings(s);
+            }
+            Msg::ReplyEdit(id, t) => {
+                self.reply_edits.insert(id, t);
+            }
+            Msg::ReplySend(id) => {
+                let (app, text) = (self.app.clone(), self.reply_edits.remove(&id));
+                return Task::perform(async move { crate::replies::approve(&app, &id, text).await.map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok(_) => "Approved: the inbox chat posts it now.".into(),
+                        Err(e) => e,
+                    })
+                });
+            }
+            Msg::ReplyDiscard(id) => {
+                self.reply_edits.remove(&id);
+                if let Err(e) = crate::replies::discard(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
             }
             Msg::ReviewDismiss(url) => {
                 if let Err(e) = crate::review::dismiss(&self.app, &url) {

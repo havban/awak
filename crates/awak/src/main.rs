@@ -27,6 +27,7 @@ mod plugins;
 mod push;
 mod rag;
 mod readonly;
+mod replies;
 mod review;
 mod sched;
 mod stats;
@@ -133,6 +134,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReviewCmd,
     },
+    /// Replies to mentions in Slack and Teams (used by the inbox chat):
+    /// draft, sent, list.
+    Reply {
+        #[command(subcommand)]
+        cmd: ReplyCmd,
+    },
     /// Plugins: `awak plugin install <folder>`, `list`, `restart`, `remove`.
     Plugin {
         #[command(subcommand)]
@@ -238,6 +245,47 @@ enum ReviewCmd {
         ticket: String,
         #[arg(value_delimiter = ',')]
         ids: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReplyCmd {
+    /// A reply to a message that mentions you. Prints SEND <id> (post it
+    /// now), WAIT <id> (the user approves it first) or HAD <id> (answered
+    /// or waiting already).
+    Draft {
+        /// The message's permalink.
+        #[arg(long)]
+        link: String,
+        /// slack or teams.
+        #[arg(long, default_value = "")]
+        app: String,
+        /// The channel, group or person.
+        #[arg(long, default_value = "")]
+        place: String,
+        /// dm or channel.
+        #[arg(long, default_value = "channel")]
+        kind: String,
+        #[arg(long, default_value = "")]
+        from: String,
+        #[arg(long, default_value = "")]
+        message: String,
+        #[arg(long)]
+        text: String,
+        /// The user has written in that thread before.
+        #[arg(long)]
+        replied_before: bool,
+    },
+    /// The reply was posted (or not: --error).
+    Sent {
+        id: String,
+        #[arg(long)]
+        error: Option<String>,
+    },
+    /// The replies, newest first.
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -604,6 +652,33 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Reply { cmd } => match cmd {
+            ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before } => {
+                let r = call(json!({"op": "reply", "do": "draft", "link": link, "app": app, "place": place, "kind": kind,
+                    "from": from, "message": message, "text": text, "replied_before": replied_before}))
+                .await?;
+                let id = r["reply"]["id"].as_str().unwrap_or("");
+                match (r["had"] == true, r["send"] == true) {
+                    (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
+                    (_, true) => println!("SEND {id}: post it now, then run `awak reply sent {id}`."),
+                    _ => println!("WAIT {id}: the user approves it in awak first; do not post it."),
+                }
+            }
+            ReplyCmd::Sent { id, error } => {
+                call(json!({"op": "reply", "do": "sent", "id": id, "error": error})).await?;
+                println!("Recorded.");
+            }
+            ReplyCmd::List { json } => {
+                let list = call(json!({"op": "reply", "do": "list"})).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for r in list.as_array().into_iter().flatten() {
+                        println!("{} {} {} {}", r["id"].as_str().unwrap_or(""), r["state"].as_str().unwrap_or(""), r["link"].as_str().unwrap_or(""), r["from"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+        },
         Cmd::Review { cmd } => match cmd {
             ReviewCmd::Start { url } => {
                 let r = call(json!({"op": "review", "do": "start", "url": url, "workspace": me()})).await?;

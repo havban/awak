@@ -148,6 +148,7 @@ export interface Settings {
   review_inbox: boolean
   review_inbox_minutes: number
   review_inbox_where: string
+  auto_reply: boolean
   review_account: string
   chrome_in_chats: boolean
   auto_approve_readonly: boolean
@@ -156,6 +157,23 @@ export interface Settings {
 }
 
 /** A pull request under review (Reviews section). */
+/** An auto reply to a mention in Slack or Teams (replies.rs). */
+export interface Reply {
+  id: string
+  link: string
+  app: string
+  place: string
+  kind: string
+  from: string
+  message: string
+  text: string
+  state: 'pending' | 'sending' | 'sent' | 'discarded' | 'failed'
+  auto: boolean
+  error: string | null
+  at: string
+  sent_at: string | null
+}
+
 export interface Review {
   url: string
   repo: string
@@ -204,6 +222,7 @@ export type View =
   | { k: 'crew'; id: string; tab: CrewTab }
   | { k: 'board' }
   | { k: 'knowledge' }
+  | { k: 'replies' }
 
 function savedView(): View {
   try {
@@ -223,6 +242,7 @@ export const s = $state({
   terminal: false,
   workspaces: [] as Ws[],
   reviews: [] as Review[],
+  replies: [] as Reply[],
   /** Chat-view terminal workspaces shown as their terminal for now. */
   showTerminal: {} as Record<string, boolean>,
   schedules: [] as Schedule[],
@@ -309,7 +329,7 @@ export function pathView(path: string): View | null {
     const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
   }
-  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge'].includes(a) && !b) return { k: a } as View
+  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies'].includes(a) && !b) return { k: a } as View
   return null
 }
 
@@ -350,6 +370,7 @@ export async function loadState() {
   const st = await api('POST', '/api/state')
   s.workspaces = st.workspaces
   s.reviews = st.reviews ?? []
+  s.replies = st.replies ?? []
   s.schedules = st.schedules
   s.crews = st.crews
   s.jobs = st.jobs
@@ -440,6 +461,9 @@ function onMessage(m: any) {
       break
     case 'reviews':
       s.reviews = m.list
+      break
+    case 'replies':
+      s.replies = m.list
       break
     case 'scheds':
       s.schedules = m.list

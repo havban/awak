@@ -693,47 +693,66 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub const INBOX_SCHEDULE: &str = "Review requests";
-const INBOX_CHAT: &str = "review-inbox";
+pub const INBOX_SCHEDULE: &str = "Slack and Teams inbox";
+const INBOX_CHAT: &str = "inbox";
 
-/// Settings: Slack and Teams are checked now and then for PR reviews asked
-/// of the user, each started as a review (`awak review request`).
+/// Settings: Slack and Teams are checked now and then (one chat, one
+/// check) for PR reviews asked of the user, each started as a review
+/// (`awak review request`), and for mentions to answer (replies).
 pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     let s = app.settings();
-    if !s.review_inbox {
+    if !s.review_inbox && !s.auto_reply {
         disable_schedule(app, INBOX_SCHEDULE);
         return Ok(());
     }
-    let ws = scheduled_chat(app, INBOX_CHAT).await?;
+    let ws = inbox_chat(app).await?;
     let every = s.review_inbox_minutes.clamp(5, 24 * 60);
     let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).min(23)) };
-    set_schedule(app, INBOX_SCHEDULE, &ws.id, cron, inbox_prompt(&s.review_inbox_where));
+    set_schedule(app, INBOX_SCHEDULE, &ws.id, cron, inbox_prompt(&s.review_inbox_where, s.review_inbox, s.auto_reply));
     Ok(())
 }
 
-fn inbox_prompt(where_: &str) -> String {
+/// The chat that checks Slack and Teams (ensure_inbox) and posts replies.
+pub async fn inbox_chat(app: &Shared) -> anyhow::Result<crate::app::Workspace> {
+    scheduled_chat(app, INBOX_CHAT).await
+}
+
+fn inbox_prompt(where_: &str, reviews: bool, mentions: bool) -> String {
     let look = if where_.trim().is_empty() {
         "Slack and Microsoft Teams (whichever the user has)".to_string()
     } else {
         where_.trim().to_string()
     };
+    let parts = match (reviews, mentions) {
+        (true, true) => "review requests and mentions",
+        (true, false) => "review requests",
+        _ => "mentions",
+    };
+    let reviews = if reviews { review_requests_prompt() } else { String::new() };
+    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
     format!(
-        "Check {look} for GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
+        "Check {look} for {parts}. Read with a Slack or Teams tool if you have one, else in the user's browser in new tabs \
+that you close afterwards.\n{reviews}{mentions}\
+If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
+in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Inbox: <what to connect, e.g. \
+sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier replies here show \
+it), not at every check.\n\
+Then reply with one line per thing done. Nothing new: reply only \"Nothing new.\"\n\
+{REVIEW_SHELL}"
+    )
+}
+
+fn review_requests_prompt() -> String {
+    format!(
+        "Review requests: GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
 the user, messages that mention them, and threads they are in where someone asks them for a review, with a \
-github.com/<owner>/<repo>/pull/<n> link. Read with a Slack or Teams tool if you have one, else in the user's browser in \
-new tabs that you close afterwards; only read, never post or react here.\n\
+github.com/<owner>/<repo>/pull/<n> link. Only read for these; the review answers there.\n\
 First run `awak review list`: the PRs there are already submitted to Reviews (open, done or dismissed); skip them \
 without reading further.\n\
 For each new request run `awak review request <PR link> --reply-to <link to that message or thread>` (its permalink, \
 so the review answers there). awak skips PRs it already has, so a request you saw before is fine to pass again. Leave out \
 PRs that are merged or closed (`gh pr view <link> --json state`) and ones the user wrote. Not a review request: a PR \
-only mentioned, shared for information, or asked of someone else.\n\
-If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
-in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Review requests: <what to \
-connect, e.g. sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier \
-replies here show it), not at every check.\n\
-Then reply with one line per PR: started, or already there. Nothing found: reply only \"No new review requests.\"\n\
-{REVIEW_SHELL}"
+only mentioned, shared for information, or asked of someone else.\n"
     )
 }
 
@@ -936,6 +955,7 @@ mod tests {
         // Auto review on: a schedule every 5 minutes in its own chat; off: paused.
         let mut st = app.settings();
         st.review_inbox = true;
+        st.auto_reply = true;
         app.save_settings(st.clone());
         ensure_inbox(&app).await.unwrap();
         let sched = app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).cloned().unwrap();
@@ -944,7 +964,9 @@ mod tests {
         let chat = app.get(&sched.workspace).unwrap();
         assert_eq!(chat.name, INBOX_CHAT);
         assert!(chat.review, "its steps are allowed as a review's");
+        assert!(sched.prompt.contains("awak reply draft"), "mentions too");
         st.review_inbox = false;
+        st.auto_reply = false;
         app.save_settings(st);
         ensure_inbox(&app).await.unwrap();
         assert!(!app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).unwrap().enabled);

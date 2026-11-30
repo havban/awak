@@ -217,6 +217,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/jobs", post(job_add))
         .route("/api/reviews", post(review_open))
         .route("/api/reviews/dismiss", post(review_dismiss))
+        .route("/api/replies/{id}/send", post(reply_send))
+        .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
@@ -410,7 +412,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -889,6 +891,22 @@ async fn review_open(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<J
 async fn review_dismiss(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     crate::review::dismiss(&web.app, &b.url).map_err(bad)?;
     Ok(Json(Value::Null))
+}
+
+#[derive(Deserialize)]
+struct ReplySend {
+    text: Option<String>,
+}
+
+/// An auto reply approved (with the user's edits): the inbox chat posts it.
+async fn reply_send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplySend>) -> Res<Json<Value>> {
+    let r = crate::replies::approve(&web.app, &id, b.text).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+async fn reply_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let r = crate::replies::discard(&web.app, &id).map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 
 #[derive(Deserialize)]

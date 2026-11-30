@@ -1,0 +1,257 @@
+//! Auto replies: answers to messages that mention the user in Slack or
+//! Teams, drafted by the inbox chat (review::ensure_inbox). A direct
+//! message, or a thread the user has written in before, is answered right
+//! away; anything else waits for the user's approval on the Replies page.
+//! Each message is answered once (by its link), and every reply is kept.
+
+use anyhow::{anyhow, bail};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::app::Shared;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting for the user's approval.
+    Pending,
+    /// Approved (or allowed right away): the inbox chat posts it.
+    Sending,
+    Sent,
+    /// The user turned it down.
+    Discarded,
+    /// Posting failed (why in `error`).
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Reply {
+    pub id: String,
+    /// The message answered (its permalink): one reply per message.
+    pub link: String,
+    /// slack or teams.
+    #[serde(default)]
+    pub app: String,
+    /// The channel, group or person it was in.
+    #[serde(default)]
+    pub place: String,
+    /// dm or channel.
+    #[serde(default)]
+    pub kind: String,
+    /// Who wrote the message, and what.
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub message: String,
+    /// The reply (the draft, until sent).
+    pub text: String,
+    pub state: State,
+    /// Sent without asking (a direct message, or a thread the user wrote in).
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub at: DateTime<Utc>,
+    #[serde(default)]
+    pub sent_at: Option<DateTime<Utc>>,
+}
+
+fn path(app: &Shared) -> std::path::PathBuf {
+    app.data.join("replies.json")
+}
+
+pub fn load(app: &Shared) -> Vec<Reply> {
+    std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save(app: &Shared, list: &[Reply]) -> anyhow::Result<()> {
+    let tmp = path(app).with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(list)?)?;
+    std::fs::rename(tmp, path(app))?;
+    app.emit(crate::app::Out::Replies { list: list.to_vec() });
+    Ok(())
+}
+
+/// What the inbox chat found to answer (`awak reply draft`).
+#[derive(Deserialize, Default)]
+pub struct Draft {
+    pub link: String,
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub place: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub message: String,
+    pub text: String,
+    /// The user has written in that thread before.
+    #[serde(default)]
+    pub replied_before: bool,
+}
+
+/// Records a draft. Returns the reply and whether to post it now: a
+/// direct message, or a thread the user wrote in, yes; else it waits for
+/// the user. A message already answered (or waiting) is not drafted again.
+pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
+    let link = d.link.trim().to_string();
+    if link.is_empty() || d.text.trim().is_empty() {
+        bail!("a reply needs the message's link and the text");
+    }
+    let mut list = load(app);
+    if let Some(r) = list.iter().find(|r| r.link == link) {
+        return Ok((r.clone(), false));
+    }
+    let now_ok = d.kind == "dm" || d.replied_before;
+    let r = Reply {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        link,
+        app: d.app.trim().to_lowercase(),
+        place: d.place.trim().to_string(),
+        kind: if d.kind == "dm" { "dm".into() } else { "channel".into() },
+        from: d.from.trim().to_string(),
+        message: d.message.trim().to_string(),
+        text: d.text.trim().to_string(),
+        state: if now_ok { State::Sending } else { State::Pending },
+        auto: now_ok,
+        error: None,
+        at: Utc::now(),
+        sent_at: None,
+    };
+    list.push(r.clone());
+    save(app, &list)?;
+    if !now_ok {
+        app.notify_urgent(None, format!("Reply to {} for approval", if r.from.is_empty() { "a mention" } else { &r.from }), crate::app::shorten(&r.text, 140));
+    }
+    Ok((r, now_ok))
+}
+
+fn update(app: &Shared, id: &str, f: impl FnOnce(&mut Reply)) -> anyhow::Result<Reply> {
+    let mut list = load(app);
+    let r = list.iter_mut().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
+    f(r);
+    let r = r.clone();
+    save(app, &list)?;
+    Ok(r)
+}
+
+/// The inbox chat posted it, or could not.
+pub fn sent(app: &Shared, id: &str, error: Option<String>) -> anyhow::Result<Reply> {
+    update(app, id, |r| {
+        match error.filter(|e| !e.trim().is_empty()) {
+            Some(e) => {
+                r.state = State::Failed;
+                r.error = Some(e);
+            }
+            None => {
+                r.state = State::Sent;
+                r.error = None;
+                r.sent_at = Some(Utc::now());
+            }
+        }
+    })
+}
+
+/// The user approves a waiting reply (with their edits, if any): the inbox
+/// chat is asked to post it.
+pub async fn approve(app: &Shared, id: &str, text: Option<String>) -> anyhow::Result<Reply> {
+    let r = load(app).into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
+    if !matches!(r.state, State::Pending | State::Failed) {
+        bail!("this reply is {:?} already", r.state);
+    }
+    let r = update(app, id, |r| {
+        if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+            r.text = t.trim().to_string();
+        }
+        r.state = State::Sending;
+        r.error = None;
+    })?;
+    let chat = crate::review::inbox_chat(app).await?;
+    crate::ops::deliver(app, &chat.id, &post_prompt(&r), Some("awak")).await?;
+    Ok(r)
+}
+
+pub fn discard(app: &Shared, id: &str) -> anyhow::Result<Reply> {
+    update(app, id, |r| r.state = State::Discarded)
+}
+
+/// What the inbox chat is asked when the user approved a reply.
+fn post_prompt(r: &Reply) -> String {
+    format!(
+        "The user approved this reply (id {id}). Post it, as it is, in the thread of {link} (in that conversation only, \
+the same way you read it), then run `awak reply sent {id}`; if you cannot, `awak reply sent {id} --error \"<why>\"`.\n\n{text}",
+        id = r.id,
+        link = r.link,
+        text = r.text
+    )
+}
+
+/// The inbox chat's part for mentions (review::inbox_prompt).
+pub fn prompt() -> String {
+    "Mentions: look at messages since your last check (the last day, the first time) that mention the user, or are \
+sent to them directly, and ask or expect something of them. Skip ones `awak reply list` already has (by link), and \
+review requests (the review part handles those). For each, write the reply the user would give: short, in the \
+message's language, only what you know or can check (the code, PRs, docs, the thread itself). If it needs the user \
+(a decision, an opinion, something only they know), say they will get back to it. End it with a line \"🤖 Posted by \
+Claude on my behalf\". Then run `awak reply draft --link <the message's permalink> --app slack|teams --place \
+\"<channel, group or person>\" --kind dm|channel --from \"<who wrote it>\" --message \"<what they wrote, shortened>\" \
+--text \"<your reply>\"`, adding `--replied-before` if the user has written in that thread before. If it prints SEND, \
+post the reply in that thread (that conversation only), then run `awak reply sent <id>`, or `awak reply sent <id> \
+--error \"<why>\"` if posting failed. If it prints WAIT, do not post: the user approves it in awak, and you will be \
+asked to post it then."
+        .into()
+}
+
+/// For the Replies page and `awak reply list`.
+pub fn summary(r: &Reply) -> serde_json::Value {
+    json!({"id": r.id, "link": r.link, "state": r.state, "from": r.from, "place": r.place})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn who_is_answered_right_away() {
+        let dir = std::env::temp_dir().join(format!("awak-replies-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let mut bus = app.tx.subscribe();
+        let d = |link: &str, kind: &str, before: bool| Draft {
+            link: link.into(),
+            app: "slack".into(),
+            kind: kind.into(),
+            from: "Lee".into(),
+            text: "Merged, thanks.\n🤖 Posted by Claude on my behalf".into(),
+            replied_before: before,
+            ..Draft::default()
+        };
+        let (dm, now) = draft(&app, d("https://x.slack.com/archives/D1/p1", "dm", false)).unwrap();
+        assert!(now && dm.auto && dm.state == State::Sending, "a direct message: right away");
+        let (ch, now) = draft(&app, d("https://x.slack.com/archives/C1/p2", "channel", false)).unwrap();
+        assert!(!now && ch.state == State::Pending, "a channel: waits for the user");
+        let (_, now) = draft(&app, d("https://x.slack.com/archives/C1/p3", "channel", true)).unwrap();
+        assert!(now, "a thread the user wrote in: right away");
+        let (again, now) = draft(&app, d("https://x.slack.com/archives/C1/p2", "channel", true)).unwrap();
+        assert!(!now && again.id == ch.id, "one reply per message");
+        assert_eq!(load(&app).len(), 3);
+        let mut asked = false;
+        while let Ok(o) = bus.try_recv() {
+            if let crate::app::Out::Notify { urgent: true, title, .. } = o {
+                asked |= title.contains("approval");
+            }
+        }
+        assert!(asked, "the user is told one waits");
+
+        assert_eq!(sent(&app, &dm.id, None).unwrap().state, State::Sent);
+        assert_eq!(sent(&app, &ch.id, Some("not in that channel".into())).unwrap().state, State::Failed);
+        assert_eq!(discard(&app, &ch.id).unwrap().state, State::Discarded);
+        assert!(approve(&app, &dm.id, None).await.is_err(), "sent already");
+        assert!(draft(&app, Draft { link: " ".into(), text: "x".into(), ..Draft::default() }).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
