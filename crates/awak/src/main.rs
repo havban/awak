@@ -11,6 +11,7 @@
 
 mod app;
 mod avatar;
+mod browser;
 mod chat;
 mod complete;
 mod control;
@@ -826,6 +827,14 @@ query with identifiers, error messages, file names or a few distinctive words.",
                     Err(_) => tools.push(tool.clone()),
                 }
                 Ok(json!({"tools": tools}))
+            }
+            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run")) => {
+                let a = &req["params"]["arguments"];
+                let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "wait": a["wait_seconds"], "workspace": me()})).await;
+                Ok(match r {
+                    Ok(v) => json!({"content": [{"type": "text", "text": v.as_str().unwrap_or("")}]}),
+                    Err(e) => json!({"content": [{"type": "text", "text": format!("background browser: {e}")}], "isError": true}),
+                })
             }
             "tools/call" if req["params"]["name"].as_str().is_some_and(|n| n.contains("__")) => {
                 let r = call(json!({"op": "plugin_call", "tool": req["params"]["name"], "arguments": req["params"]["arguments"], "workspace": me()})).await;

@@ -2292,6 +2292,16 @@ impl Gui {
                 .label("Claude in Chrome in every chat (browser control, with the Chrome extension on this computer). Review chats always have it, to post where no Slack or Teams tool is")
                 .on_toggle(|on| Msg::SetField(SettingsField::ChromeInChats(on)))
                 .text_size(14),
+            row![
+                iced::widget::checkbox(s.background_browser)
+                    .label("Background browser for reading Teams: agents read it in a hidden Chrome with your sign-ins (a copy of your Chrome profile), not in your Chrome's tabs")
+                    .on_toggle(|on| Msg::SetField(SettingsField::BackgroundBrowser(on)))
+                    .text_size(14)
+                    .width(Length::Fill),
+                small("Refresh sign-ins", "", Msg::BrowserRefresh),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             iced::widget::checkbox(s.keep_free)
                 .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
                 .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))

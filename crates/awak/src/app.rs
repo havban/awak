@@ -327,6 +327,9 @@ pub struct Settings {
     pub auto_reply: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
+    /// Agents read Teams (and other sites the user is signed in to) in a
+    /// background browser on a copy of the user's Chrome profile (browser.rs).
+    pub background_browser: bool,
 }
 
 impl Default for Settings {
@@ -361,6 +364,7 @@ impl Default for Settings {
             review_log_time: "17:30".into(),
             review_account: String::new(),
             chrome_in_chats: false,
+            background_browser: false,
             review_thread_minutes: 30,
             review_inbox: false,
             review_inbox_minutes: 5,
@@ -442,6 +446,8 @@ pub struct App {
     pub commands: Mutex<crate::complete::Commands>,
     /// Running plugins (plugins.rs).
     pub plugins: crate::plugins::Plugins,
+    /// The background browser (browser.rs).
+    pub browser: tokio::sync::Mutex<crate::browser::Browser>,
     /// Last event sequence number (microseconds, kept increasing), so a view
     /// that loaded the log from disk can skip events it already has.
     seq: Mutex<u64>,
@@ -495,6 +501,7 @@ impl App {
             jobs: Mutex::new(jobs),
             commands: Mutex::new(commands),
             plugins: crate::plugins::Plugins::default(),
+            browser: Default::default(),
             seq: Mutex::new(0),
             ui: Mutex::new(None),
         })
@@ -871,7 +878,8 @@ impl App {
     /// environment, so the server is told who is asking.
     pub fn mcp_args(&self, w: &Workspace) -> Vec<String> {
         // awak's MCP server: the search tool, plus plugins' tools.
-        if !self.settings.lock().unwrap().rag && crate::plugins::mcp_tools_of(self).is_empty() {
+        let s = self.settings.lock().unwrap().clone();
+        if !s.rag && !s.background_browser && crate::plugins::mcp_tools_of(self).is_empty() {
             return vec![];
         }
         let cfg = json!({"mcpServers": {"awak": {
@@ -880,7 +888,8 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), "mcp__awak__search".into()]
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run" } else { "mcp__awak__search" };
+        vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
@@ -925,6 +934,15 @@ to a sub-agent. Quick commands (ls, cat, git status, grep) run as usual."
 once you are done with it (read it, posted, or gave up), so no idle tabs are left. Never close a tab you did not open. \
 Anything you post or send there in the user's name (a chat message, a comment, an email) must say plainly that Claude \
 wrote and posted it for the user, e.g. end it with \"🤖 Posted by Claude on my behalf\"."
+        } else {
+            ""
+        } + if self.settings.lock().unwrap().background_browser {
+            "\n\nReading Teams (or another site the user is signed in to in Chrome): use the awak tools \
+`mcp__awak__browser_open` (a link; returns the page's text) and `mcp__awak__browser_run` (JavaScript in that page, to \
+open a chat, scroll up or expand a thread) instead of opening tabs in the user's Chrome: they are a background browser \
+with the user's sign-ins. For Teams, open https://teams.microsoft.com/v2/ (the activity feed and chats) or a message's \
+link. Only read with them; never send, post or react there: posting goes as before. If they say it is not signed in, \
+tell the user."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {

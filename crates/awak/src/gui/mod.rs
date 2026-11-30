@@ -113,6 +113,8 @@ pub enum Msg {
     ReplyEdit(String, String),
     ReplySend(String),
     ReplyDiscard(String),
+    /// Copy the Chrome profile again for the background browser.
+    BrowserRefresh,
     /// Auto review (Settings: review requests) on or off.
     AutoReview(bool),
     ToggleOldReviews,
@@ -553,6 +555,7 @@ pub enum SettingsField {
     QuickAccount(String),
     ReviewAccount(String),
     ChromeInChats(bool),
+    BackgroundBrowser(bool),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -1537,6 +1540,7 @@ impl Gui {
                     SettingsField::QuickAccount(a) => s.quick_account = a,
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
+                    SettingsField::BackgroundBrowser(on) => s.background_browser = on,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -2237,6 +2241,19 @@ impl Gui {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });
+            }
+            Msg::BrowserRefresh => {
+                let app = self.app.clone();
+                return Task::perform(
+                    async move {
+                        crate::browser::stop(&app).await;
+                        tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, "Default")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+                    },
+                    |r| Msg::Toast(match r {
+                        Ok((_, b)) => format!("Copied your Chrome profile ({} MB): the background browser has your current sign-ins.", b / 1_000_000),
+                        Err(e) => e,
+                    }),
+                );
             }
             Msg::AutoReview(on) => {
                 let mut s = self.app.settings();

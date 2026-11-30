@@ -128,6 +128,16 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             if app.settings().rag {
                 tools.push(json!({"name": "search"}));
             }
+            if app.settings().background_browser {
+                tools.push(json!({"name": "browser_open", "description": "Open a link in awak's background browser (a copy of the user's Chrome profile, signed in to Teams and other sites) and return the page's visible text. For reading only.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "url": {"type": "string", "description": "https:// link, e.g. https://teams.microsoft.com/v2/ or a message's link"},
+                        "wait_seconds": {"type": "integer", "description": "How long to let the page load (default 15)"}}, "required": ["url"]}}));
+                tools.push(json!({"name": "browser_run", "description": "Run JavaScript in the page open in the background browser (click a chat, scroll up for older messages, expand a thread), then return its result and the page's text. Never send, post or react.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "js": {"type": "string", "description": "An expression or async function body, e.g. document.querySelector('[title=\"Lee\"]').click()"},
+                        "wait_seconds": {"type": "integer", "description": "How long to let the page settle after (default 5)"}}, "required": ["js"]}}));
+            }
             tools.extend(crate::plugins::mcp_tools(app));
             Ok(json!({"tools": tools}))
         }
@@ -223,6 +233,13 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 }
                 d => Err(anyhow!("review: unknown {d}")),
             }
+        }
+        "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
+        "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
+        "browser_refresh" => {
+            crate::browser::stop(app).await;
+            let (_, bytes) = crate::browser::copy_profile(app, "Default")?;
+            Ok(json!(format!("Copied your Chrome profile ({} MB) for the background browser.", bytes / 1_000_000)))
         }
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);

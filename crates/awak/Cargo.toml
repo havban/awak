@@ -14,6 +14,7 @@ gui = ["dep:png", "dep:pulldown-cmark", "dep:iced", "dep:image", "dep:iced_term"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 futures = "0.3"
+tokio-tungstenite = "0.29"
 mime_guess = "2"
 portable-pty = "0.9"
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }

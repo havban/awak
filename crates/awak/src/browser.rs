@@ -1,0 +1,275 @@
+//! A background browser for reading Teams (and other sites the user is
+//! signed in to) without opening tabs in their Chrome: headless Chrome on a
+//! copy of their Chrome profile, so it has their sign-ins. Chrome locks a
+//! profile while it runs and refuses remote control of the usual one, so
+//! awak copies it (without caches) into its own folder, once; sign-ins then
+//! renew in the copy. Agents use it through awak's MCP server
+//! (browser_open, browser_run), over Chrome's DevTools protocol.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail};
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::process::Child;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::app::Shared;
+
+/// The running headless Chrome (one for awak).
+#[derive(Default)]
+pub struct Browser {
+    child: Option<Child>,
+    port: u16,
+}
+
+/// Page text longer than this is cut (the end kept: the newest messages).
+const MAX_TEXT: usize = 60_000;
+
+/// Chrome, Chromium or Edge on this computer (AWAK_CHROME overrides).
+pub fn chrome() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AWAK_CHROME") {
+        return Some(p.into());
+    }
+    let mut c: Vec<PathBuf> = vec![
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
+        "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(),
+    ];
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"] {
+            c.push(Path::new(dir).join(name));
+        }
+    }
+    c.into_iter().find(|p| p.is_file())
+}
+
+/// The user's Chrome folder, the one with "Local State" (AWAK_CHROME_PROFILE
+/// overrides).
+pub fn profile_source() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AWAK_CHROME_PROFILE") {
+        return Some(p.into());
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    [home.join("Library/Application Support/Google/Chrome"), home.join(".config/google-chrome"), home.join(".config/chromium")]
+        .into_iter()
+        .find(|p| p.join("Local State").is_file())
+}
+
+/// Folders not worth copying: caches, rebuilt by Chrome.
+const SKIP: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Media Cache", "CacheStorage", "ScriptCache", "Crashpad", "component_crx_cache", "extensions_crx_cache", "Safe Browsing", "OptimizationGuidePredictionModels", "optimization_guide_model_store", "screen_ai", "WasmTtsEngine", "Extensions"];
+
+fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
+    std::fs::create_dir_all(to)?;
+    let mut n = 0;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let name = e.file_name();
+        let name_s = name.to_string_lossy();
+        if SKIP.contains(&name_s.as_ref()) || name_s.starts_with("Singleton") {
+            continue;
+        }
+        let (src, dst) = (e.path(), to.join(&name));
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            n += copy_dir(&src, &dst)?;
+        } else if ft.is_file() {
+            // A file Chrome is writing right now may fail: the rest still helps.
+            if let Ok(b) = std::fs::copy(&src, &dst) {
+                n += b;
+            }
+        }
+    }
+    Ok(n)
+}
+
+/// Copies the user's Chrome profile (its "Local State" and the profile
+/// folder) into awak's folder. Returns the copy and its size in bytes.
+pub fn copy_profile(app: &Shared, profile: &str) -> anyhow::Result<(PathBuf, u64)> {
+    let src = profile_source().ok_or_else(|| anyhow!("no Chrome profile found on this computer (set AWAK_CHROME_PROFILE)"))?;
+    let dst = app.data.join("browser");
+    let _ = std::fs::remove_dir_all(&dst);
+    std::fs::create_dir_all(&dst)?;
+    std::fs::copy(src.join("Local State"), dst.join("Local State"))?;
+    let n = copy_dir(&src.join(profile), &dst.join(profile))?;
+    Ok((dst, n))
+}
+
+/// The DevTools port of the running browser, starting it (and copying the
+/// profile, the first time) if needed.
+async fn port(app: &Shared) -> anyhow::Result<u16> {
+    let mut b = app.browser.lock().await;
+    if let Some(c) = b.child.as_mut()
+        && c.try_wait()?.is_none()
+    {
+        return Ok(b.port);
+    }
+    let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
+    let profile = "Default";
+    let dir = app.data.join("browser");
+    if !dir.join(profile).is_dir() {
+        copy_profile(app, profile)?;
+    }
+    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+    let mut cmd = tokio::process::Command::new(&chrome);
+    cmd.arg("--headless=new")
+        .arg(format!("--user-data-dir={}", dir.display()))
+        .arg(format!("--profile-directory={profile}"))
+        .args(["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"])
+        .arg("about:blank")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    // Root (a container) has no sandbox to give Chrome.
+    if std::env::var("USER").is_ok_and(|u| u == "root") {
+        cmd.arg("--no-sandbox");
+    }
+    let child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", chrome.display()))?;
+    // Chrome writes the port it took to DevToolsActivePort.
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(p) = std::fs::read_to_string(dir.join("DevToolsActivePort")).ok().and_then(|s| s.lines().next()?.trim().parse().ok()) {
+            b.child = Some(child);
+            b.port = p;
+            return Ok(p);
+        }
+    }
+    bail!("the background browser did not start")
+}
+
+/// Stops the browser (a new profile copy, or awak quitting).
+pub async fn stop(app: &Shared) {
+    if let Some(mut c) = app.browser.lock().await.child.take() {
+        let _ = c.kill().await;
+    }
+}
+
+/// The page tab's DevTools connection.
+async fn page(port: u16) -> anyhow::Result<String> {
+    let list: Value = reqwest::get(format!("http://127.0.0.1:{port}/json/list")).await?.json().await?;
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["type"] == "page")
+        .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string))
+        .ok_or_else(|| anyhow!("the background browser has no page"))
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// One DevTools command and its result.
+async fn cdp(ws: &mut Ws, id: u64, method: &str, params: Value) -> anyhow::Result<Value> {
+    ws.send(Message::text(json!({"id": id, "method": method, "params": params}).to_string())).await?;
+    let wait = async {
+        while let Some(m) = ws.next().await {
+            if let Message::Text(t) = m? {
+                let v: Value = serde_json::from_str(&t)?;
+                if v["id"] == id {
+                    if let Some(e) = v.get("error") {
+                        bail!("{method}: {}", e["message"].as_str().unwrap_or("failed"));
+                    }
+                    return Ok(v["result"].clone());
+                }
+            }
+        }
+        bail!("the background browser closed")
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait).await?
+}
+
+/// The page's visible text, once it stops changing (or after `wait`).
+async fn settled_text(ws: &mut Ws, next: &mut u64, wait: Duration) -> anyhow::Result<(String, String, String)> {
+    let start = std::time::Instant::now();
+    let (mut last, mut same) = (String::new(), 0);
+    loop {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        *next += 1;
+        let r = cdp(ws, *next, "Runtime.evaluate", json!({"expression": "JSON.stringify([document.title, location.href, document.body ? document.body.innerText : ''])", "returnByValue": true})).await?;
+        let [title, url, text]: [String; 3] = serde_json::from_str(r["result"]["value"].as_str().unwrap_or("[]")).unwrap_or_default();
+        same = if text == last && !text.trim().is_empty() { same + 1 } else { 0 };
+        last = text;
+        if same >= 2 || start.elapsed() > wait {
+            return Ok((title, url, last));
+        }
+        let _ = (&title, &url);
+    }
+}
+
+fn shape(title: &str, url: &str, text: &str) -> String {
+    let text = text.trim();
+    let text = if text.len() > MAX_TEXT {
+        let mut cut = text.len() - MAX_TEXT;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        format!("[…the start is cut]\n{}", &text[cut..])
+    } else {
+        text.to_string()
+    };
+    // Signed out: say so, so the agent tells the user what to do.
+    let lower = text.to_lowercase();
+    let note = if url.contains("login.microsoftonline.com") || url.contains("/login") || lower.contains("pick an account") || lower.contains("sign in to your account") {
+        "\n\n[awak: the background browser is not signed in here. Tell the user to sign in to this site in their Chrome, then refresh the browser copy in awak (Settings → Background browser).]"
+    } else {
+        ""
+    };
+    format!("{title}\n{url}\n\n{text}{note}")
+}
+
+/// Opens `url` in the background browser and returns its visible text.
+pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("only web links (https://…)");
+    }
+    let port = port(app).await?;
+    let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
+    let mut next = 1;
+    cdp(&mut ws, next, "Page.navigate", json!({"url": url})).await?;
+    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(3, 60))).await?;
+    Ok(shape(&title, &now, &text))
+}
+
+/// Runs JavaScript in the page that is open (to click a chat, scroll up for
+/// older messages, expand a thread), then returns its result and the text.
+pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<String> {
+    let port = port(app).await?;
+    let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
+    let mut next = 1;
+    let r = cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true})).await?;
+    let result = r["result"]["value"].to_string();
+    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(1, 60))).await?;
+    Ok(format!("Result: {result}\n\n{}", shape(&title, &now, &text)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_without_caches() {
+        let dir = std::env::temp_dir().join(format!("awak-browser-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src/Default");
+        for d in ["Local Storage/leveldb", "IndexedDB/x", "Cache/Cache_Data", "Service Worker/CacheStorage"] {
+            std::fs::create_dir_all(src.join(d)).unwrap();
+        }
+        std::fs::write(src.join("Cookies"), "c").unwrap();
+        std::fs::write(src.join("Local Storage/leveldb/000003.log"), "tokens").unwrap();
+        std::fs::write(src.join("Cache/Cache_Data/big"), "x".repeat(1000)).unwrap();
+        std::fs::write(dir.join("src/SingletonLock"), "").unwrap();
+        copy_dir(&src, &dir.join("dst/Default")).unwrap();
+        let d = dir.join("dst/Default");
+        assert!(d.join("Cookies").is_file() && d.join("Local Storage/leveldb/000003.log").is_file() && d.join("IndexedDB/x").is_dir());
+        assert!(!d.join("Cache").exists() && !d.join("Service Worker/CacheStorage").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn says_when_signed_out() {
+        assert!(shape("Sign in", "https://login.microsoftonline.com/common/oauth2", "Pick an account").contains("not signed in"));
+        assert!(!shape("Chat | Teams", "https://teams.microsoft.com/v2/", "Lee: PR 617 merged").contains("not signed in"));
+        let long = "a".repeat(MAX_TEXT + 10) + "NEWEST";
+        assert!(shape("t", "u", &long).ends_with("NEWEST"), "the end (newest messages) is kept");
+    }
+}

@@ -151,6 +151,7 @@ export interface Settings {
   auto_reply: boolean
   review_account: string
   chrome_in_chats: boolean
+  background_browser: boolean
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]
