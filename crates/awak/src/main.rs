@@ -149,6 +149,18 @@ enum Cmd {
     /// you (a build, a review, another agent). You show as waiting for it,
     /// not done, until a message arrives. Run by agents.
     Wait { what: Vec<String> },
+    /// Check something again every few minutes (a PR, a build, a thread):
+    /// awak sends you the check each time, even after your Claude stops.
+    /// `--stop` ends your watches. Run by agents.
+    Watch {
+        /// Minutes between checks.
+        #[arg(long, default_value_t = 10)]
+        every: u32,
+        #[arg(long)]
+        stop: bool,
+        /// What to check.
+        what: Vec<String>,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -722,6 +734,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let what = what.join(" ");
             call(json!({"op": "wait", "workspace": ws, "what": what})).await?;
             println!("Waiting for {}: end your turn now; a message wakes you.", if what.trim().is_empty() { "a message" } else { what.trim() });
+        }
+        Cmd::Watch { every, stop, what } => {
+            let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop})).await?;
+            println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;

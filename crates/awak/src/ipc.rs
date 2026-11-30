@@ -224,6 +224,13 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 d => Err(anyhow!("review: unknown {d}")),
             }
         }
+        "watch" => Ok(json!(crate::ops::watch(
+            app,
+            need("workspace")?,
+            req["every"].as_u64().unwrap_or(10) as u32,
+            s(req, "what").unwrap_or(""),
+            req["stop"] == true
+        )?)),
         "wait" => {
             // The agent ends its turn waiting for something that will message it.
             let w = app.resolve(need("workspace")?).ok_or_else(|| anyhow!("no such workspace"))?;

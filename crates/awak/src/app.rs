@@ -901,6 +901,10 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak wait \"<what>\"`: run it right before you end a turn to wait for something that will message you (a build a \
 plugin reports, a review, another agent's reply), e.g. `awak wait \"PR-423 build #15\"`. Your work then shows as waiting \
 for it, not done (a crew job stays in progress), until a message arrives. Do not use it for your own background tasks.\n\
+- `awak watch --every <minutes> \"<what to check>\"`: to check something again later or periodically (a PR, a build, a \
+thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
+awak restarts. Use it instead of your own timers (CronCreate, ScheduleWakeup, sleep loops), which end with this process. \
+`awak watch --stop` ends your watches: when the thing is done, or the user says stop.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id

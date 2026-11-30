@@ -39,6 +39,9 @@ pub struct ChatProc {
     /// One of Claude's own steps (a tool) is running: a message written now
     /// is read as soon as it ends, so new messages go straight to Claude.
     in_tool: bool,
+    /// Claude set a timer of its own (CronCreate, ScheduleWakeup): it lives
+    /// only in this process, so it is not stopped for being idle.
+    timers: bool,
     /// Messages waiting for the current turn to end, oldest first (id, the
     /// message): editable until then (`unqueue`), each sent when a turn ends.
     held: std::collections::VecDeque<(String, Value)>,
@@ -144,7 +147,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
     let born = std::time::Instant::now();
 
     tokio::spawn(async move {
@@ -735,6 +738,11 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
     Ok(())
 }
 
+/// Claude set a timer of its own in this process (ChatProc::timers).
+pub fn has_timers(app: &Shared, id: &str) -> bool {
+    app.procs.lock().unwrap().get(id).is_some_and(|p| p.timers)
+}
+
 pub fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -976,6 +984,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             let step = v["parent_tool_use_id"].is_null() && v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "tool_use"));
             if step {
                 send_all_held(app, id);
+            }
+            let timer = v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "tool_use" && matches!(b["name"].as_str(), Some("CronCreate" | "ScheduleWakeup"))));
+            if timer && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                p.timers = true;
             }
             if let Some(p) = problem_of(&v) {
                 app.update(id, |w| w.problem = Some(p));
@@ -1428,7 +1440,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
         let w = app.get("w1").unwrap();
         let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
@@ -1874,7 +1886,7 @@ mod tests {
         app.insert(w);
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Mid-turn: a question waits for its answer (a tool step).
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: false, held: Default::default() });
         let sent = |rx: &mut mpsc::UnboundedReceiver<String>| {
             let mut v = vec![];
             while let Ok(m) = rx.try_recv() {
@@ -1908,7 +1920,7 @@ mod tests {
             "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: false, held: Default::default() });
         send(&app, &app.get("w1").unwrap(), "232 approved", None).unwrap();
         let out: Value = serde_json::from_str(rx.try_recv().unwrap().trim()).unwrap();
         assert_eq!(out["type"], "control_response");
@@ -1941,7 +1953,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, held: Default::default() });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;

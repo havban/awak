@@ -816,6 +816,55 @@ pub async fn rag_search(app: &Shared, ws: Option<&str>, query: &str, k: usize, s
     Ok(tokio::task::spawn_blocking(move || a.rag.search(&roots, &q, k)).await?)
 }
 
+/// Checks again every `every` minutes (`awak watch`): an awak schedule that
+/// sends `what` to the workspace, so it lasts when its Claude stops (idle,
+/// a restart), unlike Claude's own timers. Replaces its earlier watch of
+/// the same thing; `stop` ends all its watches. Returns what changed.
+pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> anyhow::Result<String> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    let mine = |s: &Schedule| s.workspace == w.id && s.name.starts_with(WATCH);
+    if stop {
+        let n = {
+            let mut list = app.schedules.lock().unwrap();
+            let before = list.len();
+            list.retain(|s| !mine(s));
+            before - list.len()
+        };
+        app.save_schedules();
+        return Ok(format!("Stopped {n} watch{}.", if n == 1 { "" } else { "es" }));
+    }
+    let what = what.trim();
+    if what.is_empty() {
+        bail!("say what to check");
+    }
+    let every = every.max(1);
+    let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).clamp(1, 23)) };
+    let name = format!("{WATCH}{}", shorten(what, 60));
+    let sched = Schedule {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        name: name.clone(),
+        next_run: sched::next_after(&cron, Utc::now()),
+        cron: cron.clone(),
+        workspace: w.id.clone(),
+        prompt: format!("Watch (every {every} min, `awak watch --stop` ends it): {what}"),
+        enabled: true,
+        last_run: None,
+        last_error: None,
+    };
+    let next = sched.next_run;
+    {
+        let mut list = app.schedules.lock().unwrap();
+        list.retain(|s| !(mine(s) && s.name == name));
+        list.push(sched);
+    }
+    app.save_schedules();
+    let next = next.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+    Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops. End your turn now; `awak watch --stop` ends it."))
+}
+
+/// Schedules made by `awak watch` start with this.
+pub const WATCH: &str = "watch: ";
+
 /// Stops chat processes that have been idle for `idle_stop_minutes`. Their
 /// conversation resumes (`--resume`) with the next message; meanwhile the
 /// memory is free for other agents (small servers run out fast).
@@ -830,7 +879,7 @@ pub async fn idle_reaper(app: Shared) {
         let running: Vec<String> = app.procs.lock().unwrap().keys().cloned().collect();
         for id in running {
             let Some(w) = app.get(&id) else { continue };
-            if w.kind == Kind::Chat && w.status == Status::Idle && w.pending.is_empty() && w.session_id.is_some() && w.updated_at < cutoff {
+            if w.kind == Kind::Chat && w.status == Status::Idle && w.pending.is_empty() && w.session_id.is_some() && w.updated_at < cutoff && !chat::has_timers(&app, &id) {
                 tracing::info!("stopping idle {} (resumes with the next message)", w.name);
                 chat::stop(&app, &id);
             }
@@ -949,4 +998,30 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
         return Ok(w);
     }
     create(app, NewWs { name: Some(name), cwd: "~".into(), kind: Some(Kind::Terminal), account: Some(id.to_string()), ..NewWs::default() }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_watch_outlives_claude() {
+        let dir = std::env::temp_dir().join(format!("awak-watch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let w = create(&app, NewWs { name: Some("pr-watch".into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..Default::default() }).await.unwrap();
+        let said = watch(&app, "pr-watch", 10, "re-check PR #363 and its thread", false).unwrap();
+        assert!(said.starts_with("Watching every 10 minutes"), "{said}");
+        // Again: replaced, not doubled; another thing: its own.
+        watch(&app, "pr-watch", 5, "re-check PR #363 and its thread", false).unwrap();
+        watch(&app, "pr-watch", 30, "the nightly build", false).unwrap();
+        let mine: Vec<crate::sched::Schedule> = app.schedules.lock().unwrap().iter().filter(|s| s.workspace == w.id).cloned().collect();
+        assert_eq!(mine.len(), 2);
+        assert!(mine.iter().any(|s| s.cron == "*/5 * * * *" && s.prompt.contains("PR #363") && s.enabled && s.next_run.is_some()));
+        assert!(watch(&app, "pr-watch", 10, "  ", false).is_err());
+        assert_eq!(watch(&app, "pr-watch", 0, "", true).unwrap(), "Stopped 2 watches.");
+        assert!(app.schedules.lock().unwrap().iter().all(|s| s.workspace != w.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
