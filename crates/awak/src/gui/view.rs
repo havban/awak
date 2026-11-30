@@ -970,7 +970,8 @@ impl Gui {
     /// A Remote Control chat waiting for an answer: its question or
     /// permission is in the terminal and on the phone, not here.
     fn waiting_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
-        if !(w.chat_view && w.status == Status::Waiting) {
+        // Its question is in the chat, with its answers (term::answer_question).
+        if !(w.chat_view && w.status == Status::Waiting) || w.pending.iter().any(|p| p["terminal"] == true) {
             return Column::new().into();
         }
         let what = if w.activity.is_empty() { "Claude is waiting for you".to_string() } else { w.activity.clone() };

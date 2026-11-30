@@ -193,6 +193,22 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     } else {
         w
     };
+    // Claude's question waits in its terminal: what you type is the answer.
+    if from.is_none()
+        && let Some(q) = w.pending.iter().find(|p| p["terminal"] == true).cloned()
+    {
+        let answers: serde_json::Map<String, Value> = q["input"]["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["question"].as_str().map(|t| (t.to_string(), json!(text.trim()))))
+            .collect();
+        let mut input = q["input"].clone();
+        input["answers"] = Value::Object(answers);
+        app.record(&w.id, json!({"type": "awak_user", "text": text}));
+        chat::answer(app, &w.id, q["request_id"].as_str().unwrap_or(""), "allow", None, Some(input))?;
+        return Ok(w);
+    }
     let body = match from {
         Some(f) => format!("[from {f}] {text}"),
         None => text.to_string(),
@@ -596,9 +612,35 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
             app.update(&w.id, |w| w.session_id = Some(sid));
         }
     }
+    // A question in the terminal is answered (here, on the phone or in the
+    // terminal) once Claude goes on.
+    if event != "notification" && w.pending.iter().any(|p| p["terminal"] == true) {
+        for p in w.pending.iter().filter(|p| p["terminal"] == true) {
+            app.record(&w.id, json!({"type": "awak_perm_answer", "request_id": p["request_id"], "decision": "allow"}));
+        }
+        app.update(&w.id, |w| w.pending.retain(|p| p["terminal"] != true));
+    }
     match event {
         "start" => {
             app.update(&w.id, |w| w.status = Status::Idle);
+        }
+        // Claude asks in its terminal: on Remote Control the chat shows the
+        // question too, and answers it there (term::answer_question).
+        "tool" if w.chat_view && p["tool_name"] == "AskUserQuestion" => {
+            let pending = json!({
+                "request_id": format!("term-{}", p["tool_use_id"].as_str().unwrap_or("q")),
+                "tool_name": "AskUserQuestion",
+                "input": p["tool_input"],
+                "terminal": true,
+            });
+            app.record(&w.id, json!({"type": "awak_perm", "request": pending.clone()}));
+            app.update(&w.id, |w| {
+                w.pending.push(pending);
+                w.status = Status::Waiting;
+                w.activity = "Claude has a question".into();
+            });
+            let q = p["tool_input"]["questions"][0]["question"].as_str().unwrap_or("Claude has a question").to_string();
+            app.notify_urgent(Some(&w.id), format!("{} — a question", w.name), q);
         }
         "prompt" => {
             if let Some(t) = p["prompt"].as_str() {
@@ -626,7 +668,9 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
             if needs {
                 app.update(&w.id, |w| {
                     w.status = Status::Waiting;
-                    w.activity = msg.clone();
+                    if !w.pending.iter().any(|p| p["terminal"] == true) {
+                        w.activity = msg.clone();
+                    }
                 });
             }
             app.notify(Some(&w.id), w.name.clone(), msg);

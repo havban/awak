@@ -5,7 +5,7 @@
 use std::process::Command;
 use std::sync::OnceLock;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::app::{Shared, Status, Workspace};
 
@@ -157,6 +157,97 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A key for Claude's question picker: text typed as is, or a named key.
+#[derive(Debug, PartialEq)]
+pub enum Key {
+    Text(String),
+    Named(&'static str),
+}
+
+/// The keys that answer Claude's AskUserQuestion picker in its terminal
+/// with `answers` (question → answer; picked options joined by ", ", as the
+/// chat's own answers are), per question. In the picker (tried with Claude
+/// Code 2.1) a number picks that option and goes on to the next question;
+/// the one after the last option is "Type something", where text goes,
+/// then Enter. In a multi-select one a number ticks an option without
+/// moving the cursor (on the first one); text goes on the row after the
+/// options, Submit is the row after that, and → goes on when nothing is
+/// typed. Submitting all is last (answer_question).
+pub fn question_keys(input: &Value, answers: &serde_json::Map<String, Value>) -> Vec<(String, Vec<Key>)> {
+    let mut out = vec![];
+    for q in input["questions"].as_array().into_iter().flatten() {
+        let mut keys = vec![];
+        let asked = q["question"].as_str().unwrap_or("").to_string();
+        let labels: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).collect();
+        let answer = answers.get(&asked).and_then(Value::as_str).unwrap_or("").trim();
+        if q["multiSelect"] == true {
+            let mut rest = vec![];
+            for part in answer.split(", ").map(str::trim).filter(|p| !p.is_empty()) {
+                match labels.iter().position(|l| *l == part) {
+                    Some(i) => keys.push(Key::Text((i + 1).to_string())),
+                    None => rest.push(part),
+                }
+            }
+            if rest.is_empty() {
+                keys.push(Key::Named("Right"));
+            } else {
+                keys.extend(labels.iter().map(|_| Key::Named("Down")));
+                keys.push(Key::Text(rest.join(", ")));
+                keys.push(Key::Named("Down"));
+                keys.push(Key::Named("Enter"));
+            }
+        } else {
+            match labels.iter().position(|l| *l == answer) {
+                Some(i) => keys.push(Key::Text((i + 1).to_string())),
+                None => {
+                    keys.push(Key::Text((labels.len() + 1).to_string()));
+                    keys.push(Key::Text(answer.to_string()));
+                    keys.push(Key::Named("Enter"));
+                }
+            }
+        }
+        out.push((asked, keys));
+    }
+    out
+}
+
+/// Waits (up to 4 s) until Claude's terminal shows `what`.
+fn wait_for_screen(id: &str, what: &str) -> bool {
+    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    for _ in 0..20 {
+        let screen = capture(id, 0).split_whitespace().collect::<Vec<_>>().join(" ");
+        if screen.contains(&what) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    false
+}
+
+/// Answers the question Claude's terminal shows (question_keys): each
+/// question's keys once it is on screen, then Submit. Blocking: seconds.
+pub fn answer_question(id: &str, input: &Value, answers: &serde_json::Map<String, Value>) -> anyhow::Result<()> {
+    let s = session(id);
+    let late = || anyhow::anyhow!("Claude's question did not take the answer; answer it in the terminal");
+    for (asked, keys) in question_keys(input, answers) {
+        if !wait_for_screen(id, &asked) {
+            return Err(late());
+        }
+        for k in keys {
+            match k {
+                Key::Text(t) => tmux().args(["send-keys", "-t", &s, "-l", "--", &t]).status()?,
+                Key::Named(n) => tmux().args(["send-keys", "-t", &s, n]).status()?,
+            };
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    if !wait_for_screen(id, "Submit answers") {
+        return Err(late());
+    }
+    tmux().args(["send-keys", "-t", &s, "-l", "1"]).status()?;
+    Ok(())
+}
+
 pub fn interrupt(id: &str) {
     let _ = tmux().args(["send-keys", "-t", &session(id), "Escape"]).status();
 }
@@ -177,6 +268,29 @@ pub fn attach_command(id: &str) -> (String, Vec<String>) {
 
 #[cfg(test)]
 mod rc_tests {
+    use super::{Key, question_keys};
+    use serde_json::json;
+
+    #[test]
+    fn keys_for_a_question() {
+        let input = json!({"questions": [
+            {"question": "Color?", "options": [{"label": "Red"}, {"label": "Green"}, {"label": "Blue"}]},
+            {"question": "Pet?", "options": [{"label": "Cat"}, {"label": "Dog"}]},
+            {"question": "Fruits?", "multiSelect": true, "options": [{"label": "Apple"}, {"label": "Banana"}, {"label": "Cherry"}]}]});
+        let answers = json!({"Color?": "Green", "Pet?": "Fish", "Fruits?": "Apple, Cherry"});
+        let k = |t: &str| Key::Text(t.into());
+        let keys: Vec<Vec<Key>> = question_keys(&input, answers.as_object().unwrap()).into_iter().map(|q| q.1).collect();
+        assert_eq!(
+            keys,
+            [vec![k("2")], vec![k("3"), k("Fish"), Key::Named("Enter")], vec![k("1"), k("3"), Key::Named("Right")]],
+            "a number picks; the one after the last is Type something; a multi-select ticks, then goes on"
+        );
+        let typed = json!({"Color?": "Red", "Pet?": "Cat", "Fruits?": "Apple, Mango"});
+        let keys = question_keys(&input, typed.as_object().unwrap()).pop().unwrap().1;
+        let down = Key::Named("Down");
+        assert_eq!(keys, [k("1"), Key::Named("Down"), Key::Named("Down"), Key::Named("Down"), k("Mango"), down, Key::Named("Enter")], "typed: down to its row, then Submit");
+    }
+
     #[test]
     fn finds_the_remote_control_link() {
         let screen = "  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01TXpgbnAvJ9YuhUkqR9mfiC\n───";

@@ -665,6 +665,31 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
         .find(|p| p["request_id"] == request_id)
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("no such request"))?;
+    // A question in a Remote Control terminal: answered with its keys.
+    if req["terminal"] == true {
+        let wid = id.to_string();
+        if decision == "deny" {
+            crate::term::interrupt(id);
+        } else {
+            let input = input.unwrap_or_else(|| req["input"].clone());
+            let answers = input["answers"].as_object().cloned().unwrap_or_default();
+            let a = app.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = crate::term::answer_question(&wid, &input, &answers) {
+                    a.record(&wid, json!({"type": "awak_note", "text": e.to_string()}));
+                }
+            });
+        }
+        app.record(id, json!({"type": "awak_perm_answer", "request_id": request_id, "decision": decision}));
+        app.update(id, |w| {
+            w.pending.retain(|p| p["request_id"] != request_id);
+            if w.pending.is_empty() && w.status == Status::Waiting {
+                w.status = Status::Working;
+                w.activity.clear();
+            }
+        });
+        return Ok(());
+    }
     let response = match decision {
         "deny" => json!({"behavior": "deny",
             "message": message.unwrap_or_else(|| "The user denied this action.".into())}),
