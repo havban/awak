@@ -1670,7 +1670,10 @@ impl Gui {
                 return Task::perform(async move { ops::connect_mcp(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, Msg::Created);
             }
             Msg::McpDismiss(id) => {
-                self.app.update(&id, |w| w.mcp_issues.clear());
+                self.app.update(&id, |w| {
+            let gone: Vec<String> = w.mcp_issues.drain(..).map(|(n, _)| n).collect();
+            w.mcp_dismissed.extend(gone);
+        });
             }
             Msg::TrustFolder(id, yes) => {
                 if !yes {
@@ -2473,7 +2476,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

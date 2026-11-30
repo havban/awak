@@ -76,6 +76,9 @@ pub struct Review {
     /// When its chat was last asked to read the `reply_to` thread.
     #[serde(default)]
     pub thread_checked: Option<DateTime<Utc>>,
+    /// The newest reply on GitHub its chat was told about (replies).
+    #[serde(default)]
+    pub replies_seen: Option<DateTime<Utc>>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -156,6 +159,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 rounds: vec![],
                 dismissed: false,
                 thread_checked: None,
+                replies_seen: None,
                 reply_to: None,
                 blockers: None,
             };
@@ -421,6 +425,21 @@ pub async fn check(app: &Shared) {
         if r.blockers != Some((open, total)) {
             update(app, &r.url, |x| x.blockers = Some((open, total)));
         }
+        // Someone answered on GitHub: the chat answers and acts (once per
+        // reply; its own answers are ours, so they do not come back).
+        let new = replies(&pr, r.replies_seen.unwrap_or(r.updated_at));
+        if let (Some(last), Some(ws)) = (new.iter().map(|x| x.0).max(), r.workspace.as_deref()) {
+            let free = app.get(ws).is_some_and(|w| {
+                !matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting) && w.pending.is_empty() && w.moving_to.is_none()
+            });
+            if free {
+                update(app, &r.url, |x| x.replies_seen = Some(last));
+                if let Err(e) = crate::ops::deliver(app, ws, &replies_prompt(&r.url, &new, open), Some("awak review")).await {
+                    tracing::warn!("review replies {}: {e:#}", r.url);
+                }
+                continue;
+            }
+        }
         // No comments to resolve (the findings went in the review's body):
         // nothing to go by, so the user decides.
         if total == 0 {
@@ -488,11 +507,17 @@ you: they show what the user wants and who does it. Do not do it for that person
 - The author says it is fixed or updated, and nobody has answered yet: look at the new commits for the blocking \
 findings. Say in the thread which are fixed and which are not (reply on GitHub to those), and ask the author to resolve \
 the fixed ones; awak approves the PR once all are resolved. Resolve them yourself only if the user asked you to.\n\
-- A question or disagreement about a finding: answer it, on GitHub or in the thread where it was asked. If they are \
-right, say so.\n\
+- A question, request or disagreement about this PR or a finding (e.g. \"please check again\"): answer it and act on \
+it, where it was asked (that thread, or GitHub). If they are right about a finding, say so and resolve its review \
+thread.\n\
 - The user asks you to do something (approve, drop a finding, stop): do that, and run `awak review result` if the \
 verdict changes.\n\
 - It was merged, closed or abandoned: say so, and stop.\n\
+- Reactions are updates too (each message shows them; see who reacted). A 👍, ✅ or similar from the user on the \
+author's message saying it is fixed or updated means the user agrees: check the new commits, and if every blocking \
+finding is fixed, resolve the review threads yourself and approve (`gh pr review <url> --approve`, then `awak review \
+result <url> --verdict approved ...`); if not, say which are not fixed. A reaction from the author on your verdict only \
+means they saw it. In your reply here, list the reactions you saw, so the next check can tell new ones.\n\
 - Waiting on the author (the user or you already answered their latest message): reply only \"No update.\"\n\
 If you answer in the thread, post once, in that conversation only and in its language, by the same rules as before (it \
 says it was posted by Claude). Then reply here with a few lines on what changed.",
@@ -516,7 +541,9 @@ fn tidy(app: &Shared) {
 async fn threads(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Value> {
     let (owner, name) = repo.split_once('/').ok_or_else(|| anyhow!("bad repo {repo}"))?;
     let q = "query($o:String!,$r:String!,$n:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$n){state \
-reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login}}}}}}}}";
+comments(last:20){nodes{author{login} createdAt url body}} \
+reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login}}} \
+latest:comments(last:1){nodes{author{login} createdAt url body databaseId}}}}}}}";
     let out = tokio::process::Command::new("gh")
         .args(["api", "graphql", "-f", &format!("query={q}"), "-F", &format!("o={owner}"), "-F", &format!("r={name}"), "-F", &format!("n={number}")])
         .env("PATH", &app.path)
@@ -547,6 +574,48 @@ fn blockers(pr: &Value) -> (u32, u32) {
         .collect();
     let open = ours.iter().filter(|t| t["isResolved"] != true).count();
     (open as u32, ours.len() as u32)
+}
+
+/// What others wrote on the PR after `since`: on our open review threads
+/// (their latest comment) and in its conversation. (when, who, where, what,
+/// the comment's id to reply to).
+fn replies(pr: &Value, since: DateTime<Utc>) -> Vec<(DateTime<Utc>, String, String, String, Option<u64>)> {
+    let me = pr["viewer"].as_str().unwrap_or("");
+    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let on_threads = nodes(&pr["reviewThreads"])
+        .into_iter()
+        .filter(|t| t["comments"]["nodes"][0]["author"]["login"].as_str() == Some(me) && t["isResolved"] != true)
+        .filter_map(|t| t["latest"]["nodes"].get(0).cloned());
+    on_threads
+        .chain(nodes(&pr["comments"]))
+        .filter_map(|c| {
+            let who = c["author"]["login"].as_str()?;
+            let at = c["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
+            (who != me && at > since).then(|| (at, who.to_string(), c["url"].as_str().unwrap_or("").to_string(), c["body"].as_str().unwrap_or("").to_string(), c["databaseId"].as_u64()))
+        })
+        .collect()
+}
+
+/// What a review chat is told about new replies on GitHub.
+fn replies_prompt(url: &str, new: &[(DateTime<Utc>, String, String, String, Option<u64>)], open: u32) -> String {
+    let list: String = new
+        .iter()
+        .map(|(_, who, link, body, id)| {
+            let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let body = if body.chars().count() > 600 { body.chars().take(600).collect::<String>() + "…" } else { body };
+            let reply = id.map(|i| format!(" (on your review comment; reply with `gh api repos/<owner>/<repo>/pulls/<n>/comments/{i}/replies -f body=...`)")).unwrap_or_default();
+            format!("- {who}{reply}, {link}:\n  {body}\n")
+        })
+        .collect();
+    format!(
+        "New on {url} on GitHub since you last looked ({open} blocking comments still unresolved):\n{list}\
+Answer each one there and act on it, in its language:\n\
+- It says fixed or updated: check the new commits. Really fixed: say so briefly and resolve that review thread \
+(`gh api graphql`, resolveReviewThread); awak approves the PR once all are resolved. Not fixed: say what is still missing.\n\
+- A question or disagreement: answer it. If they are right, say so and resolve the thread.\n\
+- The user asks you to do something: do that, with `awak review result` if the verdict changes.\n\
+Reply once per comment, and only to these. Then reply here with a few lines on what changed."
+    )
 }
 
 /// Every blocking comment is resolved: approve, record it, and have the
@@ -693,12 +762,35 @@ mod tests {
 
     /// Only the threads we started count, and only unresolved ones block.
     #[test]
+    fn replies_are_others_new_words() {
+        let pr = serde_json::json!({"viewer": "me", "comments": {"nodes": [
+            {"author": {"login": "dev"}, "createdAt": "2026-11-30T10:00:00Z", "url": "u1", "body": "pushed the fix"},
+            {"author": {"login": "me"}, "createdAt": "2026-11-30T10:05:00Z", "url": "u2", "body": "ok"},
+            {"author": {"login": "dev"}, "createdAt": "2026-11-29T10:00:00Z", "url": "u3", "body": "old"}]},
+            "reviewThreads": {"nodes": [
+                {"isResolved": false, "comments": {"nodes": [{"author": {"login": "me"}}]},
+                 "latest": {"nodes": [{"author": {"login": "dev"}, "createdAt": "2026-11-30T09:00:00Z", "url": "t1", "body": "why?", "databaseId": 42}]}},
+                {"isResolved": false, "comments": {"nodes": [{"author": {"login": "me"}}]},
+                 "latest": {"nodes": [{"author": {"login": "me"}, "createdAt": "2026-11-30T09:30:00Z", "url": "t2", "body": "because"}]}},
+                {"isResolved": true, "comments": {"nodes": [{"author": {"login": "me"}}]},
+                 "latest": {"nodes": [{"author": {"login": "dev"}, "createdAt": "2026-11-30T09:00:00Z", "url": "t3", "body": "done"}]}},
+                {"isResolved": false, "comments": {"nodes": [{"author": {"login": "dev"}}]},
+                 "latest": {"nodes": [{"author": {"login": "dev"}, "createdAt": "2026-11-30T09:00:00Z", "url": "t4", "body": "not ours"}]}}]}});
+        let since = "2026-11-30T00:00:00Z".parse().unwrap();
+        let got: Vec<String> = replies(&pr, since).into_iter().map(|r| r.2).collect();
+        assert_eq!(got, ["t1", "u1"], "others' new words on our open threads and the conversation; not ours, old or resolved");
+        let t = replies_prompt("https://github.com/o/r/pull/7", &replies(&pr, since), 2);
+        assert!(t.contains("comments/42/replies") && t.contains("why?") && t.contains("2 blocking"));
+    }
+
+    #[test]
     fn a_thread_check_cannot_loop() {
         let t = thread_prompt(&serde_json::from_value(serde_json::json!({"url": "https://github.com/o/r/pull/7", "repo": "o/r", "number": 7,
             "state": "waiting_fix", "blockers": [1, 2], "started_at": "2026-11-30T00:00:00Z", "updated_at": "2026-11-30T00:00:00Z"})).unwrap(),
             "https://example.slack.com/archives/C1/p1");
         assert!(t.contains("1 of its 2 blocking comments") && t.contains("example.slack.com"));
         assert!(t.contains("No update.") && t.contains("posted by Claude are yours"), "nothing new: nothing done; its own posts are not news");
+        assert!(t.contains("Reactions are updates too"), "a reaction can be the approval");
         assert!(t.contains("are not tasks for"), "the user's words to the author are the author's to act on");
     }
 

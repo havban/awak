@@ -541,7 +541,10 @@ async fn mcp_fix(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<M
         let w = ops::connect_mcp(&web.app, &id).await.map_err(bad)?;
         return Ok(Json(serde_json::to_value(w).unwrap_or_default()));
     }
-    web.app.update(&id, |w| w.mcp_issues.clear());
+    web.app.update(&id, |w| {
+            let gone: Vec<String> = w.mcp_issues.drain(..).map(|(n, _)| n).collect();
+            w.mcp_dismissed.extend(gone);
+        });
     Ok(Json(Value::Null))
 }
 

@@ -119,6 +119,9 @@ pub struct Workspace {
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_issues: Vec<(String, String)>,
+    /// MCP servers the user said "Not now" to here: not shown again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_dismissed: Vec<String>,
     /// Why Claude could not go on (the usage limit, sign-in, billing, an API
     /// error, a crash), for the sidebar; cleared by the next message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,8 +208,11 @@ pub fn chat_topics(app: &App, id: &str) -> String {
 /// "drive" of Google Drive) is in it.
 pub fn mcp_relevant(name: &str, about: &str) -> bool {
     let n = mcp_name(name).to_lowercase();
-    let words: Vec<&str> = n.split_whitespace().filter(|w| w.len() >= 4 && *w != "claude" && *w != "google").collect();
-    about.contains(&n) || words.iter().any(|w| about.contains(w)) || (n == "teams" && about.contains("microsoft"))
+    // Whole words, and not the generic ones ("docs" of Google Docs is any
+    // documentation).
+    let said: std::collections::HashSet<&str> = about.split(|c: char| !c.is_alphanumeric()).collect();
+    let words: Vec<&str> = n.split_whitespace().filter(|w| w.len() >= 4 && !["claude", "google", "docs", "sheets", "slides", "mail", "chat"].contains(w)).collect();
+    about.contains(&n) || words.iter().any(|w| said.contains(w)) || (n == "teams" && said.contains("microsoft"))
 }
 
 /// What is wrong with an MCP server in a chat, and how to connect it:
