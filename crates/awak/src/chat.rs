@@ -345,7 +345,7 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
         return;
     }
     let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
-    let Some(to) = app.fresh_account(&from) else {
+    let Some(to) = app.fresh_account_for(&from, &app.needs(id)) else {
         app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit, and so has every other account: wait for a reset.", name(&from))}));
         return;
     };
@@ -830,6 +830,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // post-to link name them): connectors never connected
                 // (Gmail, say) report "needs-auth" every time.
                 let about = crate::app::chat_topics(app, id);
+                app.note_connectors(app.get(id).and_then(|w| w.account).as_deref(), &v["mcp_servers"]);
                 let dismissed = app.get(id).map(|w| w.mcp_dismissed).unwrap_or_default();
                 let mut issues: Vec<(String, String)> = v["mcp_servers"]
                     .as_array()
@@ -1223,7 +1224,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // failed); this Claude stays until the move stops it.
             let moving_on = app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) && {
                 let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-                app.settings().auto_switch_account && app.fresh_account(&from).is_some()
+                app.settings().auto_switch_account && app.fresh_account_for(&from, &app.needs(id)).is_some()
             };
             if moving_on {
                 app.update(id, |w| {
@@ -1273,7 +1274,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             if let Some(w) = app.get(id).filter(|w| !w.oneshot && w.moving_to.is_none()) {
                 let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
                 if app.settings().auto_switch_account && app.at_cap(&from) {
-                    if let Some(to) = app.fresh_account(&from) {
+                    if let Some(to) = app.fresh_account_for(&from, &app.needs(id)) {
                         let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
                         app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(&from), app.cap(&from) * 100.0, name(&to))}));
                         let (a, id) = (app.clone(), id.to_string());
@@ -1582,6 +1583,19 @@ mod tests {
         app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
         app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.2, later)), seven_day: None });
         assert_eq!(app.fresh_account("default").as_deref(), Some("work"));
+        // A chat that works in Slack: the account where Slack is connected,
+        // though it has less room; not yet seen counts over missing.
+        let servers = |slack: &str| serde_json::json!([{"name": "claude.ai Slack", "status": slack}, {"name": "claude.ai Gmail", "status": "needs-auth"}]);
+        app.note_connectors(Some("work"), &servers("needs-auth"));
+        assert_eq!(app.fresh_account_for("default", &["slack"]).as_deref(), Some("home"), "unknown beats missing");
+        app.note_connectors(Some("home"), &servers("connected"));
+        assert_eq!(app.has_connector("home", "slack"), Some(true));
+        assert_eq!(app.fresh_account_for("default", &["slack"]).as_deref(), Some("home"));
+        assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"), "no needs: the most room");
+        assert_eq!(app.resolve_account_for("auto", &["slack"]), "home");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("connectors.json")).unwrap()).unwrap();
+        assert_eq!(saved["home"]["claude.ai Slack"], "connected", "kept across restarts");
+        app.connectors.lock().unwrap().clear();
         let now = chrono::Utc::now();
         app.insert(Workspace {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,

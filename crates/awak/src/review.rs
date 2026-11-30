@@ -193,7 +193,7 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
                 name: Some(format!("review {}#{number}", repo.rsplit('/').next().unwrap_or(&repo))),
                 cwd: chat_dir(app)?,
                 kind: Some(crate::app::Kind::Chat),
-                account: Some(app.settings().review_account).filter(|a| !a.trim().is_empty()),
+                account: Some(review_account(app, reply_to.as_deref())),
                 ..Default::default()
             })
             .await?;
@@ -218,6 +218,17 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
 /// How to post to the Slack or Teams link: a tool if there is one, else
 /// the user's browser, only in the conversation the link opens (checked
 /// before sending), else the link opened with the message on the clipboard.
+/// The account a new review chat starts on (Settings): with "auto", one
+/// where the thread's app (Slack, Teams) is connected, if awak has seen one.
+fn review_account(app: &Shared, reply_to: Option<&str>) -> String {
+    let s = app.settings();
+    let wanted = if s.review_account.trim().is_empty() { s.account.clone() } else { s.review_account.clone() };
+    let link = reply_to.unwrap_or("").to_lowercase();
+    let words: Vec<&str> = link.split(|c: char| !c.is_alphanumeric()).collect();
+    let needs: Vec<&str> = ["slack", "teams"].into_iter().filter(|n| words.contains(n)).collect();
+    app.resolve_account_for(wanted.trim(), &needs)
+}
+
 /// How a review chat runs commands, so awak allows its steps without asking
 /// (readonly::review_ok).
 const REVIEW_SHELL: &str = "Shell commands: run each gh or awak command on its own, with the values written out (the repo, \

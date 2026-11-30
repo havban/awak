@@ -415,6 +415,10 @@ pub struct App {
     pub usages: Mutex<HashMap<String, Usage>>,
     /// Accounts that hit their usage limit, until when (Unix seconds).
     pub limited: Mutex<HashMap<String, i64>>,
+    /// The MCP servers (connectors) each account had when a chat last
+    /// started on it: account id → server name → status ("connected",
+    /// "needs-auth", "failed"…).
+    pub connectors: Mutex<HashMap<String, HashMap<String, String>>>,
     pub rag: crate::rag::Rag,
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
@@ -453,6 +457,7 @@ impl App {
         let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
         let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
         let usages: HashMap<String, Usage> = read_json(&data.join("usage.json")).unwrap_or_default();
+        let connectors = read_json(&data.join("connectors.json")).unwrap_or_default();
         let commands = crate::complete::load(&data);
         let (tx, _) = broadcast::channel(1024);
         Ok(App {
@@ -468,6 +473,7 @@ impl App {
             usage: Mutex::new(None),
             usages: Mutex::new(usages),
             limited: Mutex::new(HashMap::new()),
+            connectors: Mutex::new(connectors),
             rag: crate::rag::Rag::default(),
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
@@ -704,9 +710,18 @@ impl App {
     /// most of its 5-hour window left, then its weekly window. Accounts that
     /// never reported usage count as fresh.
     pub fn resolve_account(&self, wanted: &str) -> String {
-        let all = self.accounts();
+        self.resolve_account_for(wanted, &[])
+    }
+
+    /// resolve_account for a chat that needs these connectors (needs): with
+    /// "auto", only accounts that suit it best (fit) are picked from.
+    pub fn resolve_account_for(&self, wanted: &str, needs: &[&str]) -> String {
+        let mut all = self.accounts();
         if wanted != AUTO_ACCOUNT {
             return if all.iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
+        }
+        if let Some(best) = all.iter().map(|a| self.fit(&a.id, needs)).max() {
+            all.retain(|a| self.fit(&a.id, needs) == best);
         }
         // The most room left under its cap (then the week); all past their
         // caps: the least used.
@@ -755,16 +770,74 @@ impl App {
     /// most of its 5-hour window left (then its week), leaving out `from`,
     /// accounts at their limit and ones nearly used up. None: no other.
     pub fn fresh_account(&self, from: &str) -> Option<String> {
+        self.fresh_account_for(from, &[])
+    }
+
+    /// fresh_account for a chat that needs these connectors (needs): first
+    /// the accounts known to have them all, then those not seen yet, then
+    /// the rest.
+    pub fn fresh_account_for(&self, from: &str, needs: &[&str]) -> Option<String> {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
         self.accounts()
             .into_iter()
             .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
-            .map(|a| (self.room(&a.id), self.used(&a.id).1, a.id))
+            .map(|a| (self.fit(&a.id, needs), self.room(&a.id), self.used(&a.id).1, a.id))
             // Room under its cap (and under the limit), and week left.
-            .filter(|(room, week, id)| *room > 0.0 && self.used(id).0 < 0.97 && *week < 0.99)
-            .max_by(|x, y| (x.0, -x.1).partial_cmp(&(y.0, -y.1)).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|x| x.2)
+            .filter(|(_, room, week, id)| *room > 0.0 && self.used(id).0 < 0.97 && *week < 0.99)
+            .max_by(|x, y| (x.0, x.1, -x.2).partial_cmp(&(y.0, y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|x| x.3)
+    }
+
+    /// Notes the connectors an account had when a chat started on it (the
+    /// init message's mcp_servers).
+    pub fn note_connectors(&self, account: Option<&str>, servers: &Value) {
+        let id = account.filter(|a| !a.is_empty()).unwrap_or(DEFAULT_ACCOUNT).to_string();
+        let now: HashMap<String, String> = servers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["name"].as_str()?.to_string(), m["status"].as_str()?.to_string())))
+            .collect();
+        let all = {
+            let mut c = self.connectors.lock().unwrap();
+            if c.get(&id) == Some(&now) {
+                return;
+            }
+            c.insert(id, now);
+            c.clone()
+        };
+        write_json(&self.data.join("connectors.json"), &all);
+    }
+
+    /// Whether an account has a connector (slack, teams): Some(true) if one
+    /// by that name was connected when a chat last started there, None if
+    /// no chat has started there yet.
+    pub fn has_connector(&self, account: &str, what: &str) -> Option<bool> {
+        let c = self.connectors.lock().unwrap();
+        let servers = c.get(account)?;
+        Some(servers.iter().any(|(name, status)| status == "connected" && mcp_name(name).to_lowercase().contains(what)))
+    }
+
+    /// How well an account suits a chat that needs `needs`: 2 all known
+    /// connected, 1 not known yet, 0 one is missing there.
+    fn fit(&self, account: &str, needs: &[&str]) -> u8 {
+        let known: Vec<Option<bool>> = needs.iter().map(|n| self.has_connector(account, n)).collect();
+        if known.iter().any(|k| *k == Some(false)) {
+            0
+        } else if known.iter().all(|k| *k == Some(true)) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The chat apps (slack, teams) a chat works with: its review's thread,
+    /// or named in its last prompts.
+    pub fn needs(&self, id: &str) -> Vec<&'static str> {
+        let about = chat_topics(self, id);
+        let said: std::collections::HashSet<&str> = about.split(|c: char| !c.is_alphanumeric()).collect();
+        ["slack", "teams"].into_iter().filter(|n| said.contains(n)).collect()
     }
 
     /// Stores an account's plan usage as Claude reported it.
