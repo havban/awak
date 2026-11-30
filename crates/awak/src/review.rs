@@ -414,6 +414,9 @@ pub async fn run(app: Shared) {
         if let Err(e) = ensure_daily_log(&app).await {
             tracing::warn!("daily review log: {e:#}");
         }
+        if let Err(e) = ensure_inbox(&app).await {
+            tracing::warn!("review requests: {e:#}");
+        }
         tidy(&app);
         watch_threads(&app).await;
         if n % 5 == 0 {
@@ -679,16 +682,66 @@ const LOG_CHAT: &str = "review-log";
 pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
     let s = app.settings();
     let project = if s.review_log { s.jira_project.trim().to_uppercase() } else { String::new() };
-    let existing = app.schedules.lock().unwrap().iter().find(|x| x.name == LOG_SCHEDULE).cloned();
     if project.is_empty() {
-        if existing.as_ref().is_some_and(|x| x.enabled) {
-            app.schedules.lock().unwrap().iter_mut().filter(|x| x.name == LOG_SCHEDULE).for_each(|x| x.enabled = false);
-            app.save_schedules();
-        }
+        disable_schedule(app, LOG_SCHEDULE);
         return Ok(());
     }
+    let ws = scheduled_chat(app, LOG_CHAT).await?;
+    let (h, m) = s.review_log_time.split_once(':').unwrap_or(("17", "30"));
+    let cron = format!("{} {} * * 1-5", m.trim().parse::<u32>().unwrap_or(30), h.trim().parse::<u32>().unwrap_or(17));
+    set_schedule(app, LOG_SCHEDULE, &ws.id, cron, daily_prompt(&project));
+    Ok(())
+}
+
+pub const INBOX_SCHEDULE: &str = "Review requests";
+const INBOX_CHAT: &str = "review-inbox";
+
+/// Settings: Slack and Teams are checked now and then for PR reviews asked
+/// of the user, each started as a review (`awak review request`).
+pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
+    let s = app.settings();
+    if !s.review_inbox {
+        disable_schedule(app, INBOX_SCHEDULE);
+        return Ok(());
+    }
+    let ws = scheduled_chat(app, INBOX_CHAT).await?;
+    let every = s.review_inbox_minutes.clamp(5, 24 * 60);
+    let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).min(23)) };
+    set_schedule(app, INBOX_SCHEDULE, &ws.id, cron, inbox_prompt(&s.review_inbox_where));
+    Ok(())
+}
+
+fn inbox_prompt(where_: &str) -> String {
+    let look = if where_.trim().is_empty() {
+        "Slack and Microsoft Teams (whichever the user has)".to_string()
+    } else {
+        where_.trim().to_string()
+    };
+    format!(
+        "Check {look} for GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
+the user, messages that mention them, and threads they are in where someone asks them for a review, with a \
+github.com/<owner>/<repo>/pull/<n> link. Read with a Slack or Teams tool if you have one, else in the user's browser in \
+new tabs that you close afterwards; only read, never post or react here.\n\
+First run `awak review list`: the PRs there are already submitted to Reviews (open, done or dismissed); skip them \
+without reading further.\n\
+For each new request run `awak review request <PR link> --reply-to <link to that message or thread>` (its permalink, \
+so the review answers there). awak skips PRs it already has, so a request you saw before is fine to pass again. Leave out \
+PRs that are merged or closed (`gh pr view <link> --json state`) and ones the user wrote. Not a review request: a PR \
+only mentioned, shared for information, or asked of someone else.\n\
+If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
+in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Review requests: <what to \
+connect, e.g. sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier \
+replies here show it), not at every check.\n\
+Then reply with one line per PR: started, or already there. Nothing found: reply only \"No new review requests.\"\n\
+{REVIEW_SHELL}"
+    )
+}
+
+/// A chat for one of awak's own schedules (the daily log, the review
+/// requests), in the reviews folder.
+async fn scheduled_chat(app: &Shared, name: &str) -> anyhow::Result<crate::app::Workspace> {
     let dir = chat_dir(app)?;
-    let ws = match app.resolve(LOG_CHAT) {
+    let ws = match app.resolve(name) {
         // Made in the home folder before: moved, idle, to start fresh there
         // (each run stands alone).
         Some(w) if w.cwd != dir && matches!(w.status, crate::app::Status::Idle | crate::app::Status::Stopped | crate::app::Status::Error) => {
@@ -702,7 +755,7 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
         Some(w) => w,
         None => {
             crate::ops::create(app, crate::ops::NewWs {
-                name: Some(LOG_CHAT.into()),
+                name: Some(name.into()),
                 cwd: dir.clone(),
                 kind: Some(crate::app::Kind::Chat),
                 permission_mode: Some("auto".into()),
@@ -711,33 +764,58 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
             .await?
         }
     };
-    if !ws.review {
-        app.update(&ws.id, |x| x.review = true);
+    if !ws.review || !ws.chrome {
+        app.update(&ws.id, |x| {
+            x.review = true;
+            x.chrome = true;
+        });
     }
-    let (h, m) = s.review_log_time.split_once(':').unwrap_or(("17", "30"));
-    let cron = format!("{} {} * * 1-5", m.trim().parse::<u32>().unwrap_or(30), h.trim().parse::<u32>().unwrap_or(17));
-    let prompt = daily_prompt(&project);
-    let changed = existing.as_ref().is_none_or(|x| x.cron != cron || x.prompt != prompt || x.workspace != ws.id || !x.enabled);
-    if changed {
-        let sched = crate::sched::Schedule {
-            id: existing.as_ref().map_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string(), |x| x.id.clone()),
-            name: LOG_SCHEDULE.into(),
-            next_run: crate::sched::next_after(&cron, Utc::now()),
-            cron,
-            workspace: ws.id,
-            prompt,
-            enabled: true,
-            last_run: existing.as_ref().and_then(|x| x.last_run),
-            last_error: None,
-        };
-        {
-            let mut list = app.schedules.lock().unwrap();
-            list.retain(|x| x.name != LOG_SCHEDULE);
-            list.push(sched);
-        }
+    Ok(ws)
+}
+
+fn set_schedule(app: &Shared, name: &str, ws: &str, cron: String, prompt: String) {
+    let existing = app.schedules.lock().unwrap().iter().find(|x| x.name == name).cloned();
+    let changed = existing.as_ref().is_none_or(|x| x.cron != cron || x.prompt != prompt || x.workspace != ws || !x.enabled);
+    if !changed {
+        return;
+    }
+    let sched = crate::sched::Schedule {
+        id: existing.as_ref().map_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string(), |x| x.id.clone()),
+        name: name.into(),
+        next_run: crate::sched::next_after(&cron, Utc::now()),
+        cron,
+        workspace: ws.to_string(),
+        prompt,
+        enabled: true,
+        last_run: existing.as_ref().and_then(|x| x.last_run),
+        last_error: None,
+    };
+    {
+        let mut list = app.schedules.lock().unwrap();
+        list.retain(|x| x.name != name);
+        list.push(sched);
+    }
+    app.save_schedules();
+}
+
+fn disable_schedule(app: &Shared, name: &str) {
+    let on = app.schedules.lock().unwrap().iter().any(|x| x.name == name && x.enabled);
+    if on {
+        app.schedules.lock().unwrap().iter_mut().filter(|x| x.name == name).for_each(|x| x.enabled = false);
         app.save_schedules();
     }
-    Ok(())
+}
+
+/// A review asked of the user (the review requests chat): started like
+/// "+ Review", unless awak already has that PR (in Reviews, its history, or
+/// dismissed). None: it had it.
+pub async fn request(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::Result<Option<crate::app::Workspace>> {
+    let (repo, number) = parse_pr(url.trim()).ok_or_else(|| anyhow!("not a GitHub pull request link: {url}"))?;
+    let canonical = format!("https://github.com/{repo}/pull/{number}");
+    if load(app).iter().any(|r| r.url == canonical) {
+        return Ok(None);
+    }
+    open(app, &canonical, reply_to).await.map(Some)
 }
 
 fn daily_prompt(project: &str) -> String {
@@ -849,6 +927,27 @@ mod tests {
         assert!(report(&app).is_none(), "logged: not again");
         result(&app, "https://github.com/a/c/pull/10", "own", 1, "My own PR").await.unwrap();
         assert!(report(&app).unwrap().starts_with("1 review rounds on 1 pull requests"));
+
+        // A review asked of the user that awak already has (even approved):
+        // not started again.
+        assert!(request(&app, "https://github.com/a/b/pull/7/files", Some("https://x.slack.com/archives/C1/p2".into())).await.unwrap().is_none());
+        assert_eq!(load(&app).iter().filter(|r| r.url == "https://github.com/a/b/pull/7").count(), 1);
+
+        // Auto review on: a schedule every 5 minutes in its own chat; off: paused.
+        let mut st = app.settings();
+        st.review_inbox = true;
+        app.save_settings(st.clone());
+        ensure_inbox(&app).await.unwrap();
+        let sched = app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).cloned().unwrap();
+        assert_eq!((sched.cron.as_str(), sched.enabled), ("*/5 * * * *", true));
+        assert!(sched.prompt.contains("awak review request") && sched.prompt.contains("awak review list") && sched.prompt.contains("awak notify"));
+        let chat = app.get(&sched.workspace).unwrap();
+        assert_eq!(chat.name, INBOX_CHAT);
+        assert!(chat.review, "its steps are allowed as a review's");
+        st.review_inbox = false;
+        app.save_settings(st);
+        ensure_inbox(&app).await.unwrap();
+        assert!(!app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).unwrap().enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

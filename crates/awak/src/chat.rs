@@ -1582,7 +1582,7 @@ mod tests {
         let later = chrono::Utc::now().timestamp() + 3600;
         app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
         app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.2, later)), seven_day: None });
-        assert_eq!(app.fresh_account("default").as_deref(), Some("work"));
+        assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"));
         // A chat that works in Slack: the account where Slack is connected,
         // though it has less room; not yet seen counts over missing.
         let servers = |slack: &str| serde_json::json!([{"name": "claude.ai Slack", "status": slack}, {"name": "claude.ai Gmail", "status": "needs-auth"}]);
@@ -1617,7 +1617,7 @@ mod tests {
         assert_eq!(w.problem, None);
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         assert!(log.contains("moving to WORK"), "it says so");
-        assert_eq!(app.fresh_account("work").as_deref(), Some("home"), "the limited one is left out");
+        assert_eq!(app.fresh_account_for("work", &[]).as_deref(), Some("home"), "the limited one is left out");
         stop(&app, "w1");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1712,10 +1712,10 @@ mod tests {
         assert!(app.at_cap("work") && !app.at_cap("jobs") && !app.at_cap("default"));
         // Room: default 0.50, jobs 0.05, work none.
         assert_eq!(app.resolve_account("auto"), "default");
-        assert_eq!(app.fresh_account("work").as_deref(), Some("default"));
+        assert_eq!(app.fresh_account_for("work", &[]).as_deref(), Some("default"));
         app.set_usage(Some("jobs"), usage(0.71));
         app.set_usage(Some("default"), usage(0.98));
-        assert_eq!(app.fresh_account("work"), None, "every other one is past its cap or nearly used up");
+        assert_eq!(app.fresh_account_for("work", &[]), None, "every other one is past its cap or nearly used up");
         app.set_usage(Some("default"), usage(0.5));
 
         let now = chrono::Utc::now();

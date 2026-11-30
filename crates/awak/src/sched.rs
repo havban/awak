@@ -60,6 +60,12 @@ pub async fn run(app: Shared) {
             continue;
         }
         for s in due {
+            // Still checking from last time: this check is skipped, not queued.
+            if s.name == crate::review::INBOX_SCHEDULE
+                && app.get(&s.workspace).is_some_and(|w| matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting) || !w.pending.is_empty())
+            {
+                continue;
+            }
             let res = crate::ops::deliver(&app, &s.workspace, &s.prompt, Some(&format!("schedule {}", s.name))).await;
             let err = res.err().map(|e| e.to_string());
             if let Some(e) = &err {

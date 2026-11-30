@@ -27,6 +27,13 @@
   const currentReviews = $derived(shownReviews.filter(open))
   const oldReviews = $derived(shownReviews.filter((r) => !open(r)))
   let showOldReviews = $state(false)
+  /** Auto review on or off (Settings: review requests). */
+  async function toggleAuto() {
+    if (!s.settings) return
+    const on = !s.settings.review_inbox
+    const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, review_inbox: on }))
+    if (r !== undefined) s.settings = { ...s.settings, review_inbox: on }
+  }
   /** The chats under Reviews that are no single review's: the daily log. */
   const reviewChats = $derived(s.workspaces.filter((w) => w.review && !w.archived && !s.reviews.some((r) => r.workspace === w.id && !r.dismissed)))
   let reviewUrl = $state<string | null>(null)
@@ -177,6 +184,10 @@
     <div class="section">
       <span>Reviews</span>
       <span class="grow"></span>
+      <!-- Auto review: Slack and Teams are checked for PRs you are asked to review. -->
+      <button class="ghost small auto" class:on={s.settings?.review_inbox}
+        title={s.settings?.review_inbox ? 'Auto review is on: awak looks in Slack and Teams for PRs you are asked to review and starts each here, answering in that thread. Click to turn it off.' : 'Auto review is off. Click to have awak look in Slack and Teams for PRs you are asked to review, and start each here.'}
+        onclick={toggleAuto}><i></i>Auto</button>
       <button class="ghost small" onclick={() => (reviewUrl = reviewUrl === null ? '' : null)}>+ Review</button>
     </div>
     {#if reviewUrl !== null}
@@ -410,6 +421,8 @@
     color: var(--muted);
     padding: 12px 8px 4px;
   }
+  .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
+  .auto.on i { background: var(--green, #4caf7a); }
   .section button {
     text-transform: none;
     letter-spacing: 0;

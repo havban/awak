@@ -107,6 +107,8 @@ pub enum Msg {
     ReviewReply(String),
     ReviewOpen,
     ReviewDismiss(String),
+    /// Auto review (Settings: review requests) on or off.
+    AutoReview(bool),
     ToggleOldReviews,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
@@ -554,6 +556,9 @@ pub enum SettingsField {
     ReviewLog(bool),
     ReviewLogTime(String),
     ReviewThreadMinutes(String),
+    ReviewInbox(bool),
+    ReviewInboxMinutes(String),
+    ReviewInboxWhere(String),
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
@@ -1528,6 +1533,13 @@ impl Gui {
                     SettingsField::JiraForJobs(on) => s.jira_for_jobs = on,
                     SettingsField::ReviewLog(on) => s.review_log = on,
                     SettingsField::ReviewLogTime(v) => s.review_log_time = v,
+                    SettingsField::ReviewInbox(on) => s.review_inbox = on,
+                    SettingsField::ReviewInboxMinutes(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.review_inbox_minutes = n;
+                        }
+                    }
+                    SettingsField::ReviewInboxWhere(v) => s.review_inbox_where = v,
                     SettingsField::ReviewThreadMinutes(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.review_thread_minutes = n;
@@ -2211,6 +2223,18 @@ impl Gui {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });
+            }
+            Msg::AutoReview(on) => {
+                let mut s = self.app.settings();
+                s.review_inbox = on;
+                self.settings.review_inbox = on;
+                self.app.save_settings(s);
+                let every = self.settings.review_inbox_minutes.max(5);
+                return Task::done(Msg::Toast(if on {
+                    format!("Auto review on: every {every} minutes awak looks in Slack and Teams for PRs you are asked to review, and starts each here.")
+                } else {
+                    "Auto review off.".into()
+                }));
             }
             Msg::ReviewDismiss(url) => {
                 if let Err(e) = crate::review::dismiss(&self.app, &url) {

@@ -218,6 +218,14 @@ enum ReviewCmd {
         #[arg(long, default_value = "")]
         summary: String,
     },
+    /// Start reviewing a PR someone asked you to review, like "+ Review"
+    /// (skipped if awak already has it). --reply-to: the Slack or Teams
+    /// message or thread to answer in.
+    Request {
+        url: String,
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
     /// The reviews and their state.
     List {
         #[arg(long)]
@@ -606,6 +614,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 match r["state"].as_str() {
                     Some("waiting_fix") => println!("Recorded. awak watches the blocking comments on {} and approves the PR once the author has resolved them all; no review again.", r["url"].as_str().unwrap_or("")),
                     _ => println!("Recorded."),
+                }
+            }
+            ReviewCmd::Request { url, reply_to } => {
+                let r = call(json!({"op": "review", "do": "request", "url": url, "reply_to": reply_to})).await?;
+                match r.as_str() {
+                    Some(chat) => println!("Started: {url} is in Reviews ({chat})."),
+                    None => println!("Already there: awak has {url} (in Reviews or its history)."),
                 }
             }
             ReviewCmd::List { json } => {

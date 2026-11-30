@@ -353,6 +353,29 @@ impl Gui {
         let head = row![
             container(muted("REVIEWS").size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 }),
             space().width(Length::Fill),
+            {
+                // Auto review: Slack and Teams are checked for reviews asked
+                // of you (review::ensure_inbox).
+                let on = self.app.settings().review_inbox;
+                iced::widget::tooltip(
+                    button(row![text("●").size(11).color(if on { GREEN } else { MUTED }), text("Auto").size(12)].spacing(4).align_y(Alignment::Center))
+                        .padding([2, 8])
+                        .style(btn("ghost"))
+                        .on_press(Msg::AutoReview(!on)),
+                    container(
+                        text(if on {
+                            "Auto review is on: awak looks in Slack and Teams for PRs you are asked to review and starts each here, answering in that thread. Click to turn it off."
+                        } else {
+                            "Auto review is off. Click to have awak look in Slack and Teams for PRs you are asked to review, and start each here."
+                        })
+                        .size(12),
+                    )
+                    .padding([4, 8])
+                    .max_width(300)
+                    .style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Bottom,
+                )
+            },
             button(text("+ Review").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ReviewBox(if self.review_box.is_some() { None } else { Some(String::new()) })),
         ]
         .align_y(Alignment::End);
@@ -2144,6 +2167,24 @@ impl Gui {
             ]
             .spacing(12)
             .align_y(Alignment::End),
+            row![
+                iced::widget::checkbox(s.review_inbox)
+                    .label("Review requests: look in Slack and Teams for PRs I am asked to review, and start each in Reviews, every")
+                    .on_toggle(|on| Msg::SetField(SettingsField::ReviewInbox(on)))
+                    .text_size(14),
+                iced::widget::text_input("30", &s.review_inbox_minutes.to_string())
+                    .on_input(|v| Msg::SetField(SettingsField::ReviewInboxMinutes(v)))
+                    .size(13.5)
+                    .padding([3, 6])
+                    .width(50),
+                text("minutes").size(14),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            iced::widget::text_input("where to look (optional): e.g. Slack DMs and #code-review, Teams chats", &s.review_inbox_where)
+                .on_input(|v| Msg::SetField(SettingsField::ReviewInboxWhere(v)))
+                .size(13.5)
+                .padding([4, 8]),
             row![
                 text("While a review waits for fixes, read its Slack or Teams thread and act on what is new, every").size(14),
                 iced::widget::text_input("30", &s.review_thread_minutes.to_string())

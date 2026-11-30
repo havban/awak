@@ -316,6 +316,13 @@ pub struct Settings {
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
+    /// Look in Slack and Teams for PR reviews asked of the user, and start
+    /// each as a review (review::ensure_inbox).
+    pub review_inbox: bool,
+    /// How often (minutes).
+    pub review_inbox_minutes: u32,
+    /// Where to look (channels, chats), in words; empty: everywhere.
+    pub review_inbox_where: String,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
 }
@@ -353,6 +360,9 @@ impl Default for Settings {
             review_account: String::new(),
             chrome_in_chats: false,
             review_thread_minutes: 30,
+            review_inbox: false,
+            review_inbox_minutes: 5,
+            review_inbox_where: String::new(),
         }
     }
 }
@@ -769,13 +779,8 @@ impl App {
     /// The account to move to when `from` hit its limit: the one with the
     /// most of its 5-hour window left (then its week), leaving out `from`,
     /// accounts at their limit and ones nearly used up. None: no other.
-    pub fn fresh_account(&self, from: &str) -> Option<String> {
-        self.fresh_account_for(from, &[])
-    }
-
-    /// fresh_account for a chat that needs these connectors (needs): first
-    /// the accounts known to have them all, then those not seen yet, then
-    /// the rest.
+    /// For a chat that needs connectors (needs): first the accounts known
+    /// to have them all, then those not seen yet, then the rest.
     pub fn fresh_account_for(&self, from: &str, needs: &[&str]) -> Option<String> {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
