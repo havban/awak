@@ -51,20 +51,7 @@ pub fn check(app: &Shared, id: &str) {
 pub fn accept(app: &Shared, id: &str) -> anyhow::Result<()> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let cwd = crate::ops::expand(&w.cwd);
-    let file = claude_json(app, w.account.as_deref());
-    let mut config: Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
-    if !config["projects"].is_object() {
-        config["projects"] = json!({});
-    }
-    let p = &mut config["projects"][cwd.as_str()];
-    if !p.is_object() {
-        *p = json!({});
-    }
-    p["hasTrustDialogAccepted"] = json!(true);
-    // Claude writes this file too: a whole new file, swapped in at once.
-    let tmp = file.with_extension("json.awak-tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&config)?)?;
-    std::fs::rename(&tmp, &file)?;
+    trust_folder(app, w.account.as_deref(), &cwd)?;
     app.update(id, |x| x.ask_trust = false);
     let name = app.account(w.account.as_deref()).map(|a| a.name).unwrap_or_else(|| "Default".into());
     let idle = !matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting);
@@ -73,6 +60,26 @@ pub fn accept(app: &Shared, id: &str) -> anyhow::Result<()> {
     }
     let when = if idle { "from its next message" } else { "from its next start" };
     app.record(id, json!({"type": "awak_note", "text": format!("Trusted {cwd} for {name}: Claude uses this folder's settings {when}.")}));
+    Ok(())
+}
+
+/// Marks a folder as trusted for an account (Claude's "Do you trust this
+/// folder?" answered yes), in the account's .claude.json.
+pub fn trust_folder(app: &Shared, account: Option<&str>, cwd: &str) -> anyhow::Result<()> {
+    let file = claude_json(app, account);
+    let mut config: Value = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
+    if !config["projects"].is_object() {
+        config["projects"] = json!({});
+    }
+    let p = &mut config["projects"][cwd];
+    if !p.is_object() {
+        *p = json!({});
+    }
+    p["hasTrustDialogAccepted"] = json!(true);
+    // Claude writes this file too: a whole new file, swapped in at once.
+    let tmp = file.with_extension("json.awak-tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&config)?)?;
+    std::fs::rename(&tmp, &file)?;
     Ok(())
 }
 

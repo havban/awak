@@ -224,6 +224,12 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 d => Err(anyhow!("review: unknown {d}")),
             }
         }
+        "publish" => {
+            let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
+            let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;
+            app.notify_urgent(s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.id).as_deref(), "Approve the Artifact on claude.ai".into(), url.clone());
+            Ok(json!(url))
+        }
         "watch" => Ok(json!(crate::ops::watch(
             app,
             need("workspace")?,

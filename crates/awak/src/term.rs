@@ -252,6 +252,25 @@ pub fn interrupt(id: &str) {
     let _ = tmux().args(["send-keys", "-t", &session(id), "Escape"]).status();
 }
 
+/// Runs a command in a terminal of its own (tmux, awak's server), apart from
+/// any workspace: for programs that need a terminal (`claude --cloud`).
+pub fn run_detached(id: &str, cwd: &str, env: &[(String, String)], cmd: &str) -> anyhow::Result<()> {
+    let mut c = tmux();
+    c.args(["new-session", "-d", "-s", &session(id), "-x", "200", "-y", "50", "-c", cwd]);
+    for (k, v) in env {
+        c.args(["-e", &format!("{k}={v}")]);
+    }
+    if !c.arg(cmd).status()?.success() {
+        anyhow::bail!("could not open a terminal for {id}");
+    }
+    Ok(())
+}
+
+/// Ends a terminal started with run_detached.
+pub fn kill(id: &str) {
+    let _ = tmux().args(["kill-session", "-t", &session(id)]).status();
+}
+
 /// The visible screen plus some scrollback, as plain text.
 pub fn capture(id: &str, lines: u32) -> String {
     tmux()

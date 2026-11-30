@@ -24,6 +24,7 @@ mod ipc;
 mod ops;
 mod outputs;
 mod plugins;
+mod publish;
 mod push;
 mod rag;
 mod readonly;
@@ -149,6 +150,13 @@ enum Cmd {
     /// you (a build, a review, another agent). You show as waiting for it,
     /// not done, until a message arrives. Run by agents.
     Wait { what: Vec<String> },
+    /// Publish an HTML page (a deck, a report) as a private claude.ai
+    /// Artifact, through Claude on the web; you approve it there.
+    Publish {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// Check something again every few minutes (a PR, a build, a thread):
     /// awak sends you the check each time, even after your Claude stops.
     /// `--stop` ends your watches. Run by agents.
@@ -734,6 +742,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let what = what.join(" ");
             call(json!({"op": "wait", "workspace": ws, "what": what})).await?;
             println!("Waiting for {}: end your turn now; a message wakes you.", if what.trim().is_empty() { "a message" } else { what.trim() });
+        }
+        Cmd::Publish { file, title } => {
+            let file = std::fs::canonicalize(&file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+            println!("Sending {} to Claude on the web…", file.display());
+            let r = call(json!({"op": "publish", "file": file, "title": title, "workspace": me()})).await?;
+            let url = r.as_str().unwrap_or("");
+            println!("Sent. Claude on the web publishes it as a private Artifact once the user approves it at {url}; the link shows there and in their artifacts at claude.ai. Tell the user to approve it there.");
         }
         Cmd::Watch { every, stop, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
