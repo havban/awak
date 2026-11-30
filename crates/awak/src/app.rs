@@ -820,6 +820,13 @@ file), and answer the user's messages meanwhile. Give a longer stretch of shell 
 to a sub-agent. Quick commands (ls, cat, git status, grep) run as usual."
         } else {
             ""
+        } + if w.chrome || self.settings.lock().unwrap().chrome_in_chats {
+            "\n\nThe user's browser (Claude in Chrome): open what you need in a new tab, and close each tab you opened \
+once you are done with it (read it, posted, or gave up), so no idle tabs are left. Never close a tab you did not open. \
+Anything you post or send there in the user's name (a chat message, a comment, an email) must say plainly that Claude \
+wrote and posted it for the user, e.g. end it with \"🤖 Posted by Claude on my behalf\"."
+        } else {
+            ""
         } + if self.settings.lock().unwrap().rag {
             "\n\nSearching code and notes: use the awak search tool, `mcp__awak__search` (if it is not loaded yet, load it \
 with ToolSearch `select:mcp__awak__search`). It is a keyword index over this workspace's folder and the user's \
