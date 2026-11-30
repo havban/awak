@@ -218,6 +218,12 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
 /// How to post to the Slack or Teams link: a tool if there is one, else
 /// the user's browser, only in the conversation the link opens (checked
 /// before sending), else the link opened with the message on the clipboard.
+/// How a review chat runs commands, so awak allows its steps without asking
+/// (readonly::review_ok).
+const REVIEW_SHELL: &str = "Shell commands: run each gh or awak command on its own, with the values written out (the repo, \
+number, ids and text), not through shell variables, loops, $(...) or backticks; pipe output into jq to read it. awak then \
+allows your review steps (reviews, comments, replies, resolving threads, awak review) without asking the user.";
+
 fn how_to_post(link: &str) -> String {
     format!(
         "To post to {link}: use a Slack or Teams tool, skill or command line if you have one. If not, open exactly that link \
@@ -255,7 +261,7 @@ if the user's instructions say to only comment) with each blocking finding as it
 about, and nits only in the review's body, never as inline comments: awak counts the inline comments. Then run \
 `awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
 approves the PR when the author has resolved all of them; do not wait or poll.\n\
-Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}"
+Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
     )
 }
 
@@ -520,7 +526,7 @@ result <url> --verdict approved ...`); if not, say which are not fixed. A reacti
 means they saw it. In your reply here, list the reactions you saw, so the next check can tell new ones.\n\
 - Waiting on the author (the user or you already answered their latest message): reply only \"No update.\"\n\
 If you answer in the thread, post once, in that conversation only and in its language, by the same rules as before (it \
-says it was posted by Claude). Then reply here with a few lines on what changed.",
+says it was posted by Claude). Then reply here with a few lines on what changed.\n{REVIEW_SHELL}",
         url = r.url
     )
 }
@@ -614,7 +620,7 @@ Answer each one there and act on it, in its language:\n\
 (`gh api graphql`, resolveReviewThread); awak approves the PR once all are resolved. Not fixed: say what is still missing.\n\
 - A question or disagreement: answer it. If they are right, say so and resolve the thread.\n\
 - The user asks you to do something: do that, with `awak review result` if the verdict changes.\n\
-Reply once per comment, and only to these. Then reply here with a few lines on what changed."
+Reply once per comment, and only to these. Then reply here with a few lines on what changed.\n{REVIEW_SHELL}"
     )
 }
 

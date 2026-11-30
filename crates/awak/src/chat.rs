@@ -1065,9 +1065,12 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 let decision = !matches!(tool, "AskUserQuestion" | "ExitPlanMode");
                 let ws = app.get(id);
                 let trusted = ws.as_ref().is_some_and(|w| w.trusted);
+                let review = ws.as_ref().is_some_and(|w| w.review);
                 let rules = ws.map(|w| w.allow).unwrap_or_default();
                 let why = if decision && trusted {
                     Some("trusted workspace")
+                } else if decision && review && tool == "Bash" && r["input"]["command"].as_str().is_some_and(crate::readonly::review_ok) {
+                    Some("review step")
                 } else if decision && crate::readonly::allowed_by(&rules, tool, &r["input"]) {
                     Some("allowed here")
                 } else if decision && app.settings().auto_approve_readonly && crate::readonly::safe(tool, &r["input"]) {
