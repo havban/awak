@@ -212,6 +212,22 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             }
         });
         a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
+        // Watching: an `awak watch` goes on without this Claude; a timer of
+        // its own ended with it, and so did that work.
+        if let Some(w) = a.get(&id).filter(|w| w.watching.is_some()) {
+            match a.watch_of(&id) {
+                Some(next) => {
+                    a.update(&id, |x| {
+                        x.watching = Some(next.clone());
+                        x.activity = format!("Watching · {next}");
+                    });
+                }
+                None => {
+                    a.update(&id, |x| x.watching = None);
+                    a.emit(crate::app::Out::Done { id: id.clone(), text: w.preview.clone() });
+                }
+            }
+        }
         // Messages it never read go to the next Claude (an account move, a
         // crash). Not after a Claude that failed at once: no loop.
         let keep = a.get(&id).is_some_and(|w| !w.archived);
@@ -739,7 +755,7 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
 }
 
 /// Claude set a timer of its own in this process (ChatProc::timers).
-pub fn has_timers(app: &Shared, id: &str) -> bool {
+pub fn has_timers(app: &crate::app::App, id: &str) -> bool {
     app.procs.lock().unwrap().get(id).is_some_and(|p| p.timers)
 }
 
@@ -985,7 +1001,15 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             if step {
                 send_all_held(app, id);
             }
-            let timer = v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "tool_use" && matches!(b["name"].as_str(), Some("CronCreate" | "ScheduleWakeup"))));
+            // A timer of its own: Claude's (CronCreate, ScheduleWakeup), or a
+            // shell sleeping in the background to check again later.
+            let timer = v["message"]["content"].as_array().is_some_and(|c| {
+                c.iter().any(|b| {
+                    b["type"] == "tool_use"
+                        && (matches!(b["name"].as_str(), Some("CronCreate" | "ScheduleWakeup"))
+                            || (b["name"] == "Bash" && b["input"]["run_in_background"] == true && b["input"]["command"].as_str().is_some_and(|c| c.contains("sleep "))))
+                })
+            });
             if timer && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                 p.timers = true;
             }
@@ -1246,6 +1270,24 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 });
                 return;
             }
+            // It checks again later (`awak watch`, its own timer): the turn's
+            // reply is kept, but it is not done (a job stays in progress).
+            if !is_error && let Some(next) = app.watch_of(id) {
+                app.update(id, |w| {
+                    w.status = Status::Idle;
+                    w.activity = format!("Watching · {next}");
+                    w.watching = Some(next.clone());
+                    w.pending.clear();
+                    w.unread += 1;
+                    if !text.trim().is_empty() {
+                        w.preview = shorten(&text, 160);
+                    }
+                });
+                return;
+            }
+            if app.get(id).is_some_and(|w| w.watching.is_some()) {
+                app.update(id, |w| w.watching = None);
+            }
             // The agent waits for something that will message it (`awak
             // wait`): the turn's reply is kept, but it is not done.
             if !is_error && let Some(what) = app.get(id).and_then(|w| w.waiting_for) {
@@ -1342,7 +1384,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1374,7 +1416,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1435,7 +1477,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1536,7 +1578,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1613,7 +1655,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1842,6 +1884,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `awak watch`: a turn that ends with a watch set is not done (a job
+    /// stays in progress) and shows as watching; ending the watch ends it.
+    #[test]
+    fn watching_is_not_done() {
+        let dir = std::env::temp_dir().join(format!("awak-watching-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "pr watch", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "job": "j1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let mut bus = app.tx.subscribe();
+        let dones = |bus: &mut tokio::sync::broadcast::Receiver<crate::app::Out>| {
+            let mut n = 0;
+            while let Ok(o) = bus.try_recv() {
+                if matches!(o, crate::app::Out::Done { .. }) {
+                    n += 1;
+                }
+            }
+            n
+        };
+        crate::ops::watch(&app, "w1", 15, "re-check PR #370 and its thread", false).unwrap();
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "#370 is still blocked; watching.", "is_error": false}));
+        assert_eq!(dones(&mut bus), 0, "watching: not done");
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Idle);
+        assert!(w.watching.as_deref().is_some_and(|n| n.starts_with("next ")) && w.activity.starts_with("Watching · next "), "{:?}", w.activity);
+        crate::ops::watch(&app, "w1", 0, "", true).unwrap();
+        assert_eq!(dones(&mut bus), 1, "the watch ended: done");
+        assert_eq!(app.get("w1").unwrap().watching, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A job's one-time session closed by awak when its job is done: however
     /// Claude exits then, it is no error.
     #[tokio::test(flavor = "multi_thread")]
@@ -1948,7 +2023,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

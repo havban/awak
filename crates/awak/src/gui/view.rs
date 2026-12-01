@@ -58,6 +58,7 @@ fn status_label(w: &Workspace) -> &'static str {
         Status::Waiting if w.pending.first().is_some_and(|p| p["tool_name"] == "AskUserQuestion") => "has a question",
         Status::Waiting if !w.pending.is_empty() => "needs permission",
         Status::Waiting => "needs you",
+        Status::Idle | Status::Stopped if w.watching.is_some() => "watching",
         Status::Idle => "idle",
         Status::Working => "working",
         Status::Error => "error",

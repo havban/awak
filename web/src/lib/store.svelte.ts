@@ -6,6 +6,8 @@ export type Status = 'stopped' | 'idle' | 'working' | 'waiting' | 'error'
 
 export interface Ws {
   id: string
+  /** It checks something again later (awak watch, or its own timer): "next 14:13". */
+  watching?: string
   /** Hidden from the lists (folded under Archived). */
   archived?: boolean
   /** A review's chat (or the daily review log): listed under Reviews. */
@@ -538,6 +540,7 @@ document.addEventListener('visibilitychange', () => {
 export function statusLabel(w: Ws): string {
   if (w.status === 'waiting')
     return w.pending[0]?.tool_name === 'AskUserQuestion' ? 'has a question' : w.pending.length ? 'needs permission' : 'needs you'
+  if (w.watching && (w.status === 'idle' || w.status === 'stopped')) return 'watching'
   return w.status
 }
 

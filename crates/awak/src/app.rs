@@ -115,6 +115,10 @@ pub struct Workspace {
     /// (`awak wait`): not done (a job stays in progress) until a message comes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+    /// It checks something again later (`awak watch`, or a timer of
+    /// Claude's own): when, e.g. "next 14:13". Not done meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watching: Option<String>,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -588,6 +592,40 @@ impl App {
         let list = self.schedules.lock().unwrap().clone();
         write_json(&self.data.join("schedules.json"), &list);
         self.emit(Out::Scheds { list });
+        // A watch removed (`awak watch --stop`, or on the Schedules page)
+        // while its chat waits: that work is done now.
+        let ended: Vec<Workspace> = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|w| w.watching.is_some() && matches!(w.status, Status::Idle | Status::Stopped) && self.watch_of(&w.id).is_none())
+            .cloned()
+            .collect();
+        for w in ended {
+            self.update(&w.id, |x| {
+                x.watching = None;
+                x.activity.clear();
+            });
+            self.emit(Out::Done { id: w.id.clone(), text: w.preview.clone() });
+        }
+    }
+
+    /// When a workspace checks something again: its next `awak watch`, or
+    /// a timer of Claude's own in its running process.
+    pub fn watch_of(&self, id: &str) -> Option<String> {
+        let next = self
+            .schedules
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.workspace == id && s.enabled && s.name.starts_with(crate::ops::WATCH))
+            .filter_map(|s| s.next_run)
+            .min();
+        if let Some(t) = next {
+            return Some(format!("next {}", t.with_timezone(&chrono::Local).format("%H:%M")));
+        }
+        crate::chat::has_timers(self, id).then(|| "on its own timer".to_string())
     }
 
     pub fn log_path(&self, id: &str) -> PathBuf {
@@ -926,9 +964,10 @@ for it, not done (a crew job stays in progress), until a message arrives. Do not
 - `awak publish <file.html> --title \"<title>\"`: publishes an HTML page you made (a deck, a report) as a private \
 claude.ai Artifact, through Claude on the web (you have no Artifact tool here). Make it one self-contained file; the user \
 approves the publish on claude.ai and finds the link there. Say so when you run it.\n\
-- `awak watch --every <minutes> \"<what to check>\"`: to check something again later or periodically (a PR, a build, a \
+- `awak watch --every <minutes> \"<what to check>\"`: ALWAYS use this to check something again later or periodically (a PR, a build, a \
 thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
-awak restarts. Use it instead of your own timers (CronCreate, ScheduleWakeup, sleep loops), which end with this process. \
+awak restarts, and the user sees it as watching, not done. Never use your own timers instead (CronCreate, \
+ScheduleWakeup, a background shell that sleeps), which end with this process. \
 `awak watch --stop` ends your watches: when the thing is done, or the user says stop.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
