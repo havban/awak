@@ -2235,9 +2235,6 @@ impl Gui {
 
     fn accounts_section(&self) -> Element<'_, Msg> {
         let s = &self.settings;
-        let pct = |id: &str| {
-            self.usages.get(id).and_then(|u| u.five_hour).map(|_| format!("5 h {:.0}%", self.app.used(id).0 * 100.0)).unwrap_or_else(|| "5 h –".into())
-        };
         let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
         // Up to how much of its 5-hour window it is used (empty: all of it).
         let cap = |id: &str| -> Element<'_, Msg> {
@@ -2245,8 +2242,8 @@ impl Gui {
             let v = s.account_caps.get(id).map(|p| p.to_string()).unwrap_or_default();
             iced::widget::tooltip(
                 row![
-                    text_input("100", &v).on_input(move |x| Msg::AccountCap(id2.clone(), x)).size(13).width(46).style(input_style),
-                    muted("% cap").size(12),
+                    text_input("100", &v).on_input(move |x| Msg::AccountCap(id2.clone(), x)).size(13).width(50).style(input_style),
+                    muted("%").size(12),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -2255,63 +2252,104 @@ impl Gui {
             )
             .into()
         };
+        // A table: the same columns for every account.
+        const NAME: f32 = 150.0;
+        const USE: f32 = 80.0;
+        const CAP: f32 = 80.0;
+        const ACT: f32 = 110.0;
+        let usage = |id: &str| -> Element<'_, Msg> {
+            let used = self.usages.get(id).and_then(|u| u.five_hour).map(|_| self.app.used(id).0);
+            let color = match used {
+                Some(u) if u >= self.app.cap(id) => RED,
+                Some(u) if u >= 0.8 => ORANGE,
+                _ => FG,
+            };
+            text(used.map(|u| format!("{:.0}%", u * 100.0)).unwrap_or_else(|| "–".into())).size(13).color(color).width(USE).into()
+        };
         let mut col = column![
             column![
                 text("Claude accounts").font(BOLD).size(16),
-                muted("Each account signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side. Auto starts new work on the account with the most plan left.").size(12.5),
+                muted("Each signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side.").size(12.5),
             ]
             .spacing(2),
+            row![
+                muted("Account").size(12).width(NAME),
+                muted("Config folder").size(12).width(Length::Fill),
+                muted("5-hour use").size(12).width(USE),
+                muted("Cap").size(12).width(CAP),
+                space().width(ACT),
+            ]
+            .spacing(8),
         ]
-        .spacing(10);
-        let mut default = row![text("Default").font(BOLD).size(14), muted("~/.claude").size(12.5), space().width(Length::Fill), muted(pct("default")).size(12.5), cap("default"), self.account_state("default")]
-            .spacing(10)
-            .align_y(Alignment::Center);
+        .spacing(8);
+        let mut actions = row![].spacing(4).width(ACT);
         if matches!(self.account_status.get("default"), Some(Some(st)) if !st.logged_in) {
-            default = default.push(small("Sign in", "primary", Msg::AccountSignIn("default".into())));
+            actions = actions.push(small("Sign in", "primary", Msg::AccountSignIn("default".into())));
         }
-        col = col.push(default);
+        // Who it is signed in as, on a line of its own (an email is long).
+        let who = Padding { top: 0.0, right: 0.0, bottom: 4.0, left: NAME + 8.0 };
+        col = col.push(
+            column![
+                row![
+                    text("Default").font(BOLD).size(14).width(NAME),
+                    muted("~/.claude").size(13).width(Length::Fill),
+                    usage("default"),
+                    container(cap("default")).width(CAP),
+                    actions,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                container(self.account_state("default")).padding(who),
+            ]
+            .spacing(2),
+        );
         let saved = self.app.settings().accounts;
         for (i, a) in s.accounts.iter().enumerate() {
             let placeholder = format!("~/.claude-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
-            let mut r = row![
-                text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(150).style(input_style),
-                text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(14).width(Length::Fill).style(input_style),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            if !a.id.is_empty() && saved.iter().any(|x| x.id == a.id) {
-                r = r.push(muted(pct(&a.id)).size(12.5)).push(cap(&a.id)).push(self.account_state(&a.id)).push(small(
-                    if signed_in(&a.id) { "Open" } else { "Sign in" },
-                    "",
-                    Msg::AccountSignIn(a.id.clone()),
-                ));
-            } else {
-                r = r.push(muted("save first").size(12.5));
+            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
+            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
+            if known {
+                actions = actions.push(small(if signed_in(&a.id) { "Open" } else { "Sign in" }, "", Msg::AccountSignIn(a.id.clone())));
             }
-            col = col.push(r.push(small("✕", "ghost", Msg::AccountRemove(i))));
+            actions = actions.push(small("✕", "ghost", Msg::AccountRemove(i)));
+            col = col.push(
+                column![
+                    row![
+                        text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(NAME).style(input_style),
+                        text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
+                        if known { usage(&a.id) } else { space().width(USE).into() },
+                        if known { container(cap(&a.id)).width(CAP) } else { container(space()).width(CAP) },
+                        actions,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+                ]
+                .spacing(2),
+            );
         }
-        col = col.push(small("+ Add account", "", Msg::AccountAdd));
-        col = col.push(muted("Sign in opens Claude in a terminal workspace: follow it (type /login if asked), open the link, paste the code back.").size(12));
+        col = col.push(row![small("+ Add account", "", Msg::AccountAdd), muted("Sign in opens Claude in a terminal: follow it, open the link, paste the code back.").size(12)].spacing(10).align_y(Alignment::Center));
         let choices = self.account_choices(false);
         let pick = |cur: &str, f: fn(String) -> SettingsField| {
             let sel = choices.iter().find(|c| c.0 == cur).cloned();
-            pick_list(choices.clone(), sel, move |c: Choice| Msg::SetField(f(c.0))).text_size(14)
+            pick_list(choices.clone(), sel, move |c: Choice| Msg::SetField(f(c.0))).text_size(13.5).width(Length::Fill)
         };
         col.push(
             row![
-                column![muted("New workspaces and crew use").size(13), pick(&s.account, SettingsField::Account)].spacing(4).width(Length::Fill),
-                column![muted("Quick prompts use").size(13), pick(&s.quick_account, SettingsField::QuickAccount)].spacing(4).width(Length::Fill),
-                column![muted("Reviews use (where Slack/Teams is signed in)").size(13), {
+                column![muted("New work and crew").size(13), pick(&s.account, SettingsField::Account)].spacing(4).width(Length::Fill),
+                column![muted("Quick prompts").size(13), pick(&s.quick_account, SettingsField::QuickAccount)].spacing(4).width(Length::Fill),
+                column![muted("Reviews").size(13), {
                     let mut rc = self.account_choices(true);
-                    rc[0].1 = "Same as new workspaces".into();
+                    rc[0].1 = "Same as new work".into();
                     let sel = rc.iter().find(|c| c.0 == s.review_account).cloned();
-                    pick_list(rc, sel, |c: Choice| Msg::SetField(SettingsField::ReviewAccount(c.0))).text_size(14)
+                    pick_list(rc, sel, |c: Choice| Msg::SetField(SettingsField::ReviewAccount(c.0))).text_size(13.5).width(Length::Fill)
                 }]
                 .spacing(4)
                 .width(Length::Fill),
             ]
             .spacing(12),
         )
+        .push(muted("Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.").size(12))
         .into()
     }
 
@@ -2347,15 +2385,18 @@ impl Gui {
         if !idles.contains(&Idle(s.idle_stop_minutes)) {
             idles.push(Idle(s.idle_stop_minutes));
         }
-        column![
-            column![text("Speed and tokens").font(BOLD).size(16), muted("Applies to Claude processes started from now on").size(12.5)].spacing(2),
+        // Each setting on its own: a short label, its control, a note under
+        // it; no sentences that run into an input.
+        let check = |on: bool, label: &'static str, f: fn(bool) -> SettingsField| iced::widget::checkbox(on).label(label).on_toggle(move |v| Msg::SetField(f(v))).text_size(14);
+        let note = |t: &'static str| container(muted(t).size(12)).padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 });
+        let num = |v: u32, f: fn(String) -> SettingsField| iced::widget::text_input("", &v.to_string()).on_input(move |x| Msg::SetField(f(x))).size(13.5).padding([3, 6]).width(56);
+        let head = |t: &'static str, sub: &'static str| column![text(t).font(BOLD).size(16), muted(sub).size(12.5)].spacing(2);
+        let speed = column![
+            head("Speed and tokens", "Applies to Claude processes started from now on"),
             row![
                 column![
                     muted("Model for crew sub-agents (jobs)").size(13),
-                    text_input("the crew member's model", &s.crew_worker_model)
-                        .on_input(|v| Msg::SetField(SettingsField::WorkerModel(v)))
-                        .size(14)
-                        .style(input_style),
+                    text_input("the crew member's model", &s.crew_worker_model).on_input(|v| Msg::SetField(SettingsField::WorkerModel(v))).size(14).style(input_style),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -2367,124 +2408,78 @@ impl Gui {
                 .width(Length::Fill),
             ]
             .spacing(12),
-            row![
-                column![
-                    muted("Compact a chat before the next message when its context is over").size(13),
-                    pick_list(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-                iced::widget::checkbox(s.compact_on_switch)
-                    .label("Compact before a chat moves to another account (the new account starts from the summary)")
-                    .on_toggle(|on| Msg::SetField(SettingsField::CompactOnSwitch(on)))
-                    .text_size(13.5)
-                    .width(Length::Fill),
+            column![
+                muted("Compact a chat when its context is over").size(13),
+                pick_list(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
             ]
-            .spacing(12)
-            .align_y(Alignment::End),
-            iced::widget::checkbox(s.auto_switch_account)
-                .label("When an account hits its usage limit, move the chat to the account with the most plan left and carry on")
-                .on_toggle(|on| Msg::SetField(SettingsField::AutoSwitch(on)))
-                .text_size(14),
+            .spacing(4),
+            check(s.auto_switch_account, "Switch account at a usage limit", SettingsField::AutoSwitch),
+            note("The chat moves to the account with the most plan left and carries on."),
+            check(s.compact_on_switch, "Compact before a chat moves to another account", SettingsField::CompactOnSwitch),
+            note("The new account starts from the summary."),
+            check(s.keep_free, "Keep agents free", SettingsField::KeepFree),
+            note("Long or possibly hanging shell work (builds, tests, deploys, waiting) runs in the background or a sub-agent, so they can still answer you."),
+            check(s.auto_approve_readonly, "Allow read-only commands without asking", SettingsField::AutoReadonly),
+            note("ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks."),
+            check(s.rag, "Search tool for agents", SettingsField::Rag),
+            note("Over their folder and your knowledge folders, so they read less to find things."),
+            check(s.remote_control, "Remote Control for terminal workspaces", SettingsField::RemoteControl),
+            note("They show in the Claude app (Code) on your phone and at claude.ai/code."),
+            small("Knowledge folders…", "", Msg::ShowKnowledge),
+        ]
+        .spacing(8);
+        let chat_apps = column![
+            head("Slack and Teams", "Read by awak itself in a hidden browser: looking costs no tokens"),
+            check(s.background_browser, "Background browser", SettingsField::BackgroundBrowser),
+            note("A hidden Chrome with your sign-ins (a copy of your Chrome profile). Agents read and post in Teams there, not in your Chrome's tabs."),
             row![
-                column![
-                    muted("Jira project (its key, e.g. PROJ)").size(13),
-                    iced::widget::text_input("none", &s.jira_project).on_input(|v| Msg::SetField(SettingsField::JiraProject(v))).size(14).padding([5, 8]),
-                ]
-                .spacing(4)
-                .width(220),
-                column![
-                    iced::widget::checkbox(s.jira_for_jobs)
-                        .label("Every new crew job finds its Jira ticket, or creates one (each job can turn it off)")
-                        .on_toggle(|on| Msg::SetField(SettingsField::JiraForJobs(on)))
-                        .text_size(13.5),
-                    row![
-                        iced::widget::checkbox(s.review_log)
-                            .label("Log the day's code reviews (Reviews section) in a Jira ticket, marked Done, on weekdays at")
-                            .on_toggle(|on| Msg::SetField(SettingsField::ReviewLog(on)))
-                            .text_size(13.5),
-                        iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6)
-                .width(Length::Fill),
-            ]
-            .spacing(12)
-            .align_y(Alignment::End),
-            row![
-                iced::widget::checkbox(s.review_inbox)
-                    .label("Review requests: look in Slack and Teams for PRs I am asked to review, and start each in Reviews, every")
-                    .on_toggle(|on| Msg::SetField(SettingsField::ReviewInbox(on)))
-                    .text_size(14),
-                iced::widget::text_input("30", &s.review_inbox_minutes.to_string())
-                    .on_input(|v| Msg::SetField(SettingsField::ReviewInboxMinutes(v)))
-                    .size(13.5)
-                    .padding([3, 6])
-                    .width(50),
-                text("minutes").size(14),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            iced::widget::text_input("where to look (optional): e.g. Slack DMs and #code-review, Teams chats", &s.review_inbox_where)
-                .on_input(|v| Msg::SetField(SettingsField::ReviewInboxWhere(v)))
-                .size(13.5)
-                .padding([4, 8]),
-            row![
-                text("While a review waits for fixes, read its Slack or Teams thread and act on what is new, every").size(14),
-                iced::widget::text_input("30", &s.review_thread_minutes.to_string())
-                    .on_input(|v| Msg::SetField(SettingsField::ReviewThreadMinutes(v)))
-                    .size(13.5)
-                    .padding([3, 6])
-                    .width(50),
-                text("minutes (0: never)").size(14),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            iced::widget::checkbox(s.chrome_in_chats)
-                .label("Claude in Chrome in every chat (browser control, with the Chrome extension on this computer). Review chats always have it, to post where no Slack or Teams tool is")
-                .on_toggle(|on| Msg::SetField(SettingsField::ChromeInChats(on)))
-                .text_size(14),
-            row![
-                iced::widget::checkbox(s.background_browser)
-                    .label("Background browser for reading Teams: agents read it in a hidden Chrome with your sign-ins (a copy of your Chrome profile), not in your Chrome's tabs")
-                    .on_toggle(|on| Msg::SetField(SettingsField::BackgroundBrowser(on)))
-                    .text_size(14)
-                    .width(Length::Fill),
-                pick_list(
-                    self.chrome_profiles.clone(),
-                    self.chrome_profiles.iter().find(|c| c.0 == s.background_browser_profile).cloned(),
-                    |c: Choice| Msg::SetField(SettingsField::BrowserProfile(c.0)),
-                )
+                muted("Chrome profile").size(13),
+                pick_list(self.chrome_profiles.clone(), self.chrome_profiles.iter().find(|c| c.0 == s.background_browser_profile).cloned(), |c: Choice| {
+                    Msg::SetField(SettingsField::BrowserProfile(c.0))
+                })
                 .placeholder("Chrome profile")
                 .text_size(13)
                 .padding([4, 8]),
                 small("Refresh sign-ins", "", Msg::BrowserRefresh),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
-            iced::widget::checkbox(s.keep_free)
-                .label("Keep agents free: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you")
-                .on_toggle(|on| Msg::SetField(SettingsField::KeepFree(on)))
-                .text_size(14),
-            iced::widget::checkbox(s.remote_control)
-                .label("Remote Control for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code")
-                .on_toggle(|on| Msg::SetField(SettingsField::RemoteControl(on)))
-                .text_size(14),
-            iced::widget::checkbox(s.auto_approve_readonly)
-                .label("Allow read-only commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks")
-                .on_toggle(|on| Msg::SetField(SettingsField::AutoReadonly(on)))
-                .text_size(14),
-            iced::widget::checkbox(s.rag)
-                .label("Give agents the search tool over their folder and your knowledge folders, so they read less to find things")
-                .on_toggle(|on| Msg::SetField(SettingsField::Rag(on)))
-                .text_size(14),
-            muted("Stopped processes resume their conversation with the next message. A cheaper sub-agent model (sonnet, haiku) saves plan usage on routine jobs.").size(12),
-            small("Knowledge folders…", "", Msg::ShowKnowledge),
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            check(s.review_inbox, "Auto review", SettingsField::ReviewInbox),
+            note("PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread."),
+            row![muted("Check Slack and Teams every").size(13), num(s.review_inbox_minutes, SettingsField::ReviewInboxMinutes), muted("minutes").size(13)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            row![muted("A review's thread, while it waits for fixes, every").size(13), num(s.review_thread_minutes, SettingsField::ReviewThreadMinutes), muted("minutes (0: never)").size(13)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            check(s.chrome_in_chats, "Claude in Chrome in every chat", SettingsField::ChromeInChats),
+            note("Browser control in your own Chrome (with its extension). Review chats always have it."),
         ]
-        .spacing(10)
-        .into()
+        .spacing(8);
+        let jira = column![
+            head("Jira", "Tickets for crew jobs and the daily review log"),
+            row![
+                muted("Project key").size(13),
+                iced::widget::text_input("e.g. PROJ", &s.jira_project).on_input(|v| Msg::SetField(SettingsField::JiraProject(v))).size(14).padding([4, 8]).width(140),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            check(s.jira_for_jobs, "A Jira ticket for every crew job", SettingsField::JiraForJobs),
+            note("Found or created in that project; each job can turn it off."),
+            check(s.review_log, "Daily review log", SettingsField::ReviewLog),
+            row![
+                muted("The day's code reviews go in a ticket, marked Done, on weekdays at").size(13),
+                iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+        ]
+        .spacing(8);
+        column![speed, rule::horizontal(1), chat_apps, rule::horizontal(1), jira].spacing(14).into()
     }
 
     fn knowledge_view(&self) -> Element<'_, Msg> {

@@ -584,7 +584,6 @@ pub enum SettingsField {
     ReviewThreadMinutes(String),
     ReviewInbox(bool),
     ReviewInboxMinutes(String),
-    ReviewInboxWhere(String),
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
@@ -1592,7 +1591,6 @@ impl Gui {
                             s.review_inbox_minutes = n;
                         }
                     }
-                    SettingsField::ReviewInboxWhere(v) => s.review_inbox_where = v,
                     SettingsField::ReviewThreadMinutes(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.review_thread_minutes = n;
@@ -3714,6 +3712,7 @@ mod tests {
         gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: None }));
         gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
         shot_sized(&gui, &out, "settings-accounts", 1500.0);
+        shot_sized(&gui, &out, "settings-all", 4000.0);
         // Knowledge: a folder, its index and a search.
         let docs = std::env::temp_dir().join("awak-snapshot-docs");
         let _ = std::fs::remove_dir_all(&docs);
