@@ -888,6 +888,8 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
         waiting: vec![],
         problem: None,
         kind: None,
+                last: None,
+                checking: false,
     });
     Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
 }
@@ -914,6 +916,8 @@ pub fn watch_pr(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> a
         waiting: vec![],
         problem: None,
         kind: Some("pr".into()),
+        last: None,
+                checking: false,
     });
     Ok(format!("awak checks {canonical} every {every} minutes with gh, without AI, and wakes this chat only when something changed (state, commits, reviews, comments). End your turn now; `awak watch --stop` ends it."))
 }

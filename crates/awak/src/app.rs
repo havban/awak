@@ -429,6 +429,8 @@ pub enum Out {
     Reviews { list: Vec<crate::review::Review> },
     /// Auto replies changed.
     Replies { list: Vec<crate::replies::Reply> },
+    /// Watched pages changed (looked at, a problem, added or removed).
+    Watches { list: Vec<crate::pagewatch::PageWatch> },
     /// A chat's log was rewritten (replies filled in at their place): views
     /// load it again.
     Reload { id: String },

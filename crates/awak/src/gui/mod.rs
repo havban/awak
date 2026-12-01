@@ -118,6 +118,8 @@ pub enum Msg {
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
     ReplyMakeJob(String),
+    /// Look at a chat's watched pages now.
+    WatchNow(String),
     /// Copy the Chrome profile again for the background browser.
     BrowserRefresh,
     /// Hand a job to another crew member (its menu).
@@ -700,6 +702,8 @@ pub struct Gui {
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
+    /// Watched pages (awak looks at them without AI).
+    pub watches: Vec<crate::pagewatch::PageWatch>,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
     /// The user's Chrome profiles (Settings, background browser).
@@ -871,6 +875,7 @@ impl Gui {
             show_archived_ws: false,
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
+            watches: crate::pagewatch::load(&app),
             reply_edits: HashMap::new(),
             chrome_profiles: vec![],
             reply_crew: HashMap::new(),
@@ -1200,6 +1205,7 @@ impl Gui {
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
             Out::Replies { list } => self.replies = list,
+            Out::Watches { list } => self.watches = list,
             Out::Reload { id } => {
                 if self.logs.contains_key(&id) {
                     self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
@@ -2265,6 +2271,10 @@ impl Gui {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });
+            }
+            Msg::WatchNow(id) => {
+                crate::pagewatch::check_now(&self.app, &id);
+                return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
             }
             Msg::BrowserRefresh => {
                 let app = self.app.clone();

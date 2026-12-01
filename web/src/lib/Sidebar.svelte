@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
+  import { api, watchStatus, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
   import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
@@ -247,10 +247,13 @@
       <div class="line" class:asks={toApprove > 0}>💬 Replies{toApprove ? ` · ${toApprove} to approve` : ''}</div>
     </button>
     {#each reviewChats as w (w.id)}
+      {@const wl = watchStatus(w.id)}
+      {@const looking = wl && (w.status === 'idle' || w.status === 'stopped')}
       <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
-        <div class="line"><span class="dot {w.status}" title={statusLabel(w)}></span><span class="name">{w.name}</span><span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
+        <div class="line"><span class="dot {looking ? 'look-' + wl[1] : w.status}" title={looking ? wl[0] : statusLabel(w)}></span><span class="name">{w.name}</span><span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
         {#if w.preview}<div class="preview">{w.preview}</div>{/if}
       </button>
+      {#if wl}<div class="watchline {wl[1]}"><span>{wl[1] === 'problem' ? '⚠ ' : ''}{wl[0]}</span><button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${w.id}/watch-now`, {}))}>Check now</button></div>{/if}
     {/each}
 
     <div class="section"><span>Workspaces</span></div>
@@ -437,6 +440,14 @@
   .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
   .auto.on i { background: var(--green, #4caf7a); }
   .asks { color: var(--orange, #e8a15c); }
+  .watchline { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px 30px; font-size: 11.5px; }
+  .watchline.checking { color: var(--green); }
+  .watchline.waiting { color: var(--blue, #7fb5ff); }
+  .watchline.problem { color: var(--red, #e06c6c); }
+  .dot.look-checking { background: var(--green); }
+  .dot.look-waiting { background: var(--blue, #7fb5ff); }
+  .dot.look-problem { background: var(--red, #e06c6c); }
+  .watchline span { flex: 1; }
   .section button {
     text-transform: none;
     letter-spacing: 0;

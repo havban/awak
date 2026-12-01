@@ -46,6 +46,59 @@ pub struct PageWatch {
     /// page in the background browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// When it was last read.
+    #[serde(default)]
+    pub last: Option<DateTime<Utc>>,
+    /// Being read right now.
+    #[serde(default)]
+    pub checking: bool,
+}
+
+/// Where a chat's page watching stands (its dot: green, blue, red).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Looking {
+    /// Reading a page right now.
+    Checking,
+    /// Signed in, waiting for the next look.
+    Waiting,
+    /// A page cannot be read (signed out, an error).
+    Problem,
+}
+
+/// What a chat's page watches are doing, for the sidebar: "checked Teams
+/// Activity, Slack Activity 15:20 · next 15:25", or what is wrong.
+pub fn status_of(list: &[PageWatch], workspace: &str) -> Option<(String, Looking)> {
+    let mine: Vec<&PageWatch> = list.iter().filter(|w| w.workspace == workspace).collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let hm = |t: DateTime<Utc>| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    if let Some(p) = mine.iter().find_map(|w| w.problem.clone()) {
+        return Some((crate::app::shorten(&p, 120), Looking::Problem));
+    }
+    let names: Vec<&str> = mine.iter().map(|w| w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)).collect();
+    let last = mine.iter().filter_map(|w| w.last).max();
+    let next = mine.iter().filter_map(|w| w.next).min();
+    let what = crate::app::shorten(&names.join(", "), 60);
+    if let Some(w) = mine.iter().find(|w| w.checking) {
+        return Some((format!("Checking {} now…", w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)), Looking::Checking));
+    }
+    Some((
+        match (last, next) {
+            (Some(l), Some(n)) => format!("Watching {what} · next check {} (last {})", hm(n), hm(l)),
+            _ => format!("Watching {what} · first check within a minute"),
+        },
+        Looking::Waiting,
+    ))
+}
+
+/// Looks at a chat's watched pages at the next tick (Check now).
+pub fn check_now(app: &Shared, workspace: &str) {
+    change(app, |list| {
+        for w in list.iter_mut().filter(|w| w.workspace == workspace) {
+            w.next = None;
+        }
+    });
 }
 
 /// Lines remembered per page.
@@ -75,6 +128,7 @@ fn change(app: &Shared, f: impl FnOnce(&mut Vec<PageWatch>)) {
     let mut list = load(app);
     f(&mut list);
     save(app, &list);
+    app.emit(crate::app::Out::Watches { list });
 }
 
 /// Adds a watch, or updates the one of that workspace and name.
@@ -159,6 +213,8 @@ fn message(w: &PageWatch, new: &[String]) -> String {
 }
 
 pub async fn run(app: Shared) {
+    // A look cut short (awak quit during it) is not still going on.
+    change(&app, |list| list.iter_mut().for_each(|w| w.checking = false));
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
@@ -175,6 +231,12 @@ pub async fn run(app: Shared) {
 /// One look at a watched page.
 async fn look(app: &Shared, w: &PageWatch) {
     let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
+    let id = w.id.clone();
+    change(app, |list| {
+        if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+            x.checking = true;
+        }
+    });
     let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
     let problem = match &read {
         Err(e) => Some(e.to_string()),
@@ -196,10 +258,11 @@ async fn look(app: &Shared, w: &PageWatch) {
     if tell && let Err(e) = crate::ops::deliver(app, &w.workspace, &message(w, &waiting), Some("awak watch")).await {
         tracing::warn!("page watch {}: {e:#}", w.name);
     }
-    let id = w.id.clone();
     change(app, |list| {
         if let Some(x) = list.iter_mut().find(|x| x.id == id) {
             x.next = Some(next);
+            x.last = Some(Utc::now());
+            x.checking = false;
             x.problem = problem;
             if !now_lines.is_empty() {
                 let mut seen = std::mem::take(&mut x.seen);
@@ -268,8 +331,26 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_says_where_it_stands() {
+        let w = |name: &str, checking: bool, problem: Option<&str>, last: bool| PageWatch {
+            id: name.into(), workspace: "inbox".into(), name: name.into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
+            prompt: String::new(), every: 5, next: Some(Utc::now() + chrono::Duration::minutes(5)), seen: vec![], started: true,
+            waiting: vec![], problem: problem.map(str::to_string), kind: None, last: last.then(Utc::now), checking,
+        };
+        assert_eq!(status_of(&[], "inbox"), None);
+        let (line, s) = status_of(&[w("Teams Activity", false, None, true), w("Slack Activity", false, None, true)], "inbox").unwrap();
+        assert_eq!(s, Looking::Waiting);
+        assert!(line.starts_with("Watching Teams Activity, Slack Activity · next check ") && line.contains("(last "), "{line}");
+        let (line, s) = status_of(&[w("Teams Activity", true, None, true)], "inbox").unwrap();
+        assert_eq!((line.as_str(), s), ("Checking Teams Activity now…", Looking::Checking));
+        let (line, s) = status_of(&[w("Slack Activity", false, Some("Slack Activity is not signed in in the background browser"), true)], "inbox").unwrap();
+        assert_eq!(s, Looking::Problem);
+        assert!(line.contains("not signed in"));
+    }
+
+    #[test]
     fn the_message_has_the_lines_and_the_task() {
-        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None };
+        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false };
         let m = message(&w, &["Lee replied: PR 617 merged".into()]);
         assert!(m.contains("> Lee replied: PR 617 merged") && m.ends_with("Handle it.") && m.contains("without AI"));
     }

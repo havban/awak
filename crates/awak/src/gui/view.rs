@@ -519,6 +519,25 @@ impl Gui {
         // The chats under Reviews that are not one review's: the daily log.
         for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)) {
             col = col.push(self.ws_card(w));
+            // What awak's own looking (no AI) is doing for it, and Check now.
+            if let Some((line, state)) = crate::pagewatch::status_of(&self.watches, &w.id) {
+                use crate::pagewatch::Looking;
+                let bad = state == Looking::Problem;
+                let color = match state {
+                    Looking::Checking => GREEN,
+                    Looking::Waiting => BLUE,
+                    Looking::Problem => RED,
+                };
+                col = col.push(
+                    row![
+                        text(if bad { format!("⚠ {line}") } else { line }).size(11.5).color(color).width(Length::Fill),
+                        button(text("Check now").size(11.5)).padding([1, 6]).style(btn("ghost")).on_press(Msg::WatchNow(w.id.clone())),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .padding(Padding { top: 0.0, right: 6.0, bottom: 4.0, left: 30.0 }),
+                );
+            }
         }
         col.into()
     }
@@ -639,7 +658,24 @@ impl Gui {
     fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let active = self.page == Page::Workspace && self.selected.as_deref() == Some(&w.id);
         let ring = w.status == Status::Waiting;
-        let mut top = row![dot(w.status), text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
+        // Between turns while awak watches pages for it (no AI): a green
+        // dot, red if a page cannot be read.
+        let looking = crate::pagewatch::status_of(&self.watches, &w.id).filter(|_| matches!(w.status, Status::Idle | Status::Stopped));
+        let mark: Element<Msg> = match &looking {
+            Some((_, state)) => container(space().width(9).height(9))
+                .style({
+                    use crate::pagewatch::Looking;
+                    let c = match state {
+                        Looking::Checking => GREEN,
+                        Looking::Waiting => BLUE,
+                        Looking::Problem => RED,
+                    };
+                    move |_| container::Style { background: Some(c.into()), border: Border { radius: Radius::new(5), ..Border::default() }, ..container::Style::default() }
+                })
+                .into(),
+            None => dot(w.status),
+        };
+        let mut top = row![mark, text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
         if w.remote_control {
             top = top.push(row![text("●").size(9).color(rc_state(w).0), muted("📱").size(10.5)].spacing(2).align_y(Alignment::Center));
         } else if w.kind == Kind::Terminal {

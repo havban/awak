@@ -509,6 +509,8 @@ async fn watch_threads(app: &Shared) {
                     waiting: vec![],
                     problem: None,
                     kind: None,
+                last: None,
+                checking: false,
                 }),
                 _ => {
                     crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
@@ -747,6 +749,8 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
                 waiting: vec![],
                 problem: None,
                 kind: None,
+                last: None,
+                checking: false,
             });
         }
         return Ok(());

@@ -202,6 +202,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
         .route("/api/browser/refresh", post(browser_refresh))
+        .route("/api/workspaces/{id}/watch-now", post(watch_now))
         .route("/api/browser/profiles", post(browser_profiles))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
@@ -416,7 +417,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "watches": crate::pagewatch::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -695,6 +696,12 @@ async fn sched_save(State(web): State<Web>, Json(s): Json<Schedule>) -> Res<Json
 async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusCode {
     ops::delete_schedule(&web.app, &id);
     StatusCode::NO_CONTENT
+}
+
+/// Looks at a chat's watched pages at the next tick.
+async fn watch_now(State(web): State<Web>, Path(id): Path<String>) -> Json<Value> {
+    crate::pagewatch::check_now(&web.app, &id);
+    Json(Value::Null)
 }
 
 /// The Chrome profiles the background browser can copy.

@@ -163,6 +163,33 @@ export interface Settings {
 }
 
 /** A pull request under review (Reviews section). */
+/** A page awak watches without AI. */
+export interface Watch {
+  workspace: string
+  name: string
+  url: string
+  next: string | null
+  last: string | null
+  problem: string | null
+  checking?: boolean
+}
+
+/** What a chat's watched pages are doing: a line, and checking (green),
+ * waiting (blue) or a problem (red). */
+export function watchStatus(id: string): [string, 'checking' | 'waiting' | 'problem'] | null {
+  const mine = s.watches.filter((w) => w.workspace === id)
+  if (!mine.length) return null
+  const bad = mine.find((w) => w.problem)
+  if (bad) return [bad.problem!, 'problem']
+  const now = mine.find((w) => w.checking)
+  if (now) return [`Checking ${now.name.replace(/^watch: /, '')} now…`, 'checking']
+  const hm = (t: string) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const names = mine.map((w) => w.name.replace(/^watch: /, '')).join(', ')
+  const last = mine.map((w) => w.last).filter(Boolean).sort().pop()
+  const next = mine.map((w) => w.next).filter(Boolean).sort()[0]
+  return [last && next ? `Watching ${names} · next check ${hm(next)} (last ${hm(last)})` : `Watching ${names} · first check within a minute`, 'waiting']
+}
+
 /** An auto reply to a mention in Slack or Teams (replies.rs). */
 export interface Reply {
   id: string
@@ -251,6 +278,8 @@ export const s = $state({
   workspaces: [] as Ws[],
   reviews: [] as Review[],
   replies: [] as Reply[],
+  /** Pages awak watches without AI (pagewatch.rs). */
+  watches: [] as Watch[],
   /** Chat-view terminal workspaces shown as their terminal for now. */
   showTerminal: {} as Record<string, boolean>,
   schedules: [] as Schedule[],
@@ -379,6 +408,7 @@ export async function loadState() {
   s.workspaces = st.workspaces
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
+  s.watches = st.watches ?? []
   s.schedules = st.schedules
   s.crews = st.crews
   s.jobs = st.jobs
@@ -472,6 +502,9 @@ function onMessage(m: any) {
       break
     case 'replies':
       s.replies = m.list
+      break
+    case 'watches':
+      s.watches = m.list
       break
     case 'scheds':
       s.schedules = m.list
