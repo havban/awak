@@ -1195,13 +1195,19 @@ impl Gui {
         let mut list = Column::new().spacing(2);
         let mut n = 0;
         // Yours (`prompts`, kept apart from the log), newest first: older ones too.
-        for (k, (full, _)) in self.prompts.iter().enumerate().rev() {
+        for (k, (full, seq)) in self.prompts.iter().enumerate().rev() {
             let hay = full.to_lowercase();
             if !words.iter().all(|w| hay.contains(w)) {
                 continue;
             }
             n += 1;
-            let body = text(crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5);
+            let when = crate::app::App::sent_at(*seq)
+                .map(|t| {
+                    let t = t.with_timezone(&chrono::Local);
+                    if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %d %b %H:%M").to_string() }
+                })
+                .unwrap_or_default();
+            let body = column![muted(when).size(11), text(crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5)].spacing(1);
             let line = button(body).width(Length::Fill).padding([5, 6]).style(btn("ghost")).on_press(Msg::JumpTo(k));
             list = list.push(row![line, button(muted("⧉").size(12)).padding([4, 6]).style(btn("ghost")).on_press(Msg::CopyText(full.clone()))].align_y(Alignment::Start));
         }

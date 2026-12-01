@@ -362,7 +362,7 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         if let Some(w) = app.get(&id) {
-            let _ = send(&app, &w, "Your last account hit its usage limit, so this chat moved to another one. Continue where you left off.", None);
+            let _ = send(&app, &w, "Your last account hit its usage limit, so this chat moved to another one. Continue where you left off.", Some("awak"));
         }
     });
 }

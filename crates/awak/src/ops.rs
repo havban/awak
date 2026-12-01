@@ -351,7 +351,7 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     });
     move_account(app, id, &to)?;
     if at_limit && let Some(w) = app.get(id) {
-        chat::send(app, &w, "The last account hit its usage limit, so this chat moved to another one. Continue where you left off.", None)?;
+        chat::send(app, &w, "The last account hit its usage limit, so this chat moved to another one. Continue where you left off.", Some("awak"))?;
     }
     Ok(())
 }
@@ -459,7 +459,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
     let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
     app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}")}));
     if busy {
-        chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", None)?;
+        chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", Some("awak"))?;
     }
     Ok(())
 }

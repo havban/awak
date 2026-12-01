@@ -241,6 +241,9 @@ pub fn mcp_guidance(server: &str, status: &str, account: &str) -> (String, Strin
     }
 }
 
+/// Messages awak sends a chat by itself (not the user's prompts).
+const AWAK_NUDGES: &[&str] = &["Your last account hit its usage limit", "The last account hit its usage limit", "Go on with the task where you stopped"];
+
 /// The default login (~/.claude), always available.
 pub const DEFAULT_ACCOUNT: &str = "default";
 /// Pick the account with the most plan left when a workspace is created.
@@ -648,12 +651,22 @@ impl App {
             }
             let _ = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, out));
         }
-        std::fs::read_to_string(&path)
+        let mut list: Vec<(String, u64)> = std::fs::read_to_string(&path)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .map(|v| (v["text"].as_str().unwrap_or("").to_string(), v["seq"].as_u64().unwrap_or(0)))
-            .collect()
+            // awak's own nudges, kept as the user's before they were marked.
+            .filter(|(t, _)| !AWAK_NUDGES.iter().any(|n| t.starts_with(n)))
+            .collect();
+        // In the order they were sent (seq is the time, in microseconds).
+        list.sort_by_key(|p| p.1);
+        list
+    }
+
+    /// When a prompt was sent, from its seq (microseconds since 1970).
+    pub fn sent_at(seq: u64) -> Option<chrono::DateTime<Utc>> {
+        chrono::DateTime::from_timestamp_micros(seq as i64).filter(|t| t.timestamp() > 1_600_000_000)
     }
 
     /// The log from the event `seq` (and `before` events ahead of it) to its

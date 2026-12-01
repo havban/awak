@@ -325,6 +325,13 @@
     api<{ text: string; seq: number }[]>('POST', `/api/workspaces/${id}/prompts`).then((r) => { if (id === ws.id) stored = r }).catch(() => {})
   })
   const myPrompts = $derived(stored.map((p, k) => ({ k, ...p })).reverse())
+  /** When a prompt was sent: its seq is the time in microseconds. */
+  function sentAt(seq: number): string {
+    if (!seq || seq < 1.6e15) return ''
+    const t = new Date(seq / 1000)
+    const today = t.toDateString() === new Date().toDateString()
+    return today ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  }
   const shownPrompts = $derived.by(() => {
     const words = promptsFilter.toLowerCase().split(/\s+/).filter(Boolean)
     return myPrompts.filter((p) => words.every((w) => p.text.toLowerCase().includes(w)))
@@ -680,7 +687,7 @@
     <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" autocomplete="off" />
     {#each shownPrompts as p (p.k)}
       <div class="prompt">
-        <button class="ptext" onclick={() => jumpTo(p.k)} title="Show it in the chat">{p.text}</button>
+        <button class="ptext" onclick={() => jumpTo(p.k)} title="Show it in the chat">{#if sentAt(p.seq)}<span class="pwhen">{sentAt(p.seq)}</span>{/if}{p.text}</button>
         <button class="small ghost" onclick={() => copyPrompt(p.text)} title="Copy" aria-label="Copy">⧉</button>
       </div>
     {:else}
@@ -1319,4 +1326,5 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .pwhen { display: block; font-size: 11px; color: var(--muted); }
 </style>
