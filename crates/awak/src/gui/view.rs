@@ -959,9 +959,11 @@ impl Gui {
             .id(LOG_ID)
             .on_scroll(|v| Msg::LogScrolled(v.absolute_offset_reversed().y < 48.0))
             .height(Length::Fill);
-        // Scrolled up: a button back to the latest message.
+        // Scrolled up: a button back to the latest message. The log is in
+        // the same stack either way (its layer holds the button or nothing):
+        // a different tree would make a new scrollable, back at the top.
         let log_view: Element<Msg> = if self.follow {
-            log_view.into()
+            stack![log_view, space()].into()
         } else {
             let down = button(text("↓").size(18).font(BOLD))
                 .padding([6, 12])
