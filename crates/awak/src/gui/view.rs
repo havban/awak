@@ -2316,6 +2316,14 @@ impl Gui {
                     .on_toggle(|on| Msg::SetField(SettingsField::BackgroundBrowser(on)))
                     .text_size(14)
                     .width(Length::Fill),
+                pick_list(
+                    self.chrome_profiles.clone(),
+                    self.chrome_profiles.iter().find(|c| c.0 == s.background_browser_profile).cloned(),
+                    |c: Choice| Msg::SetField(SettingsField::BrowserProfile(c.0)),
+                )
+                .placeholder("Chrome profile")
+                .text_size(13)
+                .padding([4, 8]),
                 small("Refresh sign-ins", "", Msg::BrowserRefresh),
             ]
             .spacing(8)

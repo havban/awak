@@ -556,6 +556,7 @@ pub enum SettingsField {
     ReviewAccount(String),
     ChromeInChats(bool),
     BackgroundBrowser(bool),
+    BrowserProfile(String),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -692,6 +693,8 @@ pub struct Gui {
     pub replies: Vec<crate::replies::Reply>,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    /// The user's Chrome profiles (Settings, background browser).
+    pub chrome_profiles: Vec<Choice>,
     pub review_box: Option<String>,
     /// Where the new review's result is posted too (Slack, Teams link).
     pub review_reply: String,
@@ -858,6 +861,7 @@ impl Gui {
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
             reply_edits: HashMap::new(),
+            chrome_profiles: vec![],
             review_box: None,
             review_reply: String::new(),
             show_old_reviews: false,
@@ -1391,6 +1395,9 @@ impl Gui {
                 self.menu = false;
                 self.settings = self.app.settings();
                 self.settings_error = None;
+                self.chrome_profiles = std::iter::once(Choice(String::new(), "The one I used last".into()))
+                    .chain(crate::browser::profiles().into_iter().map(|p| Choice(p.dir.clone(), if p.user.is_empty() { p.name } else { format!("{} ({})", p.name, p.user) })))
+                    .collect();
                 self.page = Page::Settings;
                 return self.check_accounts();
             }
@@ -1541,6 +1548,7 @@ impl Gui {
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
+                    SettingsField::BrowserProfile(p) => s.background_browser_profile = p,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -2247,7 +2255,7 @@ impl Gui {
                 return Task::perform(
                     async move {
                         crate::browser::stop(&app).await;
-                        tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, "Default")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+                        tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, &crate::browser::chosen_profile(&app))).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
                     },
                     |r| Msg::Toast(match r {
                         Ok((_, b)) => format!("Copied your Chrome profile ({} MB): the background browser has your current sign-ins.", b / 1_000_000),

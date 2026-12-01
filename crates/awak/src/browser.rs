@@ -57,6 +57,41 @@ pub fn profile_source() -> Option<PathBuf> {
         .find(|p| p.join("Local State").is_file())
 }
 
+/// A Chrome profile: its folder ("Default", "Profile 1") and what Chrome
+/// calls it (its name, and the account signed in to it).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Profile {
+    pub dir: String,
+    pub name: String,
+    pub user: String,
+}
+
+/// The user's Chrome profiles, the last used first (from "Local State").
+pub fn profiles() -> Vec<Profile> {
+    let Some(src) = profile_source() else { return vec![] };
+    let state: Value = std::fs::read_to_string(src.join("Local State")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let last = state["profile"]["last_used"].as_str().unwrap_or("Default").to_string();
+    let mut list: Vec<Profile> = state["profile"]["info_cache"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(dir, _)| src.join(dir).is_dir())
+        .map(|(dir, v)| Profile { dir: dir.clone(), name: v["name"].as_str().unwrap_or(dir).to_string(), user: v["user_name"].as_str().unwrap_or("").to_string() })
+        .collect();
+    list.sort_by_key(|p| (p.dir != last, p.dir.clone()));
+    if list.is_empty() && src.join("Default").is_dir() {
+        list.push(Profile { dir: "Default".into(), name: "Default".into(), user: String::new() });
+    }
+    list
+}
+
+/// The profile to copy: the one chosen in Settings, else the last used.
+pub fn chosen_profile(app: &Shared) -> String {
+    let want = app.settings().background_browser_profile;
+    let all = profiles();
+    all.iter().find(|p| !want.is_empty() && p.dir == want).or(all.first()).map(|p| p.dir.clone()).unwrap_or_else(|| "Default".into())
+}
+
 /// Folders not worth copying: caches, rebuilt by Chrome.
 const SKIP: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Media Cache", "CacheStorage", "ScriptCache", "Crashpad", "component_crx_cache", "extensions_crx_cache", "Safe Browsing", "OptimizationGuidePredictionModels", "optimization_guide_model_store", "screen_ai", "WasmTtsEngine", "Extensions"];
 
@@ -92,6 +127,7 @@ pub fn copy_profile(app: &Shared, profile: &str) -> anyhow::Result<(PathBuf, u64
     std::fs::create_dir_all(&dst)?;
     std::fs::copy(src.join("Local State"), dst.join("Local State"))?;
     let n = copy_dir(&src.join(profile), &dst.join(profile))?;
+    std::fs::write(dst.join("awak-profile"), profile)?;
     Ok((dst, n))
 }
 
@@ -105,37 +141,58 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
         return Ok(b.port);
     }
     let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
-    let profile = "Default";
+    let profile = chosen_profile(app);
     let dir = app.data.join("browser");
-    if !dir.join(profile).is_dir() {
-        copy_profile(app, profile)?;
+    // The copy is of another profile (the choice changed): copied again.
+    let copied = std::fs::read_to_string(dir.join("awak-profile")).unwrap_or_default();
+    if !dir.join(&profile).is_dir() || copied.trim() != profile {
+        copy_profile(app, &profile)?;
     }
+    let profile = profile.as_str();
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
     let mut cmd = tokio::process::Command::new(&chrome);
     cmd.arg("--headless=new")
         .arg(format!("--user-data-dir={}", dir.display()))
         .arg(format!("--profile-directory={profile}"))
         .args(["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"])
+        // Nothing that touches Chrome's app: on a Mac, macOS blames awak
+        // ("awak was prevented from modifying apps") for Chrome updating
+        // itself or making a signed copy of its app at launch.
+        .args(["--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-service-autorun", "--disable-features=MacAppCodeSignClone"])
         .arg("about:blank")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    // What Chrome says, for when it does not start.
+    let log = app.data.join("browser.log");
+    cmd.stderr(std::fs::File::create(&log).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()));
     // Root (a container) has no sandbox to give Chrome.
     if std::env::var("USER").is_ok_and(|u| u == "root") {
         cmd.arg("--no-sandbox");
     }
-    let child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", chrome.display()))?;
+    let mut child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", chrome.display()))?;
     // Chrome writes the port it took to DevToolsActivePort.
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok(Some(st)) = child.try_wait() {
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            let tail: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+            bail!("the background browser exited at once ({st}): {}", tail[tail.len().saturating_sub(6)..].join(" | "));
+        }
         if let Some(p) = std::fs::read_to_string(dir.join("DevToolsActivePort")).ok().and_then(|s| s.lines().next()?.trim().parse().ok()) {
             b.child = Some(child);
             b.port = p;
             return Ok(p);
         }
     }
-    bail!("the background browser did not start")
+    let _ = child.kill().await;
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    let tail: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+    bail!(
+        "the background browser ({}) did not start{}",
+        chrome.display(),
+        if tail.is_empty() { String::new() } else { format!(": {}", tail[tail.len().saturating_sub(6)..].join(" | ")) }
+    )
 }
 
 /// Stops the browser (a new profile copy, or awak quitting).

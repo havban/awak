@@ -5,6 +5,9 @@
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import { go, type Account } from './store.svelte'
+  /** Chrome profiles the background browser can copy. */
+  let chromeProfiles = $state<{ dir: string; name: string; user: string }[]>([])
+  onMount(() => { api<any>('POST', '/api/browser/profiles', {}).then((r) => (chromeProfiles = r ?? [])).catch(() => {}) })
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
 
@@ -201,6 +204,10 @@
       <label class="check"><span><b>Review threads</b>: while a review waits for fixes, its chat reads the review's Slack or Teams thread every <input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /> minutes and acts on what is new (0: never)</span></label>
       <div class="row">
         <label class="check"><input type="checkbox" bind:checked={f.background_browser} /> <span><b>Background browser for reading Teams</b>: agents read it in a hidden Chrome with your sign-ins (a copy of your Chrome profile on the machine awak runs on), not in your Chrome's tabs</span></label>
+        <select bind:value={f.background_browser_profile} title="Which Chrome profile it copies (the one signed in to Teams)">
+          <option value="">The one I used last</option>
+          {#each chromeProfiles as p}<option value={p.dir}>{p.name}{p.user ? ` (${p.user})` : ''}</option>{/each}
+        </select>
         <button type="button" class="small" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/refresh', {})); if (r) toast({ ws: null, title: 'Background browser', body: `Copied your Chrome profile (${r.mb} MB): it has your current sign-ins.` }) }}>Refresh sign-ins</button>
       </div>
       <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} /> <span><b>Claude in Chrome in every chat</b> (browser control, with the Chrome extension on this machine). Review chats always have it, to post where no Slack or Teams tool is</span></label>

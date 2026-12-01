@@ -202,6 +202,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
         .route("/api/browser/refresh", post(browser_refresh))
+        .route("/api/browser/profiles", post(browser_profiles))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -694,11 +695,16 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
     StatusCode::NO_CONTENT
 }
 
+/// The Chrome profiles the background browser can copy.
+async fn browser_profiles() -> Json<Value> {
+    Json(json!(crate::browser::profiles()))
+}
+
 /// Copies the Chrome profile again for the background browser.
 async fn browser_refresh(State(web): State<Web>) -> Res<Json<Value>> {
     crate::browser::stop(&web.app).await;
     let app = web.app.clone();
-    let (_, bytes) = tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, "Default")).await.map_err(|e| bad(anyhow::anyhow!(e)))?.map_err(bad)?;
+    let (_, bytes) = tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, &crate::browser::chosen_profile(&app))).await.map_err(|e| bad(anyhow::anyhow!(e)))?.map_err(bad)?;
     Ok(Json(json!({"mb": bytes / 1_000_000})))
 }
 

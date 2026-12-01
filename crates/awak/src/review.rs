@@ -721,7 +721,7 @@ pub async fn inbox_chat(app: &Shared) -> anyhow::Result<crate::app::Workspace> {
 
 fn inbox_prompt(where_: &str, reviews: bool, mentions: bool) -> String {
     let look = if where_.trim().is_empty() {
-        "Slack and Microsoft Teams (whichever the user has)".to_string()
+        "both Slack and Microsoft Teams, every time (not one of them)".to_string()
     } else {
         where_.trim().to_string()
     };
@@ -734,12 +734,17 @@ fn inbox_prompt(where_: &str, reviews: bool, mentions: bool) -> String {
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
     format!(
         "Check {look} for {parts}. Read with a Slack or Teams tool if you have one, for Teams with awak's background \
-browser (mcp__awak__browser_open) if you have it, else in the user's browser in new tabs that you close afterwards.\n{reviews}{mentions}\
+browser (mcp__awak__browser_open) if you have it, else in the user's browser in new tabs that you close afterwards. \
+In Teams, mentions and replies are in Activity: open https://teams.microsoft.com/v2/, then open Activity in the left rail \
+(e.g. browser_run with document.querySelector('[aria-label^=\"Activity\"]').click()) and read it, filtering to \
+@mentions if there is a filter; open each new item to read the whole message and its thread. Channel posts that \
+@mention the user count, not only chats.\n{reviews}{mentions}\
 If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
 in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Inbox: <what to connect, e.g. \
 sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier replies here show \
 it), not at every check.\n\
-Then reply with one line per thing done. Nothing new: reply only \"Nothing new.\"\n\
+Then reply, first with one line per place you checked (\"Slack: read, 2 new\", \"Teams: read Activity, nothing \
+new\", \"Teams: could not read, <why>\"), then one line per thing done. Never leave a place out silently.\n\
 {REVIEW_SHELL}"
     )
 }

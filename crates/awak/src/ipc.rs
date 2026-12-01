@@ -243,7 +243,7 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
         "browser_refresh" => {
             crate::browser::stop(app).await;
-            let (_, bytes) = crate::browser::copy_profile(app, "Default")?;
+            let (_, bytes) = crate::browser::copy_profile(app, &crate::browser::chosen_profile(app))?;
             Ok(json!(format!("Copied your Chrome profile ({} MB) for the background browser.", bytes / 1_000_000)))
         }
         "publish" => {
