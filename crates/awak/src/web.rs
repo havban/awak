@@ -204,6 +204,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/browser/refresh", post(browser_refresh))
         .route("/api/workspaces/{id}/watch-now", post(watch_now))
         .route("/api/browser/profiles", post(browser_profiles))
+        .route("/api/browser/connections", post(browser_connections))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -702,6 +703,15 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
 async fn watch_now(State(web): State<Web>, Path(id): Path<String>) -> Json<Value> {
     crate::pagewatch::check_now(&web.app, &id);
     Json(Value::Null)
+}
+
+/// Whether Slack and Teams are signed in in the background browser.
+async fn browser_connections(State(web): State<Web>) -> Json<Value> {
+    if !web.app.settings().background_browser {
+        return Json(json!({"off": true}));
+    }
+    let list = crate::browser::connections(&web.app).await;
+    Json(json!(list.into_iter().map(|(name, ok, why)| json!({"name": name, "ok": ok, "why": why})).collect::<Vec<_>>()))
 }
 
 /// The Chrome profiles the background browser can copy.

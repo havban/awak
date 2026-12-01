@@ -118,6 +118,9 @@ pub enum Msg {
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
     ReplyMakeJob(String),
+    /// Test whether Slack and Teams are signed in (background browser).
+    TestConnections,
+    ConnectionsTested(Vec<(String, bool, String)>),
     /// Look at a chat's watched pages now.
     WatchNow(String),
     /// Copy the Chrome profile again for the background browser.
@@ -706,6 +709,10 @@ pub struct Gui {
     pub watches: Vec<crate::pagewatch::PageWatch>,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    /// Slack and Teams signed in in the background browser, as last tested
+    /// (Test): name → (signed in, what was wrong, when).
+    pub connections: HashMap<String, (bool, String, chrono::DateTime<chrono::Utc>)>,
+    pub testing_connections: bool,
     /// The user's Chrome profiles (Settings, background browser).
     pub chrome_profiles: Vec<Choice>,
     /// Job requests: the crew member picked for each (reply id → crew name).
@@ -878,6 +885,8 @@ impl Gui {
             watches: crate::pagewatch::load(&app),
             reply_edits: HashMap::new(),
             chrome_profiles: vec![],
+            connections: HashMap::new(),
+            testing_connections: false,
             reply_crew: HashMap::new(),
             review_box: None,
             review_reply: String::new(),
@@ -2271,6 +2280,23 @@ impl Gui {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });
+            }
+            Msg::TestConnections => {
+                if !self.app.settings().background_browser {
+                    return Task::done(Msg::Toast("Turn on Settings → Background browser first: Slack and Teams are read with it.".into()));
+                }
+                self.testing_connections = true;
+                let app = self.app.clone();
+                return Task::perform(async move { crate::browser::connections(&app).await }, Msg::ConnectionsTested);
+            }
+            Msg::ConnectionsTested(list) => {
+                self.testing_connections = false;
+                let now = chrono::Utc::now();
+                let said: Vec<String> = list.iter().map(|(n, ok, why)| if *ok { format!("{n}: signed in") } else { format!("{n}: {why}") }).collect();
+                for (n, ok, why) in list {
+                    self.connections.insert(n, (ok, why, now));
+                }
+                return Task::done(Msg::Toast(said.join(" · ")));
             }
             Msg::WatchNow(id) => {
                 crate::pagewatch::check_now(&self.app, &id);

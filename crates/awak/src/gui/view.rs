@@ -350,6 +350,45 @@ impl Gui {
     /// Code reviews, apart from the crew and the workspaces: each PR with
     /// where it stands (a click opens the chat reviewing it), a box for a new
     /// one, and the daily log's chat. Finished ones over three days old fold.
+    /// Slack and Teams: signed in (green), not (red), unknown (grey), from
+    /// the last Test or the inbox's last look, whichever is newer.
+    fn connections_row(&self) -> Element<'_, Msg> {
+        let browser = self.app.settings().background_browser;
+        let chip = |name: &'static str, watch: &str| -> Element<'_, Msg> {
+            let from_watch = self.watches.iter().find(|w| w.name == watch).and_then(|w| {
+                let at = w.last?;
+                Some(match &w.problem {
+                    Some(p) => (false, p.clone(), at),
+                    None => (true, String::new(), at),
+                })
+            });
+            let tested = self.connections.get(name).cloned();
+            let known = match (tested, from_watch) {
+                (Some(a), Some(b)) => Some(if a.2 >= b.2 { a } else { b }),
+                (a, b) => a.or(b),
+            };
+            let (color, tip) = match (&known, browser) {
+                (_, false) => (MUTED, "The background browser is off (Settings): Slack and Teams are not read.".to_string()),
+                (Some((true, _, at)), _) => (GREEN, format!("{name} is signed in (checked {}).", at.with_timezone(&chrono::Local).format("%H:%M"))),
+                (Some((false, why, _)), _) => (RED, format!("{name}: {why}. Sign in to it in your Chrome, then Settings → Refresh sign-ins.")),
+                (None, _) => (MUTED, format!("{name}: not checked yet. Test checks it now.")),
+            };
+            iced::widget::tooltip(
+                button(row![text("●").size(11).color(color), text(name).size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]).style(btn("ghost")).on_press(Msg::TestConnections),
+                container(text(tip).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into()
+        };
+        let test = button(text(if self.testing_connections { "Testing…" } else { "Test" }).size(11.5)).padding([1, 6]).style(btn("ghost"));
+        let test = if self.testing_connections { test } else { test.on_press(Msg::TestConnections) };
+        row![chip("Slack", "Slack Activity"), chip("Teams", "Teams Activity"), space().width(Length::Fill), test]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 })
+            .into()
+    }
+
     fn reviews_section(&self) -> Element<'_, Msg> {
         use crate::review::State as R;
         let head = row![
@@ -381,7 +420,7 @@ impl Gui {
             button(text("+ Review").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ReviewBox(if self.review_box.is_some() { None } else { Some(String::new()) })),
         ]
         .align_y(Alignment::End);
-        let mut col = Column::new().spacing(3).push(head);
+        let mut col = Column::new().spacing(3).push(head).push(self.connections_row());
         if let Some(url) = &self.review_box {
             col = col.push(
                 column![

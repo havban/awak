@@ -266,7 +266,14 @@ fn shape(title: &str, url: &str, text: &str) -> String {
     };
     // Signed out: say so, so the agent tells the user what to do.
     let lower = text.to_lowercase();
-    let note = if url.contains("login.microsoftonline.com") || url.contains("/login") || lower.contains("pick an account") || lower.contains("sign in to your account") {
+    let note = if url.contains("login.microsoftonline.com")
+        || url.contains("/login")
+        || url.contains("/signin")
+        || lower.contains("pick an account")
+        || lower.contains("sign in to your account")
+        || lower.contains("sign in to slack")
+        || lower.contains("sign in to your workspace")
+    {
         "\n\n[awak: the background browser is not signed in here. Tell the user to sign in to this site in their Chrome, then refresh the browser copy in awak (Settings → Background browser).]"
     } else {
         ""
@@ -350,6 +357,20 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     .await;
     let _ = client.get(format!("http://127.0.0.1:{port}/json/close/{tid}")).send().await;
     read
+}
+
+/// Whether Teams and Slack are signed in in the background browser: each
+/// read once (no AI). (name, signed in, what was wrong).
+pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
+    let mut out = vec![];
+    for (name, url) in [("Teams", "https://teams.microsoft.com/v2/"), ("Slack", "https://app.slack.com/client/")] {
+        out.push(match snapshot(app, url, None, 20).await {
+            Ok(t) if t.contains("[awak: the background browser is not signed in here") => (name.to_string(), false, "not signed in".to_string()),
+            Ok(_) => (name.to_string(), true, String::new()),
+            Err(e) => (name.to_string(), false, e.to_string()),
+        });
+    }
+    out
 }
 
 /// Runs JavaScript in the page that is open (to click a chat, scroll up for

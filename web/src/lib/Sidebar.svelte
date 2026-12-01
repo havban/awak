@@ -29,6 +29,25 @@
   let showOldReviews = $state(false)
   /** Auto replies waiting for the user's approval. */
   const toApprove = $derived(s.replies.filter((r) => r.state === 'pending' || r.state === 'failed').length)
+  /** Slack and Teams signed in (background browser): from the last Test
+   * or the inbox's last look. */
+  let tested = $state<Record<string, { ok: boolean; why: string; at: number }>>({})
+  let testing = $state(false)
+  function conn(name: string, watch: string): { cls: string; tip: string } {
+    if (!s.settings?.background_browser) return { cls: 'off', tip: 'The background browser is off (Settings): Slack and Teams are not read.' }
+    const w = s.watches.find((x) => x.name === watch && x.last)
+    const fromWatch = w ? { ok: !w.problem, why: w.problem ?? '', at: Date.parse(w.last!) } : null
+    const t = tested[name]
+    const k = t && fromWatch ? (t.at >= fromWatch.at ? t : fromWatch) : t ?? fromWatch
+    if (!k) return { cls: 'off', tip: `${name}: not checked yet. Test checks it now.` }
+    return k.ok ? { cls: 'ok', tip: `${name} is signed in.` } : { cls: 'bad', tip: `${name}: ${k.why}. Sign in to it in your Chrome, then Settings → Refresh sign-ins.` }
+  }
+  async function testConnections() {
+    testing = true
+    const r = await run(api<any>('POST', '/api/browser/connections', {}))
+    testing = false
+    if (Array.isArray(r)) for (const c of r) tested[c.name] = { ok: c.ok, why: c.why, at: Date.now() }
+  }
   /** Auto review on or off (Settings: review requests). */
   async function toggleAuto() {
     if (!s.settings) return
@@ -197,6 +216,14 @@
         title={s.settings?.review_inbox ? 'Auto review is on: awak looks in Slack and Teams for PRs you are asked to review and starts each here, answering in that thread. Click to turn it off.' : 'Auto review is off. Click to have awak look in Slack and Teams for PRs you are asked to review, and start each here.'}
         onclick={toggleAuto}><i></i>Auto</button>
       <button class="ghost small" onclick={() => (reviewUrl = reviewUrl === null ? '' : null)}>+ Review</button>
+    </div>
+    <div class="conns">
+      {#each [['Slack', 'Slack Activity'], ['Teams', 'Teams Activity']] as [n, w] (n)}
+        {@const c = conn(n, w)}
+        <button class="ghost small conn {c.cls}" title={c.tip} onclick={testConnections}><i></i>{n}</button>
+      {/each}
+      <span class="grow"></span>
+      <button class="ghost small" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
     </div>
     {#if reviewUrl !== null}
       <form class="reviewbox" onsubmit={startReview}>
@@ -440,6 +467,11 @@
   .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
   .auto.on i { background: var(--green, #4caf7a); }
   .asks { color: var(--orange, #e8a15c); }
+  .conns { display: flex; align-items: center; gap: 4px; padding: 0 8px 2px; }
+  .conns .grow { flex: 1; }
+  .conn i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; }
+  .conn.ok i { background: var(--green); }
+  .conn.bad i { background: var(--red, #e06c6c); }
   .watchline { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px 30px; font-size: 11.5px; }
   .watchline.checking { color: var(--green); }
   .watchline.waiting { color: var(--blue, #7fb5ff); }
