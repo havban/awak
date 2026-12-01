@@ -3413,6 +3413,22 @@ mod tests {
         shot(&gui, &out, "empty");
         let _ = gui.update(Msg::Select("a1".into()));
         shot(&gui, &out, "chat");
+        // A job named after its whole prompt, at work: one line, nothing on
+        // top of the account and mode menus.
+        let name = gui.app.get("a1").unwrap().name;
+        gui.app.update("a1", |w| {
+            w.name = "implement request in this thread https://acme.slack.com/archives/C0AJB45TSNR/p1796018354520129 and the follow ups".into();
+            w.status = Status::Working;
+        });
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
+        shot(&gui, &out, "long-title");
+        gui.app.update("a1", |w| {
+            w.name = name;
+            w.status = Status::Idle;
+        });
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
         // A Remote Control chat (a terminal shown as a chat), waiting for an
         // answer given on the phone or in its terminal.
         gui.app.update("c3", |w| {

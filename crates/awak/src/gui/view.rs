@@ -730,15 +730,28 @@ impl Gui {
                 .style(input_style)
                 .into();
         }
-        button(text(self.ws_title(w)).font(BOLD).size(15))
+        // One line: a job named after its whole prompt (a link and all) would
+        // wrap over three and push the header's other parts into each other.
+        // The whole title shows on hover.
+        let full = self.ws_title(w);
+        let one = crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 90);
+        let b = button(text(one.clone()).font(BOLD).size(15).wrapping(iced::widget::text::Wrapping::None))
             .padding([0, 4])
             .style(btn("ghost"))
-            .on_press(Msg::EditTitle(true))
-            .into()
+            .on_press(Msg::EditTitle(true));
+        if one == full {
+            return b.into();
+        }
+        iced::widget::tooltip(b, container(text(full).size(12.5)).padding([4, 8]).max_width(520).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
     }
 
     fn header<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
-        let mut sub = row![].spacing(6);
+        // Where it stands first, under the title (beside a long title it
+        // was pushed onto the menus).
+        let mut sub = row![text(status_label(w)).size(12).wrapping(iced::widget::text::Wrapping::None).color(
+            if matches!(w.status, Status::Idle | Status::Stopped) { MUTED } else { status_color(w.status) }
+        )]
+        .spacing(6);
         if let Some(b) = &w.branch {
             sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE));
         }
@@ -761,9 +774,7 @@ impl Gui {
             sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
         }
         let title = column![
-            row![dot(w.status), self.title_view(w), text(status_label(w)).size(11.5).color(
-                if matches!(w.status, Status::Idle | Status::Stopped) { MUTED } else { status_color(w.status) }
-            )]
+            row![dot(w.status), container(self.title_view(w)).width(Length::Fill).clip(true)]
             .spacing(8)
             .align_y(Alignment::Center),
             sub
