@@ -119,6 +119,8 @@ pub enum Msg {
     ReplyMakeJob(String),
     /// Copy the Chrome profile again for the background browser.
     BrowserRefresh,
+    /// Hand a job to another crew member (its menu).
+    MoveJob(String, String),
     /// Auto review (Settings: review requests) on or off.
     AutoReview(bool),
     ToggleOldReviews,
@@ -2275,6 +2277,13 @@ impl Gui {
                         Err(e) => e,
                     }),
                 );
+            }
+            Msg::MoveJob(job, to) => {
+                self.job_menu = None;
+                return Task::done(Msg::Toast(match crate::crew::move_job(&self.app, &job, &to) {
+                    Ok(_) => format!("Moved to {to}'s board."),
+                    Err(e) => e.to_string(),
+                }));
             }
             Msg::AutoReview(on) => {
                 let mut s = self.app.settings();

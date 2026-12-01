@@ -1377,6 +1377,10 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if let Some(w) = j.worker.clone() {
             items = items.push(item("Rename…".into(), Msg::RenameJobChat(w)));
         }
+        // Hand it to someone else.
+        for c in self.crews.iter().filter(|c| c.active() && c.id != j.crew) {
+            items = items.push(item(format!("Move to {}", c.name), Msg::MoveJob(j.id.clone(), c.name.clone())));
+        }
         let card = container(items).padding(4).width(210).style(|_| container::Style {
             background: Some(PANEL2.into()),
             border: Border { color: BORDER, width: 1.0, radius: 8.0.into() },

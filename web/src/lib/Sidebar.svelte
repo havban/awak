@@ -92,11 +92,17 @@
   function openMenu(e: MouseEvent, job: Job, crew: string) {
     e.preventDefault()
     e.stopPropagation()
-    menu = { job, crew, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 140) }
+    menu = { job, crew, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 140 - 34 * s.crews.length) }
   }
   function openJob(j: Job, crew: string) {
     if (j.column === 'backlog' || !j.worker) go({ k: 'crew', id: crew, tab: 'board' })
     else go({ k: 'ws', id: j.worker })
+  }
+  async function moveTo(name: string) {
+    if (!menu) return
+    const { job } = menu
+    menu = null
+    await run(api('POST', `/api/jobs/${job.id}/move`, { crew: name }))
   }
   async function menuAct(what: 'open' | 'pin' | 'rename') {
     if (!menu) return
@@ -344,6 +350,7 @@
     <button role="menuitem" onclick={() => menuAct('open')}>Open</button>
     <button role="menuitem" onclick={() => menuAct('pin')}>{menu.job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
     <button role="menuitem" onclick={() => menuAct('rename')}>Rename…</button>
+    {#each s.crews.filter((c) => !c.archived_at && c.id !== menu?.job.crew) as c (c.id)}<button role="menuitem" onclick={() => moveTo(c.name)}>Move to {c.name}</button>{/each}
   </div>
 {/if}
 

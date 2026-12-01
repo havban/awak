@@ -1034,6 +1034,35 @@ pub fn rename_job(app: &Shared, job: &str, title: &str) -> anyhow::Result<Job> {
     Ok(j)
 }
 
+/// Hands a job to another crew member, whatever its column: it goes on
+/// their board, and its chat (if it has one) becomes theirs: their name,
+/// personality and trust, from its next start.
+pub fn move_job(app: &Shared, job: &str, to: &str) -> anyhow::Result<Job> {
+    let c = resolve(app, to).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {to}"))?;
+    let before = app.jobs.lock().unwrap().iter().find(|j| j.id == job).cloned().ok_or_else(|| anyhow!("no such job"))?;
+    if before.crew == c.id {
+        return Ok(before);
+    }
+    let from = get(app, &before.crew).map(|x| x.name).unwrap_or_default();
+    let j = update_job(app, job, |j| j.crew = c.id.clone()).ok_or_else(|| anyhow!("no such job"))?;
+    if let Some(w) = &j.worker {
+        let persona = worker_prompt(app, &c, &j);
+        let desk = app.get(&c.desk);
+        let (trusted, allow) = (desk.as_ref().is_some_and(|d| d.trusted), desk.map(|d| d.allow).unwrap_or_default());
+        app.update(w, |x| {
+            x.crew = Some(c.id.clone());
+            x.persona = persona;
+            x.trusted = trusted;
+            x.allow = allow;
+        });
+        ops::rename(app, w, &job_ws_name(&c.name, &j.title));
+        app.record(w, serde_json::json!({"type": "awak_note", "text": format!("Moved from {from} to {}: their way of working from Claude's next start.", c.name)}));
+    }
+    broadcast(app);
+    dispatch(app);
+    Ok(j)
+}
+
 /// Keeps a job in the sidebar (or not) after it is done.
 pub fn set_pinned(app: &Shared, job: &str, pinned: bool) -> anyhow::Result<()> {
     update_job(app, job, |j| j.pinned = pinned).ok_or_else(|| anyhow!("no such job"))?;
@@ -1808,6 +1837,16 @@ esac
         // Busy chats do not move.
         app.update(&w.id, |x| x.status = crate::app::Status::Working);
         assert!(ops::set_account(&app, &w.id, "work").is_err());
+
+        // Handed to another crew member: on their board, its chat theirs.
+        let b = hire(&app, Hire { name: "Budi".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let moved = move_job(&app, &j.id, "Budi").unwrap();
+        assert_eq!(moved.crew, b.id);
+        let chat = app.get(&w.id).unwrap();
+        assert_eq!(chat.crew.as_deref(), Some(b.id.as_str()));
+        assert!(chat.name.starts_with("budi-"), "{}", chat.name);
+        assert!(app.events(&w.id, 5).iter().any(|e| e["text"].as_str().is_some_and(|t| t.starts_with("Moved from Rina to Budi"))));
+        assert!(move_job(&app, &j.id, "Nobody").is_err());
     }
 
     /// A request for work in Slack or Teams: proposed as a job, never sent

@@ -227,6 +227,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/jobs/{id}", delete(job_delete))
         .route("/api/jobs/{id}/pin", post(job_pin))
         .route("/api/jobs/{id}/rename", post(job_rename))
+        .route("/api/jobs/{id}/move", post(job_move))
         .route("/api/accounts/{id}/status", post(account_status))
         .route("/api/accounts/{id}/login", post(account_login))
         .route("/api/rag/search", post(rag_search))
@@ -945,6 +946,17 @@ struct RenameJob {
 
 async fn job_rename(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<RenameJob>) -> Res<Json<Value>> {
     let j = crew::rename_job(&web.app, &id, &b.title).map_err(bad)?;
+    Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    crew: String,
+}
+
+/// Hands a job to another crew member.
+async fn job_move(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<MoveBody>) -> Res<Json<Value>> {
+    let j = crew::move_job(&web.app, &id, &b.crew).map_err(bad)?;
     Ok(Json(serde_json::to_value(j).unwrap_or_default()))
 }
 
