@@ -1,0 +1,46 @@
+# The macOS binary only (Apple Silicon), started by hand for a release:
+#   gh workflow run mac.yml -f ref=v0.2.42
+# The rest of a release (Linux builds, the GitHub release, the site) is
+# made on our own machines; see docs. A cache keeps later builds short.
+name: mac
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to build
+        required: true
+        default: main
+
+# macOS minutes count ten times: one run at a time, and a stuck one stops.
+concurrency:
+  group: mac
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: awak-macos
+      - uses: oven-sh/setup-bun@v2
+      - name: Web app (embedded in the binary)
+        run: cd web && bun install --frozen-lockfile && bun run build
+      - name: Build
+        run: |
+          start=$(date +%s)
+          cargo build --release -p awak --target aarch64-apple-darwin
+          echo "compile: $(( $(date +%s) - start ))s"
+      - name: Package
+        run: packaging/package.sh macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: awak-macos
+          path: dist/awak-*-macos
