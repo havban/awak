@@ -120,16 +120,28 @@ pub fn tokens(text: &str) -> Vec<String> {
     out
 }
 
+/// Folders right in the home folder that hold no code and that macOS
+/// guards: reading them makes it ask the user to let awak at their photos,
+/// documents and so on.
+const PRIVATE: &[&str] = &["Library", "Pictures", "Movies", "Music", "Desktop", "Documents", "Downloads", "Applications", "Public", "Sites"];
+
 fn walker(root: &Path) -> ignore::Walk {
+    walker_in(root, std::env::var_os("HOME").map(std::path::PathBuf::from))
+}
+
+fn walker_in(root: &Path, home: Option<std::path::PathBuf>) -> ignore::Walk {
     ignore::WalkBuilder::new(root)
         .hidden(true)
         .git_ignore(true)
         .git_global(false)
         .require_git(false)
         .follow_links(false)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             let n = e.file_name().to_string_lossy();
-            !matches!(n.as_ref(), "node_modules" | "target" | "dist" | "build" | ".git" | "vendor" | "__pycache__" | ".venv")
+            let private = home.as_deref().is_some_and(|h| e.path().parent() == Some(h) && PRIVATE.contains(&n.as_ref()))
+                || n.ends_with(".photoslibrary")
+                || n.ends_with(".photolibrary");
+            !private && !matches!(n.as_ref(), "node_modules" | "target" | "dist" | "build" | ".git" | "vendor" | "__pycache__" | ".venv")
         })
         .build()
 }
@@ -416,6 +428,30 @@ pub fn format(hits: &[Hit]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stays_out_of_private_folders() {
+        let home = std::env::temp_dir().join(format!("awak-rag-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for d in ["Pictures/Photos Library.photoslibrary", "Documents", "Library/Mail", "code/src", "notes.photoslibrary"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        for f in ["Pictures/a.txt", "Documents/b.txt", "Library/Mail/c.txt", "code/src/main.rs", "todo.md"] {
+            std::fs::write(home.join(f), "x").unwrap();
+        }
+        let seen: Vec<String> = super::walker_in(&home, Some(home.clone()))
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| e.path().strip_prefix(&home).unwrap().display().to_string())
+            .collect();
+        let mut seen = seen;
+        seen.sort();
+        assert_eq!(seen, ["code/src/main.rs", "todo.md"], "not Pictures, Documents or Library (macOS would ask the user)");
+        // Inside Documents on purpose (the workspace is there): read.
+        let docs: Vec<_> = super::walker_in(&home.join("Documents"), Some(home.clone())).flatten().filter(|e| e.path().is_file()).collect();
+        assert_eq!(docs.len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     use super::*;
 
     #[test]

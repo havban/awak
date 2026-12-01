@@ -954,7 +954,9 @@ impl App {
     pub fn system_prompt(&self, w: &Workspace) -> String {
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
         crew + &format!(
-            "When you mention something you created or found that has a web page (a ticket, pull request, build, \
+            "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
+this app at their Photos, Documents, Desktop and Downloads. Search the workspace folder, or the exact folder you need.\n\n\
+When you mention something you created or found that has a web page (a ticket, pull request, build, \
 document, deployment), write it as a Markdown link to that page, e.g. [PROJ-5670](https://acme.atlassian.net/browse/PROJ-5670), \
 not a bare ID: awak lists the links in its Outputs panel.\n\n\
 You are running inside awak, a workspace manager for Claude Code agents. \
