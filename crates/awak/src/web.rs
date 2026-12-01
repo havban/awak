@@ -221,6 +221,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/dismiss", post(review_dismiss))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
+        .route("/api/replies/{id}/job", post(reply_job))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
@@ -916,6 +917,19 @@ struct ReplySend {
 /// An auto reply approved (with the user's edits): the inbox chat posts it.
 async fn reply_send(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplySend>) -> Res<Json<Value>> {
     let r = crate::replies::approve(&web.app, &id, b.text).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct ReplyJob {
+    crew: String,
+    title: Option<String>,
+    prompt: Option<String>,
+}
+
+/// A job request approved: the job is made for that crew member.
+async fn reply_job(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplyJob>) -> Res<Json<Value>> {
+    let r = crate::replies::make_job(&web.app, &id, &b.crew, b.title, b.prompt).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 

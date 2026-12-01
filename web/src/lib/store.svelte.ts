@@ -151,6 +151,7 @@ export interface Settings {
   review_inbox_minutes: number
   review_inbox_where: string
   auto_reply: boolean
+  auto_send_answers: boolean
   review_account: string
   chrome_in_chats: boolean
   background_browser: boolean
@@ -176,6 +177,8 @@ export interface Reply {
   error: string | null
   at: string
   sent_at: string | null
+  /** A request for work: the job proposed (made once id is set). */
+  job?: { title: string; prompt: string; id?: string | null; crew?: string | null }
 }
 
 export interface Review {

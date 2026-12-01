@@ -1810,6 +1810,54 @@ esac
         assert!(ops::set_account(&app, &w.id, "work").is_err());
     }
 
+    /// A request for work in Slack or Teams: proposed as a job, never sent
+    /// by itself; made into a job for the crew member the user picks, with
+    /// the thread to report back to.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_becomes_a_job() {
+        let dir = std::env::temp_dir().join(format!("awak-reqjob-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let claude = fake_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, std::env::var("PATH").unwrap()).unwrap());
+        app.save_settings(crate::app::Settings { crew_max_subagents: 1, ..Default::default() });
+        hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let d = |link: &str, kind: &str, job: Option<&str>| crate::replies::Draft {
+            link: link.into(),
+            app: "teams".into(),
+            place: "jenkins-ci-build".into(),
+            kind: kind.into(),
+            from: "Priya".into(),
+            message: "Can we plan all 4 repositories together?".into(),
+            text: "Picked up as a job.\n🤖 Posted by Claude on my behalf".into(),
+            job: job.map(str::to_string),
+            job_prompt: job.map(|_| "Make the planning stage analyse all repositories of a ticket together.".to_string()),
+            ..crate::replies::Draft::default()
+        };
+        // A job request waits, even as a direct message.
+        let (r, now) = crate::replies::draft(&app, d("https://teams.microsoft.com/l/message/1", "dm", Some("Plan multi-repo tickets together"))).unwrap();
+        assert!(!now && r.job.is_some(), "a job request always waits");
+        // An answer in a channel: waits, unless answers go by themselves.
+        let (_, now) = crate::replies::draft(&app, d("https://teams.microsoft.com/l/message/2", "channel", None)).unwrap();
+        assert!(!now);
+        let mut st = app.settings();
+        st.auto_send_answers = true;
+        app.save_settings(st);
+        let (_, now) = crate::replies::draft(&app, d("https://teams.microsoft.com/l/message/3", "channel", None)).unwrap();
+        assert!(now, "answers go by themselves");
+        let (_, now) = crate::replies::draft(&app, d("https://teams.microsoft.com/l/message/4", "dm", Some("Another job"))).unwrap();
+        assert!(!now, "job requests still wait");
+
+        let made = crate::replies::make_job(&app, &r.id, "Rina", Some("Plan multi-repo tickets as one".into()), None).await.unwrap();
+        let idea = made.job.unwrap();
+        assert_eq!((idea.crew.as_deref(), idea.title.as_str()), (Some("Rina"), "Plan multi-repo tickets as one"));
+        let job = app.jobs.lock().unwrap().iter().find(|j| Some(&j.id) == idea.id.as_ref()).cloned().unwrap();
+        assert_eq!(job.title, "Plan multi-repo tickets as one");
+        assert!(job.prompt.contains("https://teams.microsoft.com/l/message/1") && job.prompt.contains("post a short update in that thread"), "{}", job.prompt);
+        assert!(crate::replies::make_job(&app, &r.id, "Rina", None, None).await.is_err(), "made once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A failed job stays in the sidebar until its chat is opened; a job
     /// that failed before this was kept counts as seen.
     #[tokio::test(flavor = "multi_thread")]

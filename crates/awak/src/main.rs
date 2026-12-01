@@ -296,6 +296,13 @@ enum ReplyCmd {
         /// The user has written in that thread before.
         #[arg(long)]
         replied_before: bool,
+        /// A request for work: the job's short title (the user approves it
+        /// and picks who does it).
+        #[arg(long)]
+        job: Option<String>,
+        /// What the job is to do, with every detail from the message.
+        #[arg(long)]
+        job_prompt: Option<String>,
     },
     /// The reply was posted (or not: --error).
     Sent {
@@ -674,9 +681,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             }
         }
         Cmd::Reply { cmd } => match cmd {
-            ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before } => {
+            ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before, job, job_prompt } => {
                 let r = call(json!({"op": "reply", "do": "draft", "link": link, "app": app, "place": place, "kind": kind,
-                    "from": from, "message": message, "text": text, "replied_before": replied_before}))
+                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt}))
                 .await?;
                 let id = r["reply"]["id"].as_str().unwrap_or("");
                 match (r["had"] == true, r["send"] == true) {

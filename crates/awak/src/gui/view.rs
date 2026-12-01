@@ -1898,6 +1898,10 @@ impl Gui {
                 self.app.settings().review_inbox_minutes.max(5)
             ))
             .size(13),
+            iced::widget::checkbox(self.app.settings().auto_send_answers)
+                .label("Send answers without asking, in channels too (job requests always wait for you)")
+                .on_toggle(Msg::AutoSendAnswers)
+                .text_size(13.5),
         ]
         .spacing(10)
         .max_width(820);
@@ -1922,8 +1926,32 @@ impl Gui {
             if let Some(e) = &r.error {
                 card = card.push(text(format!("Not sent: {e}")).size(12.5).color(RED));
             }
-            card = card.push(text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style));
-            card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
+            if let Some(j) = r.job.as_ref().filter(|j| j.id.is_none()) {
+                // A job request: its title (editable), what it does, who does it.
+                let title = self.reply_edits.get(&r.id).cloned().unwrap_or_else(|| j.title.clone());
+                let crews: Vec<Choice> = self.crews.iter().filter(|c| c.active()).map(|c| Choice(c.name.clone(), c.name.clone())).collect();
+                let picked = self.reply_crew.get(&r.id).cloned().or_else(|| crews.first().map(|c| c.0.clone()));
+                let rid = r.id.clone();
+                card = card
+                    .push(text("Job request").size(12).font(BOLD).color(ACCENT))
+                    .push(text_input("job title", &title).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style))
+                    .push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5))
+                    .push(muted(format!("Then posted in the thread: {}", crate::app::shorten(&r.text, 200))).size(12));
+                card = card.push(
+                    row![
+                        pick_list(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))
+                            .placeholder("crew member")
+                            .text_size(13),
+                        small("Create job", "primary", Msg::ReplyMakeJob(r.id.clone())),
+                        small("Discard", "", Msg::ReplyDiscard(r.id.clone()))
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            } else {
+                card = card.push(text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style));
+                card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
+            }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
         }
         let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending | S::Discarded)).collect();
@@ -1932,11 +1960,13 @@ impl Gui {
             col = col.push(muted("Nothing sent yet.").size(13));
         }
         for r in done.into_iter().take(200) {
-            let (label, color) = match r.state {
-                S::Sending => ("sending…", ORANGE),
-                S::Discarded => ("discarded", MUTED),
-                _ if r.auto => ("sent by itself", GREEN),
-                _ => ("sent, approved", GREEN),
+            let made = r.job.as_ref().and_then(|j| j.crew.as_ref().map(|c| format!("job for {c}: {}", j.title)));
+            let (label, color): (String, Color) = match r.state {
+                _ if made.is_some() && r.state != S::Discarded => (made.clone().unwrap_or_default(), ACCENT),
+                S::Sending => ("sending…".into(), ORANGE),
+                S::Discarded => ("discarded".into(), MUTED),
+                _ if r.auto => ("sent by itself".into(), GREEN),
+                _ => ("sent, approved".into(), GREEN),
             };
             let mut card = column![head(r)].spacing(6);
             if !r.message.is_empty() {

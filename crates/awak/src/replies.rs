@@ -55,6 +55,22 @@ pub struct Reply {
     pub at: DateTime<Utc>,
     #[serde(default)]
     pub sent_at: Option<DateTime<Utc>>,
+    /// A request for work: the job proposed for it (title, what to do).
+    /// It always waits for the user, who picks the crew member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobIdea>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct JobIdea {
+    pub title: String,
+    pub prompt: String,
+    /// The job made from it, once approved.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Who does it.
+    #[serde(default)]
+    pub crew: Option<String>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -91,6 +107,12 @@ pub struct Draft {
     /// The user has written in that thread before.
     #[serde(default)]
     pub replied_before: bool,
+    /// A request for work: a job's title and what to do (it waits for the
+    /// user, who picks the crew member).
+    #[serde(default)]
+    pub job: Option<String>,
+    #[serde(default)]
+    pub job_prompt: Option<String>,
 }
 
 /// Records a draft. Returns the reply and whether to post it now: a
@@ -105,7 +127,12 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
     if let Some(r) = list.iter().find(|r| r.link == link) {
         return Ok((r.clone(), false));
     }
-    let now_ok = d.kind == "dm" || d.replied_before;
+    let job = d.job.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| JobIdea {
+        title: crate::app::shorten(t, 100),
+        prompt: d.job_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()).unwrap_or(t).to_string(),
+        ..JobIdea::default()
+    });
+    let now_ok = job.is_none() && (d.kind == "dm" || d.replied_before || app.settings().auto_send_answers);
     let r = Reply {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
         link,
@@ -120,11 +147,15 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         error: None,
         at: Utc::now(),
         sent_at: None,
+        job,
     };
     list.push(r.clone());
     save(app, &list)?;
-    if !now_ok {
-        app.notify_urgent(None, format!("Reply to {} for approval", if r.from.is_empty() { "a mention" } else { &r.from }), crate::app::shorten(&r.text, 140));
+    let who = if r.from.is_empty() { "someone".to_string() } else { r.from.clone() };
+    match &r.job {
+        Some(j) => app.notify_urgent(None, format!("Job request from {who}"), crate::app::shorten(&j.title, 140)),
+        None if !now_ok => app.notify_urgent(None, format!("Reply to {who} for approval"), crate::app::shorten(&r.text, 140)),
+        None => {}
     }
     Ok((r, now_ok))
 }
@@ -174,6 +205,42 @@ pub async fn approve(app: &Shared, id: &str, text: Option<String>) -> anyhow::Re
     Ok(r)
 }
 
+/// The user turns a job request into a job for `crew` (with their edits to
+/// its title and what to do): added to that crew member's board, and the
+/// acknowledgement posted in the thread.
+pub async fn make_job(app: &Shared, id: &str, crew: &str, title: Option<String>, prompt: Option<String>) -> anyhow::Result<Reply> {
+    let r = load(app).into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
+    let idea = r.job.clone().ok_or_else(|| anyhow!("this is not a job request"))?;
+    if idea.id.is_some() {
+        bail!("the job is made already");
+    }
+    let title = title.filter(|t| !t.trim().is_empty()).unwrap_or(idea.title.clone());
+    let what = prompt.filter(|t| !t.trim().is_empty()).unwrap_or(idea.prompt.clone());
+    let place = if r.place.is_empty() { String::new() } else { format!(" in {}", r.place) };
+    let full = format!(
+        "{what}\n\nThis was asked by {from}{place} ({app}): {link}\nTheir message: \"{msg}\"\n\nWhen it is done, or if you need \
+something from them, post a short update in that thread (that conversation only, once; it ends with a line \"🤖 Posted by \
+Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak's background browser.",
+        from = if r.from.is_empty() { "someone" } else { &r.from },
+        app = if r.app.is_empty() { "chat" } else { &r.app },
+        link = r.link,
+        msg = r.message
+    );
+    let job = crate::crew::add_job(app, crew, &title, &full, None, None)?;
+    let r = update(app, id, |x| {
+        if let Some(j) = x.job.as_mut() {
+            j.id = Some(job.id.clone());
+            j.crew = Some(crew.to_string());
+            j.title = title.clone();
+        }
+        x.state = State::Sending;
+        x.error = None;
+    })?;
+    let chat = crate::review::inbox_chat(app).await?;
+    crate::ops::deliver(app, &chat.id, &post_prompt(&r), Some("awak")).await?;
+    Ok(r)
+}
+
 pub fn discard(app: &Shared, id: &str) -> anyhow::Result<Reply> {
     update(app, id, |r| r.state = State::Discarded)
 }
@@ -193,14 +260,17 @@ the same way you read it), then run `awak reply sent {id}`; if you cannot, `awak
 pub fn prompt() -> String {
     "Mentions: look at messages since your last check (the last day, the first time) that mention the user, or are \
 sent to them directly, and ask or expect something of them. Skip ones `awak reply list` already has (by link), and \
-review requests (the review part handles those). For each, write the reply the user would give: short, in the \
+review requests (the review part handles those). A request for work (to implement, fix, investigate, build or \
+change something) is a job request: add `--job \"<a short title>\" --job-prompt \"<what to do, with every detail and \
+link from the message>\"` to the draft below, and make its text a short acknowledgement (that it is picked up as a \
+job); the user decides whether to make the job and who does it. For each, write the reply the user would give: short, in the \
 message's language, only what you know or can check (the code, PRs, docs, the thread itself). If it needs the user \
 (a decision, an opinion, something only they know), say they will get back to it. End it with a line \"🤖 Posted by \
 Claude on my behalf\". Then run `awak reply draft --link <the message's permalink> --app slack|teams --place \
 \"<channel, group or person>\" --kind dm|channel --from \"<who wrote it>\" --message \"<what they wrote, shortened>\" \
 --text \"<your reply>\"`, adding `--replied-before` if the user has written in that thread before. If it prints SEND, \
 post the reply in that thread (that conversation only), then run `awak reply sent <id>`, or `awak reply sent <id> \
---error \"<why>\"` if posting failed. If it prints WAIT, do not post: the user approves it in awak, and you will be \
+--error \"<why>\"` if posting failed. If it prints WAIT, do not post: the user approves it in awak (a job request: makes the job), and you will be \
 asked to post it then."
         .into()
 }

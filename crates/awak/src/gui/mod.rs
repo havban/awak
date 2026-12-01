@@ -113,6 +113,10 @@ pub enum Msg {
     ReplyEdit(String, String),
     ReplySend(String),
     ReplyDiscard(String),
+    AutoSendAnswers(bool),
+    /// A job request: who does it, then make the job.
+    ReplyCrew(String, String),
+    ReplyMakeJob(String),
     /// Copy the Chrome profile again for the background browser.
     BrowserRefresh,
     /// Auto review (Settings: review requests) on or off.
@@ -695,6 +699,8 @@ pub struct Gui {
     pub reply_edits: HashMap<String, String>,
     /// The user's Chrome profiles (Settings, background browser).
     pub chrome_profiles: Vec<Choice>,
+    /// Job requests: the crew member picked for each (reply id → crew name).
+    pub reply_crew: HashMap<String, String>,
     pub review_box: Option<String>,
     /// Where the new review's result is posted too (Slack, Teams link).
     pub review_reply: String,
@@ -862,6 +868,7 @@ impl Gui {
             replies: crate::replies::load(&app),
             reply_edits: HashMap::new(),
             chrome_profiles: vec![],
+            reply_crew: HashMap::new(),
             review_box: None,
             review_reply: String::new(),
             show_old_reviews: false,
@@ -2293,6 +2300,27 @@ impl Gui {
                 return Task::perform(async move { crate::replies::approve(&app, &id, text).await.map_err(|e| e.to_string()) }, |r| {
                     Msg::Toast(match r {
                         Ok(_) => "Approved: the inbox chat posts it now.".into(),
+                        Err(e) => e,
+                    })
+                });
+            }
+            Msg::AutoSendAnswers(on) => {
+                let mut s = self.app.settings();
+                s.auto_send_answers = on;
+                self.settings.auto_send_answers = on;
+                self.app.save_settings(s);
+            }
+            Msg::ReplyCrew(id, crew) => {
+                self.reply_crew.insert(id, crew);
+            }
+            Msg::ReplyMakeJob(id) => {
+                let Some(crew) = self.reply_crew.get(&id).cloned().or_else(|| self.crews.iter().find(|c| c.active()).map(|c| c.name.clone())) else {
+                    return Task::done(Msg::Toast("Hire a crew member first: jobs go to one.".into()));
+                };
+                let (app, title) = (self.app.clone(), self.reply_edits.remove(&id));
+                return Task::perform(async move { crate::replies::make_job(&app, &id, &crew, title, None).await.map(|_| crew).map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok(crew) => format!("Job added to {crew}'s board; the thread hears it is picked up."),
                         Err(e) => e,
                     })
                 });

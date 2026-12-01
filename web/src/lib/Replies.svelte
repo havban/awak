@@ -8,6 +8,19 @@
   const done = $derived(s.replies.filter((r) => r.state === 'sent' || r.state === 'sending' || r.state === 'discarded').slice().reverse().slice(0, 200))
   const on = $derived(!!s.settings?.auto_reply)
   let edits = $state<Record<string, string>>({})
+  let crewOf = $state<Record<string, string>>({})
+  const crews = $derived(s.crews.filter((c) => !c.archived_at))
+  async function setAnswers(on: boolean) {
+    if (!s.settings) return
+    const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_send_answers: on }))
+    if (r !== undefined) s.settings = { ...s.settings, auto_send_answers: on }
+  }
+  async function makeJob(r: Reply) {
+    const crew = crewOf[r.id] ?? crews[0]?.name
+    if (!crew) return
+    await run(api('POST', `/api/replies/${r.id}/job`, { crew, title: edits[r.id] ?? null }))
+    delete edits[r.id]
+  }
 
   const when = (t: string) => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   const place = (r: Reply) => [r.app, r.place, r.kind === 'dm' ? 'direct message' : ''].filter(Boolean).join(' · ')
@@ -32,6 +45,7 @@
     <p class="muted grow">Every {Math.max(5, s.settings?.review_inbox_minutes ?? 5)} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.</p>
     <button class="switch" class:on onclick={toggle}><i></i>{on ? 'Auto reply on' : 'Auto reply off'}</button>
   </div>
+  <label class="check"><input type="checkbox" checked={!!s.settings?.auto_send_answers} onchange={(e) => setAnswers((e.target as HTMLInputElement).checked)} /> <span>Send answers without asking, in channels too (job requests always wait for you)</span></label>
 
   <h3>Waiting for you ({waiting.length})</h3>
   {#each waiting as r (r.id)}
@@ -39,8 +53,21 @@
       <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       {#if r.error}<div class="err">Not sent: {r.error}</div>{/if}
-      <textarea rows="3" value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
-      <div class="row"><button class="primary small" onclick={() => send(r)}>Send</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
+      {#if r.job && !r.job.id}
+        <div class="jobtag">Job request</div>
+        <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" />
+        <div class="msg">{r.job.prompt}</div>
+        <div class="msg">Then posted in the thread: {r.text}</div>
+        <div class="row">
+          <select value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
+            {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
+          </select>
+          <button class="primary small" disabled={!crews.length} onclick={() => makeJob(r)}>Create job</button><button class="small" onclick={() => discard(r)}>Discard</button>
+        </div>
+      {:else}
+        <textarea rows="3" value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
+        <div class="row"><button class="primary small" onclick={() => send(r)}>Send</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
+      {/if}
     </div>
   {:else}
     <p class="muted">Nothing to approve.</p>
@@ -52,7 +79,7 @@
       <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       <div class="text">{r.text}</div>
-      <div class="state" class:ok={r.state === 'sent'}>{r.state === 'sending' ? 'sending…' : r.state === 'discarded' ? 'discarded' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
+      <div class="state" class:ok={r.state === 'sent'}>{r.job?.crew && r.state !== 'discarded' ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.state === 'discarded' ? 'discarded' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
     </div>
   {:else}
     <p class="muted">Nothing sent yet.</p>
@@ -71,6 +98,8 @@
   .text { white-space: pre-wrap; }
   .state { font-size: 12px; color: var(--muted); }
   .state.ok { color: var(--green); }
+  .jobtag { font-size: 12px; font-weight: 700; color: var(--accent, #e8a15c); }
+  .check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
   .err { color: var(--red, #e06c6c); font-size: 13px; }
   textarea { width: 100%; box-sizing: border-box; }
   .switch i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }

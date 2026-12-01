@@ -332,6 +332,10 @@ pub struct Settings {
     pub review_inbox_where: String,
     /// Answer messages that mention the user in Slack and Teams (replies).
     pub auto_reply: bool,
+    /// Replies that only answer (no job) are posted right away, in channels
+    /// too; off: those wait for approval unless a direct message or a thread
+    /// the user wrote in.
+    pub auto_send_answers: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
@@ -380,6 +384,7 @@ impl Default for Settings {
             review_inbox_minutes: 5,
             review_inbox_where: String::new(),
             auto_reply: false,
+            auto_send_answers: false,
         }
     }
 }
