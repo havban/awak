@@ -183,6 +183,11 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(l)) = lines.next_line().await {
+            // A Claude that was replaced (another started for this chat, an
+            // account move) speaks for nothing any more.
+            if !is_current(&a, &id, pid) {
+                continue;
+            }
             match serde_json::from_str::<Value>(&l) {
                 Ok(v) => handle(&a, &id, v),
                 Err(_) => tracing::debug!("non-json from claude: {l}"),
@@ -190,6 +195,13 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         }
         let status = child.wait().await.ok();
         let said = tokio::time::timeout(std::time::Duration::from_secs(3), errors).await.ok().and_then(Result::ok).unwrap_or_default();
+        // Replaced already: the chat's entry is the new Claude's, not to be
+        // removed, and its messages are with that one (they were lost when
+        // an old Claude, ending after an account move, removed the new one).
+        if !is_current(&a, &id, pid) && a.procs.lock().unwrap().contains_key(&id) {
+            tracing::info!("an earlier Claude of {id} ended after a new one started");
+            return;
+        }
         let gone = a.procs.lock().unwrap().remove(&id);
         // awak closed it on purpose (a finished job's one-time session, a
         // stop, a move): already out of the list. Its exit code says nothing.
@@ -752,6 +764,15 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
         }
     });
     Ok(())
+}
+
+/// Whether the chat's running Claude is this process (by its id), or none
+/// is running: a replaced one's output and exit belong to nothing.
+fn is_current(app: &Shared, id: &str, pid: Option<u32>) -> bool {
+    match (app.procs.lock().unwrap().get(id), pid) {
+        (Some(p), Some(me)) => p.pid.is_none_or(|x| x == me),
+        _ => true,
+    }
 }
 
 /// Claude set a timer of its own in this process (ChatProc::timers).
@@ -1889,6 +1910,35 @@ mod tests {
         crate::ops::interrupt(&app, "w1");
         assert_eq!(dones(&mut bus), 1, "Stop ends the wait: done");
         assert_eq!(app.get("w1").unwrap().waiting_for, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An old Claude that ends after a new one took over the chat (an
+    /// account move) leaves the new one alone: no error, nothing removed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_replaced_claude_ending_leaves_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("awak-replaced-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Ends on a SIGTERM (exit code 143) once its stdin closes.
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nsleep 0.3\nkill -TERM $$\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "jobs", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w.clone());
+        ensure(&app, &w).unwrap();
+        // A new Claude takes over (its entry replaces the old one, whose
+        // stdin then closes, so it ends).
+        let (tx, _rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: Some(4_000_000), started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(app.procs.lock().unwrap().get("w1").and_then(|p| p.pid), Some(4_000_000), "the new Claude is still the chat's");
+        assert!(!app.events("w1", 50).iter().any(|e| e["type"] == "awak_exit"), "the old one's end is not the chat's");
+        assert_ne!(app.get("w1").unwrap().status, Status::Error);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
