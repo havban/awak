@@ -95,6 +95,15 @@ pub fn chosen_profile(app: &Shared) -> String {
 /// Folders not worth copying: caches, rebuilt by Chrome.
 const SKIP: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Media Cache", "CacheStorage", "ScriptCache", "Crashpad", "component_crx_cache", "extensions_crx_cache", "Safe Browsing", "OptimizationGuidePredictionModels", "optimization_guide_model_store", "screen_ai", "WasmTtsEngine", "Extensions"];
 
+/// A file's bytes only. std::fs::copy on macOS copies its metadata too
+/// (extended attributes such as com.apple.macl, flags), which macOS can
+/// refuse with "Operation not permitted" even with Full Disk Access.
+fn copy_file(from: &Path, to: &Path) -> std::io::Result<u64> {
+    let mut r = std::fs::File::open(from)?;
+    let mut w = std::fs::File::create(to)?;
+    std::io::copy(&mut r, &mut w)
+}
+
 fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
     std::fs::create_dir_all(to).map_err(|e| anyhow!("making {}: {e}", to.display()))?;
     let mut n = 0;
@@ -119,7 +128,7 @@ fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
             n += copy_dir(&src, &dst).unwrap_or(0);
         } else if ft.is_file() {
             // A file Chrome is writing right now may fail: the rest still helps.
-            if let Ok(b) = std::fs::copy(&src, &dst) {
+            if let Ok(b) = copy_file(&src, &dst) {
                 n += b;
             }
         }
@@ -135,7 +144,7 @@ pub fn copy_profile(app: &Shared, profile: &str) -> anyhow::Result<(PathBuf, u64
     let _ = std::fs::remove_dir_all(&dst);
     std::fs::create_dir_all(&dst).map_err(|e| anyhow!("making {}: {e}", dst.display()))?;
     let state = src.join("Local State");
-    std::fs::copy(&state, dst.join("Local State")).map_err(|e| anyhow!("copying the Chrome profile ({}): {e}", state.display()))?;
+    copy_file(&state, &dst.join("Local State")).map_err(|e| anyhow!("copying the Chrome profile ({}): {e}", state.display()))?;
     if !src.join(profile).is_dir() {
         bail!("Chrome has no profile folder {profile} in {}", src.display());
     }
