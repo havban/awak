@@ -964,7 +964,9 @@ fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     };
     if let Some(c) = get(app, &j.crew) {
         let what = if failed { "could not finish" } else { "finished" };
-        app.notify(Some(&c.desk), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&j.result, 200));
+        // A click opens the job's own chat (its result is there), not the desk.
+        let open = j.worker.as_deref().filter(|w| app.get(w).is_some()).unwrap_or(&c.desk);
+        app.notify(Some(open), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&j.result, 200));
     }
     dispatch(app);
 }
@@ -1563,7 +1565,8 @@ done
         assert_eq!(jobs_of(&app, &c.id)[0].result, "Merged PR 4 from the phone.");
         let mut notes = vec![];
         while let Ok(o) = bus.try_recv() {
-            if let Out::Notify { title, .. } = o {
+            if let Out::Notify { title, id, .. } = o {
+                assert_eq!(id.as_deref(), Some(w.id.as_str()), "a click opens the job's chat");
                 notes.push(title);
             }
         }
@@ -1758,7 +1761,8 @@ esac
         wait_for("job done again", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let mut notes = vec![];
         while let Ok(o) = bus.try_recv() {
-            if let Out::Notify { title, .. } = o {
+            if let Out::Notify { title, id, .. } = o {
+                assert_eq!(id.as_deref(), Some(w.id.as_str()), "a click opens the job's chat");
                 notes.push(title);
             }
         }
