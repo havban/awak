@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, ago, api, toast, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job } from './store.svelte'
+  import { accountName, ago, api, toast, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job, type Ws } from './store.svelte'
   import { md } from './format'
   import { attachable } from './attach'
   import AccountSelect from './AccountSelect.svelte'
@@ -153,6 +153,15 @@
     if (desk && confirm(`Start a new conversation with ${crew.name}? Their memory file stays.`))
       await run(api('POST', `/api/workspaces/${desk.id}/do/clear`))
   }
+  /** A job's chat between turns: what it waits for, not "working…". */
+  function jobState(w: Ws): string {
+    if (w.status === 'idle' || w.status === 'stopped') {
+      if (w.watching) return `watching · ${w.watching}`
+      if (w.activity) return w.activity
+      return w.status === 'stopped' ? 'paused: goes on with the next message' : 'idle'
+    }
+    return w.activity || 'working…'
+  }
 </script>
 
 <TopBar
@@ -186,7 +195,7 @@
           <!-- One line each and three step lines always: every card the same height. -->
           <b class="one">{j.title}</b>
           <span class="live">running · {elapsed(j.started_at)}</span>
-          <span class="act one {w?.status ?? ''}" title={w?.pending[0]?.input?.questions?.[0]?.question ?? ''}>{w ? (w.status === 'waiting' ? (w.pending[0]?.tool_name === 'AskUserQuestion' ? `has a question: ${w.pending[0].input?.questions?.[0]?.question ?? ''}` : statusLabel(w)) : w.activity || 'working…') : 'starting…'}</span>
+          <span class="act one {w?.status ?? ''}" title={w?.pending[0]?.input?.questions?.[0]?.question ?? ''}>{w ? (w.status === 'waiting' ? (w.pending[0]?.tool_name === 'AskUserQuestion' ? `has a question: ${w.pending[0].input?.questions?.[0]?.question ?? ''}` : statusLabel(w)) : jobState(w)) : 'starting…'}</span>
           <div class="nowsteps">
             {#each steps as st, i (i + st)}
               <code class:last={i === steps.length - 1}>{i === steps.length - 1 ? '› ' : '· '}{st.length > 120 ? st.slice(0, 120) + '…' : st}</code>

@@ -32,6 +32,13 @@ pub fn next_after(expr: &str, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
     c.find_next_occurrence(&after.with_timezone(&Local), false).ok().map(|d| d.with_timezone(&Utc))
 }
 
+/// Added to a timed watch's check: how to watch without AI instead.
+const WATCH_NOTE: &str = "(From awak: this watch wakes you on a timer, a Claude turn each time. If what it checks is a GitHub \
+pull request, a Slack or Teams thread or a web page, switch it now: run `awak watch --stop`, then set one watch per thing \
+with `awak watch --pr <pull request link>` or `awak watch --page <thread or page link>` and what to do when it changes. \
+awak then checks them itself, without AI, and wakes you only when something changed. For Teams and Slack use awak's \
+background browser tools, never tabs or scripts in the user's own Chrome. Keep a timed watch only for what neither covers.)";
+
 pub async fn run(app: Shared) {
     {
         let mut list = app.schedules.lock().unwrap();
@@ -71,7 +78,10 @@ pub async fn run(app: Shared) {
             {
                 continue;
             }
-            let res = crate::ops::deliver(&app, &s.workspace, &s.prompt, Some(&format!("schedule {}", s.name))).await;
+            // A timed watch wakes Claude every time (tokens): what can be
+            // watched without AI is moved over by the agent itself.
+            let prompt = if s.name.starts_with(crate::ops::WATCH) { format!("{}\n\n{}", s.prompt, WATCH_NOTE) } else { s.prompt.clone() };
+            let res = crate::ops::deliver(&app, &s.workspace, &prompt, Some(&format!("schedule {}", s.name))).await;
             let err = res.err().map(|e| e.to_string());
             if let Some(e) = &err {
                 tracing::warn!("schedule {}: {e}", s.name);

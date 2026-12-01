@@ -809,7 +809,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
             },
             Status::Working => (if w.activity.is_empty() { "working…".into() } else { w.activity.clone() }, BLUE),
             Status::Error => ("error".into(), RED),
-            _ => return None,
+            // Between turns while still in progress: what it waits for, not
+            // "starting…" (it was not starting).
+            Status::Idle | Status::Stopped => match &w.watching {
+                Some(next) => (format!("watching · {next}"), BLUE),
+                None if !w.activity.is_empty() => (w.activity.clone(), ORANGE),
+                None if w.status == Status::Stopped => ("paused: goes on with the next message".into(), MUTED),
+                None => ("idle".into(), MUTED),
+            },
         })
     }
 
