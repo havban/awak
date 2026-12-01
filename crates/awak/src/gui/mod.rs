@@ -298,6 +298,8 @@ pub enum Msg {
     CopyItem(usize),
     /// The chat log was scrolled; true when it is at (or near) the bottom.
     LogScrolled(bool),
+    /// Back to the latest message (the ↓ button).
+    ToLatest,
     Copy(String),
     Link(markdown::Uri),
     Term(iced_term::Event),
@@ -1882,6 +1884,10 @@ impl Gui {
                 }
             }
             Msg::LogScrolled(at_bottom) => self.follow = at_bottom,
+            Msg::ToLatest => {
+                self.follow = true;
+                return iced::widget::operation::snap_to_end(view::LOG_ID);
+            }
             Msg::Menu(i) => {
                 if let Some(log) = self.current_log_mut() {
                     log.menu = if log.menu == Some(i) { None } else { Some(i) };

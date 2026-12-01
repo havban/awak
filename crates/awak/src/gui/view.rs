@@ -959,6 +959,23 @@ impl Gui {
             .id(LOG_ID)
             .on_scroll(|v| Msg::LogScrolled(v.absolute_offset_reversed().y < 48.0))
             .height(Length::Fill);
+        // Scrolled up: a button back to the latest message.
+        let log_view: Element<Msg> = if self.follow {
+            log_view.into()
+        } else {
+            let down = button(text("↓").size(18).font(BOLD))
+                .padding([6, 12])
+                .style(|_, status| button::Style {
+                    background: Some(if matches!(status, button::Status::Hovered) { PANEL2 } else { PANEL }.into()),
+                    text_color: FG,
+                    border: Border { color: BORDER, width: 1.0, radius: Radius::new(20) },
+                    shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.4), offset: iced::Vector::new(0.0, 2.0), blur_radius: 8.0 },
+                    ..button::Style::default()
+                })
+                .on_press(Msg::ToLatest);
+            let tip = iced::widget::tooltip(down, container(text("Go to the latest message").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+            stack![log_view, container(tip).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 0.0, right: 28.0, bottom: 16.0, left: 0.0 })].into()
+        };
 
         let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::Composer;
         // ↑ in an empty box: the last queued message back, to edit it.

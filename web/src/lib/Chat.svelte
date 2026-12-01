@@ -43,7 +43,7 @@
   $effect(() => keepDraft(draftFor, text))
   let sending = $state(false)
   let scroller: HTMLElement | undefined = $state()
-  let stick = true
+  let stick = $state(true)
 
   type Item =
     | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean; ts?: string }
@@ -653,6 +653,8 @@
   {#if items.length === 0 && !draft && waiting.length === 0}
     <div class="sys">Send a message to start Claude in <code>{ws.cwd}</code>.</div>
   {/if}
+  <!-- Scrolled up: back to the latest message. -->
+  {#if !stick}<button class="tolatest" title="Go to the latest message" aria-label="Go to the latest message" onclick={() => { stick = true; scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }}>↓</button>{/if}
 </div>
 {#if outputsOpen}
   <!-- What the chat made: links by kind and the files it wrote; each opens. -->
@@ -948,6 +950,21 @@
     .sidetabs {
       width: 26px;
     }
+  }
+  .tolatest {
+    position: sticky;
+    bottom: 12px;
+    align-self: flex-end;
+    margin-top: auto;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    font-size: 18px;
+    font-weight: 700;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    z-index: 2;
   }
   .log {
     flex: 1;
