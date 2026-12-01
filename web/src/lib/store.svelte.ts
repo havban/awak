@@ -152,6 +152,7 @@ export interface Settings {
   review_inbox_where: string
   auto_reply: boolean
   auto_send_answers: boolean
+  auto_job_crew: string
   review_account: string
   chrome_in_chats: boolean
   background_browser: boolean

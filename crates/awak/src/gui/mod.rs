@@ -114,6 +114,7 @@ pub enum Msg {
     ReplySend(String),
     ReplyDiscard(String),
     AutoSendAnswers(bool),
+    AutoJobCrew(String),
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
     ReplyMakeJob(String),
@@ -2323,6 +2324,12 @@ impl Gui {
                 let mut s = self.app.settings();
                 s.auto_send_answers = on;
                 self.settings.auto_send_answers = on;
+                self.app.save_settings(s);
+            }
+            Msg::AutoJobCrew(crew) => {
+                let mut s = self.app.settings();
+                s.auto_job_crew = crew.clone();
+                self.settings.auto_job_crew = crew;
                 self.app.save_settings(s);
             }
             Msg::ReplyCrew(id, crew) => {

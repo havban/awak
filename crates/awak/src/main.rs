@@ -700,6 +700,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 let id = r["reply"]["id"].as_str().unwrap_or("");
                 match (r["had"] == true, r["send"] == true) {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
+                    (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),
                     (_, true) => println!("SEND {id}: post it now, then run `awak reply sent {id}`."),
                     _ => println!("WAIT {id}: the user approves it in awak first; do not post it."),
                 }

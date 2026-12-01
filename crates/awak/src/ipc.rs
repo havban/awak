@@ -73,7 +73,7 @@ fn s<'a>(req: &'a Value, k: &str) -> Option<&'a str> {
     req[k].as_str()
 }
 
-async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
+pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
     let need = |k: &str| s(req, k).ok_or_else(|| anyhow!("missing {k}"));
     match need("op")? {
         "list" => Ok(serde_json::to_value(app.list())?),
@@ -208,8 +208,17 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 let link = need("link")?.to_string();
                 let before = had(&link);
                 let d: crate::replies::Draft = serde_json::from_value(req.clone())?;
-                let (r, send) = crate::replies::draft(app, d)?;
-                Ok(json!({"reply": r, "send": send, "had": before}))
+                let (mut r, mut send) = crate::replies::draft(app, d)?;
+                // Jobs made without asking (Replies: Make jobs for): made now,
+                // and the acknowledgement posted by the asking chat.
+                let crew = app.settings().auto_job_crew;
+                let mut job_for = None;
+                if !before && r.job.is_some() && !crew.trim().is_empty() && crate::crew::resolve(app, crew.trim()).is_some_and(|c| c.active()) {
+                    r = crate::replies::make_job_only(app, &r.id, crew.trim(), None, None)?;
+                    send = true;
+                    job_for = Some(crew.trim().to_string());
+                }
+                Ok(json!({"reply": r, "send": send, "had": before, "job_for": job_for}))
             }
             "sent" => Ok(serde_json::to_value(crate::replies::sent(app, need("id")?, s(req, "error").map(str::to_string))?)?),
             "list" => {

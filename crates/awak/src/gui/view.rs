@@ -1916,9 +1916,21 @@ impl Gui {
             ))
             .size(13),
             iced::widget::checkbox(self.app.settings().auto_send_answers)
-                .label("Send answers without asking, in channels too (job requests always wait for you)")
+                .label("Send answers without asking, in channels too")
                 .on_toggle(Msg::AutoSendAnswers)
                 .text_size(13.5),
+            {
+                // Requests for work: a job right away for someone, or ask.
+                let mut choices = vec![Choice(String::new(), "Ask me".into())];
+                choices.extend(self.crews.iter().filter(|c| c.active()).map(|c| Choice(c.name.clone(), c.name.clone())));
+                let now = self.app.settings().auto_job_crew;
+                row![
+                    text("Requests for work become jobs for").size(13.5),
+                    pick_list(choices.clone(), choices.iter().find(|c| c.0 == now).cloned(), |c: Choice| Msg::AutoJobCrew(c.0)).text_size(13).padding([3, 8]),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+            },
         ]
         .spacing(10)
         .max_width(820);

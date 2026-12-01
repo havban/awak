@@ -770,7 +770,9 @@ const SLACK_ACTIVITY: &str = "Slack Activity";
 /// What the inbox chat does with new Activity lines awak found.
 fn inbox_task(reviews: bool, mentions: bool) -> String {
     let reviews = if reviews { review_requests_prompt() } else { String::new() };
-    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
+    // Requests for work are looked for either way; plain answers only with
+    // auto reply on.
+    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
     format!(
         "Open each new item (Teams with awak's background browser, Slack with the Slack tool or the background browser) to \
 read the whole message and its thread, then handle it:\n{reviews}{mentions}\
@@ -1011,6 +1013,7 @@ mod tests {
         let watches: Vec<_> = crate::pagewatch::load(&app).into_iter().filter(|w| w.workspace == chat.id).collect();
         assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY, SLACK_ACTIVITY]);
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
+        assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
         assert!(app.get(&chat.id).unwrap().review, "its steps are allowed as a review's");
         assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != INBOX_SCHEDULE || !x.enabled));
         st.review_inbox = false;

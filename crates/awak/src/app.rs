@@ -336,6 +336,9 @@ pub struct Settings {
     /// too; off: those wait for approval unless a direct message or a thread
     /// the user wrote in.
     pub auto_send_answers: bool,
+    /// Requests for work become jobs for this crew member right away;
+    /// empty: they wait for the user (Replies page).
+    pub auto_job_crew: String,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
@@ -385,6 +388,7 @@ impl Default for Settings {
             review_inbox_where: String::new(),
             auto_reply: false,
             auto_send_answers: false,
+            auto_job_crew: String::new(),
         }
     }
 }
@@ -808,6 +812,10 @@ impl App {
         let mut all = self.accounts();
         if wanted != AUTO_ACCOUNT {
             return if all.iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
+        }
+        // Not one at its usage limit, while another is not.
+        if all.iter().any(|a| !self.is_limited(&a.id)) {
+            all.retain(|a| !self.is_limited(&a.id));
         }
         if let Some(best) = all.iter().map(|a| self.fit(&a.id, needs)).max() {
             all.retain(|a| self.fit(&a.id, needs) == best);

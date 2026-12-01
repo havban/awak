@@ -1328,6 +1328,17 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 });
                 return;
             }
+            // The limit and no account with room: it waits (and carries on by
+            // itself once one has, ops::resume_after_limit). Not done, not an
+            // error: a job stays in progress, not failed.
+            if app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) {
+                app.update(id, |w| {
+                    w.status = Status::Idle;
+                    w.activity = format!("{} for a reset, or pick another account", crate::ops::LIMIT_WAIT);
+                    w.pending.clear();
+                });
+                return;
+            }
             // It checks again later (`awak watch`, its own timer): the turn's
             // reply is kept, but it is not done (a job stays in progress).
             if !is_error && let Some(next) = app.watch_of(id) {
@@ -1994,6 +2005,40 @@ mod tests {
         let p = app.procs.lock().unwrap();
         let p = p.get("w1").unwrap();
         assert!(!p.busy && p.held.is_empty(), "nothing stuck behind it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A usage limit on a job's first turn with nowhere to move: no Done
+    /// (the job is not failed or finished), it waits for room.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_at_the_limit_waits_not_fails() {
+        let dir = std::env::temp_dir().join(format!("awak-job-limit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "haruka-grafana", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "job": "j1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let mut bus = app.tx.subscribe();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 6pm"}]}}));
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "You've hit your 5-hour limit · resets 6pm", "is_error": true}));
+        let mut done = 0;
+        while let Ok(o) = bus.try_recv() {
+            if matches!(o, crate::app::Out::Done { .. }) {
+                done += 1;
+            }
+        }
+        assert_eq!(done, 0, "not finished (a job would be failed)");
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Idle);
+        assert!(w.activity.starts_with(crate::ops::LIMIT_WAIT));
+        // A new chat on "auto" leaves out an account at its limit.
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.into(), config_dir: dir.join(id).display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("work")], ..Default::default() });
+        app.mark_limited("default");
+        assert_eq!(app.resolve_account("auto"), "work");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -209,6 +209,15 @@ pub async fn approve(app: &Shared, id: &str, text: Option<String>) -> anyhow::Re
 /// its title and what to do): added to that crew member's board, and the
 /// acknowledgement posted in the thread.
 pub async fn make_job(app: &Shared, id: &str, crew: &str, title: Option<String>, prompt: Option<String>) -> anyhow::Result<Reply> {
+    let r = make_job_only(app, id, crew, title, prompt)?;
+    let chat = crate::review::inbox_chat(app).await?;
+    crate::ops::deliver(app, &chat.id, &post_prompt(&r), Some("awak")).await?;
+    Ok(r)
+}
+
+/// The job made, without asking the inbox chat to post the acknowledgement
+/// (it posts it itself when it made the request: `awak reply draft`).
+pub fn make_job_only(app: &Shared, id: &str, crew: &str, title: Option<String>, prompt: Option<String>) -> anyhow::Result<Reply> {
     let r = load(app).into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
     let idea = r.job.clone().ok_or_else(|| anyhow!("this is not a job request"))?;
     if idea.id.is_some() {
@@ -236,8 +245,6 @@ Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak
         x.state = State::Sending;
         x.error = None;
     })?;
-    let chat = crate::review::inbox_chat(app).await?;
-    crate::ops::deliver(app, &chat.id, &post_prompt(&r), Some("awak")).await?;
     Ok(r)
 }
 
@@ -272,6 +279,19 @@ Claude on my behalf\". Then run `awak reply draft --link <the message's permalin
 post the reply in that thread (that conversation only), then run `awak reply sent <id>`, or `awak reply sent <id> \
 --error \"<why>\"` if posting failed. If it prints WAIT, do not post: the user approves it in awak (a job request: makes the job), and you will be \
 asked to post it then."
+        .into()
+}
+
+/// With auto reply off: only requests for work (a job each), no answers.
+pub fn jobs_prompt() -> String {
+    "Requests for work: messages to the user, or that mention them, asking them to do something (implement, fix, \
+investigate, build, change, make a PR). Skip ones `awak reply list` already has (by link), and review requests (the \
+review part handles those). For each, run `awak reply draft --link <the message's permalink> --app slack|teams --place \
+\"<channel, group or person>\" --kind dm|channel --from \"<who wrote it>\" --message \"<what they wrote, shortened>\" \
+--job \"<a short title>\" --job-prompt \"<what to do, with every detail and link from the message and its thread>\" --text \
+\"<a short acknowledgement that it is picked up, ending with a line '🤖 Posted by Claude on my behalf'>\"`. If it prints \
+SEND, post that acknowledgement in that thread (that conversation only, once), then run `awak reply sent <id>`; if it \
+prints WAIT, do not post. Do not answer other messages: auto reply is off."
         .into()
 }
 

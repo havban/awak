@@ -45,7 +45,13 @@
     <p class="muted grow">Every {Math.max(5, s.settings?.review_inbox_minutes ?? 5)} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.</p>
     <button class="switch" class:on onclick={toggle}><i></i>{on ? 'Auto reply on' : 'Auto reply off'}</button>
   </div>
-  <label class="check"><input type="checkbox" checked={!!s.settings?.auto_send_answers} onchange={(e) => setAnswers((e.target as HTMLInputElement).checked)} /> <span>Send answers without asking, in channels too (job requests always wait for you)</span></label>
+  <label class="check"><input type="checkbox" checked={!!s.settings?.auto_send_answers} onchange={(e) => setAnswers((e.target as HTMLInputElement).checked)} /> <span>Send answers without asking, in channels too</span></label>
+  <label class="check">Requests for work become jobs for
+    <select value={s.settings?.auto_job_crew ?? ''} onchange={async (e) => { if (!s.settings) return; const v = (e.target as HTMLSelectElement).value; const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_job_crew: v })); if (r !== undefined) s.settings = { ...s.settings, auto_job_crew: v } }}>
+      <option value="">Ask me</option>
+      {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
+    </select>
+  </label>
 
   <h3>Waiting for you ({waiting.length})</h3>
   {#each waiting as r (r.id)}

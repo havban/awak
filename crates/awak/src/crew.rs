@@ -1894,6 +1894,21 @@ esac
         assert_eq!(job.title, "Plan multi-repo tickets as one");
         assert!(job.prompt.contains("https://teams.microsoft.com/l/message/1") && job.prompt.contains("post a short update in that thread"), "{}", job.prompt);
         assert!(crate::replies::make_job(&app, &r.id, "Rina", None, None).await.is_err(), "made once");
+
+        // Jobs made without asking: the inbox's draft makes it at once, and
+        // the inbox chat posts the acknowledgement itself.
+        let mut st = app.settings();
+        st.auto_job_crew = "Rina".into();
+        app.save_settings(st);
+        let draft = serde_json::json!({"op": "reply", "do": "draft", "link": "https://x.slack.com/archives/C1/p9", "app": "slack",
+            "kind": "channel", "from": "Lee", "message": "Can you fix the missing jira widget?", "text": "On it.",
+            "job": "Fix the missing jira widget", "job_prompt": "Find why the widget shows missing jira and open a PR."});
+        let out = crate::ipc::handle(&app, &draft).await.unwrap();
+        assert_eq!((out["send"].as_bool(), out["job_for"].as_str()), (Some(true), Some("Rina")));
+        assert!(app.jobs.lock().unwrap().iter().any(|j| j.title == "Fix the missing jira widget"), "made at once");
+        let again = crate::ipc::handle(&app, &draft).await.unwrap();
+        assert_eq!(again["had"], true, "once per message");
+        assert_eq!(app.jobs.lock().unwrap().iter().filter(|j| j.title == "Fix the missing jira widget").count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
