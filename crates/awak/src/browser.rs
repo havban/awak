@@ -96,9 +96,18 @@ pub fn chosen_profile(app: &Shared) -> String {
 const SKIP: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Media Cache", "CacheStorage", "ScriptCache", "Crashpad", "component_crx_cache", "extensions_crx_cache", "Safe Browsing", "OptimizationGuidePredictionModels", "optimization_guide_model_store", "screen_ai", "WasmTtsEngine", "Extensions"];
 
 fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
-    std::fs::create_dir_all(to)?;
+    std::fs::create_dir_all(to).map_err(|e| anyhow!("making {}: {e}", to.display()))?;
     let mut n = 0;
-    for e in std::fs::read_dir(from)?.flatten() {
+    // A folder macOS will not let awak read (os error 1) is left out: the
+    // sign-ins are in the profile's own files, not in every folder.
+    let entries = match std::fs::read_dir(from) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("background browser: not copied {}: {e}", from.display());
+            return Ok(0);
+        }
+    };
+    for e in entries.flatten() {
         let name = e.file_name();
         let name_s = name.to_string_lossy();
         if SKIP.contains(&name_s.as_ref()) || name_s.starts_with("Singleton") {
@@ -107,7 +116,7 @@ fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
         let (src, dst) = (e.path(), to.join(&name));
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            n += copy_dir(&src, &dst)?;
+            n += copy_dir(&src, &dst).unwrap_or(0);
         } else if ft.is_file() {
             // A file Chrome is writing right now may fail: the rest still helps.
             if let Ok(b) = std::fs::copy(&src, &dst) {
@@ -124,9 +133,16 @@ pub fn copy_profile(app: &Shared, profile: &str) -> anyhow::Result<(PathBuf, u64
     let src = profile_source().ok_or_else(|| anyhow!("no Chrome profile found on this computer (set AWAK_CHROME_PROFILE)"))?;
     let dst = app.data.join("browser");
     let _ = std::fs::remove_dir_all(&dst);
-    std::fs::create_dir_all(&dst)?;
-    std::fs::copy(src.join("Local State"), dst.join("Local State"))?;
+    std::fs::create_dir_all(&dst).map_err(|e| anyhow!("making {}: {e}", dst.display()))?;
+    let state = src.join("Local State");
+    std::fs::copy(&state, dst.join("Local State")).map_err(|e| anyhow!("copying the Chrome profile ({}): {e}", state.display()))?;
+    if !src.join(profile).is_dir() {
+        bail!("Chrome has no profile folder {profile} in {}", src.display());
+    }
     let n = copy_dir(&src.join(profile), &dst.join(profile))?;
+    if n == 0 {
+        bail!("could not read the Chrome profile {} (macOS refused it, or it is empty)", src.join(profile).display());
+    }
     std::fs::write(dst.join("awak-profile"), profile)?;
     Ok((dst, n))
 }
@@ -146,7 +162,15 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     // The copy is of another profile (the choice changed): copied again.
     let copied = std::fs::read_to_string(dir.join("awak-profile")).unwrap_or_default();
     if !dir.join(&profile).is_dir() || copied.trim() != profile {
-        copy_profile(app, &profile)?;
+        copy_profile(app, &profile).map_err(|e| {
+            // macOS privacy protection: awak may not read Chrome's folder.
+            let how = if e.to_string().contains("not permitted") && cfg!(target_os = "macos") {
+                ". Allow it: System Settings → Privacy & Security → Full Disk Access → add awak, reopen awak, then Settings → Refresh sign-ins"
+            } else {
+                ""
+            };
+            anyhow!("copying your Chrome profile: {e}{how}")
+        })?;
     }
     let profile = profile.as_str();
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
@@ -166,11 +190,12 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     // What Chrome says, for when it does not start.
     let log = app.data.join("browser.log");
     cmd.stderr(std::fs::File::create(&log).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()));
+    let _ = std::fs::remove_file(dir.join("SingletonLock"));
     // Root (a container) has no sandbox to give Chrome.
     if std::env::var("USER").is_ok_and(|u| u == "root") {
         cmd.arg("--no-sandbox");
     }
-    let mut child = cmd.spawn().map_err(|e| anyhow!("{}: {e}", chrome.display()))?;
+    let mut child = cmd.spawn().map_err(|e| anyhow!("starting Chrome ({}): {e}", chrome.display()))?;
     // Chrome writes the port it took to DevToolsActivePort.
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -336,7 +361,13 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
     let port = port(app).await?;
     let client = reqwest::Client::new();
-    let t: Value = client.put(format!("http://127.0.0.1:{port}/json/new?{url}")).send().await?.json().await?;
+    let t: Value = client
+        .put(format!("http://127.0.0.1:{port}/json/new?{url}"))
+        .send()
+        .await
+        .map_err(|e| anyhow!("opening a tab in the background browser: {e}"))?
+        .json()
+        .await?;
     let (Some(ws_url), Some(tid)) = (t["webSocketDebuggerUrl"].as_str(), t["id"].as_str()) else { bail!("the background browser did not open a tab") };
     let tid = tid.to_string();
     let read = async {
