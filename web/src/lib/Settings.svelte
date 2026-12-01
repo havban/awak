@@ -87,6 +87,10 @@
   }
 </script>
 
+{#snippet opt(label: string, note: string)}
+  <span><b>{label}</b><span class="note2">{note}</span></span>
+{/snippet}
+
 <TopBar title="Settings" sub={`awak ${s.version} on ${s.host}`} />
 <div class="page">
   <form class="page-body" onsubmit={save}>
@@ -120,61 +124,67 @@
               if (n >= 1 && n < 100) caps[id] = Math.round(n)
               else delete caps[id]
               f.account_caps = caps
-            }} />% cap
+            }} />%
         </label>
       {/snippet}
-      <p class="muted small">Each account signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side. “Auto” starts new work on the account with the most plan left.</p>
+      <p class="muted small">Each signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side.</p>
+      <div class="acct head muted small"><span class="name">Account</span><span class="grow">Config folder</span><span class="use">5-hour use</span><span class="capcol">Cap</span><span class="act"></span></div>
+      {#snippet who(st: any)}
+        <div class="who small">{#if st === 'checking'}<span class="muted">checking…</span>{:else if st}<span class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}</div>
+      {/snippet}
       {#each s.accounts.filter((a) => a.id === 'default') as a}
         {@const st = status[a.id]}
-        <div class="acct">
-          <div class="grow"><b>Default</b> <span class="muted small">~/.claude</span></div>
-          <span class="muted small">5 h {pct(a.id, 'five_hour')} · week {pct(a.id, 'seven_day')}</span>
-          {@render capBox(a.id)}
-          {#if st === 'checking'}<span class="muted small">checking…</span>
-          {:else if st}<span class="small" class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}
-          {#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}
+        <div class="acctbox">
+          <div class="acct">
+            <b class="name">Default</b>
+            <span class="grow muted small">~/.claude</span>
+            <span class="use small">{pct(a.id, 'five_hour')}</span>
+            <span class="capcol">{@render capBox(a.id)}</span>
+            <span class="act">{#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}</span>
+          </div>
+          {@render who(st)}
         </div>
       {/each}
       {#each f.accounts as a}
         {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
         {@const st = saved ? status[saved.id] : undefined}
-        <div class="acct">
-          <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" />
-          <input class="grow" bind:value={a.config_dir} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
-          {#if saved}
-            <span class="muted small">5 h {pct(saved.id, 'five_hour')}</span>
-            {@render capBox(saved.id)}
-            {#if st === 'checking'}<span class="muted small">checking…</span>
-            {:else if st}<span class="small" class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}
-            <button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>
-          {:else}
-            <span class="muted small">save first</span>
-          {/if}
-          <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
+        <div class="acctbox">
+          <div class="acct">
+            <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" />
+            <input class="grow" bind:value={a.config_dir} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
+            <span class="use small">{saved ? pct(saved.id, 'five_hour') : ''}</span>
+            <span class="capcol">{#if saved}{@render capBox(saved.id)}{/if}</span>
+            <span class="act">
+              {#if saved}<button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>{/if}
+              <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
+            </span>
+          </div>
+          {#if saved}{@render who(st)}{:else}<div class="who small muted">save first</div>{/if}
         </div>
       {/each}
-      <div><button type="button" class="small" onclick={addAccount}>+ Add account</button></div>
-      <p class="muted small">Sign in opens Claude in a terminal: follow it, type <code>/login</code> if asked, open the link, paste the code back, then close it.</p>
+      <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
       <div class="fields">
-        <AccountSelect bind:value={f.account} label="New workspaces and crew use" />
-        <label class="field">Quick prompts use
+        <AccountSelect bind:value={f.account} label="New work and crew" />
+        <label class="field">Quick prompts
           <select bind:value={f.quick_account}>
             <option value="auto">Auto</option>
             {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
           </select>
         </label>
-        <label class="field">Reviews use (where Slack/Teams is signed in)
+        <label class="field">Reviews
           <select bind:value={f.review_account}>
-            <option value="">Same as new workspaces</option>
+            <option value="">Same as new work</option>
             <option value="auto">Auto</option>
             {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
           </select>
         </label>
       </div>
+      <p class="muted small">Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.</p>
     </section>
 
     <section class="card">
       <h3>Speed and tokens</h3>
+      <p class="muted small">Applies to Claude processes started from now on.</p>
       <div class="fields">
         <label class="field">Model for crew sub-agents (jobs)
           <input bind:value={f.crew_worker_model} placeholder="the crew member's model" list="models" />
@@ -192,31 +202,40 @@
           </select>
         </label>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} /> <span>Compact before a chat moves to another account, so the new account starts from the summary</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.auto_switch_account} /> <span><b>Switch account on a usage limit</b>: the chat moves to the account with the most plan left and carries on</span></label>
-      <div class="row">
-        <label>Jira project <input bind:value={f.jira_project} placeholder="its key, e.g. PROJ" autocomplete="off" /></label>
-      </div>
-      <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} /> <span><b>A Jira ticket for every crew job</b>: the sub-agent finds the job's ticket in that project, or creates one (each job can turn it off)</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.review_log} /> <span><b>Daily review log</b>: on weekdays at <input class="time" bind:value={f.review_log_time} placeholder="17:30" />, the day's code reviews (Reviews section) go in a Jira ticket in that project, marked Done; a skipped day's go in the next</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.review_inbox} /> <span><b>Review requests</b>: every <input class="time" type="number" min="5" bind:value={f.review_inbox_minutes} /> minutes, look in Slack and Teams for PRs you are asked to review, and start each in Reviews (answering in that thread)</span></label>
-      <label>Where to look (optional) <input bind:value={f.review_inbox_where} placeholder="e.g. Slack DMs and #code-review, Teams chats" autocomplete="off" /></label>
-      <label class="check"><span><b>Review threads</b>: while a review waits for fixes, its chat reads the review's Slack or Teams thread every <input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /> minutes and acts on what is new (0: never)</span></label>
-      <div class="row">
-        <label class="check"><input type="checkbox" bind:checked={f.background_browser} /> <span><b>Background browser for reading Teams</b>: agents read it in a hidden Chrome with your sign-ins (a copy of your Chrome profile on the machine awak runs on), not in your Chrome's tabs</span></label>
-        <select bind:value={f.background_browser_profile} title="Which Chrome profile it copies (the one signed in to Teams)">
+      <label class="check"><input type="checkbox" bind:checked={f.auto_switch_account} />{@render opt('Switch account at a usage limit', 'The chat moves to the account with the most plan left and carries on.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} />{@render opt('Compact before a chat moves to another account', 'The new account starts from the summary.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.keep_free} />{@render opt('Keep agents free', 'Long or possibly hanging shell work (builds, tests, deploys, waiting) runs in the background or a sub-agent, so they can still answer you.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} />{@render opt('Allow read-only commands without asking', 'ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.rag} />{@render opt('Search tool for agents', 'Over their folder and your knowledge folders, so they read less to find things.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.remote_control} />{@render opt('Remote Control for terminal workspaces', 'They show in the Claude app (Code) on your phone and at claude.ai/code.')}</label>
+      <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>
+    </section>
+
+    <section class="card">
+      <h3>Slack and Teams</h3>
+      <p class="muted small">Read by awak itself in a hidden browser: looking costs no tokens.</p>
+      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome with your sign-ins (a copy of your Chrome profile on the machine awak runs on). Agents read and post in Teams there, not in your Chrome\'s tabs.')}</label>
+      <div class="row sub">
+        <span class="muted small">Chrome profile</span>
+        <select bind:value={f.background_browser_profile} title="Which Chrome profile it copies (the one signed in to Teams and Slack)">
           <option value="">The one I used last</option>
           {#each chromeProfiles as p}<option value={p.dir}>{p.name}{p.user ? ` (${p.user})` : ''}</option>{/each}
         </select>
         <button type="button" class="small" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/refresh', {})); if (r) toast({ ws: null, title: 'Background browser', body: `Copied your Chrome profile (${r.mb} MB): it has your current sign-ins.` }) }}>Refresh sign-ins</button>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} /> <span><b>Claude in Chrome in every chat</b> (browser control, with the Chrome extension on this machine). Review chats always have it, to post where no Slack or Teams tool is</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.keep_free} /> <span><b>Keep agents free</b>: long or possibly hanging shell work (builds, tests, deploys, waiting, browser control) runs in the background or in a sub-agent, so they can still answer you</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.remote_control} /> <span><b>Remote Control</b> for terminal workspaces: they show in the Claude app (Code) on your phone and at claude.ai/code. A chat can move there with ⋯ → Continue on phone</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} /> <span>Allow <b>read-only</b> commands without asking (ls, cat, grep, git log/status/diff, gh pr view…). For accounts that ask before every command; anything that writes still asks, and each one shows in the chat as auto-allowed</span></label>
-      <label class="check"><input type="checkbox" bind:checked={f.rag} /> <span>Give agents the <b>search</b> tool over their folder and your knowledge folders, so they read less to find things</span></label>
-      <p class="muted small">Stopped processes resume their conversation with the next message, so nothing is lost; the memory is free meanwhile. A cheaper sub-agent model (e.g. sonnet or haiku) saves plan usage on routine jobs. Changes apply to Claude processes started from now on.</p>
-      <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>
+      <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
+      <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
+      <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>
+      <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} />{@render opt('Claude in Chrome in every chat', 'Browser control in your own Chrome (with its extension). Review chats always have it.')}</label>
+    </section>
+
+    <section class="card">
+      <h3>Jira</h3>
+      <p class="muted small">Tickets for crew jobs and the daily review log.</p>
+      <div class="row"><span class="muted small">Project key</span><input class="key" bind:value={f.jira_project} placeholder="e.g. PROJ" autocomplete="off" /></div>
+      <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} />{@render opt('A Jira ticket for every crew job', 'Found or created in that project; each job can turn it off.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.review_log} />{@render opt('Daily review log', 'The day\'s code reviews go in a ticket in that project, marked Done.')}</label>
+      <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" /></div>
     </section>
 
     <section class="card">
@@ -273,20 +292,94 @@
   .small {
     font-size: 12.5px;
   }
+  .acctbox {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
   .acct {
     display: flex;
     gap: 8px;
     align-items: center;
-    flex-wrap: wrap;
-    border-top: 1px solid var(--border);
-    padding-top: 8px;
+  }
+  .acct.head {
+    padding-bottom: 0;
   }
   .acct .name {
     width: 140px;
+    flex: none;
   }
   .acct .grow {
     flex: 1;
-    min-width: 160px;
+    min-width: 0;
+  }
+  .acct .use {
+    width: 72px;
+    flex: none;
+  }
+  .acct .capcol {
+    width: 70px;
+    flex: none;
+  }
+  .acct .act {
+    width: 110px;
+    flex: none;
+    display: flex;
+    gap: 4px;
+    justify-content: flex-end;
+  }
+  .who {
+    padding: 2px 0 0 148px;
+  }
+  .note2 {
+    display: block;
+    font-size: 12.5px;
+    color: var(--muted);
+    font-weight: normal;
+  }
+  .sub {
+    padding-left: 26px;
+  }
+  .key {
+    width: 9em;
+  }
+  /* A phone: the account's parts wrap, the email under its name. */
+  @media (max-width: 640px) {
+    /* Name and buttons, then the folder, then use and cap. */
+    .acct {
+      flex-wrap: wrap;
+      row-gap: 6px;
+    }
+    .acct .name {
+      order: 1;
+      flex: 1;
+      width: auto;
+    }
+    .acct .act {
+      order: 2;
+      width: auto;
+    }
+    .acct .grow {
+      order: 3;
+      flex-basis: 100%;
+    }
+    .acct .use {
+      order: 4;
+      width: auto;
+    }
+    .acct .use:not(:empty)::before {
+      content: '5-hour use ';
+      color: var(--muted);
+    }
+    .acct .capcol {
+      order: 5;
+      width: auto;
+    }
+    .acct.head {
+      display: none;
+    }
+    .who {
+      padding-left: 0;
+    }
   }
   .ok {
     color: var(--green);

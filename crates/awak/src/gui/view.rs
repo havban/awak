@@ -296,7 +296,8 @@ impl Gui {
         }
         // Archived workspaces: folded, out of the way.
         // A review's chat is reached from its review (History), not here.
-        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && w.archived && !w.review).collect();
+        // Archived workspaces and quick prompts alike.
+        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.crew.is_none() && w.archived && !w.review).collect();
         if !archived.is_empty() {
             let arrow = if self.show_archived_ws { "▾" } else { "▸" };
             list = list.push(
@@ -311,7 +312,7 @@ impl Gui {
                 }
             }
         }
-        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot && w.crew.is_none()).rev().collect();
+        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot && w.crew.is_none() && !w.archived).rev().collect();
         if !quick.is_empty() {
             list = list.push(container(muted("QUICK PROMPTS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
             for w in quick {

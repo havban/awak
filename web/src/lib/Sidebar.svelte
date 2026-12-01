@@ -18,7 +18,7 @@
   }
   const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && !w.archived && !w.review))
   // A review's chat is reached from its review (History), not here.
-  const archivedWs = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && w.archived && !w.review))
+  const archivedWs = $derived(s.workspaces.filter((w) => !w.crew && w.archived && !w.review))
 
   // Open reviews on the list; finished ones (approved, commented, closed)
   // under History, newest first, their chats archived once done.
@@ -34,13 +34,13 @@
   let tested = $state<Record<string, { ok: boolean; why: string; at: number }>>({})
   let testing = $state(false)
   function conn(name: string, watch: string): { cls: string; tip: string } {
-    if (!s.settings?.background_browser) return { cls: 'off', tip: 'The background browser is off (Settings): Slack and Teams are not read.' }
+    if (!s.settings?.background_browser) return { cls: 'c-off', tip: 'The background browser is off (Settings): Slack and Teams are not read.' }
     const w = s.watches.find((x) => x.name === watch && x.last)
     const fromWatch = w ? { ok: !w.problem, why: w.problem ?? '', at: Date.parse(w.last!) } : null
     const t = tested[name]
     const k = t && fromWatch ? (t.at >= fromWatch.at ? t : fromWatch) : t ?? fromWatch
-    if (!k) return { cls: 'off', tip: `${name}: not checked yet. Test checks it now.` }
-    return k.ok ? { cls: 'ok', tip: `${name} is signed in.` } : { cls: 'bad', tip: `${name}: ${k.why}. Sign in to it in your Chrome, then Settings → Refresh sign-ins.` }
+    if (!k) return { cls: 'c-off', tip: `${name}: not checked yet. Test checks it now.` }
+    return k.ok ? { cls: 'c-ok', tip: `${name} is signed in.` } : { cls: 'c-bad', tip: `${name}: ${k.why}. Sign in to it in your Chrome, then Settings → Refresh sign-ins.` }
   }
   async function testConnections() {
     testing = true
@@ -83,7 +83,7 @@
     else window.open(r.url, '_blank')
   }
   let showArchived = $state(false)
-  const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew).slice().reverse())
+  const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew && !w.archived).slice().reverse())
 
   /** The time, each minute: a usage window shows as empty once its reset passes. */
   let now = $state(Date.now())
@@ -220,10 +220,10 @@
     <div class="conns">
       {#each [['Slack', 'Slack Activity'], ['Teams', 'Teams Activity']] as [n, w] (n)}
         {@const c = conn(n, w)}
-        <button class="ghost small conn {c.cls}" title={c.tip} onclick={testConnections}><i></i>{n}</button>
+        <button class="conn {c.cls}" title={c.tip} onclick={testConnections}><i></i>{n}</button>
       {/each}
       <span class="grow"></span>
-      <button class="ghost small" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
+      <button class="conn" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
     </div>
     {#if reviewUrl !== null}
       <form class="reviewbox" onsubmit={startReview}>
@@ -467,11 +467,13 @@
   .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
   .auto.on i { background: var(--green, #4caf7a); }
   .asks { color: var(--orange, #e8a15c); }
-  .conns { display: flex; align-items: center; gap: 4px; padding: 0 8px 2px; }
+  .conns { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
   .conns .grow { flex: 1; }
-  .conn i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; }
-  .conn.ok i { background: var(--green); }
-  .conn.bad i { background: var(--red, #e06c6c); }
+  .conns .conn { display: inline-flex; align-items: center; gap: 5px; width: auto; height: auto; min-height: 0; padding: 2px 8px; margin: 0; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 12px; line-height: 1.4; }
+  .conns .conn:hover { background: var(--panel2, rgba(255, 255, 255, 0.06)); }
+  .conns .conn i { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .conns .conn.c-ok i { background: var(--green); }
+  .conns .conn.c-bad i { background: var(--red, #e06c6c); }
   .watchline { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px 30px; font-size: 11.5px; }
   .watchline.checking { color: var(--green); }
   .watchline.waiting { color: var(--blue, #7fb5ff); }
