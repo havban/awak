@@ -2123,6 +2123,12 @@ mod tests {
         let w = app.get("w1").unwrap();
         assert_eq!(w.status, Status::Idle);
         assert!(w.watching.as_deref().is_some_and(|n| n.starts_with("next ")) && w.activity.starts_with("Watching · next "), "{:?}", w.activity);
+        // A look moves the next time on: so does what the chat shows.
+        let later = chrono::Utc::now() + chrono::Duration::hours(3);
+        app.schedules.lock().unwrap().iter_mut().for_each(|s| s.next_run = Some(later));
+        crate::ops::refresh_watching(&app, "w1");
+        let shown = format!("next {}", later.with_timezone(&chrono::Local).format("%H:%M"));
+        assert_eq!(app.get("w1").unwrap().watching.as_deref(), Some(shown.as_str()));
         crate::ops::watch(&app, "w1", 0, "", true).unwrap();
         assert_eq!(dones(&mut bus), 1, "the watch ended: done");
         assert_eq!(app.get("w1").unwrap().watching, None);

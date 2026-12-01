@@ -87,6 +87,7 @@ pub async fn run(app: Shared) {
                 tracing::warn!("schedule {}: {e}", s.name);
             }
             app.schedules.lock().unwrap().iter_mut().filter(|x| x.id == s.id).for_each(|x| x.last_error = err.clone());
+            crate::ops::refresh_watching(&app, &s.workspace);
         }
         app.save_schedules();
     }

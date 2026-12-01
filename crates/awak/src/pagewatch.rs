@@ -276,6 +276,7 @@ async fn look(app: &Shared, w: &PageWatch) {
             x.waiting = if tell { vec![] } else { waiting };
         }
     });
+    crate::ops::refresh_watching(app, &w.workspace);
 }
 
 /// A pull request as lines (with `gh`, no AI): its state, head commit,

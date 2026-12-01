@@ -922,6 +922,20 @@ pub fn watch_pr(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> a
     Ok(format!("awak checks {canonical} every {every} minutes with gh, without AI, and wakes this chat only when something changed (state, commits, reviews, comments). End your turn now; `awak watch --stop` ends it."))
 }
 
+/// A watching chat's "watching · next 15:42" moves on with each look (it
+/// kept the time set when its turn ended, long past).
+pub fn refresh_watching(app: &Shared, id: &str) {
+    if let Some(ws) = app.get(id).filter(|x| x.watching.is_some() && matches!(x.status, Status::Idle | Status::Stopped))
+        && let Some(next) = app.watch_of(&ws.id)
+        && ws.watching.as_deref() != Some(next.as_str())
+    {
+        app.update(&ws.id, |x| {
+            x.watching = Some(next.clone());
+            x.activity = format!("Watching · {next}");
+        });
+    }
+}
+
 /// Schedules made by `awak watch` start with this.
 pub const WATCH: &str = "watch: ";
 
