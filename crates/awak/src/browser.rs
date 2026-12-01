@@ -230,6 +230,41 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     Ok(shape(&title, &now, &text))
 }
 
+/// Types `text` into what has focus in the open page (a reply box made
+/// ready with run), as typed keys, so editors like Teams' see it; then
+/// Enter if `send`. Returns the page's text after.
+pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<String> {
+    let port = port(app).await?;
+    let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
+    let mut next = 1;
+    let focused = cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": "(() => { const e = document.activeElement; return !!e && e !== document.body && (e.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.tagName)); })()", "returnByValue": true})).await?;
+    if focused["result"]["value"] != true {
+        bail!("nothing to type into has focus: focus the reply box first with browser_run (click Reply, then the box)");
+    }
+    // Lines as Shift+Enter, so a message is not sent line by line.
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            next += 1;
+            cdp(&mut ws, next, "Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 8, "text": "\r"})).await?;
+            next += 1;
+            cdp(&mut ws, next, "Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 8})).await?;
+        }
+        if !line.is_empty() {
+            next += 1;
+            cdp(&mut ws, next, "Input.insertText", json!({"text": line})).await?;
+        }
+    }
+    if send {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for t in ["keyDown", "keyUp"] {
+            next += 1;
+            cdp(&mut ws, next, "Input.dispatchKeyEvent", json!({"type": t, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": if t == "keyDown" { "\r" } else { "" }})).await?;
+        }
+    }
+    let (title, now, page) = settled_text(&mut ws, &mut next, Duration::from_secs(4)).await?;
+    Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), shape(&title, &now, &page)))
+}
+
 /// Runs JavaScript in the page that is open (to click a chat, scroll up for
 /// older messages, expand a thread), then returns its result and the text.
 pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<String> {

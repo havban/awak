@@ -888,7 +888,7 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run" } else { "mcp__awak__search" };
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type" } else { "mcp__awak__search" };
         vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
@@ -937,12 +937,16 @@ wrote and posted it for the user, e.g. end it with \"🤖 Posted by Claude on my
         } else {
             ""
         } + if self.settings.lock().unwrap().background_browser {
-            "\n\nReading Teams (or another site the user is signed in to in Chrome): use the awak tools \
-`mcp__awak__browser_open` (a link; returns the page's text) and `mcp__awak__browser_run` (JavaScript in that page, to \
-open a chat, scroll up or expand a thread) instead of opening tabs in the user's Chrome: they are a background browser \
-with the user's sign-ins. For Teams, open https://teams.microsoft.com/v2/ (the activity feed and chats) or a message's \
-link. Only read with them; never send, post or react there: posting goes as before. If they say it is not signed in, \
-tell the user."
+            "\n\nTeams (reading a thread or chat, or posting an update there, whatever the task: a job, a review, a \
+question): use awak's background browser, a hidden Chrome with the user's sign-ins, never tabs in the user's Chrome: \
+`mcp__awak__browser_open` (a link; returns the page's text), `mcp__awak__browser_run` (JavaScript in that page: open a \
+chat, scroll up, expand a thread, click Reply and focus the box) and `mcp__awak__browser_type` (types into the focused \
+box; send: true presses Enter). For Teams, open the message's or thread's link, or https://teams.microsoft.com/v2/ (the \
+activity feed and chats). To post: open the link the user gave, check the open conversation is that one (its name or \
+thread), focus its reply box, type with send: false, check the box holds your text, then send it once, and check it \
+shows in the thread. Never search for a person or chat by name or post anywhere else. Anything you post ends with a \
+line \"🤖 Posted by Claude on my behalf\". The same tools work for other sites the user is signed in to. If they say it \
+is not signed in, tell the user."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {

@@ -237,7 +237,8 @@ allows your review steps (reviews, comments, replies, resolving threads, awak re
 
 fn how_to_post(link: &str) -> String {
     format!(
-        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one. If not, open exactly that link \
+        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one, or for Teams awak's background \
+browser (the mcp__awak__browser_* tools) if you have them. If not, open exactly that link \
 in the user's browser, where they are signed in, with the browser control you have (Claude in Chrome, a browser or \
 Playwright tool), in a new tab, and post only in the conversation it opens. Close that tab when you are done (posted \
 or gave up), so no idle tabs are left; never close a tab you did not open. The message must say plainly that Claude \
@@ -518,7 +519,8 @@ fn thread_prompt(r: &Review, link: &str) -> String {
     };
     format!(
         "Check the discussion of {url} at {link}, and act on its latest state.{blockers} Read it the way you post there: a \
-Slack or Teams tool if you have one, else exactly that link in the user's browser, in a new tab that you close again \
+Slack or Teams tool if you have one, for Teams awak's background browser (mcp__awak__browser_open) if you have it, \
+else exactly that link in the user's browser, in a new tab that you close again \
 afterwards. Only what was written there since your last check in this chat (or since you posted the verdict) counts; \
 messages marked as posted by Claude are yours.\n\
 - Nothing new: reply only \"No update.\" and do nothing else.\n\
@@ -731,8 +733,8 @@ fn inbox_prompt(where_: &str, reviews: bool, mentions: bool) -> String {
     let reviews = if reviews { review_requests_prompt() } else { String::new() };
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
     format!(
-        "Check {look} for {parts}. Read with a Slack or Teams tool if you have one, else in the user's browser in new tabs \
-that you close afterwards.\n{reviews}{mentions}\
+        "Check {look} for {parts}. Read with a Slack or Teams tool if you have one, for Teams with awak's background \
+browser (mcp__awak__browser_open) if you have it, else in the user's browser in new tabs that you close afterwards.\n{reviews}{mentions}\
 If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
 in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Inbox: <what to connect, e.g. \
 sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier replies here show \
