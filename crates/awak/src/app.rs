@@ -630,7 +630,15 @@ impl App {
             .filter(|s| s.workspace == id && s.enabled && s.name.starts_with(crate::ops::WATCH))
             .filter_map(|s| s.next_run)
             .min();
-        if let Some(t) = next {
+        let pages = std::fs::read_to_string(self.data.join("pagewatches.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<crate::pagewatch::PageWatch>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.workspace == id && p.name.starts_with(crate::ops::WATCH))
+            .map(|p| p.next.unwrap_or_else(Utc::now))
+            .min();
+        if let Some(t) = [next, pages].into_iter().flatten().min() {
             return Some(format!("next {}", t.with_timezone(&chrono::Local).format("%H:%M")));
         }
         crate::chat::has_timers(self, id).then(|| "on its own timer".to_string())
@@ -841,6 +849,11 @@ impl App {
 
     /// An account hit its usage limit: until its 5-hour window resets (as
     /// it last reported), or an hour.
+    /// The account hit its usage limit and has not reset since.
+    pub fn is_limited(&self, account: &str) -> bool {
+        self.limited.lock().unwrap().get(account).is_some_and(|until| *until > Utc::now().timestamp())
+    }
+
     pub fn mark_limited(&self, account: &str) {
         let now = Utc::now().timestamp();
         let reset = self.usages.lock().unwrap().get(account).and_then(|u| u.five_hour).map(|(_, r)| r).filter(|r| *r > now).unwrap_or(now + 3600);
@@ -978,7 +991,9 @@ approves the publish on claude.ai and finds the link there. Say so when you run 
 thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
 awak restarts, and the user sees it as watching, not done. Never use your own timers instead (CronCreate, \
 ScheduleWakeup, a background shell that sleeps), which end with this process. \
-`awak watch --stop` ends your watches: when the thing is done, or the user says stop.\n\
+`awak watch --stop` ends your watches: when the thing is done, or the user says stop. For a Slack or Teams thread or a \
+web page, add `--page <link>` (e.g. `awak watch --page https://… --every 5 \"reply to anything new from the author\"`): \
+awak then reads the page itself, without AI, and wakes you only with its new lines, which costs no tokens.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id

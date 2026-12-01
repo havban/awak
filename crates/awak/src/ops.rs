@@ -829,7 +829,7 @@ pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> any
             let before = list.len();
             list.retain(|s| !mine(s));
             before - list.len()
-        };
+        } + crate::pagewatch::remove(app, &w.id, |n| n.starts_with(WATCH));
         app.save_schedules();
         return Ok(format!("Stopped {n} watch{}.", if n == 1 { "" } else { "es" }));
     }
@@ -862,6 +862,35 @@ pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> any
     Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops. End your turn now; `awak watch --stop` ends it."))
 }
 
+/// `awak watch --page`: awak reads the page every `every` minutes (in the
+/// background browser, no AI) and wakes the chat with its new lines and
+/// `what` (what to do with them).
+pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> anyhow::Result<String> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    if !app.settings().background_browser {
+        bail!("watching a page needs the background browser (Settings → Background browser); use `awak watch --every <minutes> \"<what to check>\"` instead");
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("a page is a web link (https://…)");
+    }
+    let every = every.max(2);
+    crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+        id: crate::pagewatch::new_id(),
+        workspace: w.id.clone(),
+        name: format!("{WATCH}{}", shorten(url, 80)),
+        url: url.to_string(),
+        prepare: None,
+        prompt: if what.trim().is_empty() { "Act on what is new there, as the task needs.".into() } else { what.trim().to_string() },
+        every,
+        next: None,
+        seen: vec![],
+        started: false,
+        waiting: vec![],
+        problem: None,
+    });
+    Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
+}
+
 /// Schedules made by `awak watch` start with this.
 pub const WATCH: &str = "watch: ";
 
@@ -871,6 +900,7 @@ pub const WATCH: &str = "watch: ";
 pub async fn idle_reaper(app: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
+        resume_after_limit(&app);
         let minutes = app.settings().idle_stop_minutes;
         if minutes == 0 {
             continue;
@@ -886,6 +916,33 @@ pub async fn idle_reaper(app: Shared) {
         }
     }
 }
+
+/// Chats left waiting at a usage limit (no account had room) carry on by
+/// themselves once one has: their own after its reset, or another.
+fn resume_after_limit(app: &Shared) {
+    for w in app.list().into_iter().filter(|w| w.kind == Kind::Chat && w.status == Status::Idle && w.activity.starts_with(LIMIT_WAIT)) {
+        let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+        if !app.is_limited(&from) {
+            app.update(&w.id, |x| {
+                x.activity.clear();
+                x.problem = None;
+            });
+            if let Err(e) = chat::send(app, &w, "The usage limit has reset. Continue where you left off.", Some("awak")) {
+                tracing::warn!("{}: not resumed after the limit: {e:#}", w.name);
+            }
+        } else if app.settings().auto_switch_account
+            && let Some(to) = app.fresh_account_for(&from, &app.needs(&w.id))
+        {
+            app.update(&w.id, |x| x.activity.clear());
+            if let Err(e) = set_account(app, &w.id, &to) {
+                tracing::warn!("{}: not moved after the limit: {e:#}", w.name);
+            }
+        }
+    }
+}
+
+/// How a chat waiting at a usage limit says so (chat::handle).
+pub const LIMIT_WAIT: &str = "Usage limit: waiting";
 
 /// Checks and completes settings before they are saved (web and desktop):
 /// known permission modes, accounts with an id and a config folder of their

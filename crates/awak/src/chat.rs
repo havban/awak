@@ -484,10 +484,9 @@ pub fn send(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
         app.record(&w.id, json!({"type": "awak_user", "text": text}));
         return answer(app, &w.id, &req, "allow", None, Some(input));
     }
-    // Claude is starting: messages the last one never read go first.
-    if !running(app, &w.id) {
-        redeliver(app, &w.id);
-    }
+    // Messages Claude never got go first: the last Claude's (it is
+    // starting), or ones taken out of the queue at a usage limit.
+    redeliver(app, &w.id);
     send_one(app, w, text, from)
 }
 
@@ -844,6 +843,23 @@ fn handle(app: &Shared, id: &str, v: Value) {
     // this Claude: not from inside its own reader). What waits goes there.
     let limit = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| std::mem::take(&mut p.limit_hit));
     if limit {
+        // No account to move to: the chat is free again (it stayed "working"
+        // with what was queued stuck behind it, and its account menu locked).
+        // What waited is sent again when Claude starts on another account
+        // (the menu) or with the next message after the reset.
+        let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+        let moving = app.settings().auto_switch_account && app.accounts().len() > 1 && app.fresh_account_for(&from, &app.needs(id)).is_some();
+        if !moving {
+            if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                p.busy = false;
+                p.in_tool = false;
+                p.held.clear();
+            }
+            app.update(id, |w| {
+                w.status = Status::Idle;
+                w.activity = format!("{} for a reset, or pick another account", crate::ops::LIMIT_WAIT);
+            });
+        }
         let (app, id) = (app.clone(), id.to_string());
         tokio::spawn(async move { switch_after_limit(&app, &id) });
         return;
@@ -1939,6 +1955,32 @@ mod tests {
         assert_eq!(app.procs.lock().unwrap().get("w1").and_then(|p| p.pid), Some(4_000_000), "the new Claude is still the chat's");
         assert!(!app.events("w1", 50).iter().any(|e| e["type"] == "awak_exit"), "the old one's end is not the chat's");
         assert_ne!(app.get("w1").unwrap().status, Status::Error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A usage limit with no account to move to: the chat is free again
+    /// (its account menu works), not "working" with messages stuck.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_with_nowhere_to_go_frees_the_chat() {
+        let dir = std::env::temp_dir().join(format!("awak-limit-free-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "inbox", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut held = std::collections::VecDeque::new();
+        held.push_back(("u1".to_string(), json!({"type": "user"})));
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held });
+        handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}));
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "You've hit your 5-hour limit", "is_error": false}));
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Idle, "free: the account menu works");
+        assert!(w.activity.starts_with(crate::ops::LIMIT_WAIT));
+        let p = app.procs.lock().unwrap();
+        let p = p.get("w1").unwrap();
+        assert!(!p.busy && p.held.is_empty(), "nothing stuck behind it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

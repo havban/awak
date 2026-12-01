@@ -1,0 +1,234 @@
+//! Watching pages without AI: awak reads a page (Teams' Activity, Slack's,
+//! a thread) in the background browser now and then, compares its lines
+//! with what it saw before, and only when there is something new sends the
+//! new lines to a chat, with what to do about them. Looking costs no
+//! tokens; Claude works only on what is new.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::app::{Shared, Status};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PageWatch {
+    pub id: String,
+    /// The chat told about what is new.
+    pub workspace: String,
+    /// What it is, for the user: "Teams Activity", "the thread of PR #7".
+    pub name: String,
+    pub url: String,
+    /// JavaScript run once the page is loaded (e.g. open Activity).
+    #[serde(default)]
+    pub prepare: Option<String>,
+    /// What the chat is to do with what is new.
+    pub prompt: String,
+    /// Minutes between looks.
+    pub every: u32,
+    #[serde(default)]
+    pub next: Option<DateTime<Utc>>,
+    /// Lines seen so far (the newest last), to tell what is new.
+    #[serde(default)]
+    pub seen: Vec<String>,
+    /// Seen once: from then on, lines not seen before are new.
+    #[serde(default)]
+    pub started: bool,
+    /// New lines not told yet (the chat was busy).
+    #[serde(default)]
+    pub waiting: Vec<String>,
+    /// The last look failed or found it signed out (told once).
+    #[serde(default)]
+    pub problem: Option<String>,
+}
+
+/// Lines remembered per page.
+const SEEN_MAX: usize = 4000;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn path(app: &Shared) -> std::path::PathBuf {
+    app.data.join("pagewatches.json")
+}
+
+pub fn load(app: &Shared) -> Vec<PageWatch> {
+    std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save(app: &Shared, list: &[PageWatch]) {
+    if let Ok(s) = serde_json::to_string_pretty(list) {
+        let tmp = path(app).with_extension("json.tmp");
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(tmp, path(app));
+        }
+    }
+}
+
+fn change(app: &Shared, f: impl FnOnce(&mut Vec<PageWatch>)) {
+    let _g = LOCK.lock().unwrap();
+    let mut list = load(app);
+    f(&mut list);
+    save(app, &list);
+}
+
+/// Adds a watch, or updates the one of that workspace and name.
+pub fn set(app: &Shared, w: PageWatch) {
+    change(app, |list| {
+        match list.iter_mut().find(|x| x.workspace == w.workspace && x.name == w.name) {
+            Some(x) => {
+                // Same page: what was seen stays; the rest follows.
+                if x.url != w.url {
+                    x.seen.clear();
+                    x.started = false;
+                }
+                x.url = w.url;
+                x.prepare = w.prepare;
+                x.prompt = w.prompt;
+                if x.every != w.every {
+                    x.next = None;
+                }
+                x.every = w.every;
+            }
+            None => list.push(w),
+        }
+    });
+}
+
+/// Removes watches: those of a workspace whose name passes `which`.
+pub fn remove(app: &Shared, workspace: &str, which: impl Fn(&str) -> bool) -> usize {
+    let mut n = 0;
+    change(app, |list| {
+        let before = list.len();
+        list.retain(|x| !(x.workspace == workspace && which(&x.name)));
+        n = before - list.len();
+    });
+    n
+}
+
+/// A new watch's id.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+/// A page's text as lines worth comparing: no times, dates, counters or
+/// one-word labels that change on their own.
+pub fn lines(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut seen = HashSet::new();
+    for l in text.lines().skip(2) {
+        let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
+        let low = l.to_lowercase();
+        let clock = l.chars().all(|c| c.is_ascii_digit() || " :./-,apmAPM".contains(c));
+        let label = l.chars().count() < 4
+            || matches!(low.as_str(), "today" | "yesterday" | "last read" | "new" | "edited" | "unread" | "now" | "just now")
+            || low.ends_with(" ago")
+            || low.ends_with(" is typing")
+            || low.ends_with(" are typing")
+            || low.starts_with("[awak:");
+        if clock || label {
+            continue;
+        }
+        if seen.insert(l.clone()) {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// The lines of `now` not seen before.
+pub fn new_lines(seen: &[String], now: &[String]) -> Vec<String> {
+    let known: HashSet<&String> = seen.iter().collect();
+    now.iter().filter(|l| !known.contains(l)).cloned().collect()
+}
+
+/// What the chat is told: the new lines, then what to do.
+fn message(w: &PageWatch, new: &[String]) -> String {
+    let mut shown: Vec<String> = new.iter().take(80).map(|l| format!("> {}", crate::app::shorten(l, 400))).collect();
+    if new.len() > 80 {
+        shown.push(format!("> … and {} more lines", new.len() - 80));
+    }
+    // An agent's own watch is named after its link: the link says it.
+    let what = if w.name.starts_with(crate::ops::WATCH) { w.url.clone() } else { format!("{} ({})", w.name, w.url) };
+    format!("New at {what}, seen by awak without AI; these are the lines that were not there before:\n{}\n\n{}", shown.join("\n"), w.prompt)
+}
+
+pub async fn run(app: Shared) {
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tick.tick().await;
+        if !app.settings().background_browser {
+            continue;
+        }
+        let now = Utc::now();
+        let due: Vec<PageWatch> = load(&app).into_iter().filter(|w| w.next.is_none_or(|n| n <= now)).collect();
+        for w in due {
+            look(&app, &w).await;
+        }
+    }
+}
+
+/// One look at a watched page.
+async fn look(app: &Shared, w: &PageWatch) {
+    let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
+    let read = crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await;
+    let problem = match &read {
+        Err(e) => Some(e.to_string()),
+        Ok(t) if t.contains("[awak: the background browser is not signed in here") => Some(format!("{} is not signed in in the background browser", w.name)),
+        Ok(_) => None,
+    };
+    if problem.is_some() && problem != w.problem {
+        app.notify_urgent(Some(&w.workspace), format!("Cannot watch {}", w.name), problem.clone().unwrap_or_default());
+    }
+    let now_lines = read.ok().filter(|_| problem.is_none()).map(|t| lines(&t)).unwrap_or_default();
+    let fresh = if w.started { new_lines(&w.seen, &now_lines) } else { vec![] };
+    // Told when the chat is free; meanwhile what is new waits.
+    let mut waiting = w.waiting.clone();
+    waiting.extend(fresh);
+    let free = app.get(&w.workspace).is_some_and(|x| {
+        !matches!(x.status, Status::Working | Status::Waiting) && x.pending.is_empty() && x.moving_to.is_none() && !app.is_limited(x.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
+    });
+    let tell = free && !waiting.is_empty();
+    if tell && let Err(e) = crate::ops::deliver(app, &w.workspace, &message(w, &waiting), Some("awak watch")).await {
+        tracing::warn!("page watch {}: {e:#}", w.name);
+    }
+    let id = w.id.clone();
+    change(app, |list| {
+        if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+            x.next = Some(next);
+            x.problem = problem;
+            if !now_lines.is_empty() {
+                let mut seen = std::mem::take(&mut x.seen);
+                let new = new_lines(&seen, &now_lines);
+                seen.extend(new);
+                let over = seen.len().saturating_sub(SEEN_MAX);
+                seen.drain(..over);
+                x.seen = seen;
+                x.started = true;
+            }
+            x.waiting = if tell { vec![] } else { waiting };
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_new_lines_wake() {
+        let before = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.21\nPriya R mentioned you in jenkins-ci-build\nHi Sam, can we plan all 4 repos together?\n2m ago\nEdited");
+        assert_eq!(before, ["Priya R mentioned you in jenkins-ci-build", "Hi Sam, can we plan all 4 repos together?"], "no times or labels");
+        let after = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.40\nAndi replied: PR 617 merged\nPriya R mentioned you in jenkins-ci-build\nHi Sam, can we plan all 4 repos together?\n1m ago");
+        assert_eq!(new_lines(&before, &after), ["Lee replied: PR 617 merged"]);
+        assert!(new_lines(&after, &after).is_empty(), "unchanged: nothing, so no AI");
+    }
+
+    #[test]
+    fn the_message_has_the_lines_and_the_task() {
+        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None };
+        let m = message(&w, &["Lee replied: PR 617 merged".into()]);
+        assert!(m.contains("> Lee replied: PR 617 merged") && m.ends_with("Handle it.") && m.contains("without AI"));
+    }
+}

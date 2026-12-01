@@ -322,6 +322,36 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
     Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), shape(&title, &now, &page)))
 }
 
+/// The text of a page's main part (its conversation, not the side lists),
+/// read in a tab of its own that is closed after, so the tab agents use is
+/// left alone. `prepare` runs first (e.g. a click on Teams' Activity).
+/// Read by awak itself: no AI.
+pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
+    let port = port(app).await?;
+    let client = reqwest::Client::new();
+    let t: Value = client.put(format!("http://127.0.0.1:{port}/json/new?{url}")).send().await?.json().await?;
+    let (Some(ws_url), Some(tid)) = (t["webSocketDebuggerUrl"].as_str(), t["id"].as_str()) else { bail!("the background browser did not open a tab") };
+    let tid = tid.to_string();
+    let read = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await?;
+        let mut next = 1;
+        let (_, _, _) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(3, 60))).await?;
+        if let Some(js) = prepare {
+            next += 1;
+            cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true})).await?;
+            settled_text(&mut ws, &mut next, Duration::from_secs(15)).await?;
+        }
+        next += 1;
+        let main = "(() => { const m = document.querySelector('[role=\"main\"]') || document.body; return JSON.stringify([location.href, m ? m.innerText : '']); })()";
+        let r = cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": main, "returnByValue": true})).await?;
+        let [now, text]: [String; 2] = serde_json::from_str(r["result"]["value"].as_str().unwrap_or("[]")).unwrap_or_default();
+        anyhow::Ok(shape("", &now, &text))
+    }
+    .await;
+    let _ = client.get(format!("http://127.0.0.1:{port}/json/close/{tid}")).send().await;
+    read
+}
+
 /// Runs JavaScript in the page that is open (to click a chat, scroll up for
 /// older messages, expand a thread), then returns its result and the text.
 pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<String> {

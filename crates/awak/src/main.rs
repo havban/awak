@@ -23,6 +23,7 @@ mod install;
 mod follow;
 mod ipc;
 mod ops;
+mod pagewatch;
 mod outputs;
 mod plugins;
 mod publish;
@@ -167,6 +168,10 @@ enum Cmd {
         every: u32,
         #[arg(long)]
         stop: bool,
+        /// Watch this page (a Slack or Teams thread, a web page) without AI:
+        /// awak reads it and wakes you only when it has new lines.
+        #[arg(long)]
+        page: Option<String>,
         /// What to check.
         what: Vec<String>,
     },
@@ -432,6 +437,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(crew::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(review::run(app.clone()));
+            rt.spawn(pagewatch::run(app.clone()));
             rt.spawn(follow::run(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
@@ -480,6 +486,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(review::run(app.clone()));
+    tokio::spawn(pagewatch::run(app.clone()));
     tokio::spawn(follow::run(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
@@ -758,9 +765,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let url = r.as_str().unwrap_or("");
             println!("Sent. Claude on the web publishes it as a private Artifact once the user approves it at {url}; the link shows there and in their artifacts at claude.ai. Tell the user to approve it there.");
         }
-        Cmd::Watch { every, stop, what } => {
+        Cmd::Watch { every, stop, page, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
-            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop})).await?;
+            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {

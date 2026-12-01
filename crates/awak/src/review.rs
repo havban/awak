@@ -490,6 +490,33 @@ pub async fn check(app: &Shared) {
 async fn watch_threads(app: &Shared) {
     use crate::app::Status;
     let every = app.settings().review_thread_minutes;
+    // With the background browser, awak reads each thread itself (no AI)
+    // and wakes the review chat only with what is new there.
+    if app.settings().background_browser {
+        for r in load(app) {
+            let Some(ws) = r.workspace.as_deref() else { continue };
+            match r.reply_to.as_deref() {
+                Some(link) if every > 0 && !r.dismissed && r.state == State::WaitingFix => crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+                    id: crate::pagewatch::new_id(),
+                    workspace: ws.to_string(),
+                    name: REVIEW_THREAD.into(),
+                    url: link.to_string(),
+                    prepare: None,
+                    prompt: thread_prompt(&r, link),
+                    every: every.max(2),
+                    next: None,
+                    seen: vec![],
+                    started: false,
+                    waiting: vec![],
+                    problem: None,
+                }),
+                _ => {
+                    crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
+                }
+            }
+        }
+        return;
+    }
     if every == 0 {
         return;
     }
@@ -510,6 +537,8 @@ async fn watch_threads(app: &Shared) {
         }
     }
 }
+
+const REVIEW_THREAD: &str = "the review's thread";
 
 /// What a review chat is asked when it reads its thread (watch_threads).
 fn thread_prompt(r: &Review, link: &str) -> String {
@@ -703,15 +732,59 @@ const INBOX_CHAT: &str = "inbox";
 /// (`awak review request`), and for mentions to answer (replies).
 pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     let s = app.settings();
+    let inbox_pages = |n: &str| n == TEAMS_ACTIVITY || n == SLACK_ACTIVITY;
     if !s.review_inbox && !s.auto_reply {
         disable_schedule(app, INBOX_SCHEDULE);
+        if let Some(w) = app.resolve(INBOX_CHAT) {
+            crate::pagewatch::remove(app, &w.id, inbox_pages);
+        }
         return Ok(());
     }
     let ws = inbox_chat(app).await?;
+    // With the background browser, awak looks at Teams' and Slack's
+    // Activity itself (no AI) and wakes the inbox chat only with what is
+    // new; without it, the chat looks on a schedule.
+    if s.background_browser {
+        disable_schedule(app, INBOX_SCHEDULE);
+        let every = s.review_inbox_minutes.clamp(2, 24 * 60);
+        let task = inbox_task(s.review_inbox, s.auto_reply);
+        for (name, url) in [(TEAMS_ACTIVITY, "https://teams.microsoft.com/v2/"), (SLACK_ACTIVITY, "https://app.slack.com/client/")] {
+            crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+                id: crate::pagewatch::new_id(),
+                workspace: ws.id.clone(),
+                name: name.into(),
+                url: url.into(),
+                prepare: Some("(() => { const a = document.querySelector('[aria-label^=\"Activity\"]'); if (a) a.click(); return !!a; })()".into()),
+                prompt: task.clone(),
+                every,
+                next: None,
+                seen: vec![],
+                started: false,
+                waiting: vec![],
+                problem: None,
+            });
+        }
+        return Ok(());
+    }
+    crate::pagewatch::remove(app, &ws.id, inbox_pages);
     let every = s.review_inbox_minutes.clamp(5, 24 * 60);
     let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).min(23)) };
     set_schedule(app, INBOX_SCHEDULE, &ws.id, cron, inbox_prompt(&s.review_inbox_where, s.review_inbox, s.auto_reply));
     Ok(())
+}
+
+const TEAMS_ACTIVITY: &str = "Teams Activity";
+const SLACK_ACTIVITY: &str = "Slack Activity";
+
+/// What the inbox chat does with new Activity lines awak found.
+fn inbox_task(reviews: bool, mentions: bool) -> String {
+    let reviews = if reviews { review_requests_prompt() } else { String::new() };
+    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
+    format!(
+        "Open each new item (Teams with awak's background browser, Slack with the Slack tool or the background browser) to \
+read the whole message and its thread, then handle it:\n{reviews}{mentions}\
+Then reply with one line per thing done; nothing to do: reply only \"Nothing to do.\"\n{REVIEW_SHELL}"
+    )
 }
 
 /// The chat that checks Slack and Teams (ensure_inbox) and posts replies.
