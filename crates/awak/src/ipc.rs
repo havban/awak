@@ -252,6 +252,13 @@ async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             app.notify_urgent(s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.id).as_deref(), "Approve the Artifact on claude.ai".into(), url.clone());
             Ok(json!(url))
         }
+        "watch" if s(req, "pr").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_pr(
+            app,
+            need("workspace")?,
+            need("pr")?,
+            req["every"].as_u64().unwrap_or(5) as u32,
+            s(req, "what").unwrap_or("")
+        )?)),
         "watch" if s(req, "page").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_page(
             app,
             need("workspace")?,

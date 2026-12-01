@@ -1244,13 +1244,21 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             }
             // The end of a /compact (compact()), not of a reply: no "finished",
             // no Done; the queued message (if any) runs next.
+            // A usage limit during it is the compaction's: its move (if any)
+            // goes on below, not a second switch from the limit as well
+            // (the two raced, and the chat showed an error with nothing to
+            // do but type "continue").
             let compacted = app.procs.lock().unwrap().get_mut(id).filter(|p| p.compacting).map(|p| {
                 p.compacting = false;
+                p.limit_hit = false;
                 p.then_account.take()
             });
             if let Some(then) = compacted {
                 if is_error {
-                    app.record(id, json!({"type": "awak_note", "text": format!("Compacting failed: {}", shorten(&text, 200))}));
+                    let moving = if then.is_some() { " It moves as it is." } else { "" };
+                    app.record(id, json!({"type": "awak_note", "text": format!("Compacting failed: {}.{moving}", shorten(&text, 200))}));
+                    // Not the chat's problem: its work was done.
+                    app.update(id, |w| w.problem = None);
                 }
                 match then {
                     Some(acct) => {
@@ -1981,6 +1989,28 @@ mod tests {
         let p = app.procs.lock().unwrap();
         let p = p.get("w1").unwrap();
         assert!(!p.busy && p.held.is_empty(), "nothing stuck behind it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A compaction before a move that hits the usage limit: the move goes
+    /// on as it is, with no second switch from the limit and no error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_limit_during_a_compaction_is_not_a_second_switch() {
+        let dir = std::env::temp_dir().join(format!("awak-compact-limit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "review", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: Some("home".into()), busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
+        handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "Error during compaction: You've hit your 5-hour limit"}]}}));
+        handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "You've hit your 5-hour limit", "is_error": true}));
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.problem, None, "its work was done: no error");
+        assert!(!app.events("w1", 20).iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("wait for a reset") || t.contains("Usage limit"))), "no second switch from the limit");
+        assert!(app.events("w1", 20).iter().any(|e| e["text"].as_str().is_some_and(|t| t.starts_with("Compacting failed") && t.contains("moves as it is"))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

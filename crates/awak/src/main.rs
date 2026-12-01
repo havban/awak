@@ -172,6 +172,11 @@ enum Cmd {
         /// awak reads it and wakes you only when it has new lines.
         #[arg(long)]
         page: Option<String>,
+        /// Watch this GitHub pull request without AI: awak checks it with gh
+        /// and wakes you only when it changed (state, commits, reviews,
+        /// comments).
+        #[arg(long)]
+        pr: Option<String>,
         /// What to check.
         what: Vec<String>,
     },
@@ -765,9 +770,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let url = r.as_str().unwrap_or("");
             println!("Sent. Claude on the web publishes it as a private Artifact once the user approves it at {url}; the link shows there and in their artifacts at claude.ai. Tell the user to approve it there.");
         }
-        Cmd::Watch { every, stop, page, what } => {
+        Cmd::Watch { every, stop, page, pr, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
-            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page})).await?;
+            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page, "pr": pr})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {

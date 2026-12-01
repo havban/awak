@@ -42,6 +42,10 @@ pub struct PageWatch {
     /// The last look failed or found it signed out (told once).
     #[serde(default)]
     pub problem: Option<String>,
+    /// "pr": a GitHub pull request, read with `gh` (no browser); else a
+    /// page in the background browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// Lines remembered per page.
@@ -158,11 +162,10 @@ pub async fn run(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
-        if !app.settings().background_browser {
-            continue;
-        }
+        let browser = app.settings().background_browser;
         let now = Utc::now();
-        let due: Vec<PageWatch> = load(&app).into_iter().filter(|w| w.next.is_none_or(|n| n <= now)).collect();
+        // Pages need the background browser; pull requests only gh.
+        let due: Vec<PageWatch> = load(&app).into_iter().filter(|w| w.next.is_none_or(|n| n <= now) && (browser || w.kind.as_deref() == Some("pr"))).collect();
         for w in due {
             look(&app, &w).await;
         }
@@ -172,7 +175,7 @@ pub async fn run(app: Shared) {
 /// One look at a watched page.
 async fn look(app: &Shared, w: &PageWatch) {
     let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
-    let read = crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await;
+    let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
     let problem = match &read {
         Err(e) => Some(e.to_string()),
         Ok(t) if t.contains("[awak: the background browser is not signed in here") => Some(format!("{} is not signed in in the background browser", w.name)),
@@ -212,6 +215,45 @@ async fn look(app: &Shared, w: &PageWatch) {
     });
 }
 
+/// A pull request as lines (with `gh`, no AI): its state, head commit,
+/// reviews, comments and review comments, each a line; a change in any is
+/// a new line.
+async fn pr_text(app: &Shared, url: &str) -> anyhow::Result<String> {
+    let gh = |args: Vec<String>| {
+        let mut c = tokio::process::Command::new("gh");
+        c.args(args).env("PATH", &app.path).kill_on_drop(true);
+        async move {
+            let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await??;
+            if !out.status.success() {
+                anyhow::bail!("gh: {}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            anyhow::Ok(serde_json::from_slice::<serde_json::Value>(&out.stdout)?)
+        }
+    };
+    let (repo, number) = crate::review::parse_pr(url).ok_or_else(|| anyhow::anyhow!("not a GitHub pull request link: {url}"))?;
+    let pr = gh(vec!["pr".into(), "view".into(), url.into(), "--json".into(), "state,headRefOid,reviewDecision,mergeable,comments,reviews".into()]).await?;
+    let inline = gh(vec!["api".into(), format!("repos/{repo}/pulls/{number}/comments?per_page=100")]).await.unwrap_or_default();
+    let one = |s: &str| crate::app::shorten(&s.split_whitespace().collect::<Vec<_>>().join(" "), 300);
+    let mut out = vec![
+        String::new(),
+        url.to_string(),
+        format!("State: {}", pr["state"].as_str().unwrap_or("")),
+        format!("Head commit: {}", pr["headRefOid"].as_str().unwrap_or("")),
+        format!("Review decision: {}", pr["reviewDecision"].as_str().unwrap_or("none")),
+        format!("Mergeable: {}", pr["mergeable"].as_str().unwrap_or("")),
+    ];
+    for c in pr["comments"].as_array().into_iter().flatten() {
+        out.push(format!("Comment by {}: {}", c["author"]["login"].as_str().unwrap_or("?"), one(c["body"].as_str().unwrap_or(""))));
+    }
+    for r in pr["reviews"].as_array().into_iter().flatten() {
+        out.push(format!("Review by {} ({}): {}", r["author"]["login"].as_str().unwrap_or("?"), r["state"].as_str().unwrap_or(""), one(r["body"].as_str().unwrap_or(""))));
+    }
+    for c in inline.as_array().into_iter().flatten() {
+        out.push(format!("Review comment by {} on {}: {}", c["user"]["login"].as_str().unwrap_or("?"), c["path"].as_str().unwrap_or(""), one(c["body"].as_str().unwrap_or(""))));
+    }
+    Ok(out.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,7 +269,7 @@ mod tests {
 
     #[test]
     fn the_message_has_the_lines_and_the_task() {
-        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None };
+        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None };
         let m = message(&w, &["Lee replied: PR 617 merged".into()]);
         assert!(m.contains("> Lee replied: PR 617 merged") && m.ends_with("Handle it.") && m.contains("without AI"));
     }

@@ -488,7 +488,6 @@ pub async fn check(app: &Shared) {
 /// interval, never sent in answer to its reply, so it can not loop; it stops
 /// when the review is approved, closed or dismissed.
 async fn watch_threads(app: &Shared) {
-    use crate::app::Status;
     let every = app.settings().review_thread_minutes;
     // With the background browser, awak reads each thread itself (no AI)
     // and wakes the review chat only with what is new there.
@@ -509,6 +508,7 @@ async fn watch_threads(app: &Shared) {
                     started: false,
                     waiting: vec![],
                     problem: None,
+                    kind: None,
                 }),
                 _ => {
                     crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
@@ -517,25 +517,9 @@ async fn watch_threads(app: &Shared) {
         }
         return;
     }
-    if every == 0 {
-        return;
-    }
-    let now = Utc::now();
-    for r in load(app).into_iter().filter(|r| !r.dismissed && r.state == State::WaitingFix) {
-        let (Some(link), Some(ws)) = (r.reply_to.as_deref(), r.workspace.as_deref()) else { continue };
-        if now - r.thread_checked.unwrap_or(r.updated_at) < chrono::Duration::minutes(every.into()) {
-            continue;
-        }
-        // Busy: it asks again at the next minute it is free.
-        let Some(w) = app.get(ws) else { continue };
-        if matches!(w.status, Status::Working | Status::Waiting) || !w.pending.is_empty() || w.moving_to.is_some() {
-            continue;
-        }
-        update(app, &r.url, |x| x.thread_checked = Some(now));
-        if let Err(e) = crate::ops::deliver(app, ws, &thread_prompt(&r, link), Some("awak review")).await {
-            tracing::warn!("review thread {}: {e:#}", r.url);
-        }
-    }
+    // Without it, no reading the thread on a timer (a Claude turn each
+    // time, tokens): the review chat acts on GitHub's changes only.
+
 }
 
 const REVIEW_THREAD: &str = "the review's thread";
@@ -762,16 +746,23 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
                 started: false,
                 waiting: vec![],
                 problem: None,
+                kind: None,
             });
         }
         return Ok(());
     }
     crate::pagewatch::remove(app, &ws.id, inbox_pages);
-    let every = s.review_inbox_minutes.clamp(5, 24 * 60);
-    let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).min(23)) };
-    set_schedule(app, INBOX_SCHEDULE, &ws.id, cron, inbox_prompt(&s.review_inbox_where, s.review_inbox, s.auto_reply));
+    // Without the background browser there is no looking without AI: it
+    // stays off (a Claude turn every few minutes would cost tokens), and
+    // the user is told once what to turn on.
+    disable_schedule(app, INBOX_SCHEDULE);
+    if !NEEDS_BROWSER_TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        app.notify_urgent(None, "Auto review and replies need the background browser".into(), "Turn on Settings → Background browser: awak checks Slack and Teams with it, without AI.".into());
+    }
     Ok(())
 }
+
+static NEEDS_BROWSER_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TEAMS_ACTIVITY: &str = "Teams Activity";
 const SLACK_ACTIVITY: &str = "Slack Activity";
@@ -790,36 +781,6 @@ Then reply with one line per thing done; nothing to do: reply only \"Nothing to 
 /// The chat that checks Slack and Teams (ensure_inbox) and posts replies.
 pub async fn inbox_chat(app: &Shared) -> anyhow::Result<crate::app::Workspace> {
     scheduled_chat(app, INBOX_CHAT).await
-}
-
-fn inbox_prompt(where_: &str, reviews: bool, mentions: bool) -> String {
-    let look = if where_.trim().is_empty() {
-        "both Slack and Microsoft Teams, every time (not one of them)".to_string()
-    } else {
-        where_.trim().to_string()
-    };
-    let parts = match (reviews, mentions) {
-        (true, true) => "review requests and mentions",
-        (true, false) => "review requests",
-        _ => "mentions",
-    };
-    let reviews = if reviews { review_requests_prompt() } else { String::new() };
-    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { String::new() };
-    format!(
-        "Check {look} for {parts}. Read with a Slack or Teams tool if you have one, for Teams with awak's background \
-browser (mcp__awak__browser_open) if you have it, else in the user's browser in new tabs that you close afterwards. \
-In Teams, mentions and replies are in Activity: open https://teams.microsoft.com/v2/, then open Activity in the left rail \
-(e.g. browser_run with document.querySelector('[aria-label^=\"Activity\"]').click()) and read it, filtering to \
-@mentions if there is a filter; open each new item to read the whole message and its thread. Channel posts that \
-@mention the user count, not only chats.\n{reviews}{mentions}\
-If you cannot read one of them (the Slack tool is not connected or needs a sign-in, Teams in the browser asks to sign \
-in, Claude in Chrome is not connected), still check the other, and run `awak notify \"Inbox: <what to connect, e.g. \
-sign in to Teams in Chrome>\"` so the user fixes it; only once while it stays the same (your earlier replies here show \
-it), not at every check.\n\
-Then reply, first with one line per place you checked (\"Slack: read, 2 new\", \"Teams: read Activity, nothing \
-new\", \"Teams: could not read, <why>\"), then one line per thing done. Never leave a place out silently.\n\
-{REVIEW_SHELL}"
-    )
 }
 
 fn review_requests_prompt() -> String {
@@ -1032,24 +993,31 @@ mod tests {
         assert!(request(&app, "https://github.com/a/b/pull/7/files", Some("https://x.slack.com/archives/C1/p2".into())).await.unwrap().is_none());
         assert_eq!(load(&app).iter().filter(|r| r.url == "https://github.com/a/b/pull/7").count(), 1);
 
-        // Auto review on: a schedule every 5 minutes in its own chat; off: paused.
+        // Auto review on, without the background browser: nothing looks
+        // (a Claude turn every few minutes would cost tokens).
         let mut st = app.settings();
         st.review_inbox = true;
         st.auto_reply = true;
         app.save_settings(st.clone());
         ensure_inbox(&app).await.unwrap();
-        let sched = app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).cloned().unwrap();
-        assert_eq!((sched.cron.as_str(), sched.enabled), ("*/5 * * * *", true));
-        assert!(sched.prompt.contains("awak review request") && sched.prompt.contains("awak review list") && sched.prompt.contains("awak notify"));
-        let chat = app.get(&sched.workspace).unwrap();
-        assert_eq!(chat.name, INBOX_CHAT);
-        assert!(chat.review, "its steps are allowed as a review's");
-        assert!(sched.prompt.contains("awak reply draft"), "mentions too");
+        assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != INBOX_SCHEDULE || !x.enabled), "no Claude polling");
+        let chat = app.resolve(INBOX_CHAT).unwrap();
+        assert!(crate::pagewatch::load(&app).iter().all(|w| w.workspace != chat.id));
+        // With it: awak watches Teams' and Slack's Activity itself, every
+        // 5 minutes, for the inbox chat (which is told only what is new).
+        st.background_browser = true;
+        app.save_settings(st.clone());
+        ensure_inbox(&app).await.unwrap();
+        let watches: Vec<_> = crate::pagewatch::load(&app).into_iter().filter(|w| w.workspace == chat.id).collect();
+        assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY, SLACK_ACTIVITY]);
+        assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
+        assert!(app.get(&chat.id).unwrap().review, "its steps are allowed as a review's");
+        assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != INBOX_SCHEDULE || !x.enabled));
         st.review_inbox = false;
         st.auto_reply = false;
         app.save_settings(st);
         ensure_inbox(&app).await.unwrap();
-        assert!(!app.schedules.lock().unwrap().iter().find(|x| x.name == INBOX_SCHEDULE).unwrap().enabled);
+        assert!(crate::pagewatch::load(&app).iter().all(|w| w.workspace != chat.id), "off: no watching");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

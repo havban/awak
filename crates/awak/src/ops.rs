@@ -887,8 +887,35 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
         started: false,
         waiting: vec![],
         problem: None,
+        kind: None,
     });
     Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
+}
+
+/// `awak watch --pr`: awak reads the pull request with gh every `every`
+/// minutes (no AI) and wakes the chat when something changed: its state,
+/// a new commit, a review or a comment.
+pub fn watch_pr(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> anyhow::Result<String> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    let (repo, number) = crate::review::parse_pr(url).ok_or_else(|| anyhow!("not a GitHub pull request link: {url}"))?;
+    let canonical = format!("https://github.com/{repo}/pull/{number}");
+    let every = every.max(2);
+    crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+        id: crate::pagewatch::new_id(),
+        workspace: w.id.clone(),
+        name: format!("{WATCH}{canonical}"),
+        url: canonical.clone(),
+        prepare: None,
+        prompt: if what.trim().is_empty() { "Act on what changed, as the task needs.".into() } else { what.trim().to_string() },
+        every,
+        next: None,
+        seen: vec![],
+        started: false,
+        waiting: vec![],
+        problem: None,
+        kind: Some("pr".into()),
+    });
+    Ok(format!("awak checks {canonical} every {every} minutes with gh, without AI, and wakes this chat only when something changed (state, commits, reviews, comments). End your turn now; `awak watch --stop` ends it."))
 }
 
 /// Schedules made by `awak watch` start with this.
