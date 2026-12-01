@@ -1226,7 +1226,15 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                         });
                     }
                     None => {
-                        app.update(id, |w| w.activity.clear());
+                        // What waited behind it goes next (handle → send_held);
+                        // nothing waiting: the chat is free again, not at work.
+                        let waiting = app.procs.lock().unwrap().get(id).is_some_and(|p| !p.held.is_empty());
+                        app.update(id, |w| {
+                            w.activity.clear();
+                            if !waiting {
+                                w.status = Status::Idle;
+                            }
+                        });
                     }
                 }
                 return;
@@ -1881,6 +1889,38 @@ mod tests {
         crate::ops::interrupt(&app, "w1");
         assert_eq!(dones(&mut bus), 1, "Stop ends the wait: done");
         assert_eq!(app.get("w1").unwrap().waiting_for, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Messages sent while a compaction runs wait behind it, and go to
+    /// Claude when it ends (they sat there until the next message before).
+    #[test]
+    fn queued_behind_a_compaction_goes_after_it() {
+        // (handle() sends what waits after every result, a compaction's too.)
+        let dir = std::env::temp_dir().join(format!("awak-compact-queue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "jobs", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default() });
+        let w = app.get("w1").unwrap();
+        send(&app, &w, "any pending job on this topic?", None).unwrap();
+        send(&app, &w, "continue", None).unwrap();
+        assert!(rx.try_recv().is_err(), "held while compacting");
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "", "is_error": false}));
+        let first: Value = serde_json::from_str(&rx.try_recv().expect("the first one goes when the compaction ends")).unwrap();
+        assert_eq!(first["message"]["content"], "any pending job on this topic?");
+        let second = rx.try_recv();
+        assert!(second.is_err(), "one at a time: the next when that turn ends: {second:?}");
+        assert_eq!(app.get("w1").unwrap().status, Status::Working);
+        // A compaction with nothing behind it: the chat is free again.
+        app.procs.lock().unwrap().get_mut("w1").unwrap().held.clear();
+        app.procs.lock().unwrap().get_mut("w1").unwrap().compacting = true;
+        handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "", "is_error": false}));
+        assert_eq!(app.get("w1").unwrap().status, Status::Idle);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
