@@ -1,0 +1,100 @@
+// The web app against a real awak server, in a real browser: what a
+// release must not break. Run before releasing:
+//   cd web && bun run e2e            (uses ../target/release/awak)
+//   AWAK_BIN=/path/to/awak bun run e2e
+// It starts `awak serve` on a scratch data folder, signs in, and checks the
+// sidebar (Reviews, Slack/Teams), Settings (sections, saving), the Replies
+// page (a job request, Discard) and that no page scrolls sideways on a phone.
+import { chromium, type Page } from 'playwright'
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+const bin = process.env.AWAK_BIN ?? resolve(import.meta.dir, '../../target/release/awak')
+const port = 3000 + Math.floor(Math.random() * 1000) + 3000
+// A short path: awak's socket lives in it (Unix sockets allow ~100 chars).
+const data = mkdtempSync(join(tmpdir(), 'awe-'))
+const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}` }
+const base = `http://127.0.0.1:${port}`
+let failures = 0
+
+function check(ok: boolean, what: string) {
+  console.log(`${ok ? '✓' : '✗'} ${what}`)
+  if (!ok) failures++
+}
+
+async function api(token: string, method: string, path: string, body?: unknown) {
+  const r = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  return r.json().catch(() => null)
+}
+
+async function noSideScroll(page: Page, what: string) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+  check(!over, `${what}: no sideways scroll on a phone`)
+}
+
+const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
+try {
+  for (let i = 0; i < 50; i++) {
+    if (await fetch(base).then(() => true, () => false)) break
+    await Bun.sleep(100)
+  }
+  const token = spawnSync(bin, ['token'], { env }).stdout.toString().trim()
+  // Settings worth seeing: a second account, the background browser, auto review.
+  const st = await api(token, 'POST', '/api/state', {})
+  await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }], background_browser: true })
+  // A job request from Teams, waiting on the Replies page.
+  // Two job requests from Teams, waiting on the Replies page (the desktop
+  // check discards one, the phone check sees the other).
+  for (const n of [1, 2]) {
+    spawnSync(bin, ['reply', 'draft', '--link', `https://teams.microsoft.com/l/message/${n}`, '--app', 'teams', '--from', 'Lee', '--message', 'Can you fix the widget?', '--text', 'On it.', '--job', `Fix widget ${n}`, '--job-prompt', 'Find why the widget is empty.'], { env })
+  }
+
+  const browser = await chromium.launch()
+  for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]] as const) {
+    const page = await browser.newPage({ viewport })
+    await page.goto(base)
+    await page.fill('input', token)
+    await page.keyboard.press('Enter')
+    await page.waitForSelector('text=REVIEWS', { timeout: 10000 }).catch(() => {})
+    if (name === 'desktop') {
+      check(await page.locator('.conns .conn', { hasText: 'Slack' }).count() > 0, 'Reviews: the Slack chip')
+      check(await page.locator('.conns .conn', { hasText: 'Teams' }).count() > 0, 'Reviews: the Teams chip')
+      check(await page.locator('button', { hasText: 'Auto' }).count() > 0, 'Reviews: the Auto switch')
+    }
+
+    await page.goto(base + '/settings')
+    await page.waitForSelector('h3', { timeout: 10000 })
+    const heads = await page.locator('h3').allInnerTexts()
+    for (const h of ['Claude accounts', 'Speed and tokens', 'Slack and Teams', 'Jira']) check(heads.includes(h), `Settings (${name}): ${h}`)
+    if (name === 'desktop') {
+      await page.locator('label.check', { hasText: 'Auto review' }).locator('input').check()
+      await page.locator('button', { hasText: 'Save' }).first().click()
+      await Bun.sleep(800)
+      const after = await api(token, 'POST', '/api/state', {})
+      check(after.settings.review_inbox === true, 'Settings: Auto review saved')
+    } else {
+      await noSideScroll(page, 'Settings')
+    }
+
+    await page.goto(base + '/replies')
+    await page.waitForSelector('text=Waiting for you', { timeout: 10000 })
+    check(await page.locator('.jobtag', { hasText: 'Job request' }).count() === (name === 'desktop' ? 2 : 1), `Replies (${name}): the job requests`)
+    if (name === 'desktop') {
+      await page.locator('.card.asks button', { hasText: 'Discard' }).first().click()
+      await Bun.sleep(800)
+      const r = await api(token, 'POST', '/api/state', {})
+      check(r.replies?.filter((x: any) => x.state === 'discarded').length === 1, 'Replies: Discard')
+    } else {
+      await noSideScroll(page, 'Replies')
+    }
+    await page.close()
+  }
+  await browser.close()
+} finally {
+  server.kill()
+  rmSync(data, { recursive: true, force: true })
+}
+console.log(failures ? `${failures} failed` : 'all passed')
+process.exit(failures ? 1 : 0)
