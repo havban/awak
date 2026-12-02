@@ -1106,6 +1106,68 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
 mod tests {
     use super::*;
 
+    /// --page needs the background browser; --pr does not (gh). Both are
+    /// watches of that chat, show as watching, and end with --stop.
+    #[tokio::test]
+    async fn page_and_pr_watches() {
+        let dir = std::env::temp_dir().join(format!("awak-pagepr-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let w = create(&app, NewWs { name: Some("pr-watch".into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..Default::default() }).await.unwrap();
+        assert!(watch_page(&app, "pr-watch", "https://teams.microsoft.com/l/message/1", 5, "reply").is_err(), "no background browser");
+        let said = watch_pr(&app, "pr-watch", "https://github.com/o/r/pull/7/files", 5, "re-review when pushed").unwrap();
+        assert!(said.contains("https://github.com/o/r/pull/7 every 5 minutes"), "{said}");
+        assert!(watch_pr(&app, "pr-watch", "https://github.com/o/r/issues/7", 5, "").is_err(), "a pull request link");
+        let mut s = app.settings();
+        s.background_browser = true;
+        app.save_settings(s);
+        watch_page(&app, "pr-watch", "https://teams.microsoft.com/l/message/1", 1, "").unwrap();
+        assert!(watch_page(&app, "pr-watch", "file:///etc/passwd", 5, "").is_err(), "web links only");
+        let mine: Vec<crate::pagewatch::PageWatch> = crate::pagewatch::load(&app).into_iter().filter(|p| p.workspace == w.id).collect();
+        assert_eq!(mine.len(), 2);
+        let pr = mine.iter().find(|p| p.kind.as_deref() == Some("pr")).unwrap();
+        assert_eq!((pr.url.as_str(), pr.every, pr.prompt.as_str()), ("https://github.com/o/r/pull/7", 5, "re-review when pushed"));
+        let page = mine.iter().find(|p| p.kind.is_none()).unwrap();
+        assert_eq!((page.every, page.prompt.as_str()), (2, "Act on what is new there, as the task needs."), "at least 2 minutes; a default task");
+        assert!(app.watch_of(&w.id).is_some_and(|n| n.starts_with("next ")), "counts as watching");
+        assert_eq!(watch(&app, "pr-watch", 0, "", true).unwrap(), "Stopped 2 watches.");
+        assert!(crate::pagewatch::load(&app).iter().all(|p| p.workspace != w.id));
+        assert_eq!(app.watch_of(&w.id), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat left waiting at a usage limit carries on by itself once its
+    /// account has reset.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_at_the_limit_carries_on_after_the_reset() {
+        let dir = std::env::temp_dir().join(format!("awak-resume-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}'; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = create(&app, NewWs { name: Some("job".into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..Default::default() }).await.unwrap();
+        let waiting = format!("{LIMIT_WAIT} for a reset, or pick another account");
+        app.update(&w.id, |x| {
+            x.status = Status::Idle;
+            x.activity = waiting.clone();
+        });
+        // Still at its limit, no other account: it keeps waiting.
+        app.mark_limited(crate::app::DEFAULT_ACCOUNT);
+        resume_after_limit(&app);
+        assert_eq!(app.get(&w.id).unwrap().activity, waiting);
+        // The reset: it carries on with a message from awak.
+        app.limited.lock().unwrap().clear();
+        resume_after_limit(&app);
+        assert!(app.get(&w.id).unwrap().activity.is_empty());
+        assert!(app.events(&w.id, 10).iter().any(|e| e["type"] == "awak_user" && e["from"] == "awak" && e["text"].as_str().is_some_and(|t| t.contains("usage limit has reset"))));
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_watch_outlives_claude() {
         let dir = std::env::temp_dir().join(format!("awak-watch-test-{}", std::process::id()));

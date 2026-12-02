@@ -1046,6 +1046,31 @@ mod tests {
         assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY], "Slack goes through its connector");
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
         assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
+        assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != SLACK_SCHEDULE || !x.enabled), "no Slack timer unless set (tokens)");
+        st.slack_minutes = 30;
+        app.save_settings(st.clone());
+        ensure_inbox(&app).await.unwrap();
+        let slack = app.schedules.lock().unwrap().iter().find(|x| x.name == SLACK_SCHEDULE).cloned().unwrap();
+        assert!(slack.enabled && slack.cron == "*/30 * * * *" && slack.prompt.contains("Slack tool") && slack.workspace == chat.id);
+        st.slack_minutes = 0;
+        app.save_settings(st.clone());
+        ensure_inbox(&app).await.unwrap();
+        assert!(!app.schedules.lock().unwrap().iter().find(|x| x.name == SLACK_SCHEDULE).unwrap().enabled);
+
+        // A review waiting for fixes, with a thread: awak watches the thread
+        // itself (no AI); approved or dismissed: no more.
+        update(&app, "https://github.com/a/c/pull/10", |r| {
+            r.state = State::WaitingFix;
+            r.workspace = Some("rev10".into());
+            r.reply_to = Some("https://teams.microsoft.com/l/message/42".into());
+        });
+        watch_threads(&app).await;
+        let w = crate::pagewatch::load(&app).into_iter().find(|w| w.workspace == "rev10").expect("its thread is watched");
+        assert_eq!((w.name.as_str(), w.url.as_str(), w.every), (REVIEW_THREAD, "https://teams.microsoft.com/l/message/42", 30), "every review_thread_minutes");
+        assert!(w.prompt.contains("https://github.com/a/c/pull/10"));
+        update(&app, "https://github.com/a/c/pull/10", |r| r.state = State::Approved);
+        watch_threads(&app).await;
+        assert!(crate::pagewatch::load(&app).iter().all(|w| w.workspace != "rev10"), "approved: not watched");
         assert!(app.get(&chat.id).unwrap().review, "its steps are allowed as a review's");
         assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != INBOX_SCHEDULE || !x.enabled));
         st.review_inbox = false;

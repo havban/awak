@@ -351,6 +351,53 @@ mod tests {
         assert!(new_lines(&after, &after).is_empty(), "unchanged: nothing, so no AI");
     }
 
+    /// A PR watch end to end, with a fake gh: the first look learns the PR,
+    /// a new comment wakes the chat with that line, nothing new wakes nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pr_watch_wakes_only_on_a_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("awak-prwatch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        // gh: the PR as a file says; its review comments: none.
+        let pr = dir.join("pr.json");
+        std::fs::write(&pr, r#"{"state":"OPEN","headRefOid":"abc","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","comments":[],"reviews":[]}"#).unwrap();
+        let gh = dir.join("bin/gh");
+        std::fs::write(&gh, format!("#!/bin/sh\nif [ \"$1\" = api ]; then echo '[]'; else cat '{}'; fi\n", pr.display())).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Claude: what it is sent, kept.
+        let got = dir.join("got.txt");
+        let claude = dir.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), path).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("pr".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        crate::ops::watch_pr(&app, "pr", "https://github.com/o/r/pull/7", 5, "Re-review when the author pushes.").unwrap();
+        let first = load(&app).into_iter().next().unwrap();
+        look(&app, &first).await;
+        let learned = load(&app).into_iter().next().unwrap();
+        assert!(learned.started && learned.problem.is_none() && learned.seen.iter().any(|l| l == "State: OPEN"), "{:?}", learned.seen);
+        assert!(!got.exists(), "the first look only learns");
+        look(&app, &learned).await;
+        assert!(!got.exists(), "nothing new: no Claude turn");
+        std::fs::write(&pr, r#"{"state":"OPEN","headRefOid":"def","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","comments":[{"author":{"login":"lee"},"body":"Fixed, please check"}],"reviews":[]}"#).unwrap();
+        let again = load(&app).into_iter().next().unwrap();
+        look(&app, &again).await;
+        for _ in 0..50 {
+            if got.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let sent = std::fs::read_to_string(&got).unwrap();
+        assert!(sent.contains("Head commit: def") && sent.contains("Comment by lee: Fixed, please check") && sent.contains("Re-review when the author pushes."), "{sent}");
+        assert!(!sent.contains("Review decision"), "only what changed");
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_sidebar_says_where_it_stands() {
         let w = |name: &str, checking: bool, problem: Option<&str>, last: bool| PageWatch {

@@ -39,6 +39,12 @@ with `awak watch --pr <pull request link>` or `awak watch --page <thread or page
 awak then checks them itself, without AI, and wakes you only when something changed. For Teams and Slack use awak's \
 background browser tools, never tabs or scripts in the user's own Chrome. Keep a timed watch only for what neither covers.)";
 
+/// What a schedule sends: its prompt, and for a timed watch how to watch
+/// without AI instead.
+fn prompt_of(s: &Schedule) -> String {
+    if s.name.starts_with(crate::ops::WATCH) { format!("{}\n\n{}", s.prompt, WATCH_NOTE) } else { s.prompt.clone() }
+}
+
 pub async fn run(app: Shared) {
     {
         let mut list = app.schedules.lock().unwrap();
@@ -80,7 +86,7 @@ pub async fn run(app: Shared) {
             }
             // A timed watch wakes Claude every time (tokens): what can be
             // watched without AI is moved over by the agent itself.
-            let prompt = if s.name.starts_with(crate::ops::WATCH) { format!("{}\n\n{}", s.prompt, WATCH_NOTE) } else { s.prompt.clone() };
+            let prompt = prompt_of(&s);
             let res = crate::ops::deliver(&app, &s.workspace, &prompt, Some(&format!("schedule {}", s.name))).await;
             let err = res.err().map(|e| e.to_string());
             if let Some(e) = &err {
@@ -90,5 +96,18 @@ pub async fn run(app: Shared) {
             crate::ops::refresh_watching(&app, &s.workspace);
         }
         app.save_schedules();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timed_watch_is_told_to_watch_without_ai() {
+        let s = |name: &str| Schedule { id: "a".into(), name: name.into(), cron: "*/10 * * * *".into(), workspace: "w".into(), prompt: "Check PR #7".into(), enabled: true, last_run: None, next_run: None, last_error: None };
+        let watch = prompt_of(&s("watch: Check PR #7"));
+        assert!(watch.starts_with("Check PR #7") && watch.contains("awak watch --pr") && watch.contains("awak watch --page") && watch.contains("never tabs"));
+        assert_eq!(prompt_of(&s("morning check")), "Check PR #7", "the user's own schedules as they are");
     }
 }

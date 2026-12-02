@@ -475,9 +475,55 @@ mod tests {
     }
 
     #[test]
+    fn looks_like_a_normal_chrome() {
+        let dir = std::env::temp_dir().join(format!("awak-ua-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("chrome");
+        std::fs::write(&fake, "#!/bin/sh\necho 'Google Chrome 156.0.8078.47 '\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ua = user_agent(&fake).unwrap();
+        assert!(ua.contains("Chrome/156.0.8078.47 Safari/537.36") && !ua.contains("Headless"), "{ua}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the sign-in window is open the hidden browser waits (one
+    /// Chrome per profile); when it closes, Teams is looked at again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sign_in_window_has_the_profile_until_it_closes() {
+        let dir = std::env::temp_dir().join(format!("awak-signin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A "Chrome" window open for a moment.
+        let fake = dir.join("chrome");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        // SAFETY: only this test reads AWAK_CHROME.
+        unsafe { std::env::set_var("AWAK_CHROME", &fake) };
+        crate::pagewatch::set(&app, crate::pagewatch::PageWatch {
+            id: "t".into(), workspace: "inbox".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(),
+            prepare: None, prompt: String::new(), every: 5, next: Some(chrono::Utc::now() + chrono::Duration::minutes(5)), seen: vec![],
+            started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false,
+        });
+        sign_in_window(&app).await.unwrap();
+        assert!(sign_in_window(&app).await.is_err(), "one window at a time");
+        assert_eq!(std::fs::read_to_string(app.data.join("browser/awak-profile")).unwrap(), OWN, "its own profile");
+        let busy = port(&app).await.unwrap_err().to_string();
+        assert!(busy.contains("sign-in window is open"), "{busy}");
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        assert!(!SIGNING_IN.load(std::sync::atomic::Ordering::Relaxed), "closed");
+        assert!(crate::pagewatch::load(&app).iter().all(|w| w.next.is_none()), "looked at again at once");
+        unsafe { std::env::remove_var("AWAK_CHROME") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn says_when_signed_out() {
         assert!(shape("Sign in", "https://login.microsoftonline.com/common/oauth2", "Pick an account").contains("not signed in"));
         assert!(!shape("Chat | Teams", "https://teams.microsoft.com/v2/", "Lee: PR 617 merged").contains("not signed in"));
+        assert!(shape("Slack", "https://slack.com/signin", "Sign in to Slack").contains("not signed in"));
         let long = "a".repeat(MAX_TEXT + 10) + "NEWEST";
         assert!(shape("t", "u", &long).ends_with("NEWEST"), "the end (newest messages) is kept");
     }

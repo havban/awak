@@ -1713,13 +1713,16 @@ mod tests {
         // A chat that works in Slack: the account where Slack is connected,
         // though it has less room; not yet seen counts over missing.
         let servers = |slack: &str| serde_json::json!([{"name": "claude.ai Slack", "status": slack}, {"name": "claude.ai Gmail", "status": "needs-auth"}]);
+        assert_eq!(app.slack_connector(), None, "not seen yet");
         app.note_connectors(Some("work"), &servers("needs-auth"));
+        assert_eq!(app.slack_connector(), Some(false), "seen, not connected");
         assert_eq!(app.fresh_account_for("default", &["slack"]).as_deref(), Some("home"), "unknown beats missing");
         app.note_connectors(Some("home"), &servers("connected"));
         assert_eq!(app.has_connector("home", "slack"), Some(true));
         assert_eq!(app.fresh_account_for("default", &["slack"]).as_deref(), Some("home"));
         assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"), "no needs: the most room");
         assert_eq!(app.resolve_account_for("auto", &["slack"]), "home");
+        assert_eq!(app.slack_connector(), Some(true), "the Slack chip: connected on an account");
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("connectors.json")).unwrap()).unwrap();
         assert_eq!(saved["home"]["claude.ai Slack"], "connected", "kept across restarts");
         app.connectors.lock().unwrap().clear();
