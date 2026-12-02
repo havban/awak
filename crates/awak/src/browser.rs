@@ -45,6 +45,17 @@ pub fn chrome() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
+/// Says what the background browser is doing now (the UI shows it while a
+/// look or a Test runs); "" when done.
+pub fn step(app: &Shared, text: impl Into<String>) {
+    app.emit(crate::app::Out::BrowserStep { text: text.into() });
+}
+
+/// A link's site, for the steps ("teams.microsoft.com").
+fn host(url: &str) -> String {
+    url.split("//").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_string()
+}
+
 /// The DevTools port of the running browser, starting it (and copying the
 /// profile, the first time) if needed.
 async fn port(app: &Shared) -> anyhow::Result<u16> {
@@ -91,7 +102,9 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     if std::env::var("USER").is_ok_and(|u| u == "root") {
         cmd.arg("--no-sandbox");
     }
+    step(app, "Starting the hidden browser…");
     let mut child = cmd.spawn().map_err(|e| anyhow!("starting Chrome ({}): {e}", chrome.display()))?;
+    step(app, "Waiting for Chrome to be ready…");
     // Chrome writes the port it took to DevToolsActivePort.
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -231,7 +244,7 @@ async fn cdp(ws: &mut Ws, id: u64, method: &str, params: Value) -> anyhow::Resul
 }
 
 /// The page's visible text, once it stops changing (or after `wait`).
-async fn settled_text(ws: &mut Ws, next: &mut u64, wait: Duration) -> anyhow::Result<(String, String, String)> {
+async fn settled_text(app: &Shared, ws: &mut Ws, next: &mut u64, wait: Duration) -> anyhow::Result<(String, String, String)> {
     let start = std::time::Instant::now();
     let (mut last, mut same) = (String::new(), 0);
     loop {
@@ -245,6 +258,8 @@ async fn settled_text(ws: &mut Ws, next: &mut u64, wait: Duration) -> anyhow::Re
         let teams = url.contains("teams.microsoft.com") || url.contains("teams.cloud.microsoft");
         let enough = !teams || text.trim().chars().count() > 300;
         same = if text == last && !text.trim().is_empty() && enough { same + 1 } else { 0 };
+        let what = if teams { "Teams".to_string() } else { host(&url) };
+        step(app, format!("Waiting for {what} to load · {} s · {} characters so far…", start.elapsed().as_secs(), text.trim().chars().count()));
         last = text;
         if same >= 2 || start.elapsed() > wait {
             return Ok((title, url, last));
@@ -290,7 +305,7 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     let mut next = 1;
     cdp(&mut ws, next, "Page.navigate", json!({"url": url})).await?;
     let wait = if is_teams(url) { wait_secs.max(45) } else { wait_secs };
-    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
+    let (title, now, text) = settled_text(app, &mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
     Ok(shape(&title, &now, &text))
 }
 
@@ -325,7 +340,7 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
             cdp(&mut ws, next, "Input.dispatchKeyEvent", json!({"type": t, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": if t == "keyDown" { "\r" } else { "" }})).await?;
         }
     }
-    let (title, now, page) = settled_text(&mut ws, &mut next, Duration::from_secs(4)).await?;
+    let (title, now, page) = settled_text(app, &mut ws, &mut next, Duration::from_secs(4)).await?;
     Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), shape(&title, &now, &page)))
 }
 
@@ -335,9 +350,10 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 /// Read by awak itself: no AI.
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
     let port = port(app).await?;
+    step(app, format!("Opening {}…", host(url)));
     let client = reqwest::Client::new();
     let t: Value = client
-        .put(format!("http://127.0.0.1:{port}/json/new?{url}"))
+        .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
         .send()
         .await
         .map_err(|e| anyhow!("opening a tab in the background browser: {e}"))?
@@ -348,13 +364,17 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     let read = async {
         let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await?;
         let mut next = 1;
+        // Opened here, not with the new tab: Chrome left some of those blank.
+        cdp(&mut ws, next, "Page.navigate", json!({"url": url})).await?;
         let wait = if is_teams(url) { wait_secs.max(45) } else { wait_secs };
-        let (_, _, _) = settled_text(&mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
+        let (_, _, _) = settled_text(app, &mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
         if let Some(js) = prepare {
+            step(app, "Opening Activity…");
             next += 1;
             cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true})).await?;
-            settled_text(&mut ws, &mut next, Duration::from_secs(15)).await?;
+            settled_text(app, &mut ws, &mut next, Duration::from_secs(15)).await?;
         }
+        step(app, "Reading the page…");
         next += 1;
         let main = "(() => { const m = document.querySelector('[role=\"main\"]') || document.body; return JSON.stringify([location.href, m ? m.innerText : '']); })()";
         let r = cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": main, "returnByValue": true})).await?;
@@ -430,7 +450,7 @@ pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<Strin
     let mut next = 1;
     let r = cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true})).await?;
     let result = r["result"]["value"].to_string();
-    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(1, 60))).await?;
+    let (title, now, text) = settled_text(app, &mut ws, &mut next, Duration::from_secs(wait_secs.clamp(1, 60))).await?;
     Ok(format!("Result: {result}\n\n{}", shape(&title, &now, &text)))
 }
 

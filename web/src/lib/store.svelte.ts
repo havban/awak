@@ -182,12 +182,13 @@ export function watchStatus(id: string): [string, 'checking' | 'waiting' | 'prob
   const bad = mine.find((w) => w.problem)
   if (bad) return [bad.problem!, 'problem']
   const now = mine.find((w) => w.checking)
-  if (now) return [`Checking ${now.name.replace(/^watch: /, '')} now…`, 'checking']
+  if (now) return [s.browserStep || `Checking ${now.name.replace(/^watch: /, '')} now…`, 'checking']
   const hm = (t: string) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const names = mine.map((w) => w.name.replace(/^watch: /, '')).join(', ')
   const last = mine.map((w) => w.last).filter(Boolean).sort().pop()
   const next = mine.map((w) => w.next).filter(Boolean).sort()[0]
-  return [last && next ? `Watching ${names} · next check ${hm(next)} (last ${hm(last)})` : `Watching ${names} · first check within a minute`, 'waiting']
+  const recent = s.browserStep && Date.now() - s.browserStepAt < 30_000 ? ` · ${s.browserStep}` : ''
+  return [(last && next ? `Watching ${names} · next check ${hm(next)} (last ${hm(last)})` : `Watching ${names} · first check within a minute`) + recent, 'waiting']
 }
 
 /** An auto reply to a mention in Slack or Teams (replies.rs). */
@@ -282,6 +283,9 @@ export const s = $state({
   watches: [] as Watch[],
   /** The Slack connector (MCP) connected on an account: true, false, or not seen yet. */
   slackConnector: null as boolean | null,
+  /** What awak's background browser is doing (or last did), and when. */
+  browserStep: '',
+  browserStepAt: 0,
   /** Chat-view terminal workspaces shown as their terminal for now. */
   showTerminal: {} as Record<string, boolean>,
   schedules: [] as Schedule[],
@@ -508,6 +512,10 @@ function onMessage(m: any) {
       break
     case 'watches':
       s.watches = m.list
+      break
+    case 'browserstep':
+      s.browserStep = m.text
+      s.browserStepAt = Date.now()
       break
     case 'scheds':
       s.schedules = m.list

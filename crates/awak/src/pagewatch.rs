@@ -254,6 +254,7 @@ async fn look(app: &Shared, w: &PageWatch) {
         app.notify_urgent(Some(&w.workspace), format!("Cannot watch {}", w.name), problem.clone().unwrap_or_default());
     }
     let now_lines = read.ok().filter(|_| problem.is_none()).map(|t| lines(&t)).unwrap_or_default();
+    crate::browser::step(app, "Comparing with the last check…");
     let fresh = if w.started { new_lines(&w.seen, &now_lines) } else { vec![] };
     // Told when the chat is free; meanwhile what is new waits.
     let mut waiting = w.waiting.clone();
@@ -262,6 +263,18 @@ async fn look(app: &Shared, w: &PageWatch) {
         !matches!(x.status, Status::Working | Status::Waiting) && x.pending.is_empty() && x.moving_to.is_none() && !app.is_limited(x.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
     });
     let tell = free && !waiting.is_empty();
+    let chat = app.get(&w.workspace).map(|x| x.name).unwrap_or_default();
+    let name = w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name);
+    crate::browser::step(
+        app,
+        match (&problem, waiting.len(), w.started) {
+            (Some(p), _, _) => crate::app::shorten(p, 120),
+            (None, _, false) => format!("{name}: first look, {} lines learned", now_lines.len()),
+            (None, 0, _) => format!("{name}: nothing new"),
+            (None, n, _) if tell => format!("{name}: {n} new lines, waking {chat}"),
+            (None, n, _) => format!("{name}: {n} new lines, waiting for {chat} to be free"),
+        },
+    );
     if tell && let Err(e) = crate::ops::deliver(app, &w.workspace, &message(w, &waiting), Some("awak watch")).await {
         tracing::warn!("page watch {}: {e:#}", w.name);
     }

@@ -418,6 +418,10 @@ impl Gui {
             && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("not signed in"))
                 || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("not signed in"))));
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
+        // Testing: what it is doing, step by step.
+        if self.testing_connections && !self.browser_step.is_empty() {
+            col = col.push(text(self.browser_step.clone()).size(11.5).color(GREEN));
+        }
         if teams_out {
             col = col.push(
                 row![text("Teams needs a sign-in in awak's browser").size(11.5).color(ORANGE).width(Length::Fill), small("Sign in…", "primary", Msg::BrowserSignIn)]
@@ -599,6 +603,13 @@ impl Gui {
             col = col.push(self.ws_card(w));
             // What awak's own looking (no AI) is doing for it, and Check now.
             if let Some((line, state)) = crate::pagewatch::status_of(&self.watches, &w.id) {
+                // While it looks, what it is doing; just after, how it went.
+                let checking = state == crate::pagewatch::Looking::Checking;
+                let line = if !self.browser_step.is_empty() && (checking || self.browser_step_at.elapsed() < std::time::Duration::from_secs(30)) {
+                    if checking { self.browser_step.clone() } else { format!("{line} · {}", self.browser_step) }
+                } else {
+                    line
+                };
                 use crate::pagewatch::Looking;
                 let bad = state == Looking::Problem;
                 let color = match state {

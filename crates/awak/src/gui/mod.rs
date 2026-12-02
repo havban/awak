@@ -706,6 +706,9 @@ pub struct Gui {
     pub replies: Vec<crate::replies::Reply>,
     /// Watched pages (awak looks at them without AI).
     pub watches: Vec<crate::pagewatch::PageWatch>,
+    /// What the background browser is doing (or last did), and when.
+    pub browser_step: String,
+    pub browser_step_at: Instant,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
     /// Slack and Teams signed in in the background browser, as last tested
@@ -880,6 +883,8 @@ impl Gui {
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
             watches: crate::pagewatch::load(&app),
+            browser_step: String::new(),
+            browser_step_at: Instant::now(),
             reply_edits: HashMap::new(),
             connections: HashMap::new(),
             testing_connections: false,
@@ -1211,6 +1216,10 @@ impl Gui {
             Out::Reviews { list } => self.reviews = list,
             Out::Replies { list } => self.replies = list,
             Out::Watches { list } => self.watches = list,
+            Out::BrowserStep { text } => {
+                self.browser_step = text;
+                self.browser_step_at = Instant::now();
+            }
             Out::Reload { id } => {
                 if self.logs.contains_key(&id) {
                     self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
