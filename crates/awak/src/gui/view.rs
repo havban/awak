@@ -415,8 +415,8 @@ impl Gui {
         let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
         // Teams not signed in in awak's browser: offer the sign-in right here.
         let teams_out = browser
-            && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("signed in"))
-                || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("signed in"))));
+            && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("not signed in"))
+                || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("not signed in"))));
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
         if teams_out {
             col = col.push(
@@ -2477,6 +2477,7 @@ impl Gui {
                     text(format!("✓ Signed in to Teams (checked {})", at.with_timezone(&chrono::Local).format("%H:%M"))).size(13).color(GREEN),
                     button(text("Sign in again").size(12)).padding([1, 6]).style(btn("ghost")).on_press(Msg::BrowserSignIn),
                 ],
+                Some((false, why, _)) if why.contains("window is open") => row![text("The Teams sign-in window is open: close it once you are signed in.").size(12.5).color(ORANGE)],
                 Some((false, _, _)) => row![
                     small("Sign in…", "primary", Msg::BrowserSignIn),
                     text("Not signed in to Teams: sign in once in the window it opens, then close it.").size(12).color(ORANGE),

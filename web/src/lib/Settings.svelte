@@ -85,7 +85,7 @@
   /** Teams signed in in awak's browser, from the inbox's last look. */
   const teams = $derived.by(() => {
     const w = s.watches.find((x) => x.name === 'Teams Activity' && x.last)
-    return w ? { ok: !w.problem, at: Date.parse(w.last!) } : null
+    return w ? { ok: !w.problem, at: Date.parse(w.last!), open: !!w.problem?.includes('window is open') } : null
   })
   async function teamsSignIn() {
     const r = await run(api<any>('POST', '/api/browser/sign-in', {}))
@@ -223,7 +223,9 @@
       <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome of awak\'s own for Teams, on the machine awak runs on, signed in once with Sign in…. Agents read and post in Teams there. Slack goes through its connector.')}</label>
       <!-- Signed in: say so; the button only when a sign-in is needed. -->
       <div class="row sub">
-        {#if teams?.ok}
+        {#if teams?.open}
+          <span class="small bad">The Teams sign-in window is open: close it once you are signed in.</span>
+        {:else if teams?.ok}
           <span class="small ok">✓ Signed in to Teams (checked {new Date(teams.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</span>
           <button type="button" class="small ghost" onclick={teamsSignIn}>Sign in again</button>
         {:else}

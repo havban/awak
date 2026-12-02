@@ -48,6 +48,10 @@ pub fn chrome() -> Option<PathBuf> {
 /// The DevTools port of the running browser, starting it (and copying the
 /// profile, the first time) if needed.
 async fn port(app: &Shared) -> anyhow::Result<u16> {
+    // One Chrome per profile: not while the sign-in window has it.
+    if SIGNING_IN.load(std::sync::atomic::Ordering::Relaxed) {
+        bail!("the Teams sign-in window is open: close it once you are signed in, and awak checks Teams again");
+    }
     let mut b = app.browser.lock().await;
     if let Some(c) = b.child.as_mut()
         && c.try_wait()?.is_none()
@@ -78,7 +82,6 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     // What Chrome says, for when it does not start.
     let log = app.data.join("browser.log");
     cmd.stderr(std::fs::File::create(&log).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()));
-    let _ = std::fs::remove_file(dir.join("SingletonLock"));
     // A normal Chrome's name, not HeadlessChrome: Microsoft's sign-in can
     // treat a headless one as an unsupported browser and ask to sign in.
     if let Some(ua) = user_agent(&chrome) {
@@ -133,11 +136,20 @@ fn use_own_profile(app: &Shared) -> anyhow::Result<()> {
 /// stopped meanwhile (one Chrome per profile); it starts again on the next
 /// look, with those sign-ins. No copy of the user's own Chrome profile.
 pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
+    if SIGNING_IN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        bail!("the Teams sign-in window is open already");
+    }
     stop(app).await;
-    use_own_profile(app)?;
-    let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
+    if let Err(e) = use_own_profile(app) {
+        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
+        return Err(e);
+    }
+    let Some(chrome) = chrome() else {
+        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
+        bail!("Chrome is not installed here (set AWAK_CHROME to its program)");
+    };
     let dir = app.data.join("browser");
-    std::process::Command::new(&chrome)
+    let child = tokio::process::Command::new(&chrome)
         .arg(format!("--user-data-dir={}", dir.display()))
         .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window", "--use-mock-keychain"])
         .args(["--disable-background-networking", "--disable-component-update", "--disable-features=MacAppCodeSignClone"])
@@ -145,10 +157,29 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| anyhow!("opening Chrome ({}): {e}", chrome.display()))?;
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
+            bail!("opening Chrome ({}): {e}", chrome.display());
+        }
+    };
+    // Closed: the hidden browser may have the profile again, and Teams is
+    // looked at once more at once, so the status says signed in.
+    let app = app.clone();
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
+        for w in crate::pagewatch::load(&app).into_iter().filter(|w| w.kind.is_none()) {
+            crate::pagewatch::check_now(&app, &w.workspace);
+        }
+    });
     Ok(())
 }
+
+/// The sign-in window is open (it has the profile).
+static SIGNING_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The user agent a normal (not headless) Chrome of this version sends.
 fn user_agent(chrome: &Path) -> Option<String> {
