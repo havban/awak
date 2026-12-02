@@ -75,6 +75,7 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     let dir = app.data.join("browser");
     let profile = "Default";
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
+    free_profile(&dir).await?;
     let mut cmd = tokio::process::Command::new(&chrome);
     cmd.arg("--headless=new")
         .arg(format!("--user-data-dir={}", dir.display()))
@@ -193,6 +194,40 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
 
 /// The sign-in window is open (it has the profile).
 static SIGNING_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Who has the profile open (Chrome's SingletonLock: "host-pid"): a hidden
+/// Chrome left by an earlier awak (it can outlive an update's restart) is
+/// closed; the sign-in window is left open, and said so. Without this,
+/// Chrome exits at once with 21, the profile being in use.
+async fn free_profile(dir: &Path) -> anyhow::Result<()> {
+    let Some(pid) = std::fs::read_link(dir.join("SingletonLock"))
+        .ok()
+        .and_then(|t| t.to_string_lossy().rsplit('-').next().and_then(|p| p.parse::<u32>().ok()))
+    else {
+        return Ok(());
+    };
+    let cmd = std::process::Command::new("ps").args(["-p", &pid.to_string(), "-o", "command="]).output().ok();
+    let line = cmd.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    // Not running (a stale lock Chrome clears itself), or not ours.
+    if line.trim().is_empty() || !line.contains(&dir.display().to_string()) {
+        return Ok(());
+    }
+    if !line.contains("--headless") {
+        bail!("the Teams sign-in window is still open: close it once you are signed in, and awak checks Teams again");
+    }
+    tracing::info!("background browser: closing a hidden Chrome left by an earlier awak (pid {pid})");
+    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success());
+        if !alive {
+            return Ok(());
+        }
+    }
+    let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    Ok(())
+}
 
 /// The user agent a normal (not headless) Chrome of this version sends.
 fn user_agent(chrome: &Path) -> Option<String> {
