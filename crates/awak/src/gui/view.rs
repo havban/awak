@@ -606,7 +606,13 @@ impl Gui {
                 // While it looks, what it is doing; just after, how it went.
                 let checking = state == crate::pagewatch::Looking::Checking;
                 let line = if !self.browser_step.is_empty() && (checking || self.browser_step_at.elapsed() < std::time::Duration::from_secs(30)) {
-                    if checking { self.browser_step.clone() } else { format!("{line} · {}", self.browser_step) }
+                    if checking {
+                        self.browser_step.clone()
+                    } else if line.contains(&self.browser_step) || self.browser_step.contains(&line) {
+                        line
+                    } else {
+                        format!("{line} · {}", self.browser_step)
+                    }
                 } else {
                     line
                 };

@@ -166,6 +166,8 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
     let child = tokio::process::Command::new(&chrome)
         .arg(format!("--user-data-dir={}", dir.display()))
         .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window", "--use-mock-keychain"])
+        // To see when its last window closes (on a Mac Chrome keeps running).
+        .args(["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"])
         .args(["--disable-background-networking", "--disable-component-update", "--disable-features=MacAppCodeSignClone"])
         .arg("https://teams.microsoft.com/v2/")
         .stdin(std::process::Stdio::null())
@@ -180,10 +182,34 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
         }
     };
     // Closed: the hidden browser may have the profile again, and Teams is
-    // looked at once more at once, so the status says signed in.
+    // looked at once more at once, so the status says signed in. On a Mac
+    // Chrome keeps running when its last window closes, so its windows are
+    // watched (DevTools), and it is quit when none is left.
     let app = app.clone();
+    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
     tokio::spawn(async move {
-        let _ = child.wait().await;
+        let mut port = None;
+        let mut empty = 0;
+        loop {
+            tokio::select! {
+                _ = child.wait() => break,
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            if port.is_none() {
+                port = std::fs::read_to_string(dir.join("DevToolsActivePort")).ok().and_then(|s| s.lines().next()?.trim().parse::<u16>().ok());
+                continue;
+            }
+            let list: Option<Value> = match reqwest::get(format!("http://127.0.0.1:{}/json/list", port.unwrap())).await {
+                Ok(r) => r.json().await.ok(),
+                Err(_) => break,
+            };
+            let pages = list.as_ref().and_then(Value::as_array).map(|l| l.iter().filter(|t| t["type"] == "page").count()).unwrap_or(0);
+            empty = if pages == 0 { empty + 1 } else { 0 };
+            if empty >= 2 {
+                let _ = child.kill().await;
+                break;
+            }
+        }
         SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
         for w in crate::pagewatch::load(&app).into_iter().filter(|w| w.kind.is_none()) {
             crate::pagewatch::check_now(&app, &w.workspace);

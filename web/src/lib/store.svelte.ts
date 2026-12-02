@@ -187,7 +187,7 @@ export function watchStatus(id: string): [string, 'checking' | 'waiting' | 'prob
   const names = mine.map((w) => w.name.replace(/^watch: /, '')).join(', ')
   const last = mine.map((w) => w.last).filter(Boolean).sort().pop()
   const next = mine.map((w) => w.next).filter(Boolean).sort()[0]
-  const recent = s.browserStep && Date.now() - s.browserStepAt < 30_000 ? ` · ${s.browserStep}` : ''
+  const recent = s.browserStep && Date.now() - s.browserStepAt < 30_000 && !bad ? ` · ${s.browserStep}` : ''
   return [(last && next ? `Watching ${names} · next check ${hm(next)} (last ${hm(last)})` : `Watching ${names} · first check within a minute`) + recent, 'waiting']
 }
 
