@@ -208,12 +208,16 @@ async fn settled_text(ws: &mut Ws, next: &mut u64, wait: Duration) -> anyhow::Re
         *next += 1;
         let r = cdp(ws, *next, "Runtime.evaluate", json!({"expression": "JSON.stringify([document.title, location.href, document.body ? document.body.innerText : ''])", "returnByValue": true})).await?;
         let [title, url, text]: [String; 3] = serde_json::from_str(r["result"]["value"].as_str().unwrap_or("[]")).unwrap_or_default();
-        same = if text == last && !text.trim().is_empty() { same + 1 } else { 0 };
+        // Teams shows a splash for a long while (20–40 s in a fresh
+        // browser): not loaded until it has some text of its own, or a
+        // sign-in page.
+        let teams = url.contains("teams.microsoft.com") || url.contains("teams.cloud.microsoft");
+        let enough = !teams || text.trim().chars().count() > 300;
+        same = if text == last && !text.trim().is_empty() && enough { same + 1 } else { 0 };
         last = text;
         if same >= 2 || start.elapsed() > wait {
             return Ok((title, url, last));
         }
-        let _ = (&title, &url);
     }
 }
 
@@ -254,7 +258,8 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
     let mut next = 1;
     cdp(&mut ws, next, "Page.navigate", json!({"url": url})).await?;
-    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(3, 60))).await?;
+    let wait = if is_teams(url) { wait_secs.max(45) } else { wait_secs };
+    let (title, now, text) = settled_text(&mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
     Ok(shape(&title, &now, &text))
 }
 
@@ -312,7 +317,8 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     let read = async {
         let (mut ws, _) = tokio_tungstenite::connect_async(ws_url).await?;
         let mut next = 1;
-        let (_, _, _) = settled_text(&mut ws, &mut next, Duration::from_secs(wait_secs.clamp(3, 60))).await?;
+        let wait = if is_teams(url) { wait_secs.max(45) } else { wait_secs };
+        let (_, _, _) = settled_text(&mut ws, &mut next, Duration::from_secs(wait.clamp(3, 90))).await?;
         if let Some(js) = prepare {
             next += 1;
             cdp(&mut ws, next, "Runtime.evaluate", json!({"expression": js, "returnByValue": true, "awaitPromise": true})).await?;
@@ -327,6 +333,10 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     .await;
     let _ = client.get(format!("http://127.0.0.1:{port}/json/close/{tid}")).send().await;
     read
+}
+
+fn is_teams(url: &str) -> bool {
+    url.contains("teams.microsoft.com") || url.contains("teams.cloud.microsoft") || url.contains("teams.live.com")
 }
 
 /// Teams and Slack web addresses (the user's Chrome must not be used for them).

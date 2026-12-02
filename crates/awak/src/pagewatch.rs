@@ -245,6 +245,9 @@ async fn look(app: &Shared, w: &PageWatch) {
             let at = t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>();
             Some(format!("{}: not signed in (at {at}). Press Sign in… (Settings → Slack and Teams) and sign in there once", w.name))
         }
+        // Read, but next to nothing there (still loading, or a blank page):
+        // not "watching" in green while nothing is seen.
+        Ok(t) if w.kind.is_none() && lines(t).len() < 2 => Some(format!("{}: the page came back nearly empty (at {}). Teams may still be loading, or not signed in: Check now again, or Sign in…", w.name, t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>())),
         Ok(_) => None,
     };
     if problem.is_some() && problem != w.problem {
