@@ -339,6 +339,9 @@ pub struct Settings {
     /// Requests for work become jobs for this crew member right away;
     /// empty: they wait for the user (Replies page).
     pub auto_job_crew: String,
+    /// Slack checked with its connector by the inbox chat every this many
+    /// minutes (a Claude turn each time); 0: only when Teams wakes it.
+    pub slack_minutes: u32,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
@@ -389,6 +392,7 @@ impl Default for Settings {
             auto_reply: false,
             auto_send_answers: false,
             auto_job_crew: String::new(),
+            slack_minutes: 0,
         }
     }
 }
@@ -916,6 +920,20 @@ impl App {
         let c = self.connectors.lock().unwrap();
         let servers = c.get(account)?;
         Some(servers.iter().any(|(name, status)| status == "connected" && mcp_name(name).to_lowercase().contains(what)))
+    }
+
+    /// The Slack connector: Some(true) if it was connected on any account
+    /// when a chat last started there, Some(false) if seen on none, None if
+    /// no chat has started yet.
+    pub fn slack_connector(&self) -> Option<bool> {
+        let known: Vec<Option<bool>> = self.accounts().iter().map(|a| self.has_connector(&a.id, "slack")).collect();
+        if known.contains(&Some(true)) {
+            Some(true)
+        } else if known.iter().any(Option::is_some) {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     /// How well an account suits a chat that needs `needs`: 2 all known

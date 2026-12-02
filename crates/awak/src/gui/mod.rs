@@ -125,6 +125,8 @@ pub enum Msg {
     WatchNow(String),
     /// Copy the Chrome profile again for the background browser.
     BrowserRefresh,
+    /// Open the background browser's window to sign in to Teams and Slack.
+    BrowserSignIn,
     /// Hand a job to another crew member (its menu).
     MoveJob(String, String),
     /// Auto review (Settings: review requests) on or off.
@@ -582,6 +584,7 @@ pub enum SettingsField {
     ReviewLog(bool),
     ReviewLogTime(String),
     ReviewThreadMinutes(String),
+    SlackMinutes(String),
     ReviewInbox(bool),
     ReviewInboxMinutes(String),
     AutoReadonly(bool),
@@ -1591,6 +1594,13 @@ impl Gui {
                             s.review_inbox_minutes = n;
                         }
                     }
+                    SettingsField::SlackMinutes(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.slack_minutes = n;
+                        } else if v.trim().is_empty() {
+                            s.slack_minutes = 0;
+                        }
+                    }
                     SettingsField::ReviewThreadMinutes(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.review_thread_minutes = n;
@@ -2299,6 +2309,15 @@ impl Gui {
             Msg::WatchNow(id) => {
                 crate::pagewatch::check_now(&self.app, &id);
                 return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
+            }
+            Msg::BrowserSignIn => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::browser::sign_in_window(&app).await.map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok(()) => "Sign in to Teams and Slack in the Chrome window that opened, then close it. The hidden browser uses those sign-ins from then on.".into(),
+                        Err(e) => e,
+                    })
+                });
             }
             Msg::BrowserRefresh => {
                 let app = self.app.clone();

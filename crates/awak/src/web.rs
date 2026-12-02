@@ -205,6 +205,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}/watch-now", post(watch_now))
         .route("/api/browser/profiles", post(browser_profiles))
         .route("/api/browser/connections", post(browser_connections))
+        .route("/api/browser/sign-in", post(browser_sign_in))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -418,7 +419,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "watches": crate::pagewatch::load(app), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "watches": crate::pagewatch::load(app), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -703,6 +704,13 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
 async fn watch_now(State(web): State<Web>, Path(id): Path<String>) -> Json<Value> {
     crate::pagewatch::check_now(&web.app, &id);
     Json(Value::Null)
+}
+
+/// Opens the background browser's window (on the machine awak runs on) to
+/// sign in to Teams and Slack once.
+async fn browser_sign_in(State(web): State<Web>) -> Res<Json<Value>> {
+    crate::browser::sign_in_window(&web.app).await.map_err(bad)?;
+    Ok(Json(Value::Null))
 }
 
 /// Whether Slack and Teams are signed in in the background browser.

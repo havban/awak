@@ -721,6 +721,7 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     let inbox_pages = |n: &str| n == TEAMS_ACTIVITY || n == SLACK_ACTIVITY;
     if !s.review_inbox && !s.auto_reply {
         disable_schedule(app, INBOX_SCHEDULE);
+        disable_schedule(app, SLACK_SCHEDULE);
         if let Some(w) = app.resolve(INBOX_CHAT) {
             crate::pagewatch::remove(app, &w.id, inbox_pages);
         }
@@ -734,7 +735,17 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
         disable_schedule(app, INBOX_SCHEDULE);
         let every = s.review_inbox_minutes.clamp(2, 24 * 60);
         let task = inbox_task(s.review_inbox, s.auto_reply);
-        for (name, url) in [(TEAMS_ACTIVITY, "https://teams.microsoft.com/v2/"), (SLACK_ACTIVITY, "https://app.slack.com/client/")] {
+        // Teams is read in the browser; Slack through its connector (MCP),
+        // by the chat: when Teams wakes it, and on the Slack timer (if set).
+        crate::pagewatch::remove(app, &ws.id, |n| n == SLACK_ACTIVITY);
+        if s.slack_minutes > 0 {
+            let every = s.slack_minutes.max(5);
+            let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).clamp(1, 23)) };
+            set_schedule(app, SLACK_SCHEDULE, &ws.id, cron, slack_task(s.review_inbox, s.auto_reply));
+        } else {
+            disable_schedule(app, SLACK_SCHEDULE);
+        }
+        for (name, url) in [(TEAMS_ACTIVITY, "https://teams.microsoft.com/v2/")] {
             crate::pagewatch::set(app, crate::pagewatch::PageWatch {
                 id: crate::pagewatch::new_id(),
                 workspace: ws.id.clone(),
@@ -756,6 +767,7 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
         return Ok(());
     }
     crate::pagewatch::remove(app, &ws.id, inbox_pages);
+    disable_schedule(app, SLACK_SCHEDULE);
     // Without the background browser there is no looking without AI: it
     // stays off (a Claude turn every few minutes would cost tokens), and
     // the user is told once what to turn on.
@@ -769,7 +781,23 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
 static NEEDS_BROWSER_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TEAMS_ACTIVITY: &str = "Teams Activity";
+/// No longer watched in the browser (Slack goes through its connector);
+/// removed where an earlier version set it.
 const SLACK_ACTIVITY: &str = "Slack Activity";
+pub const SLACK_SCHEDULE: &str = "Slack check";
+
+/// The Slack timer's check (Settings; a Claude turn each time, so off by
+/// default): Slack read with its connector.
+fn slack_task(reviews: bool, mentions: bool) -> String {
+    let reviews = if reviews { review_requests_prompt() } else { String::new() };
+    let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
+    format!(
+        "Check Slack with the Slack tool (its MCP connector) for what is new since your last Slack check (the last day, the \
+first time): direct messages to the user, mentions, and threads they are in. Then handle it:\n{reviews}{mentions}\
+If the Slack tool is not connected, say so once (`awak notify`), not at every check. Then reply with one line per thing \
+done; nothing new: reply only \"Nothing new in Slack.\"\n{REVIEW_SHELL}"
+    )
+}
 
 /// What the inbox chat does with new Activity lines awak found.
 fn inbox_task(reviews: bool, mentions: bool) -> String {
@@ -778,8 +806,8 @@ fn inbox_task(reviews: bool, mentions: bool) -> String {
     // auto reply on.
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
     format!(
-        "Open each new item (Teams with awak's background browser, Slack with the Slack tool or the background browser) to \
-read the whole message and its thread, then handle it:\n{reviews}{mentions}\
+        "Open each new Teams item with awak's background browser to read the whole message and its thread, then handle \
+it. Also check Slack with the Slack tool (its connector) for anything new since your last check. Handle:\n{reviews}{mentions}\
 Then reply with one line per thing done; nothing to do: reply only \"Nothing to do.\"\n{REVIEW_SHELL}"
     )
 }
@@ -1015,7 +1043,7 @@ mod tests {
         app.save_settings(st.clone());
         ensure_inbox(&app).await.unwrap();
         let watches: Vec<_> = crate::pagewatch::load(&app).into_iter().filter(|w| w.workspace == chat.id).collect();
-        assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY, SLACK_ACTIVITY]);
+        assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY], "Slack goes through its connector");
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
         assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
         assert!(app.get(&chat.id).unwrap().review, "its steps are allowed as a review's");

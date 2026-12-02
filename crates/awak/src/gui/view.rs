@@ -383,11 +383,33 @@ impl Gui {
         };
         let test = button(text(if self.testing_connections { "Testing…" } else { "Test" }).size(11.5)).padding([1, 6]).style(btn("ghost"));
         let test = if self.testing_connections { test } else { test.on_press(Msg::TestConnections) };
-        row![chip("Slack", "Slack Activity"), chip("Teams", "Teams Activity"), space().width(Length::Fill), test]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 })
-            .into()
+        // Slack goes through its connector (MCP): connected on an account or not.
+        let slack = {
+            let (color, tip) = match self.app.slack_connector() {
+                Some(true) => (GREEN, "The Slack connector is connected: agents read and post in Slack with it.".to_string()),
+                Some(false) => (RED, "The Slack connector is not connected: connect Slack at claude.ai (Settings → Connectors) for your account.".to_string()),
+                None => (MUTED, "Slack connector: not seen yet (it shows once a chat starts).".to_string()),
+            };
+            iced::widget::tooltip(
+                container(row![text("●").size(11).color(color), text("Slack").size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]),
+                container(text(tip).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            )
+        };
+        let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
+        // Teams not signed in in awak's browser: offer the sign-in right here.
+        let teams_out = browser
+            && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("signed in"))
+                || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("signed in"))));
+        let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
+        if teams_out {
+            col = col.push(
+                row![text("Teams needs a sign-in in awak's browser").size(11.5).color(ORANGE).width(Length::Fill), small("Sign in…", "primary", Msg::BrowserSignIn)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            );
+        }
+        col.into()
     }
 
     fn reviews_section(&self) -> Element<'_, Msg> {
@@ -2432,7 +2454,7 @@ impl Gui {
         let chat_apps = column![
             head("Slack and Teams", "Read by awak itself in a hidden browser: looking costs no tokens"),
             check(s.background_browser, "Background browser", SettingsField::BackgroundBrowser),
-            note("A hidden Chrome with your sign-ins (a copy of your Chrome profile). Agents read and post in Teams there, not in your Chrome's tabs."),
+            note("A hidden Chrome for Teams, with your sign-in (sign in once with Sign in…, or a copy of your Chrome profile). Agents read and post in Teams there, not in your Chrome's tabs. Slack goes through its connector."),
             row![
                 muted("Chrome profile").size(13),
                 pick_list(self.chrome_profiles.clone(), self.chrome_profiles.iter().find(|c| c.0 == s.background_browser_profile).cloned(), |c: Choice| {
@@ -2446,6 +2468,10 @@ impl Gui {
             .spacing(8)
             .align_y(Alignment::Center)
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            row![small("Sign in…", "primary", Msg::BrowserSignIn), muted("Or sign in once in its own window, on Teams and Slack (when copying your Chrome profile is not possible).").size(12)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             check(s.review_inbox, "Auto review", SettingsField::ReviewInbox),
             note("PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread."),
             row![muted("Check Slack and Teams every").size(13), num(s.review_inbox_minutes, SettingsField::ReviewInboxMinutes), muted("minutes").size(13)]
@@ -2453,6 +2479,10 @@ impl Gui {
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             row![muted("A review's thread, while it waits for fixes, every").size(13), num(s.review_thread_minutes, SettingsField::ReviewThreadMinutes), muted("minutes (0: never)").size(13)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            row![muted("Slack, through its connector, every").size(13), num(s.slack_minutes, SettingsField::SlackMinutes), muted("minutes (a Claude turn each time; 0: only when Teams has something new)").size(13)]
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),

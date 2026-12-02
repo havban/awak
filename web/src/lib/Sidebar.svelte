@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, watchStatus, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
+  import { api, toast, watchStatus, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
   import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
@@ -218,13 +218,15 @@
       <button class="ghost small" onclick={() => (reviewUrl = reviewUrl === null ? '' : null)}>+ Review</button>
     </div>
     <div class="conns">
-      {#each [['Slack', 'Slack Activity'], ['Teams', 'Teams Activity']] as [n, w] (n)}
-        {@const c = conn(n, w)}
-        <button class="conn {c.cls}" title={c.tip} onclick={testConnections}><i></i>{n}</button>
-      {/each}
+      <span class="conn {s.slackConnector === true ? 'c-ok' : s.slackConnector === false ? 'c-bad' : 'c-off'}"
+        title={s.slackConnector === true ? 'The Slack connector is connected: agents read and post in Slack with it.' : s.slackConnector === false ? 'The Slack connector is not connected: connect Slack at claude.ai (Settings → Connectors) for your account.' : 'Slack connector: not seen yet (it shows once a chat starts).'}><i></i>Slack</span>
+      <button class="conn {conn('Teams', 'Teams Activity').cls}" title={conn('Teams', 'Teams Activity').tip} onclick={testConnections}><i></i>Teams</button>
       <span class="grow"></span>
       <button class="conn" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
     </div>
+    {#if s.settings?.background_browser && conn('Teams', 'Teams Activity').cls === 'c-bad' && conn('Teams', 'Teams Activity').tip.includes('signed in')}
+      <div class="signin"><span>Teams needs a sign-in in awak's browser</span><button class="small primary" onclick={async () => { const r = await run(api('POST', '/api/browser/sign-in', {})); if (r !== undefined) toast({ ws: null, title: 'Teams', body: "Sign in to Teams in the Chrome window that opened on the machine awak runs on, then close it." }) }}>Sign in…</button></div>
+    {/if}
     {#if reviewUrl !== null}
       <form class="reviewbox" onsubmit={startReview}>
         <!-- svelte-ignore a11y_autofocus -->
@@ -467,6 +469,8 @@
   .auto i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
   .auto.on i { background: var(--green, #4caf7a); }
   .asks { color: var(--orange, #e8a15c); }
+  .signin { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px; font-size: 11.5px; color: var(--orange, #e8a15c); }
+  .signin span { flex: 1; }
   .conns { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
   .conns .grow { flex: 1; }
   .conns .conn { display: inline-flex; align-items: center; gap: 5px; width: auto; height: auto; min-height: 0; padding: 2px 8px; margin: 0; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 12px; line-height: 1.4; }

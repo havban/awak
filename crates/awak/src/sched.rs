@@ -69,7 +69,7 @@ pub async fn run(app: Shared) {
         for s in due {
             // Still checking from last time: this check is skipped, not queued.
             // At its account's usage limit: skipped too, not piled up.
-            if (s.name == crate::review::INBOX_SCHEDULE || s.name.starts_with(crate::ops::WATCH))
+            if (s.name == crate::review::INBOX_SCHEDULE || s.name == crate::review::SLACK_SCHEDULE || s.name.starts_with(crate::ops::WATCH))
                 && app.get(&s.workspace).is_some_and(|w| {
                     matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting)
                         || !w.pending.is_empty()

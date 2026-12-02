@@ -153,6 +153,7 @@ export interface Settings {
   auto_reply: boolean
   auto_send_answers: boolean
   auto_job_crew: string
+  slack_minutes: number
   review_account: string
   chrome_in_chats: boolean
   background_browser: boolean
@@ -280,6 +281,8 @@ export const s = $state({
   replies: [] as Reply[],
   /** Pages awak watches without AI (pagewatch.rs). */
   watches: [] as Watch[],
+  /** The Slack connector (MCP) connected on an account: true, false, or not seen yet. */
+  slackConnector: null as boolean | null,
   /** Chat-view terminal workspaces shown as their terminal for now. */
   showTerminal: {} as Record<string, boolean>,
   schedules: [] as Schedule[],
@@ -409,6 +412,7 @@ export async function loadState() {
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
   s.watches = st.watches ?? []
+  s.slackConnector = st.slack_connector ?? null
   s.schedules = st.schedules
   s.crews = st.crews
   s.jobs = st.jobs

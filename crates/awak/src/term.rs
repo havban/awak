@@ -56,14 +56,27 @@ pub fn alive(id: &str) -> bool {
 fn hook_settings(app: &Shared) -> String {
     let bin = app.bin.display().to_string();
     let h = |ev: &str| json!([{"hooks": [{"type": "command", "command": format!("'{bin}' hook {ev}"), "timeout": 10}]}]);
+    let mut pre = h("tool");
+    if let Some(g) = guard_hook(app) {
+        pre.as_array_mut().unwrap().push(g);
+    }
     json!({"hooks": {
         "UserPromptSubmit": h("prompt"),
-        "PreToolUse": h("tool"),
+        "PreToolUse": pre,
         "Notification": h("notification"),
         "Stop": h("stop"),
         "SessionStart": h("start"),
     }})
     .to_string()
+}
+
+/// The PreToolUse hook that keeps Teams and Slack out of the user's Chrome
+/// (browser::guard), while the background browser is on.
+pub fn guard_hook(app: &Shared) -> Option<serde_json::Value> {
+    app.settings().background_browser.then(|| {
+        json!({"matcher": "Bash|mcp__claude-in-chrome__.*|mcp__claude_in_chrome__.*",
+               "hooks": [{"type": "command", "command": format!("'{}' hook guard", app.bin.display()), "timeout": 10}]})
+    })
 }
 
 pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {

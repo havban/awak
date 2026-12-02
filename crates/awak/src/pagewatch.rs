@@ -240,7 +240,7 @@ async fn look(app: &Shared, w: &PageWatch) {
     let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
     let problem = match &read {
         Err(e) => Some(e.to_string()),
-        Ok(t) if t.contains("[awak: the background browser is not signed in here") => Some(format!("{} is not signed in in the background browser", w.name)),
+        Ok(t) if t.contains("[awak: the background browser is not signed in here") => Some(format!("{}: not signed in. Press Sign in… (Settings → Slack and Teams) and sign in there once", w.name)),
         Ok(_) => None,
     };
     if problem.is_some() && problem != w.problem {

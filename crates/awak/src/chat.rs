@@ -116,6 +116,10 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if w.chrome || app.settings().chrome_in_chats {
         cmd.arg("--chrome");
     }
+    // Teams and Slack only in the background browser, whatever the mode.
+    if let Some(g) = crate::term::guard_hook(app) {
+        cmd.args(["--settings", &json!({"hooks": {"PreToolUse": [g]}}).to_string()]);
+    }
     if let Some(s) = &w.session_id {
         cmd.args(["--resume", s]);
     }

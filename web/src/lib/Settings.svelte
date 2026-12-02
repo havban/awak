@@ -214,7 +214,7 @@
     <section class="card">
       <h3>Slack and Teams</h3>
       <p class="muted small">Read by awak itself in a hidden browser: looking costs no tokens.</p>
-      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome with your sign-ins (a copy of your Chrome profile on the machine awak runs on). Agents read and post in Teams there, not in your Chrome\'s tabs.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome for Teams on the machine awak runs on, with your sign-in (sign in once with Sign in…, or a copy of your Chrome profile). Agents read and post in Teams there. Slack goes through its connector.')}</label>
       <div class="row sub">
         <span class="muted small">Chrome profile</span>
         <select bind:value={f.background_browser_profile} title="Which Chrome profile it copies (the one signed in to Teams and Slack)">
@@ -223,9 +223,14 @@
         </select>
         <button type="button" class="small" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/refresh', {})); if (r) toast({ ws: null, title: 'Background browser', body: `Copied your Chrome profile (${r.mb} MB): it has your current sign-ins.` }) }}>Refresh sign-ins</button>
       </div>
+      <div class="row sub">
+        <button type="button" class="small primary" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/sign-in', {})); if (r !== undefined) toast({ ws: null, title: 'Background browser', body: 'Sign in to Teams and Slack in the Chrome window that opened on the machine awak runs on, then close it.' }) }}>Sign in…</button>
+        <span class="muted small">Or sign in once in its own window (when copying your Chrome profile is not possible).</span>
+      </div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
       <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
       <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>
+      <div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} /><span class="muted small">minutes (a Claude turn each time; 0: only when Teams has something new)</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} />{@render opt('Claude in Chrome in every chat', 'Browser control in your own Chrome (with its extension). Review chats always have it.')}</label>
     </section>
 

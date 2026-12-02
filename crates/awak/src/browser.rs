@@ -166,21 +166,27 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
         return Ok(b.port);
     }
     let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
-    let profile = chosen_profile(app);
     let dir = app.data.join("browser");
-    // The copy is of another profile (the choice changed): copied again.
     let copied = std::fs::read_to_string(dir.join("awak-profile")).unwrap_or_default();
-    if !dir.join(&profile).is_dir() || copied.trim() != profile {
-        copy_profile(app, &profile).map_err(|e| {
-            // macOS privacy protection: awak may not read Chrome's folder.
-            let how = if e.to_string().contains("not permitted") && cfg!(target_os = "macos") {
-                ". Allow it: System Settings → Privacy & Security → Full Disk Access → add awak, reopen awak, then Settings → Refresh sign-ins"
+    // Its own profile (signed in with Sign in…), or a copy of the user's
+    // (copied again when the choice changed). A copy macOS refuses falls
+    // back to its own profile: the user signs in once there.
+    let profile = if copied.trim() == OWN {
+        "Default".to_string()
+    } else {
+        let p = chosen_profile(app);
+        if !dir.join(&p).is_dir() || copied.trim() != p {
+            if let Err(e) = copy_profile(app, &p) {
+                tracing::warn!("background browser: copying the Chrome profile: {e}; using its own profile");
+                use_own_profile(app)?;
+                "Default".to_string()
             } else {
-                ""
-            };
-            anyhow!("copying your Chrome profile: {e}{how}")
-        })?;
-    }
+                p
+            }
+        } else {
+            p
+        }
+    };
     let profile = profile.as_str();
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
     let mut cmd = tokio::process::Command::new(&chrome);
@@ -227,6 +233,43 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
         chrome.display(),
         if tail.is_empty() { String::new() } else { format!(": {}", tail[tail.len().saturating_sub(6)..].join(" | ")) }
     )
+}
+
+/// awak-profile says this when the background browser has a profile of its
+/// own (signed in with Sign in…), not a copy of the user's.
+const OWN: &str = "own";
+
+/// A profile of its own, empty until the user signs in (Sign in…).
+fn use_own_profile(app: &Shared) -> anyhow::Result<()> {
+    let dir = app.data.join("browser");
+    if std::fs::read_to_string(dir.join("awak-profile")).unwrap_or_default().trim() != OWN {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    std::fs::create_dir_all(dir.join("Default"))?;
+    std::fs::write(dir.join("awak-profile"), OWN)?;
+    Ok(())
+}
+
+/// Sign in…: the background browser's profile in a Chrome window the user
+/// can see, on Teams and Slack, to sign in there once. The hidden one is
+/// stopped meanwhile (one Chrome per profile); it starts again on the next
+/// look, with those sign-ins. No copy of the user's own Chrome profile.
+pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
+    stop(app).await;
+    use_own_profile(app)?;
+    let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
+    let dir = app.data.join("browser");
+    std::process::Command::new(&chrome)
+        .arg(format!("--user-data-dir={}", dir.display()))
+        .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window"])
+        .args(["--disable-background-networking", "--disable-component-update", "--disable-features=MacAppCodeSignClone"])
+        .arg("https://teams.microsoft.com/v2/")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow!("opening Chrome ({}): {e}", chrome.display()))?;
+    Ok(())
 }
 
 /// Stops the browser (a new profile copy, or awak quitting).
@@ -308,7 +351,7 @@ fn shape(title: &str, url: &str, text: &str) -> String {
         || lower.contains("sign in to slack")
         || lower.contains("sign in to your workspace")
     {
-        "\n\n[awak: the background browser is not signed in here. Tell the user to sign in to this site in their Chrome, then refresh the browser copy in awak (Settings → Background browser).]"
+        "\n\n[awak: the background browser is not signed in here. Tell the user to press Sign in… in awak (Settings → Slack and Teams) and sign in to this site in the window it opens.]"
     } else {
         ""
     };
@@ -399,13 +442,51 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     read
 }
 
+/// Teams and Slack web addresses (the user's Chrome must not be used for them).
+const CHAT_HOSTS: &[&str] = &["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft", ".slack.com", "app.slack.com"];
+
+/// With the background browser on, a call that would open or drive Teams or
+/// Slack in the user's own Chrome (a shell command, Claude in Chrome) is
+/// refused, with what to use instead (`awak hook guard`, a PreToolUse hook:
+/// it runs whatever the chat's permission mode). None: allowed.
+pub fn guard(tool: &str, input: &Value) -> Option<String> {
+    const USE: &str = "Use awak's background browser for Teams and Slack, not the user's Chrome: mcp__awak__browser_open \
+(a link; returns the page's text), mcp__awak__browser_run (JavaScript in that page: open a chat, click Reply, focus the box) \
+and mcp__awak__browser_type (types into the focused box; send: true sends). For Slack, use the Slack tool (its connector). \
+If you do not have those tools, tell the user to restart this chat (⋯ → Stop process), which loads them.";
+    let text = input.to_string().to_lowercase();
+    let chat_site = CHAT_HOSTS.iter().any(|h| text.contains(h));
+    if tool.starts_with("mcp__claude-in-chrome__") || tool.starts_with("mcp__claude_in_chrome__") {
+        return chat_site.then(|| format!("Blocked: Teams/Slack in the user's Chrome. {USE}"));
+    }
+    if tool != "Bash" {
+        return None;
+    }
+    let cmd = input["command"].as_str().unwrap_or("").to_lowercase();
+    // The user's Chrome driven over its debugging port, at all.
+    if ["localhost:9222", "127.0.0.1:9222", "remote-debugging-port=9222"].iter().any(|p| cmd.contains(p)) {
+        return Some(format!("Blocked: driving the user's Chrome. {USE}"));
+    }
+    if !CHAT_HOSTS.iter().any(|h| cmd.contains(h)) {
+        return None;
+    }
+    // A Teams or Slack link: fine to pass to awak, gh, git or an API call;
+    // anything else (open, osascript, a helper script) would use a browser.
+    let fine = cmd.split(['|', ';', '&', '\n']).map(str::trim).filter(|p| !p.is_empty()).all(|p| {
+        let first = p.split_whitespace().find(|w| !w.contains('=')).unwrap_or("");
+        let prog = first.rsplit('/').next().unwrap_or(first);
+        !CHAT_HOSTS.iter().any(|h| p.contains(h)) || matches!(prog, "awak" | "gh" | "git" | "curl" | "wget" | "jq" | "echo" | "printf" | "grep")
+    });
+    (!fine).then(|| format!("Blocked: opening Teams/Slack outside awak's background browser. {USE}"))
+}
+
 /// Whether Teams and Slack are signed in in the background browser: each
 /// read once (no AI). (name, signed in, what was wrong).
 pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     let mut out = vec![];
-    for (name, url) in [("Teams", "https://teams.microsoft.com/v2/"), ("Slack", "https://app.slack.com/client/")] {
+    for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {
         out.push(match snapshot(app, url, None, 20).await {
-            Ok(t) if t.contains("[awak: the background browser is not signed in here") => (name.to_string(), false, "not signed in".to_string()),
+            Ok(t) if t.contains("[awak: the background browser is not signed in here") => (name.to_string(), false, "not signed in: press Sign in… (Settings → Slack and Teams)".to_string()),
             Ok(_) => (name.to_string(), true, String::new()),
             Err(e) => (name.to_string(), false, e.to_string()),
         });
@@ -446,6 +527,22 @@ mod tests {
         assert!(d.join("Cookies").is_file() && d.join("Local Storage/leveldb/000003.log").is_file() && d.join("IndexedDB/x").is_dir());
         assert!(!d.join("Cache").exists() && !d.join("Service Worker/CacheStorage").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_teams_out_of_the_users_chrome() {
+        let bash = |c: &str| guard("Bash", &json!({"command": c}));
+        assert!(bash("open -a 'Google Chrome' 'https://teams.microsoft.com/l/message/19:abc/123'").is_some());
+        assert!(bash("bash /tmp/mrj/nav.sh https://teams.microsoft.com/l/message/1").is_some(), "its own helper scripts");
+        assert!(bash("osascript -e 'tell application \"Google Chrome\" to open location \"https://acme.slack.com/archives/C1/p2\"'").is_some());
+        assert!(bash("curl -s localhost:9222/json/list").is_some(), "the user's Chrome over its debugging port");
+        assert!(bash("awak reply draft --link https://teams.microsoft.com/l/message/1 --text ok").is_none());
+        assert!(bash("gh pr comment 7 --body 'see https://acme.slack.com/archives/C1/p2'").is_none());
+        assert!(bash("ls -la && git status").is_none());
+        assert!(guard("mcp__claude-in-chrome__navigate", &json!({"url": "https://teams.microsoft.com/v2/"})).is_some());
+        assert!(guard("mcp__claude-in-chrome__navigate", &json!({"url": "https://github.com/o/r/pull/7"})).is_none(), "other sites stay");
+        assert!(guard("mcp__awak__browser_open", &json!({"url": "https://teams.microsoft.com/v2/"})).is_none());
+        assert!(bash("open https://teams.microsoft.com/v2/").unwrap().contains("mcp__awak__browser_open"));
     }
 
     #[test]

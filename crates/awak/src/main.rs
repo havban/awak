@@ -787,6 +787,15 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             // Never fail or block Claude Code: report and exit 0.
             let mut input = String::new();
             let _ = std::io::stdin().read_to_string(&mut input);
+            // Except the guard: a refused call exits 2 with why (Claude sees it).
+            if event == "guard" {
+                let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+                if let Some(why) = browser::guard(payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"]) {
+                    eprintln!("{why}");
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
             if let Some(ws) = me() {
                 let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
                 let _ = tokio::time::timeout(
