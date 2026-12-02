@@ -123,8 +123,6 @@ pub enum Msg {
     ConnectionsTested(Vec<(String, bool, String)>),
     /// Look at a chat's watched pages now.
     WatchNow(String),
-    /// Copy the Chrome profile again for the background browser.
-    BrowserRefresh,
     /// Open the background browser's window to sign in to Teams and Slack.
     BrowserSignIn,
     /// Hand a job to another crew member (its menu).
@@ -572,7 +570,6 @@ pub enum SettingsField {
     ReviewAccount(String),
     ChromeInChats(bool),
     BackgroundBrowser(bool),
-    BrowserProfile(String),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -715,8 +712,6 @@ pub struct Gui {
     /// (Test): name → (signed in, what was wrong, when).
     pub connections: HashMap<String, (bool, String, chrono::DateTime<chrono::Utc>)>,
     pub testing_connections: bool,
-    /// The user's Chrome profiles (Settings, background browser).
-    pub chrome_profiles: Vec<Choice>,
     /// Job requests: the crew member picked for each (reply id → crew name).
     pub reply_crew: HashMap<String, String>,
     pub review_box: Option<String>,
@@ -886,7 +881,6 @@ impl Gui {
             replies: crate::replies::load(&app),
             watches: crate::pagewatch::load(&app),
             reply_edits: HashMap::new(),
-            chrome_profiles: vec![],
             connections: HashMap::new(),
             testing_connections: false,
             reply_crew: HashMap::new(),
@@ -1424,9 +1418,6 @@ impl Gui {
                 self.menu = false;
                 self.settings = self.app.settings();
                 self.settings_error = None;
-                self.chrome_profiles = std::iter::once(Choice(String::new(), "The one I used last".into()))
-                    .chain(crate::browser::profiles().into_iter().map(|p| Choice(p.dir.clone(), if p.user.is_empty() { p.name } else { format!("{} ({})", p.name, p.user) })))
-                    .collect();
                 self.page = Page::Settings;
                 return self.check_accounts();
             }
@@ -1577,7 +1568,6 @@ impl Gui {
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
-                    SettingsField::BrowserProfile(p) => s.background_browser_profile = p,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -2318,19 +2308,6 @@ impl Gui {
                         Err(e) => e,
                     })
                 });
-            }
-            Msg::BrowserRefresh => {
-                let app = self.app.clone();
-                return Task::perform(
-                    async move {
-                        crate::browser::stop(&app).await;
-                        tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, &crate::browser::chosen_profile(&app))).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
-                    },
-                    |r| Msg::Toast(match r {
-                        Ok((_, b)) => format!("Copied your Chrome profile ({} MB): the background browser has your current sign-ins.", b / 1_000_000),
-                        Err(e) => e,
-                    }),
-                );
             }
             Msg::MoveJob(job, to) => {
                 self.job_menu = None;

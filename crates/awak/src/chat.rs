@@ -1974,7 +1974,17 @@ mod tests {
         let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "jobs", "cwd": dir.display().to_string(), "kind": "chat",
             "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
         app.insert(w.clone());
-        ensure(&app, &w).unwrap();
+        // A script just written can be "busy" while other tests start
+        // processes (ETXTBSY): a few tries.
+        let mut started = ensure(&app, &w);
+        for _ in 0..10 {
+            if started.is_ok() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            started = ensure(&app, &w);
+        }
+        started.unwrap();
         // A new Claude takes over (its entry replaces the old one, whose
         // stdin then closes, so it ends).
         let (tx, _rx) = mpsc::unbounded_channel();

@@ -45,117 +45,6 @@ pub fn chrome() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
-/// The user's Chrome folder, the one with "Local State" (AWAK_CHROME_PROFILE
-/// overrides).
-pub fn profile_source() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("AWAK_CHROME_PROFILE") {
-        return Some(p.into());
-    }
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    [home.join("Library/Application Support/Google/Chrome"), home.join(".config/google-chrome"), home.join(".config/chromium")]
-        .into_iter()
-        .find(|p| p.join("Local State").is_file())
-}
-
-/// A Chrome profile: its folder ("Default", "Profile 1") and what Chrome
-/// calls it (its name, and the account signed in to it).
-#[derive(serde::Serialize, Clone, Debug)]
-pub struct Profile {
-    pub dir: String,
-    pub name: String,
-    pub user: String,
-}
-
-/// The user's Chrome profiles, the last used first (from "Local State").
-pub fn profiles() -> Vec<Profile> {
-    let Some(src) = profile_source() else { return vec![] };
-    let state: Value = std::fs::read_to_string(src.join("Local State")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let last = state["profile"]["last_used"].as_str().unwrap_or("Default").to_string();
-    let mut list: Vec<Profile> = state["profile"]["info_cache"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(dir, _)| src.join(dir).is_dir())
-        .map(|(dir, v)| Profile { dir: dir.clone(), name: v["name"].as_str().unwrap_or(dir).to_string(), user: v["user_name"].as_str().unwrap_or("").to_string() })
-        .collect();
-    list.sort_by_key(|p| (p.dir != last, p.dir.clone()));
-    if list.is_empty() && src.join("Default").is_dir() {
-        list.push(Profile { dir: "Default".into(), name: "Default".into(), user: String::new() });
-    }
-    list
-}
-
-/// The profile to copy: the one chosen in Settings, else the last used.
-pub fn chosen_profile(app: &Shared) -> String {
-    let want = app.settings().background_browser_profile;
-    let all = profiles();
-    all.iter().find(|p| !want.is_empty() && p.dir == want).or(all.first()).map(|p| p.dir.clone()).unwrap_or_else(|| "Default".into())
-}
-
-/// Folders not worth copying: caches, rebuilt by Chrome.
-const SKIP: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "GraphiteDawnCache", "Media Cache", "CacheStorage", "ScriptCache", "Crashpad", "component_crx_cache", "extensions_crx_cache", "Safe Browsing", "OptimizationGuidePredictionModels", "optimization_guide_model_store", "screen_ai", "WasmTtsEngine", "Extensions"];
-
-/// A file's bytes only. std::fs::copy on macOS copies its metadata too
-/// (extended attributes such as com.apple.macl, flags), which macOS can
-/// refuse with "Operation not permitted" even with Full Disk Access.
-fn copy_file(from: &Path, to: &Path) -> std::io::Result<u64> {
-    let mut r = std::fs::File::open(from)?;
-    let mut w = std::fs::File::create(to)?;
-    std::io::copy(&mut r, &mut w)
-}
-
-fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<u64> {
-    std::fs::create_dir_all(to).map_err(|e| anyhow!("making {}: {e}", to.display()))?;
-    let mut n = 0;
-    // A folder macOS will not let awak read (os error 1) is left out: the
-    // sign-ins are in the profile's own files, not in every folder.
-    let entries = match std::fs::read_dir(from) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("background browser: not copied {}: {e}", from.display());
-            return Ok(0);
-        }
-    };
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let name_s = name.to_string_lossy();
-        if SKIP.contains(&name_s.as_ref()) || name_s.starts_with("Singleton") {
-            continue;
-        }
-        let (src, dst) = (e.path(), to.join(&name));
-        let Ok(ft) = e.file_type() else { continue };
-        if ft.is_dir() {
-            n += copy_dir(&src, &dst).unwrap_or(0);
-        } else if ft.is_file() {
-            // A file Chrome is writing right now may fail: the rest still helps.
-            if let Ok(b) = copy_file(&src, &dst) {
-                n += b;
-            }
-        }
-    }
-    Ok(n)
-}
-
-/// Copies the user's Chrome profile (its "Local State" and the profile
-/// folder) into awak's folder. Returns the copy and its size in bytes.
-pub fn copy_profile(app: &Shared, profile: &str) -> anyhow::Result<(PathBuf, u64)> {
-    let src = profile_source().ok_or_else(|| anyhow!("no Chrome profile found on this computer (set AWAK_CHROME_PROFILE)"))?;
-    let dst = app.data.join("browser");
-    let _ = std::fs::remove_dir_all(&dst);
-    std::fs::create_dir_all(&dst).map_err(|e| anyhow!("making {}: {e}", dst.display()))?;
-    let state = src.join("Local State");
-    copy_file(&state, &dst.join("Local State")).map_err(|e| anyhow!("copying the Chrome profile ({}): {e}", state.display()))?;
-    if !src.join(profile).is_dir() {
-        bail!("Chrome has no profile folder {profile} in {}", src.display());
-    }
-    let n = copy_dir(&src.join(profile), &dst.join(profile))?;
-    if n == 0 {
-        bail!("could not read the Chrome profile {} (macOS refused it, or it is empty)", src.join(profile).display());
-    }
-    std::fs::write(dst.join("awak-profile"), profile)?;
-    Ok((dst, n))
-}
-
 /// The DevTools port of the running browser, starting it (and copying the
 /// profile, the first time) if needed.
 async fn port(app: &Shared) -> anyhow::Result<u16> {
@@ -166,34 +55,18 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
         return Ok(b.port);
     }
     let chrome = chrome().ok_or_else(|| anyhow!("Chrome is not installed here (set AWAK_CHROME to its program)"))?;
+    // Its own profile, signed in with Sign in… (no copy of the user's).
+    use_own_profile(app)?;
     let dir = app.data.join("browser");
-    let copied = std::fs::read_to_string(dir.join("awak-profile")).unwrap_or_default();
-    // Its own profile (signed in with Sign in…), or a copy of the user's
-    // (copied again when the choice changed). A copy macOS refuses falls
-    // back to its own profile: the user signs in once there.
-    let profile = if copied.trim() == OWN {
-        "Default".to_string()
-    } else {
-        let p = chosen_profile(app);
-        if !dir.join(&p).is_dir() || copied.trim() != p {
-            if let Err(e) = copy_profile(app, &p) {
-                tracing::warn!("background browser: copying the Chrome profile: {e}; using its own profile");
-                use_own_profile(app)?;
-                "Default".to_string()
-            } else {
-                p
-            }
-        } else {
-            p
-        }
-    };
-    let profile = profile.as_str();
+    let profile = "Default";
     let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
     let mut cmd = tokio::process::Command::new(&chrome);
     cmd.arg("--headless=new")
         .arg(format!("--user-data-dir={}", dir.display()))
         .arg(format!("--profile-directory={profile}"))
         .args(["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"])
+        // The sign-in window uses the same: cookies it saves are readable here.
+        .arg("--use-mock-keychain")
         // Nothing that touches Chrome's app: on a Mac, macOS blames awak
         // ("awak was prevented from modifying apps") for Chrome updating
         // itself or making a signed copy of its app at launch.
@@ -206,6 +79,11 @@ async fn port(app: &Shared) -> anyhow::Result<u16> {
     let log = app.data.join("browser.log");
     cmd.stderr(std::fs::File::create(&log).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null()));
     let _ = std::fs::remove_file(dir.join("SingletonLock"));
+    // A normal Chrome's name, not HeadlessChrome: Microsoft's sign-in can
+    // treat a headless one as an unsupported browser and ask to sign in.
+    if let Some(ua) = user_agent(&chrome) {
+        cmd.arg(format!("--user-agent={ua}"));
+    }
     // Root (a container) has no sandbox to give Chrome.
     if std::env::var("USER").is_ok_and(|u| u == "root") {
         cmd.arg("--no-sandbox");
@@ -261,7 +139,7 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
     let dir = app.data.join("browser");
     std::process::Command::new(&chrome)
         .arg(format!("--user-data-dir={}", dir.display()))
-        .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window"])
+        .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window", "--use-mock-keychain"])
         .args(["--disable-background-networking", "--disable-component-update", "--disable-features=MacAppCodeSignClone"])
         .arg("https://teams.microsoft.com/v2/")
         .stdin(std::process::Stdio::null())
@@ -272,7 +150,16 @@ pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Stops the browser (a new profile copy, or awak quitting).
+/// The user agent a normal (not headless) Chrome of this version sends.
+fn user_agent(chrome: &Path) -> Option<String> {
+    let out = std::process::Command::new(chrome).arg("--version").output().ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let version = said.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))?;
+    let os = if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" };
+    Some(format!("Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"))
+}
+
+/// Stops the browser (awak quitting, or the sign-in window taking over).
 pub async fn stop(app: &Shared) {
     if let Some(mut c) = app.browser.lock().await.child.take() {
         let _ = c.kill().await;
@@ -509,25 +396,6 @@ pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn copies_without_caches() {
-        let dir = std::env::temp_dir().join(format!("awak-browser-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let src = dir.join("src/Default");
-        for d in ["Local Storage/leveldb", "IndexedDB/x", "Cache/Cache_Data", "Service Worker/CacheStorage"] {
-            std::fs::create_dir_all(src.join(d)).unwrap();
-        }
-        std::fs::write(src.join("Cookies"), "c").unwrap();
-        std::fs::write(src.join("Local Storage/leveldb/000003.log"), "tokens").unwrap();
-        std::fs::write(src.join("Cache/Cache_Data/big"), "x".repeat(1000)).unwrap();
-        std::fs::write(dir.join("src/SingletonLock"), "").unwrap();
-        copy_dir(&src, &dir.join("dst/Default")).unwrap();
-        let d = dir.join("dst/Default");
-        assert!(d.join("Cookies").is_file() && d.join("Local Storage/leveldb/000003.log").is_file() && d.join("IndexedDB/x").is_dir());
-        assert!(!d.join("Cache").exists() && !d.join("Service Worker/CacheStorage").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn keeps_teams_out_of_the_users_chrome() {

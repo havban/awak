@@ -250,11 +250,6 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
         "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
-        "browser_refresh" => {
-            crate::browser::stop(app).await;
-            let (_, bytes) = crate::browser::copy_profile(app, &crate::browser::chosen_profile(app))?;
-            Ok(json!(format!("Copied your Chrome profile ({} MB) for the background browser.", bytes / 1_000_000)))
-        }
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

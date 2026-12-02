@@ -201,9 +201,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/schedules", post(sched_save))
         .route("/api/schedules/{id}", delete(sched_delete))
         .route("/api/settings", axum::routing::put(settings))
-        .route("/api/browser/refresh", post(browser_refresh))
         .route("/api/workspaces/{id}/watch-now", post(watch_now))
-        .route("/api/browser/profiles", post(browser_profiles))
         .route("/api/browser/connections", post(browser_connections))
         .route("/api/browser/sign-in", post(browser_sign_in))
         .route("/api/dirs", post(dirs))
@@ -720,19 +718,6 @@ async fn browser_connections(State(web): State<Web>) -> Json<Value> {
     }
     let list = crate::browser::connections(&web.app).await;
     Json(json!(list.into_iter().map(|(name, ok, why)| json!({"name": name, "ok": ok, "why": why})).collect::<Vec<_>>()))
-}
-
-/// The Chrome profiles the background browser can copy.
-async fn browser_profiles() -> Json<Value> {
-    Json(json!(crate::browser::profiles()))
-}
-
-/// Copies the Chrome profile again for the background browser.
-async fn browser_refresh(State(web): State<Web>) -> Res<Json<Value>> {
-    crate::browser::stop(&web.app).await;
-    let app = web.app.clone();
-    let (_, bytes) = tokio::task::spawn_blocking(move || crate::browser::copy_profile(&app, &crate::browser::chosen_profile(&app))).await.map_err(|e| bad(anyhow::anyhow!(e)))?.map_err(bad)?;
-    Ok(Json(json!({"mb": bytes / 1_000_000})))
 }
 
 async fn settings(State(web): State<Web>, Json(mut s): Json<Settings>) -> Res<Json<Settings>> {

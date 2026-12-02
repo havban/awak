@@ -347,8 +347,6 @@ pub struct Settings {
     /// Agents read Teams (and other sites the user is signed in to) in a
     /// background browser on a copy of the user's Chrome profile (browser.rs).
     pub background_browser: bool,
-    /// Which Chrome profile it copies (its folder); empty: the last used.
-    pub background_browser_profile: String,
 }
 
 impl Default for Settings {
@@ -384,7 +382,6 @@ impl Default for Settings {
             review_account: String::new(),
             chrome_in_chats: false,
             background_browser: false,
-            background_browser_profile: String::new(),
             review_thread_minutes: 30,
             review_inbox: false,
             review_inbox_minutes: 5,

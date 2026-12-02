@@ -351,6 +351,22 @@ impl Gui {
     /// Code reviews, apart from the crew and the workspaces: each PR with
     /// where it stands (a click opens the chat reviewing it), a box for a new
     /// one, and the daily log's chat. Finished ones over three days old fold.
+    /// Teams signed in in awak's browser: (yes, why not, when), from the last
+    /// Test or the inbox's last look, whichever is newer; None: not known.
+    fn teams_state(&self) -> Option<(bool, String, chrono::DateTime<chrono::Utc>)> {
+        let from_watch = self.watches.iter().find(|w| w.name == "Teams Activity").and_then(|w| {
+            let at = w.last?;
+            Some(match &w.problem {
+                Some(p) => (false, p.clone(), at),
+                None => (true, String::new(), at),
+            })
+        });
+        match (self.connections.get("Teams").cloned(), from_watch) {
+            (Some(a), Some(b)) => Some(if a.2 >= b.2 { a } else { b }),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Slack and Teams: signed in (green), not (red), unknown (grey), from
     /// the last Test or the inbox's last look, whichever is newer.
     fn connections_row(&self) -> Element<'_, Msg> {
@@ -2454,24 +2470,22 @@ impl Gui {
         let chat_apps = column![
             head("Slack and Teams", "Read by awak itself in a hidden browser: looking costs no tokens"),
             check(s.background_browser, "Background browser", SettingsField::BackgroundBrowser),
-            note("A hidden Chrome for Teams, with your sign-in (sign in once with Sign in…, or a copy of your Chrome profile). Agents read and post in Teams there, not in your Chrome's tabs. Slack goes through its connector."),
-            row![
-                muted("Chrome profile").size(13),
-                pick_list(self.chrome_profiles.clone(), self.chrome_profiles.iter().find(|c| c.0 == s.background_browser_profile).cloned(), |c: Choice| {
-                    Msg::SetField(SettingsField::BrowserProfile(c.0))
-                })
-                .placeholder("Chrome profile")
-                .text_size(13)
-                .padding([4, 8]),
-                small("Refresh sign-ins", "", Msg::BrowserRefresh),
-            ]
+            note("A hidden Chrome of awak's own for Teams, signed in once with Sign in…. Agents read and post in Teams there, not in your Chrome. Slack goes through its connector."),
+            // Signed in: say so; the button only when a sign-in is needed.
+            match self.teams_state() {
+                Some((true, _, at)) => row![
+                    text(format!("✓ Signed in to Teams (checked {})", at.with_timezone(&chrono::Local).format("%H:%M"))).size(13).color(GREEN),
+                    button(text("Sign in again").size(12)).padding([1, 6]).style(btn("ghost")).on_press(Msg::BrowserSignIn),
+                ],
+                Some((false, _, _)) => row![
+                    small("Sign in…", "primary", Msg::BrowserSignIn),
+                    text("Not signed in to Teams: sign in once in the window it opens, then close it.").size(12).color(ORANGE),
+                ],
+                None => row![small("Sign in…", "primary", Msg::BrowserSignIn), muted("Opens its window on Teams: sign in once, then close it.").size(12)],
+            }
             .spacing(8)
             .align_y(Alignment::Center)
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
-            row![small("Sign in…", "primary", Msg::BrowserSignIn), muted("Or sign in once in its own window, on Teams and Slack (when copying your Chrome profile is not possible).").size(12)]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             check(s.review_inbox, "Auto review", SettingsField::ReviewInbox),
             note("PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread."),
             row![muted("Check Slack and Teams every").size(13), num(s.review_inbox_minutes, SettingsField::ReviewInboxMinutes), muted("minutes").size(13)]

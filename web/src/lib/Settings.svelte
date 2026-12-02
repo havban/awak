@@ -5,9 +5,6 @@
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import { go, type Account } from './store.svelte'
-  /** Chrome profiles the background browser can copy. */
-  let chromeProfiles = $state<{ dir: string; name: string; user: string }[]>([])
-  onMount(() => { api<any>('POST', '/api/browser/profiles', {}).then((r) => (chromeProfiles = r ?? [])).catch(() => {}) })
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
 
@@ -84,6 +81,15 @@
     await push.disable().catch(() => {})
     await api('POST', '/api/logout').catch(() => {})
     location.reload()
+  }
+  /** Teams signed in in awak's browser, from the inbox's last look. */
+  const teams = $derived.by(() => {
+    const w = s.watches.find((x) => x.name === 'Teams Activity' && x.last)
+    return w ? { ok: !w.problem, at: Date.parse(w.last!) } : null
+  })
+  async function teamsSignIn() {
+    const r = await run(api<any>('POST', '/api/browser/sign-in', {}))
+    if (r !== undefined) toast({ ws: null, title: 'Teams', body: 'Sign in to Teams in the Chrome window that opened on the machine awak runs on, then close it.' })
   }
 </script>
 
@@ -214,18 +220,16 @@
     <section class="card">
       <h3>Slack and Teams</h3>
       <p class="muted small">Read by awak itself in a hidden browser: looking costs no tokens.</p>
-      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome for Teams on the machine awak runs on, with your sign-in (sign in once with Sign in…, or a copy of your Chrome profile). Agents read and post in Teams there. Slack goes through its connector.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome of awak\'s own for Teams, on the machine awak runs on, signed in once with Sign in…. Agents read and post in Teams there. Slack goes through its connector.')}</label>
+      <!-- Signed in: say so; the button only when a sign-in is needed. -->
       <div class="row sub">
-        <span class="muted small">Chrome profile</span>
-        <select bind:value={f.background_browser_profile} title="Which Chrome profile it copies (the one signed in to Teams and Slack)">
-          <option value="">The one I used last</option>
-          {#each chromeProfiles as p}<option value={p.dir}>{p.name}{p.user ? ` (${p.user})` : ''}</option>{/each}
-        </select>
-        <button type="button" class="small" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/refresh', {})); if (r) toast({ ws: null, title: 'Background browser', body: `Copied your Chrome profile (${r.mb} MB): it has your current sign-ins.` }) }}>Refresh sign-ins</button>
-      </div>
-      <div class="row sub">
-        <button type="button" class="small primary" onclick={async () => { const r = await run(api<any>('POST', '/api/browser/sign-in', {})); if (r !== undefined) toast({ ws: null, title: 'Background browser', body: 'Sign in to Teams and Slack in the Chrome window that opened on the machine awak runs on, then close it.' }) }}>Sign in…</button>
-        <span class="muted small">Or sign in once in its own window (when copying your Chrome profile is not possible).</span>
+        {#if teams?.ok}
+          <span class="small ok">✓ Signed in to Teams (checked {new Date(teams.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</span>
+          <button type="button" class="small ghost" onclick={teamsSignIn}>Sign in again</button>
+        {:else}
+          <button type="button" class="small primary" onclick={teamsSignIn}>Sign in…</button>
+          <span class="small" class:bad={teams && !teams.ok} class:muted={!teams}>{teams && !teams.ok ? 'Not signed in to Teams: sign in once in the window it opens, then close it.' : 'Opens its window on Teams: sign in once, then close it.'}</span>
+        {/if}
       </div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
       <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
