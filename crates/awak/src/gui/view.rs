@@ -660,7 +660,7 @@ impl Gui {
                 };
                 let mut buttons = row![button(text("Restart now").font(BOLD).size(13)).padding([6, 10]).style(btn("primary")).on_press(Msg::Restart)].spacing(6);
                 if self.restart_when_idle && busy > 0 {
-                    buttons = buttons.push(small("Not by itself", "ghost", Msg::RestartLater));
+                    buttons = buttons.push(small("I'll restart it myself", "ghost", Msg::RestartLater));
                 }
                 column![
                     text(format!("v{v} is installed.")).size(12.5).color(GREEN),
