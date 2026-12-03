@@ -2626,7 +2626,32 @@ impl Gui {
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
         ]
         .spacing(8);
-        column![speed, rule::horizontal(1), chat_apps, rule::horizontal(1), jira].spacing(14).into()
+        let backup = column![
+            head("Backup", "To move to another computer: chats, crew memory, settings, and the Claude accounts' sessions and memory (not their sign-in)"),
+            row![
+                muted("Automatic backups to").size(13),
+                iced::widget::text_input("a folder, e.g. iCloud Drive's", &s.backup_folder).on_input(|v| Msg::SetField(SettingsField::BackupFolder(v))).size(14).padding([4, 8]).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![muted("every").size(13), num(s.backup_hours, SettingsField::BackupHours), muted("hours (0: never; the last 7 are kept)").size(13)].spacing(8).align_y(Alignment::Center),
+            note("A synced folder (iCloud Drive, Dropbox) brings them to the other computer by itself."),
+            row![
+                small(if self.backing_up { "Backing up…" } else { "Back up now" }, "", Msg::BackupNow),
+                muted("to that folder, else Downloads").size(12.5),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                iced::widget::text_input("A backup file (.tar.gz) to restore", &self.restore_path).on_input(Msg::RestorePath).size(14).padding([4, 8]).width(Length::Fill),
+                small("Restore and restart", "", Msg::RestoreNow),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            note("Restoring replaces this computer's awak data (it is kept aside, next to it) and restarts awak."),
+        ]
+        .spacing(8);
+        column![speed, rule::horizontal(1), chat_apps, rule::horizontal(1), jira, rule::horizontal(1), backup].spacing(14).into()
     }
 
     fn knowledge_view(&self) -> Element<'_, Msg> {

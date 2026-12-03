@@ -69,6 +69,13 @@
     goOn()
   }
   let saved = $state(false)
+  let backingUp = $state(false)
+  async function backupNow() {
+    backingUp = true
+    const f = await run(api<string>('POST', '/api/backup', {}))
+    backingUp = false
+    if (f) toast({ ws: null, title: 'Backed up', body: f })
+  }
   let pushOn = $state(false)
   let pushBusy = $state(false)
   const why = push.blocker()
@@ -79,7 +86,7 @@
 
   async function save(e?: Event) {
     e?.preventDefault()
-    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens) }))
+    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens), backup_hours: Number(f.backup_hours) }))
     if (r) {
       // Accounts got ids and folders on the server; reload them.
       const st = await api('POST', '/api/state')
@@ -303,6 +310,16 @@
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
+      </div>
+    </section>
+    <section class="card">
+      <h3>Backup</h3>
+      <p class="muted small">To move to another computer: chats, crew memory, settings, and the Claude accounts' sessions and memory (not their sign-in). Made on the machine awak runs on ({s.host}).</p>
+      <label class="field">Automatic backups to <input bind:value={f.backup_folder} placeholder="a folder, e.g. a synced one" /></label>
+      <div class="row sub"><span class="muted small">every</span><input class="time" type="number" min="0" bind:value={f.backup_hours} /><span class="muted small">hours (0: never; the last 7 are kept)</span></div>
+      <div class="row sub">
+        <button type="button" class="small" disabled={backingUp} onclick={backupNow}>{backingUp ? 'Backing up…' : 'Back up now'}</button>
+        <span class="muted small">Restore on the other computer: Settings → Backup in the desktop app, or <code>awak restore &lt;file&gt;</code>.</span>
       </div>
     </section>
     <datalist id="models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>

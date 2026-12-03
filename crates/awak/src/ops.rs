@@ -936,6 +936,8 @@ pub fn refresh_watching(app: &Shared, id: &str) {
     }
 }
 
+static BACKING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Schedules made by `awak watch` start with this.
 pub const WATCH: &str = "watch: ";
 
@@ -947,6 +949,14 @@ pub async fn idle_reaper(app: Shared) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app);
         app.end_stale_watches();
+        // The automatic backup, when due (Settings), off the timer's thread.
+        if !BACKING_UP.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let a = app.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::backup::auto(&a);
+                BACKING_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
         let minutes = app.settings().idle_stop_minutes;
         if minutes == 0 {
             continue;

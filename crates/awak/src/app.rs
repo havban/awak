@@ -345,6 +345,11 @@ pub struct Settings {
     /// Slack checked (its connector, a Claude turn) every time Teams is,
     /// on the same timer; slack_minutes then does not count.
     pub slack_with_teams: bool,
+    /// Automatic backups go here (a synced folder, like iCloud Drive, makes
+    /// them reach the next computer); empty: none (backup.rs).
+    pub backup_folder: String,
+    /// Hours between automatic backups (0: none).
+    pub backup_hours: u32,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
@@ -394,6 +399,8 @@ impl Default for Settings {
             auto_job_crew: String::new(),
             slack_minutes: 0,
             slack_with_teams: true,
+            backup_folder: String::new(),
+            backup_hours: 24,
         }
     }
 }

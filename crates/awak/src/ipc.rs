@@ -253,6 +253,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 d => Err(anyhow!("review: unknown {d}")),
             }
         }
+        "backup" => {
+            let (app2, to) = (app.clone(), s(req, "to").map(str::to_string));
+            let f = tokio::task::spawn_blocking(move || crate::backup::make(&app2, &crate::backup::folder(&app2, to.as_deref()))).await??;
+            Ok(json!(f.display().to_string()))
+        }
         "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
         "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),

@@ -319,6 +319,10 @@ pub enum Msg {
     SearchText(String),
     SearchNext(bool),
     SearchClose,
+    BackupNow,
+    BackupDone(Result<String, String>),
+    RestorePath(String),
+    RestoreNow,
     Copy(String),
     Link(markdown::Uri),
     Term(iced_term::Event),
@@ -582,6 +586,8 @@ pub enum SettingsField {
     ChromeInChats(bool),
     BackgroundBrowser(bool),
     SlackWithTeams(bool),
+    BackupFolder(String),
+    BackupHours(String),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -681,6 +687,9 @@ pub struct Gui {
     /// match is shown (an index in its matches).
     pub search: Option<String>,
     pub search_hit: usize,
+    /// Settings → Backup: a backup being made; the file to restore.
+    pub backing_up: bool,
+    pub restore_path: String,
     pub update: Update,
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
@@ -868,6 +877,8 @@ impl Gui {
             follow: true,
             search: None,
             search_hit: 0,
+            backing_up: false,
+            restore_path: String::new(),
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
@@ -1653,6 +1664,14 @@ impl Gui {
                     SettingsField::ReviewLogTime(v) => s.review_log_time = v,
                     SettingsField::ReviewInbox(on) => s.review_inbox = on,
                     SettingsField::SlackWithTeams(on) => s.slack_with_teams = on,
+                    SettingsField::BackupFolder(v) => s.backup_folder = v,
+                    SettingsField::BackupHours(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.backup_hours = n;
+                        } else if v.trim().is_empty() {
+                            s.backup_hours = 0;
+                        }
+                    }
                     SettingsField::ReviewInboxMinutes(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.review_inbox_minutes = n;
@@ -2017,6 +2036,37 @@ impl Gui {
                 return self.show_hit(&hits);
             }
             Msg::SearchClose => self.search = None,
+            Msg::BackupNow => {
+                if self.backing_up {
+                    return Task::none();
+                }
+                self.backing_up = true;
+                // The folder as typed, saved or not.
+                let (app, to) = (self.app.clone(), self.settings.backup_folder.clone());
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::backup::make(&app, &crate::backup::folder(&app, Some(&to))).map(|f| f.display().to_string()).map_err(|e| format!("{e:#}")))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Msg::BackupDone,
+                );
+            }
+            Msg::BackupDone(r) => {
+                self.backing_up = false;
+                return Task::done(Msg::Toast(match r {
+                    Ok(f) => format!("Backed up to {f}. On the other computer: Settings → Backup → Restore, or awak restore <file>."),
+                    Err(e) => format!("Backup failed: {e}"),
+                }));
+            }
+            Msg::RestorePath(p) => self.restore_path = p,
+            Msg::RestoreNow => {
+                let file = crate::ops::expand(self.restore_path.trim().trim_matches(['"', '\'']));
+                if let Err(e) = crate::backup::schedule_restore(&self.app.data, std::path::Path::new(&file)) {
+                    return Task::done(Msg::Toast(format!("Cannot restore: {e:#}")));
+                }
+                crate::update::restart(&self.app.socket);
+            }
             Msg::ToLatest => {
                 self.follow = true;
                 return iced::widget::operation::snap_to_end(view::LOG_ID);

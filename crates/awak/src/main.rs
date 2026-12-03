@@ -11,6 +11,7 @@
 
 mod app;
 mod avatar;
+mod backup;
 mod browser;
 mod chat;
 mod complete;
@@ -77,6 +78,15 @@ enum Cmd {
     },
     /// Print the web app's access token (made by `awak serve`).
     Token,
+    /// Back up awak (chats, crew memory, settings) and the Claude accounts'
+    /// sessions and memory to a .tar.gz, to move to another computer.
+    Backup {
+        /// Folder to write it to (default: Settings' backup folder, else ~/Downloads).
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Restore a backup made with `awak backup` (quit awak first).
+    Restore { file: String },
     /// List workspaces.
     List,
     /// Send a message to a workspace.
@@ -436,6 +446,27 @@ fn main() -> anyhow::Result<()> {
             println!("{}", web::token(&data_dir())?);
             Ok(())
         }
+        Some(Cmd::Backup { to }) => rt.block_on(async {
+            // awak running: it makes it; else straight from its files.
+            let file = match call(json!({"op": "backup", "to": to})).await {
+                Ok(v) => v.as_str().unwrap_or("").to_string(),
+                Err(_) => {
+                    let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&login_path()), login_path())?);
+                    backup::make(&app, &backup::folder(&app, to.as_deref()))?.display().to_string()
+                }
+            };
+            println!("Backed up to {file}\nOn the other computer: awak restore {file}  (or Settings → Backup → Restore…)");
+            anyhow::Ok(())
+        }),
+        Some(Cmd::Restore { file }) => {
+            if std::os::unix::net::UnixStream::connect(socket()).is_ok() {
+                anyhow::bail!("awak is running: quit it first, or use Settings → Backup → Restore… (it restarts awak)");
+            }
+            let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
+            let aside = backup::restore(&data_dir(), std::path::Path::new(&file), &home)?;
+            println!("Restored {file}. What was here before is in {}.", aside.display());
+            Ok(())
+        }
         #[cfg(not(feature = "gui"))]
         None | Some(Cmd::Open { .. }) => {
             anyhow::bail!("this awak was built without the window; run `awak serve` and open it in a browser")
@@ -447,6 +478,7 @@ fn main() -> anyhow::Result<()> {
             let _guard = rt.enter();
             let path = login_path();
             term::init(&path);
+            backup::apply_pending(&data_dir());
             let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&path), path)?);
             let listener = rt.block_on(ipc::bind(&app.socket))?;
             rt.spawn(ipc::serve(app.clone(), listener));
@@ -497,6 +529,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     let path = login_path();
     term::init(&path);
     let data = data_dir();
+    backup::apply_pending(&data);
     let app = std::sync::Arc::new(app::App::load(data.clone(), find_claude(&path), path)?);
     let listener = ipc::bind(&app.socket).await?;
     tokio::spawn(ipc::serve(app.clone(), listener));
@@ -832,7 +865,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Mcp | Cmd::McpControl { .. } => {
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } => {
             unreachable!()
         }
     }

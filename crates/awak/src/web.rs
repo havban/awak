@@ -203,6 +203,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/settings", axum::routing::put(settings))
         .route("/api/workspaces/{id}/watch-now", post(watch_now))
         .route("/api/browser/connections", post(browser_connections))
+        .route("/api/backup", post(backup_now))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -703,6 +704,13 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
 async fn watch_now(State(web): State<Web>, Path(id): Path<String>) -> Json<Value> {
     crate::pagewatch::check_now(&web.app, &id);
     Json(Value::Null)
+}
+
+/// Settings → Back up now: a backup on the machine awak runs on.
+async fn backup_now(State(web): State<Web>) -> Res<Json<Value>> {
+    let app = web.app.clone();
+    let f = tokio::task::spawn_blocking(move || crate::backup::make(&app, &crate::backup::folder(&app, None))).await.map_err(bad)?.map_err(bad)?;
+    Ok(Json(json!(f.display().to_string())))
 }
 
 /// Whether Slack and Teams are signed in in the background browser.

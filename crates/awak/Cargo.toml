@@ -11,6 +11,8 @@ default = ["gui"]
 gui = ["dep:png", "dep:pulldown-cmark", "dep:iced", "dep:image", "dep:iced_term", "dep:notify-rust", "dep:open", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [dependencies]
+tar = "0.4"
+flate2 = "1"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 futures = "0.3"
