@@ -219,6 +219,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/jobs", post(job_add))
         .route("/api/reviews", post(review_open))
         .route("/api/reviews/dismiss", post(review_dismiss))
+        .route("/api/reviews/again", post(review_again))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/job", post(reply_job))
@@ -904,6 +905,11 @@ struct ReviewBody {
 /// A new review (or back to a PR's review chat): its workspace.
 async fn review_open(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     let w = crate::review::open(&web.app, &b.url, b.reply_to).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+async fn review_again(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let w = crate::review::again(&web.app, &b.url).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 

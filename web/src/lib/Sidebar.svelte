@@ -255,6 +255,9 @@
             <div class="sub error">{problemOf(w)}</div>
           {/if}
         </button>
+        {#if r.state !== 'reviewing' && r.state !== 'waiting_fix'}
+          <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
+        {/if}
         <button class="ghost small x" title="Take off the list (its rounds still go in the log)" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }))}>×</button>
       </div>
     {/snippet}

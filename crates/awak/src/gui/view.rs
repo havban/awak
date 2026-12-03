@@ -540,9 +540,16 @@ impl Gui {
                 Some(w) if self.workspaces.iter().any(|x| &x.id == w) => card.on_press(Msg::Select(w.clone())),
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
             };
-            row![card, button(muted("×").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewDismiss(r.url.clone()))]
-                .align_y(Alignment::Center)
-                .into()
+            let mut actions = row![card].align_y(Alignment::Center);
+            // Finished: can be reviewed again (e.g. after a new push).
+            if !matches!(r.state, R::Reviewing | R::WaitingFix) {
+                actions = actions.push(iced::widget::tooltip(
+                    button(muted("↻").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewAgain(r.url.clone())),
+                    container(text("Review again: back on the list, reviewed in its chat").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Left,
+                ));
+            }
+            actions.push(button(muted("×").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewDismiss(r.url.clone()))).into()
         };
         if current.is_empty() && self.review_box.is_none() {
             col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(11.5)).padding([0, 10]));

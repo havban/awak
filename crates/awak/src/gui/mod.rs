@@ -107,6 +107,7 @@ pub enum Msg {
     ReviewReply(String),
     ReviewOpen,
     ReviewDismiss(String),
+    ReviewAgain(String),
     /// The Replies page (auto replies to mentions).
     ShowReplies,
     AutoReply(bool),
@@ -2403,6 +2404,13 @@ impl Gui {
                 if let Err(e) = crate::replies::discard(&self.app, &id) {
                     return Task::done(Msg::Toast(e.to_string()));
                 }
+            }
+            Msg::ReviewAgain(url) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review::again(&app, &url).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
+                    Ok(id) => Msg::Select(id),
+                    Err(e) => Msg::Toast(e),
+                });
             }
             Msg::ReviewDismiss(url) => {
                 if let Err(e) = crate::review::dismiss(&self.app, &url) {

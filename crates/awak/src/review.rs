@@ -422,6 +422,7 @@ pub async fn run(app: Shared) {
         watch_threads(&app).await;
         if n % 5 == 0 {
             check(&app).await;
+            recheck_approved(&app).await;
         }
     }
 }
@@ -481,6 +482,55 @@ pub async fn check(app: &Shared) {
             app.notify(r.workspace.as_deref(), "Could not approve".into(), format!("{}: {e:#}", r.url));
         }
     }
+}
+
+/// Approved reviews whose approval was dismissed on GitHub (someone
+/// dismissed it, or a push did, where stale approvals are dismissed) go
+/// back on the list and are reviewed again. Only PRs approved in the last
+/// two weeks, and still open.
+async fn recheck_approved(app: &Shared) {
+    let recent = |r: &Review| r.state == State::Approved && !r.dismissed && Utc::now() - r.updated_at < chrono::Duration::days(14);
+    let approved: Vec<Review> = load(app).into_iter().filter(recent).collect();
+    for r in approved {
+        let pr = match threads(app, &r.repo, r.number).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("approval check {}: {e:#}", r.url);
+                continue;
+            }
+        };
+        if pr["state"] != "OPEN" || !approval_dismissed(&pr) {
+            continue;
+        }
+        app.notify(r.workspace.as_deref(), "Approval dismissed".into(), format!("{}: reviewing it again", r.url));
+        if let Err(e) = again(app, &r.url).await {
+            tracing::warn!("review again {}: {e:#}", r.url);
+        }
+    }
+}
+
+/// Whether our approval was dismissed: of our reviews that approve or ask
+/// for changes (comments do not count), the newest is DISMISSED.
+fn approval_dismissed(pr: &Value) -> bool {
+    let me = pr["viewer"].as_str().unwrap_or("");
+    pr["reviews"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| x["author"]["login"].as_str() == Some(me))
+        .filter(|x| matches!(x["state"].as_str(), Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")))
+        .next_back()
+        .is_some_and(|x| x["state"] == "DISMISSED")
+}
+
+/// A finished review (History) reviewed again, in its own chat (brought
+/// back from the archive), posting where it posted before.
+pub async fn again(app: &Shared, url: &str) -> anyhow::Result<crate::app::Workspace> {
+    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow!("no such review: {url}"))?;
+    if let Some(w) = r.workspace.as_deref().and_then(|w| app.get(w)).filter(|w| w.archived) {
+        crate::ops::archive(app, &w.id, false);
+    }
+    open(app, url, r.reply_to).await
 }
 
 /// While a review waits for fixes, its chat reads the Slack or Teams thread
@@ -579,6 +629,7 @@ async fn threads(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Value>
     let (owner, name) = repo.split_once('/').ok_or_else(|| anyhow!("bad repo {repo}"))?;
     let q = "query($o:String!,$r:String!,$n:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$n){state \
 comments(last:20){nodes{author{login} createdAt url body}} \
+reviews(last:30){nodes{author{login} state}} \
 reviewThreads(first:100){nodes{isResolved comments(first:1){nodes{author{login}}} \
 latest:comments(last:1){nodes{author{login} createdAt url body databaseId}}}}}}}";
     let out = tokio::process::Command::new("gh")
@@ -1087,4 +1138,15 @@ mod tests {
         assert!(crate::pagewatch::load(&app).iter().all(|w| w.workspace != chat.id), "off: no watching");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_dismissed_approval_is_seen() {
+        let pr = |states: &[(&str, &str)]| json!({"viewer": "me", "reviews": {"nodes": states.iter().map(|(who, st)| json!({"author": {"login": who}, "state": st})).collect::<Vec<_>>()}});
+        assert!(approval_dismissed(&pr(&[("me", "CHANGES_REQUESTED"), ("me", "DISMISSED")])));
+        assert!(approval_dismissed(&pr(&[("me", "DISMISSED"), ("me", "COMMENTED")])), "a comment after it changes nothing");
+        assert!(!approval_dismissed(&pr(&[("me", "DISMISSED"), ("me", "APPROVED")])), "approved again since");
+        assert!(!approval_dismissed(&pr(&[("me", "APPROVED"), ("lee", "DISMISSED")])), "someone else's");
+        assert!(!approval_dismissed(&pr(&[])));
+    }
+
 }
