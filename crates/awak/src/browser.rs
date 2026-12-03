@@ -303,7 +303,7 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     let ext = via_ext(url);
     EXT_PAGE.store(ext, std::sync::atomic::Ordering::Relaxed);
     if ext {
-        let r = crate::ext::ask(json!({"kind": "read", "url": url}), Duration::from_secs(wait_secs.max(45) + 30)).await?;
+        let r = crate::ext::ask(json!({"kind": "read", "url": url}), Duration::from_secs(240)).await?;
         return Ok(ext_page(&r));
     }
     let port = port(app).await?;
@@ -320,7 +320,7 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
 /// Enter if `send`. Returns the page's text after.
 pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<String> {
     if EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
-        let r = crate::ext::ask(json!({"kind": "type", "text": text, "send": send}), Duration::from_secs(40)).await?;
+        let r = crate::ext::ask(json!({"kind": "type", "text": text, "send": send}), Duration::from_secs(200)).await?;
         return Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), ext_page(&r)));
     }
     let port = port(app).await?;
@@ -361,7 +361,7 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
     if via_ext(url) {
         step(app, format!("Asking the Teams tab in Chrome to read {}…", host(url)));
-        let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some()}), Duration::from_secs(wait_secs.max(45) + 40)).await?;
+        let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some()}), Duration::from_secs(240)).await?;
         return Ok(ext_page(&r));
     }
     let port = port(app).await?;
@@ -473,13 +473,28 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     out
 }
 
+/// Reconnect Teams: the extension closes its Teams tab, opens a new one and
+/// waits until Teams has loaded (stuck on "We're setting things up", or
+/// sending into nowhere); then the Teams watches look again.
+pub async fn reset_teams(app: &Shared) -> anyhow::Result<String> {
+    step(app, "Reconnecting Teams: a new Teams tab in Chrome…");
+    let r = crate::ext::ask(json!({"kind": "reset"}), Duration::from_secs(240)).await;
+    step(app, "");
+    let r = r?;
+    EXT_PAGE.store(true, std::sync::atomic::Ordering::Relaxed);
+    for w in crate::pagewatch::load(app).into_iter().filter(|w| is_teams(&w.url)) {
+        crate::pagewatch::check_now(app, &w.workspace);
+    }
+    Ok(format!("Teams reconnected: a new Teams tab, loaded.\n\n{}", ext_page(&r)))
+}
+
 /// Clicks what is named `target` (its label or text) in the Teams tab the
 /// extension keeps, then returns the page's text.
 pub async fn click(target: &str) -> anyhow::Result<String> {
     if !(EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed)) {
         bail!("browser_click is for Teams through the Chrome extension (open a Teams link first); elsewhere use browser_run");
     }
-    let r = crate::ext::ask(json!({"kind": "click", "target": target}), Duration::from_secs(40)).await?;
+    let r = crate::ext::ask(json!({"kind": "click", "target": target}), Duration::from_secs(200)).await?;
     Ok(format!("Clicked \"{target}\".\n\n{}", ext_page(&r)))
 }
 

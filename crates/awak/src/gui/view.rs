@@ -394,7 +394,12 @@ impl Gui {
                 iced::widget::tooltip::Position::Bottom,
             )
         };
-        let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
+        let reconnect = iced::widget::tooltip(
+            button(text("↻").size(12)).padding([1, 6]).style(btn("ghost")).on_press(Msg::ReconnectTeams),
+            container(text("Reconnect Teams: a new Teams tab in Chrome (when Teams is stuck loading)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Bottom,
+        );
+        let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), reconnect, test].spacing(4).align_y(Alignment::Center);
         // The extension not connected: say how, right here.
         let teams_out = browser && !crate::ext::connected() && !crate::ext::connecting();
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
@@ -2575,6 +2580,7 @@ impl Gui {
                 };
                 row![
                     text(format!("● {said}")).size(12.5).color(dot),
+                    small("Reconnect Teams", "", Msg::ReconnectTeams),
                     small("Get the extension…", "primary", Msg::GetExtension),
                     small("Copy token", "ghost", Msg::CopyExtToken),
                 ]

@@ -204,6 +204,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/workspaces/{id}/watch-now", post(watch_now))
         .route("/api/browser/connections", post(browser_connections))
         .route("/api/backup", post(backup_now))
+        .route("/api/browser/reset", post(browser_reset))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -704,6 +705,12 @@ async fn sched_delete(State(web): State<Web>, Path(id): Path<String>) -> StatusC
 async fn watch_now(State(web): State<Web>, Path(id): Path<String>) -> Json<Value> {
     crate::pagewatch::check_now(&web.app, &id);
     Json(Value::Null)
+}
+
+/// Reconnect Teams: a new Teams tab in the extension.
+async fn browser_reset(State(web): State<Web>) -> Res<Json<Value>> {
+    crate::browser::reset_teams(&web.app).await.map_err(bad)?;
+    Ok(Json(Value::Null))
 }
 
 /// Settings → Back up now: a backup on the machine awak runs on.

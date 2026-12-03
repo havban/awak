@@ -112,6 +112,7 @@ pub enum Msg {
     /// The Replies page (auto replies to mentions).
     ShowReplies,
     DismissToast(usize),
+    ReconnectTeams,
     AutoReply(bool),
     ReplyEdit(String, String),
     ReplySend(String),
@@ -2504,6 +2505,18 @@ impl Gui {
                 } else {
                     "Auto review off.".into()
                 }));
+            }
+            Msg::ReconnectTeams => {
+                let app = self.app.clone();
+                return Task::batch([
+                    Task::done(Msg::Toast("Reconnecting Teams: a new Teams tab in Chrome…".into())),
+                    Task::perform(async move { crate::browser::reset_teams(&app).await.map_err(|e| e.to_string()) }, |r| {
+                        Msg::Toast(match r {
+                            Ok(_) => "Teams reconnected: a new Teams tab, loaded.".into(),
+                            Err(e) => format!("Could not reconnect Teams: {e}"),
+                        })
+                    }),
+                ]);
             }
             Msg::DismissToast(k) => {
                 if k < self.toasts.len() {

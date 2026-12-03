@@ -1004,7 +1004,7 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click" } else { "mcp__awak__search" };
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset" } else { "mcp__awak__search" };
         vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
@@ -1068,8 +1068,10 @@ sends). For Teams, open the message's or thread's link, or https://teams.microso
 chats). To post: open the link the user gave, check the open conversation is that one (its name or thread), click \
 Reply, type with send: false, check the page shows your text, then send it once, and check it shows in the thread. \
 Never search for a person or chat by name or post anywhere else. Anything you post ends with a line \"🤖 Posted by \
-Claude on my behalf\". Slack always goes through its connector (the Slack MCP tools), never a browser. If a tool says \
-Teams is not signed in or the extension is not connected, tell the user."
+Claude on my behalf\". If Teams is stuck (\"We're setting things up for you\", a page that does not load) or a \
+message does not show after sending, never send again blindly: run `mcp__awak__browser_reset` once, open the link \
+again, read the chat, and send only if your message is not there. Slack always goes through its connector (the Slack \
+MCP tools), never a browser. If a tool says Teams is not signed in or the extension is not connected, tell the user."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {

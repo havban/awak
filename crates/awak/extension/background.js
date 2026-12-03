@@ -83,8 +83,62 @@ async function teamsTab() {
   return t
 }
 
-async function inTab(tabId, func, args = []) {
-  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args })
+// A new Teams tab in place of the old one (stuck, or Reconnect).
+async function freshTab(url) {
+  const { tabId } = await chrome.storage.session.get('tabId')
+  if (tabId) await chrome.tabs.remove(tabId).catch(() => {})
+  const t = await chrome.tabs.create({ url: url || 'https://teams.microsoft.com/v2/', active: false, pinned: true })
+  await chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {})
+  await chrome.storage.session.set({ tabId: t.id })
+  await navigated(t.id)
+  return t
+}
+
+// Teams' loading screen ("We're setting things up for you…"): not Teams yet.
+const SPLASH = /setting things up|loading microsoft teams|getting things ready|we're getting you signed in/i
+async function loaded(tabId) {
+  const p = (await inTab(tabId, pageText, [true]).catch(() => null)) || { text: '' }
+  return !SPLASH.test(p.text) && p.text.trim().length > 300
+}
+
+// After a navigation or reload: until the new page is in (a check right
+// away would still see the old one).
+async function navigated(tabId) {
+  await sleep(500)
+  const until = Date.now() + 30000
+  while (Date.now() < until) {
+    const t = await chrome.tabs.get(tabId).catch(() => null)
+    if (!t || t.status === 'complete') return
+    await sleep(300)
+  }
+}
+
+// Waits until Teams has loaded (not its loading screen), up to `secs`.
+async function waitLoaded(tabId, secs) {
+  const until = Date.now() + secs * 1000
+  for (;;) {
+    if (await loaded(tabId)) return true
+    if (Date.now() > until) return false
+    await sleep(1000)
+  }
+}
+
+// Teams stuck on its loading screen: reload it, and if it is still stuck,
+// a new tab on the same page. Throws if even that one is stuck.
+async function healthy(tab, url) {
+  if (await waitLoaded(tab.id, 15)) return tab
+  await say('Teams was stuck loading: reloading its tab.')
+  await chrome.tabs.reload(tab.id, { bypassCache: true })
+  await navigated(tab.id)
+  if (await waitLoaded(tab.id, 45)) return tab
+  await say('Teams was still stuck: opening a new tab for it.')
+  const t = await freshTab(url)
+  if (await waitLoaded(t.id, 60)) return t
+  throw new Error("Teams does not finish loading in awak's tab (it stays on its loading screen); press Reconnect Teams in awak, or check that tab in Chrome (sign in?)")
+}
+
+async function inTab(tabId, func, args = [], world = 'ISOLATED') {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world })
   return r ? r.result : undefined
 }
 
@@ -111,7 +165,12 @@ async function settled(tabId, all, wait) {
 }
 
 async function run(job) {
-  const tab = await teamsTab()
+  let tab = await teamsTab()
+  if (job.kind === 'reset') {
+    tab = await freshTab('https://teams.microsoft.com/v2/')
+    tab = await healthy(tab, 'https://teams.microsoft.com/v2/')
+    return { ok: true, ...(await settled(tab.id, false, 5)) }
+  }
   if (job.kind === 'read') {
     // Go there (unless there already), and for Activity open it. Teams
     // moves its home to another address (teams.cloud.microsoft): for the
@@ -119,7 +178,12 @@ async function run(job) {
     const home = (u) => /^https:\/\/[^/]+\/(v2\/?)?(\?.*)?$/.test(u)
     const teams = (u) => /^https:\/\/(teams\.microsoft\.com|teams\.cloud\.microsoft|teams\.live\.com)\//.test(u || '')
     const there = (tab.url || '').startsWith(job.url) || (home(job.url) && teams(tab.url) && !/login|oauth/i.test(tab.url))
-    if (job.url && !there) await chrome.tabs.update(tab.id, { url: job.url })
+    if (job.url && !there) {
+      await chrome.tabs.update(tab.id, { url: job.url })
+      await navigated(tab.id)
+    }
+    await waitLoaded(tab.id, 30)
+    tab = await healthy(tab, job.url || tab.url)
     await settled(tab.id, false, 45)
     if (job.activity) {
       await inTab(tab.id, () => {
@@ -132,9 +196,11 @@ async function run(job) {
     return { ok: true, ...p }
   }
   if (job.kind === 'type') {
+    tab = await healthy(tab, tab.url)
+    // In the page's own world: Teams' editor then sees a paste as its own.
     const r = await inTab(
       tab.id,
-      (text, send) => {
+      async (text, send) => {
         // The reply box: what has focus, else the last visible editor.
         let box = document.activeElement
         const editable = (e) => e && (e.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.tagName))
@@ -143,24 +209,69 @@ async function run(job) {
           box = all.filter((e) => e.offsetParent !== null).pop()
         }
         if (!box) return { ok: false, error: 'no reply box: click Reply first (browser_click)' }
-        box.focus()
-        text.split('\n').forEach((line, i) => {
-          if (i) document.execCommand('insertLineBreak')
-          if (line) document.execCommand('insertText', false, line)
-        })
+        const bit = (text.split('\n').map((l) => l.trim()).find((l) => l) || '').slice(0, 40)
+        const has = () => !bit || (box.innerText || box.value || '').includes(bit)
+        // A background tab gets no keyboard focus, so typing may not reach
+        // the editor: each way is tried until the text is in the box.
+        const caret = () => {
+          box.focus()
+          const range = document.createRange()
+          range.selectNodeContents(box)
+          range.collapse(false)
+          const sel = getSelection()
+          sel.removeAllRanges()
+          sel.addRange(range)
+        }
+        const ways = [
+          () => text.split('\n').forEach((line, i) => {
+            if (i) document.execCommand('insertLineBreak')
+            if (line) document.execCommand('insertText', false, line)
+          }),
+          () => {
+            const dt = new DataTransfer()
+            dt.setData('text/plain', text)
+            box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+          },
+          () => box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: text, bubbles: true, cancelable: true })),
+        ]
+        for (const way of ways) {
+          if (has()) break
+          caret()
+          way()
+          await new Promise((r) => setTimeout(r, 400))
+        }
+        if (!has()) return { ok: false, error: "could not put the text into Teams' reply box; nothing was sent" }
         if (send) {
           const b = document.querySelector('[data-tid="newMessageCommands-send"], button[aria-label^="Send" i], button[title^="Send" i]')
-          if (!b) return { ok: false, error: 'typed, but no Send button found' }
+          if (!b) return { ok: false, error: 'typed, but no Send button found; nothing was sent' }
           b.click()
         }
         return { ok: true }
       },
       [job.text || '', !!job.send],
+      'MAIN',
     )
     const p = await settled(tab.id, false, 4)
+    if (r && r.ok && job.send) {
+      // Sent: it must show in the chat, else say so (and not to send again).
+      const line = (job.text || '').split('\n').map((l) => l.trim()).find((l) => l.length > 0) || ''
+      const bit = line.slice(0, 40)
+      // In the chat, and no longer in the reply box (unsent text stays there).
+      const shows = (bit) => {
+        const boxes = [...document.querySelectorAll('[contenteditable="true"]')]
+        if (boxes.some((b) => b.innerText.includes(bit))) return false
+        return document.body.innerText.includes(bit)
+      }
+      for (let i = 0; i < 8 && bit; i++) {
+        if (await inTab(tab.id, shows, [bit])) return { ok: true, ...p }
+        await sleep(1000)
+      }
+      if (bit) return { ok: false, error: 'Send was clicked, but the message does not show in the chat. Do not send it again: read the chat (browser_open) to see whether it arrived, and tell the user if it did not.' }
+    }
     return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
   }
   if (job.kind === 'click') {
+    tab = await healthy(tab, tab.url)
     const r = await inTab(
       tab.id,
       (what) => {

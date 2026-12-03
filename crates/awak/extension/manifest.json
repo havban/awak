@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "awak for Teams",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Lets awak on this computer read and answer in Teams, in a pinned Teams tab of its own. It talks only to awak on 127.0.0.1.",
   "permissions": ["tabs", "alarms", "storage", "scripting"],
   "host_permissions": ["https://teams.microsoft.com/*", "https://teams.cloud.microsoft/*", "https://teams.live.com/*", "http://127.0.0.1/*"],

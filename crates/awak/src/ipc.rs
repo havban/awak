@@ -143,6 +143,8 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                         "wait_seconds": {"type": "integer", "description": "How long to let the page settle after (default 5)"}}, "required": ["js"]}}));
             }
             if app.settings().background_browser {
+                tools.push(json!({"name": "browser_reset", "description": "Teams: start over with a new Teams tab in the user's Chrome (awak's own, through its extension), when Teams is stuck (\"We're setting things up for you\", a page that does not load, a message that does not go). Then open your link again.",
+                    "inputSchema": {"type": "object", "properties": {}}}));
                 tools.push(json!({"name": "browser_click", "description": "Teams (through the Chrome extension): click the button, tab or item with this name (its label or text, e.g. \"Reply\", \"Activity\", a chat's name), then return the page's text.",
                     "inputSchema": {"type": "object", "properties": {
                         "target": {"type": "string", "description": "What to click, by its visible name or label"}}, "required": ["target"]}}));
@@ -262,6 +264,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
         "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
+        "browser_reset" => Ok(json!(crate::browser::reset_teams(app).await?)),
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

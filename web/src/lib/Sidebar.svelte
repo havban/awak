@@ -222,6 +222,7 @@
         title={s.slackConnector === true ? 'The Slack connector is connected: agents read and post in Slack with it.' : s.slackConnector === false ? 'The Slack connector is not connected: connect Slack at claude.ai (Settings → Connectors) for your account.' : 'Slack connector: not seen yet (it shows once a chat starts).'}><i></i>Slack</span>
       <button class="conn {conn('Teams', 'Teams Activity').cls}" title={conn('Teams', 'Teams Activity').tip} onclick={testConnections}><i></i>Teams</button>
       <span class="grow"></span>
+      <button class="conn" title="Reconnect Teams: a new Teams tab in Chrome (when Teams is stuck loading)" onclick={async () => { toast({ ws: null, title: 'Teams', body: 'Reconnecting: a new Teams tab in Chrome…' }); const r = await run(api('POST', '/api/browser/reset', {})); if (r !== undefined) toast({ ws: null, title: 'Teams', body: 'Reconnected: a new Teams tab, loaded.' }) }}>↻</button>
       <button class="conn" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
     </div>
     {#if testing && s.browserStep}<div class="signin" style="color: var(--green)"><span>{s.browserStep}</span></div>{/if}

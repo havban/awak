@@ -1,13 +1,34 @@
 // The "awak for Teams" Chrome extension against a real awak (e2e/extension.sh
 // starts it): a fake Teams page stands in for teams.microsoft.com.
 import { chromium } from 'playwright'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 const [ext, data, bin] = process.argv.slice(2)
 const html = readFileSync(new URL('./fake-teams.html', import.meta.url), 'utf8')
 const token = readFileSync(`${data}/web-token`, 'utf8').trim()
-const ctx = await chromium.launchPersistentContext(`${data}/chrome`, { executablePath: process.env.AWAK_E2E_CHROME, headless: false, args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`] })
-await ctx.route('https://teams.microsoft.com/**', (r) => r.fulfill({ contentType: 'text/html', body: html }))
+// teams.microsoft.com is a local HTTPS server here (Chrome told so), for
+// every tab and reload the extension makes.
+spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=teams.microsoft.com', '-keyout', `${data}/key.pem`, '-out', `${data}/cert.pem`], { stdio: 'ignore' })
+// Teams stuck on its loading screen for this many page loads.
+let splash = 0
+const teams = Bun.serve({
+  port: 0,
+  hostname: '127.0.0.1',
+  tls: { cert: readFileSync(`${data}/cert.pem`, 'utf8'), key: readFileSync(`${data}/key.pem`, 'utf8') },
+  fetch() {
+    if (splash > 0) {
+      splash--
+      return new Response("<html><body>We're setting things up for you…</body></html>", { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+    }
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+  },
+})
+const ctx = await chromium.launchPersistentContext(`${data}/chrome`, {
+  executablePath: process.env.AWAK_E2E_CHROME,
+  headless: false,
+  ignoreHTTPSErrors: true,
+  args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--host-resolver-rules=MAP teams.microsoft.com 127.0.0.1:${teams.port}`, '--ignore-certificate-errors'],
+})
 let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'))
 await sw.evaluate(([t]) => chrome.storage.local.set({ token: t, port: 3219 }), [token])
 // MCP, as an agent uses it.
@@ -34,6 +55,22 @@ const t = await tool('browser_type', { text: 'Approved, thanks!\n🤖 Posted by 
 check(t.startsWith('Typed and sent') && t.includes('Me: Approved, thanks!'), 'browser_type types and sends: ' + t.slice(0, 80))
 const again = await tool('browser_open', { url: 'https://teams.microsoft.com/v2/', wait_seconds: 5 })
 check(ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'the same tab is reused')
+// Stuck on the loading screen: reloaded by itself, then read.
+splash = 1
+const stuck = await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/123', wait_seconds: 5 })
+check(stuck.includes('nine review findings'), 'stuck loading: reloaded, then read: ' + stuck.slice(0, 160))
+// A send that does not arrive: said so, not "sent".
+await tool('browser_click', { target: 'Reply' })
+const lost = await tool('browser_type', { text: 'DROPME please', send: true })
+check(lost.startsWith('ERROR') && lost.includes('Do not send it again'), 'a send that does not show is reported')
+// An editor that takes only a paste: the text still goes in, and is sent.
+await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/paste-only', wait_seconds: 5 })
+await tool('browser_click', { target: 'Reply' })
+const pasted = await tool('browser_type', { text: 'Pasted reply', send: true })
+check(pasted.startsWith('Typed and sent') && pasted.includes('Me: Pasted reply'), 'an editor that takes only a paste: ' + pasted.slice(0, 80))
+// Reconnect: a new tab, loaded; still one.
+const re = await tool('browser_reset', {})
+check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
 const api = (path: string) => fetch(`http://127.0.0.1:3399${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json())
 const conns = await api('/api/browser/connections')
 check(conns[0]?.name === 'Teams' && conns[0]?.ok === true, 'Test (no AI): Teams connected ' + JSON.stringify(conns))
@@ -41,4 +78,4 @@ check(conns[0]?.name === 'Teams' && conns[0]?.ok === true, 'Test (no AI): Teams 
 let w: any
 for (let i = 0; i < 30 && !w?.last; i++) { await new Promise((r) => setTimeout(r, 3000)); w = (await api('/api/state')).watches?.find((x: any) => x.name === 'Teams Activity') }
 check(!!w?.last && !w.problem && w.started, 'Activity watch looked, no problem: ' + JSON.stringify({ last: w?.last, problem: w?.problem, started: w?.started }))
-mcp.kill(); await ctx.close()
+mcp.kill(); await ctx.close(); teams.stop(true)
