@@ -736,10 +736,12 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
         let every = s.review_inbox_minutes.clamp(2, 24 * 60);
         let task = inbox_task(s.review_inbox, s.auto_reply);
         // Teams is read in the browser; Slack through its connector (MCP),
-        // by the chat: when Teams wakes it, and on the Slack timer (if set).
+        // by the chat: when Teams wakes it, and on the Slack timer: the
+        // same as Teams' (slack_with_teams), or its own (if set).
         crate::pagewatch::remove(app, &ws.id, |n| n == SLACK_ACTIVITY);
-        if s.slack_minutes > 0 {
-            let every = s.slack_minutes.max(5);
+        let slack_every = if s.slack_with_teams { every } else { s.slack_minutes };
+        if slack_every > 0 {
+            let every = slack_every.max(5);
             let cron = if every < 60 { format!("*/{every} * * * *") } else { format!("0 */{} * * *", (every / 60).clamp(1, 23)) };
             set_schedule(app, SLACK_SCHEDULE, &ws.id, cron, slack_task(s.review_inbox, s.auto_reply));
         } else {
@@ -1046,7 +1048,12 @@ mod tests {
         assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY], "Slack goes through its connector");
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
         assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
-        assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != SLACK_SCHEDULE || !x.enabled), "no Slack timer unless set (tokens)");
+        let slack = app.schedules.lock().unwrap().iter().find(|x| x.name == SLACK_SCHEDULE).cloned().unwrap();
+        assert!(slack.enabled && slack.cron == "*/5 * * * *", "Slack with Teams, on its timer: {}", slack.cron);
+        st.slack_with_teams = false;
+        app.save_settings(st.clone());
+        ensure_inbox(&app).await.unwrap();
+        assert!(app.schedules.lock().unwrap().iter().all(|x| x.name != SLACK_SCHEDULE || !x.enabled), "no Slack timer of its own unless set");
         st.slack_minutes = 30;
         app.save_settings(st.clone());
         ensure_inbox(&app).await.unwrap();

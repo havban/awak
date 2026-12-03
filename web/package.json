@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.app.json",
-    "e2e": "bun e2e/smoke.ts"
+    "e2e": "bun e2e/smoke.ts",
+    "e2e:ext": "bash e2e/extension.sh"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",

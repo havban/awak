@@ -142,6 +142,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                         "js": {"type": "string", "description": "An expression or async function body, e.g. document.querySelector('[title=\"Lee\"]').click()"},
                         "wait_seconds": {"type": "integer", "description": "How long to let the page settle after (default 5)"}}, "required": ["js"]}}));
             }
+            if app.settings().background_browser && app.settings().teams_extension {
+                tools.push(json!({"name": "browser_click", "description": "Teams (through the Chrome extension): click the button, tab or item with this name (its label or text, e.g. \"Reply\", \"Activity\", a chat's name), then return the page's text.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "target": {"type": "string", "description": "What to click, by its visible name or label"}}, "required": ["target"]}}));
+            }
             tools.extend(crate::plugins::mcp_tools(app));
             Ok(json!({"tools": tools}))
         }
@@ -250,6 +255,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
         "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
+        "browser_click" => Ok(json!(crate::browser::click(app, need("target")?).await?)),
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

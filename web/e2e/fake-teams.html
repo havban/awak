@@ -1,0 +1,10 @@
+<!doctype html><html><head><title>Activity | Microsoft Teams</title></head><body>
+<nav><button aria-label="Activity" onclick="document.getElementById('feed').hidden=false">Activity</button><button aria-label="Chat">Chat</button></nav>
+<div role="main"><h1>Release thread</h1>
+<div id="msgs"><p>Lee: Could you take a look at PR #540 before the release? It changes the payment retry logic and the timeout handling for the checkout service, so it needs a careful review.</p>
+<p>Budi: I resolved all nine review findings and pushed the fixes. The tests pass on CI and the staging deploy is green, so please approve when you have a moment. Thanks a lot for the quick turnaround.</p></div>
+<button aria-label="Reply" onclick="document.getElementById('box').hidden=false">Reply</button>
+<div id="box" hidden><div contenteditable="true" role="textbox" id="ed"></div><button data-tid="newMessageCommands-send" onclick="const p=document.createElement('p');p.textContent='Me: '+document.getElementById('ed').innerText;document.getElementById('msgs').append(p);document.getElementById('ed').innerHTML=''">Send</button></div>
+</div>
+<aside id="feed" hidden>Lee mentioned you in Release thread: please review PR #540</aside>
+</body></html>

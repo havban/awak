@@ -342,11 +342,17 @@ pub struct Settings {
     /// Slack checked with its connector by the inbox chat every this many
     /// minutes (a Claude turn each time); 0: only when Teams wakes it.
     pub slack_minutes: u32,
+    /// Slack checked (its connector, a Claude turn) every time Teams is,
+    /// on the same timer; slack_minutes then does not count.
+    pub slack_with_teams: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
     /// background browser on a copy of the user's Chrome profile (browser.rs).
     pub background_browser: bool,
+    /// Teams through the "awak for Teams" extension in the user's Chrome
+    /// (ext.rs) instead of the hidden Chrome; the rest stays as it is.
+    pub teams_extension: bool,
 }
 
 impl Default for Settings {
@@ -382,6 +388,7 @@ impl Default for Settings {
             review_account: String::new(),
             chrome_in_chats: false,
             background_browser: false,
+            teams_extension: false,
             review_thread_minutes: 30,
             review_inbox: false,
             review_inbox_minutes: 5,
@@ -390,6 +397,7 @@ impl Default for Settings {
             auto_send_answers: false,
             auto_job_crew: String::new(),
             slack_minutes: 0,
+            slack_with_teams: true,
         }
     }
 }
@@ -988,11 +996,15 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type" } else { "mcp__awak__search" };
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click" } else { "mcp__awak__search" };
         vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
+        let teams_ext = {
+            let s = self.settings.lock().unwrap();
+            s.background_browser && s.teams_extension
+        };
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
         crew + &format!(
             "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
@@ -1052,8 +1064,15 @@ box; send: true presses Enter). For Teams, open the message's or thread's link, 
 activity feed and chats). To post: open the link the user gave, check the open conversation is that one (its name or \
 thread), focus its reply box, type with send: false, check the box holds your text, then send it once, and check it \
 shows in the thread. Never search for a person or chat by name or post anywhere else. Anything you post ends with a \
-line \"🤖 Posted by Claude on my behalf\". The same tools work for other sites the user is signed in to. If they say it \
-is not signed in, tell the user."
+line \"🤖 Posted by Claude on my behalf\". The same tools work for other sites the user is signed in to, except Slack: \
+Slack always goes through its connector (the Slack MCP tools), never a browser. If they say it is not signed in, tell \
+the user."
+        } else {
+            ""
+        } + if teams_ext {
+            "\n\nTeams goes through the user's Chrome extension (a pinned Teams tab of awak's own): browser_run does \
+not work there. Use `mcp__awak__browser_click` (a button or item by its name, e.g. \"Reply\") instead, and \
+`mcp__awak__browser_type`, which finds the reply box itself."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {

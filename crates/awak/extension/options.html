@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>awak for Teams</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; margin: 16px; min-width: 340px; color: #222; }
+      h1 { font-size: 16px; margin: 0 0 8px; }
+      label { display: block; margin: 10px 0 4px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
+      .status { margin-top: 12px; padding: 8px; border-radius: 6px; background: #f2f2f2; }
+      .note { color: #666; font-size: 12.5px; }
+      button { margin-top: 10px; padding: 6px 12px; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <h1>awak for Teams</h1>
+    <p class="note">awak reads and answers in Teams through a pinned Teams tab of its own in this Chrome, with your sign-in. It talks only to awak on this computer.</p>
+    <label for="token">Token (from awak: Settings → Slack and Teams)</label>
+    <input id="token" type="password" autocomplete="off" />
+    <label for="port">awak's port</label>
+    <input id="port" type="number" value="3209" />
+    <button id="save">Save</button>
+    <div class="status" id="status">…</div>
+    <script src="options.js"></script>
+  </body>
+</html>

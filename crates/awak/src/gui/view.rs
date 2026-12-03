@@ -387,7 +387,7 @@ impl Gui {
             let (color, tip) = match (&known, browser) {
                 (_, false) => (MUTED, "The background browser is off (Settings): Slack and Teams are not read.".to_string()),
                 (Some((true, _, at)), _) => (GREEN, format!("{name} is signed in (checked {}).", at.with_timezone(&chrono::Local).format("%H:%M"))),
-                (Some((false, why, _)), _) => (RED, format!("{name}: {why}. Sign in to it in your Chrome, then Settings → Refresh sign-ins.")),
+                (Some((false, why, _)), _) => (RED, format!("{name}: {why}.")),
                 (None, _) => (MUTED, format!("{name}: not checked yet. Test checks it now.")),
             };
             iced::widget::tooltip(
@@ -414,7 +414,9 @@ impl Gui {
         };
         let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
         // Teams not signed in in awak's browser: offer the sign-in right here.
+        let ext = self.app.settings().teams_extension;
         let teams_out = browser
+            && !ext
             && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("not signed in"))
                 || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("not signed in"))));
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
@@ -2488,8 +2490,18 @@ impl Gui {
             head("Slack and Teams", "Read by awak itself in a hidden browser: looking costs no tokens"),
             check(s.background_browser, "Background browser", SettingsField::BackgroundBrowser),
             note("A hidden Chrome of awak's own for Teams, signed in once with Sign in…. Agents read and post in Teams there, not in your Chrome. Slack goes through its connector."),
-            // Signed in: say so; the button only when a sign-in is needed.
-            match self.teams_state() {
+            check(s.teams_extension, "Teams through the Chrome extension", SettingsField::TeamsExtension),
+            note("Instead of the hidden Chrome: the awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks. It talks only to awak on this computer."),
+            if s.teams_extension {
+                let (dot, said) = if crate::ext::connected() { (GREEN, "Extension connected") } else { (ORANGE, "Extension not connected yet") };
+                row![
+                    text(format!("● {said}")).size(12.5).color(dot),
+                    small("Get the extension…", "primary", Msg::GetExtension),
+                    small("Copy token", "ghost", Msg::CopyExtToken),
+                ]
+            } else {
+                // Signed in: say so; the button only when a sign-in is needed.
+                match self.teams_state() {
                 Some((true, _, at)) => row![
                     text(format!("✓ Signed in to Teams (checked {})", at.with_timezone(&chrono::Local).format("%H:%M"))).size(13).color(GREEN),
                     button(text("Sign in again").size(12)).padding([1, 6]).style(btn("ghost")).on_press(Msg::BrowserSignIn),
@@ -2500,6 +2512,7 @@ impl Gui {
                     text("Not signed in to Teams: sign in once in the window it opens, then close it.").size(12).color(ORANGE),
                 ],
                 None => row![small("Sign in…", "primary", Msg::BrowserSignIn), muted("Opens its window on Teams: sign in once, then close it.").size(12)],
+                }
             }
             .spacing(8)
             .align_y(Alignment::Center)
@@ -2514,10 +2527,16 @@ impl Gui {
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
-            row![muted("Slack, through its connector, every").size(13), num(s.slack_minutes, SettingsField::SlackMinutes), muted("minutes (a Claude turn each time; 0: only when Teams has something new)").size(13)]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            check(s.slack_with_teams, "Check Slack together with Teams", SettingsField::SlackWithTeams),
+            note("Each time Teams is checked, Slack is too, through its connector (a short Claude turn each time)."),
+            if s.slack_with_teams {
+                row![]
+            } else {
+                row![muted("Slack, through its connector, every").size(13), num(s.slack_minutes, SettingsField::SlackMinutes), muted("minutes (0: only when Teams has something new)").size(13)]
+            }
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             check(s.chrome_in_chats, "Claude in Chrome in every chat", SettingsField::ChromeInChats),
             note("Browser control in your own Chrome (with its extension). Review chats always have it."),
         ]

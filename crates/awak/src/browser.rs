@@ -356,10 +356,42 @@ fn shape(title: &str, url: &str, text: &str) -> String {
     format!("{title}\n{url}\n\n{text}{note}")
 }
 
+/// The sign-in note's wording after "[awak: ".
+const SIGNED_OUT: &str = "the background browser is not signed in here. Tell the user to press Sign in… in awak (Settings → Slack and Teams) and sign in to this site in the window it opens.]";
+
+/// Whether a page read says it is not signed in.
+pub fn signed_out(text: &str) -> bool {
+    text.contains("[awak: the background browser is not signed in here") || text.contains("[awak: the Teams tab awak uses in Chrome")
+}
+
+/// Teams goes to the Chrome extension (ext.rs) when that is on.
+fn via_ext(app: &Shared, url: &str) -> bool {
+    app.settings().teams_extension && is_teams(url)
+}
+
+/// The page agents last opened is the extension's Teams tab, so typing and
+/// clicking go there too.
+static EXT_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A page the extension read, shaped like one read here.
+fn ext_page(r: &Value) -> String {
+    let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+    shape(&s("title"), &s("url"), &s("text")).replace(SIGNED_OUT, "the Teams tab awak uses in Chrome (pinned, on the left) is not signed in. Tell the user to sign in to Teams in that tab.]")
+}
+
 /// Opens `url` in the background browser and returns its visible text.
 pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("only web links (https://…)");
+    }
+    if is_slack(url) {
+        bail!("Slack goes through the Slack connector (its MCP tools, e.g. slack_read_thread), not the browser: read and post there");
+    }
+    let ext = via_ext(app, url);
+    EXT_PAGE.store(ext, std::sync::atomic::Ordering::Relaxed);
+    if ext {
+        let r = crate::ext::ask(json!({"kind": "read", "url": url}), Duration::from_secs(wait_secs.max(45) + 30)).await?;
+        return Ok(ext_page(&r));
     }
     let port = port(app).await?;
     let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
@@ -374,6 +406,10 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
 /// ready with run), as typed keys, so editors like Teams' see it; then
 /// Enter if `send`. Returns the page's text after.
 pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<String> {
+    if app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+        let r = crate::ext::ask(json!({"kind": "type", "text": text, "send": send}), Duration::from_secs(40)).await?;
+        return Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), ext_page(&r)));
+    }
     let port = port(app).await?;
     let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
     let mut next = 1;
@@ -410,6 +446,11 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 /// left alone. `prepare` runs first (e.g. a click on Teams' Activity).
 /// Read by awak itself: no AI.
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
+    if via_ext(app, url) {
+        step(app, format!("Asking the Teams tab in Chrome to read {}…", host(url)));
+        let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some()}), Duration::from_secs(wait_secs.max(45) + 40)).await?;
+        return Ok(ext_page(&r));
+    }
     let port = port(app).await?;
     step(app, format!("Opening {}…", host(url)));
     let client = reqwest::Client::new();
@@ -445,6 +486,10 @@ pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs:
     .await;
     let _ = client.get(format!("http://127.0.0.1:{port}/json/close/{tid}")).send().await;
     read
+}
+
+fn is_slack(url: &str) -> bool {
+    host(url).ends_with("slack.com")
 }
 
 fn is_teams(url: &str) -> bool {
@@ -493,9 +538,14 @@ If you do not have those tools, tell the user to restart this chat (⋯ → Stop
 /// read once (no AI). (name, signed in, what was wrong).
 pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     let mut out = vec![];
+    if app.settings().teams_extension && !crate::ext::connected() {
+        step(app, "Waiting for the Chrome extension…");
+        return vec![("Teams".into(), false, "the awak for Teams extension is not connected: open Chrome, and check the extension has awak's token (Settings → Slack and Teams → Get the extension)".into())];
+    }
     for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {
         out.push(match snapshot(app, url, None, 20).await {
-            Ok(t) if t.contains("[awak: the background browser is not signed in here") => (name.to_string(), false, "not signed in: press Sign in… (Settings → Slack and Teams)".to_string()),
+            Ok(t) if signed_out(&t) && app.settings().teams_extension => (name.to_string(), false, "not signed in: sign in to Teams in the pinned awak tab in Chrome".to_string()),
+            Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: press Sign in… (Settings → Slack and Teams)".to_string()),
             Ok(_) => (name.to_string(), true, String::new()),
             Err(e) => (name.to_string(), false, e.to_string()),
         });
@@ -503,9 +553,22 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     out
 }
 
+/// Clicks what is named `target` (its label or text) in the Teams tab the
+/// extension keeps, then returns the page's text.
+pub async fn click(app: &Shared, target: &str) -> anyhow::Result<String> {
+    if !(app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed)) {
+        bail!("browser_click is for Teams through the Chrome extension (open a Teams link first); elsewhere use browser_run");
+    }
+    let r = crate::ext::ask(json!({"kind": "click", "target": target}), Duration::from_secs(40)).await?;
+    Ok(format!("Clicked \"{target}\".\n\n{}", ext_page(&r)))
+}
+
 /// Runs JavaScript in the page that is open (to click a chat, scroll up for
 /// older messages, expand a thread), then returns its result and the text.
 pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<String> {
+    if app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+        bail!("Teams here goes through the Chrome extension, which cannot run JavaScript: use browser_click (a button's or item's name, e.g. \"Reply\") and browser_type (finds the reply box itself)");
+    }
     let port = port(app).await?;
     let (mut ws, _) = tokio_tungstenite::connect_async(page(port).await?).await?;
     let mut next = 1;
@@ -533,6 +596,7 @@ mod tests {
         assert!(guard("mcp__claude-in-chrome__navigate", &json!({"url": "https://github.com/o/r/pull/7"})).is_none(), "other sites stay");
         assert!(guard("mcp__awak__browser_open", &json!({"url": "https://teams.microsoft.com/v2/"})).is_none());
         assert!(bash("open https://teams.microsoft.com/v2/").unwrap().contains("mcp__awak__browser_open"));
+        assert!(is_slack("https://acme.slack.com/archives/C1/p2") && !is_slack("https://teams.microsoft.com/l/message/1"));
     }
 
     #[test]

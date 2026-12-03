@@ -240,10 +240,11 @@ async fn look(app: &Shared, w: &PageWatch) {
     let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
     let problem = match &read {
         Err(e) => Some(e.to_string()),
-        Ok(t) if t.contains("[awak: the background browser is not signed in here") => {
+        Ok(t) if crate::browser::signed_out(t) => {
             // Where it ended up says why (a login page, an unsupported browser).
             let at = t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>();
-            Some(format!("{}: not signed in (at {at}). Press Sign in… (Settings → Slack and Teams) and sign in there once", w.name))
+            let fix = if app.settings().teams_extension { "Sign in to Teams in the pinned awak tab in Chrome" } else { "Press Sign in… (Settings → Slack and Teams) and sign in there once" };
+            Some(format!("{}: not signed in (at {at}). {fix}", w.name))
         }
         // Read, but next to nothing there (still loading, or a blank page):
         // not "watching" in green while nothing is seen.

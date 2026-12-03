@@ -125,6 +125,8 @@ pub enum Msg {
     WatchNow(String),
     /// Open the background browser's window to sign in to Teams and Slack.
     BrowserSignIn,
+    GetExtension,
+    CopyExtToken,
     /// Hand a job to another crew member (its menu).
     MoveJob(String, String),
     /// Auto review (Settings: review requests) on or off.
@@ -570,6 +572,8 @@ pub enum SettingsField {
     ReviewAccount(String),
     ChromeInChats(bool),
     BackgroundBrowser(bool),
+    TeamsExtension(bool),
+    SlackWithTeams(bool),
     WorkerModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -1577,6 +1581,11 @@ impl Gui {
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
+                    SettingsField::TeamsExtension(on) => {
+                        s.teams_extension = on;
+                        // Reading Teams at all needs the browser setting.
+                        s.background_browser |= on;
+                    }
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -1588,6 +1597,7 @@ impl Gui {
                     SettingsField::ReviewLog(on) => s.review_log = on,
                     SettingsField::ReviewLogTime(v) => s.review_log_time = v,
                     SettingsField::ReviewInbox(on) => s.review_inbox = on,
+                    SettingsField::SlackWithTeams(on) => s.slack_with_teams = on,
                     SettingsField::ReviewInboxMinutes(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.review_inbox_minutes = n;
@@ -2308,6 +2318,24 @@ impl Gui {
             Msg::WatchNow(id) => {
                 crate::pagewatch::check_now(&self.app, &id);
                 return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
+            }
+            Msg::GetExtension => {
+                return Task::done(Msg::Toast(match crate::ext::write_files(&self.app) {
+                    Ok(dir) => {
+                        let _ = open::that_detached(&dir);
+                        format!(
+                            "The extension is in {}. In Chrome: open chrome://extensions, turn on Developer mode, Load unpacked, pick that folder. Then Copy token here and paste it in the extension's options.",
+                            dir.display()
+                        )
+                    }
+                    Err(e) => format!("Could not write the extension: {e}"),
+                }));
+            }
+            Msg::CopyExtToken => {
+                return match crate::web::token(&self.app.data) {
+                    Ok(t) => iced::clipboard::write(t).chain(Task::done(Msg::Toast("Token copied: paste it in the extension's options (its icon → Token → Save).".into()))),
+                    Err(e) => Task::done(Msg::Toast(e.to_string())),
+                };
             }
             Msg::BrowserSignIn => {
                 let app = self.app.clone();

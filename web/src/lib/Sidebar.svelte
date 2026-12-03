@@ -225,7 +225,7 @@
       <button class="conn" disabled={testing} onclick={testConnections}>{testing ? 'Testing…' : 'Test'}</button>
     </div>
     {#if testing && s.browserStep}<div class="signin" style="color: var(--green)"><span>{s.browserStep}</span></div>{/if}
-    {#if s.settings?.background_browser && conn('Teams', 'Teams Activity').cls === 'c-bad' && conn('Teams', 'Teams Activity').tip.includes('not signed in')}
+    {#if s.settings?.background_browser && !s.settings?.teams_extension && conn('Teams', 'Teams Activity').cls === 'c-bad' && conn('Teams', 'Teams Activity').tip.includes('not signed in')}
       <div class="signin"><span>Teams needs a sign-in in awak's browser</span><button class="small primary" onclick={async () => { const r = await run(api('POST', '/api/browser/sign-in', {})); if (r !== undefined) toast({ ws: null, title: 'Teams', body: "Sign in to Teams in the Chrome window that opened on the machine awak runs on, then close it." }) }}>Sign in…</button></div>
     {/if}
     {#if reviewUrl !== null}

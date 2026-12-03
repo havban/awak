@@ -221,9 +221,12 @@
       <h3>Slack and Teams</h3>
       <p class="muted small">Read by awak itself in a hidden browser: looking costs no tokens.</p>
       <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome of awak\'s own for Teams, on the machine awak runs on, signed in once with Sign in…. Agents read and post in Teams there. Slack goes through its connector.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.teams_extension} onchange={() => { if (f.teams_extension) f.background_browser = true }} />{@render opt('Teams through the Chrome extension', 'Instead of the hidden Chrome: the awak for Teams extension keeps a pinned Teams tab in your Chrome and does there what awak asks. It works with the awak running on the same computer as that Chrome; get it from the desktop app (Settings → Slack and Teams → Get the extension).')}</label>
       <!-- Signed in: say so; the button only when a sign-in is needed. -->
       <div class="row sub">
-        {#if teams?.open}
+        {#if f.teams_extension}
+          <span class="small muted">Teams is read in the extension's pinned tab in your Chrome; sign in to Teams there.</span>
+        {:else if teams?.open}
           <span class="small bad">The Teams sign-in window is open: close it once you are signed in.</span>
         {:else if teams?.ok}
           <span class="small ok">✓ Signed in to Teams (checked {new Date(teams.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</span>
@@ -236,7 +239,8 @@
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
       <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
       <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>
-      <div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} /><span class="muted small">minutes (a Claude turn each time; 0: only when Teams has something new)</span></div>
+      <label class="check"><input type="checkbox" bind:checked={f.slack_with_teams} />{@render opt('Check Slack together with Teams', 'Each time Teams is checked, Slack is too, through its connector (a short Claude turn each time).')}</label>
+      {#if !f.slack_with_teams}<div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} /><span class="muted small">minutes (0: only when Teams has something new)</span></div>{/if}
       <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} />{@render opt('Claude in Chrome in every chat', 'Browser control in your own Chrome (with its extension). Review chats always have it.')}</label>
     </section>
 

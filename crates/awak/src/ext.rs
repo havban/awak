@@ -1,0 +1,205 @@
+//! Teams through the user's own Chrome: the "awak for Teams" extension
+//! (crates/awak/extension/) keeps a pinned Teams tab of its own there and
+//! asks awak, on 127.0.0.1 only, what to do in it (read a page, type a
+//! reply, click a button). awak hands out jobs and waits for the answers;
+//! no AI, and nothing leaves the computer. With `teams_extension` on,
+//! browser.rs sends Teams work here instead of to the hidden Chrome.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail};
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, oneshot};
+
+use crate::app::Shared;
+
+/// The port the extension calls (its options say the same by default).
+pub const PORT: u16 = 3209;
+
+/// The extension's files, written out by "Get the extension".
+const FILES: &[(&str, &str)] = &[
+    ("manifest.json", include_str!("../extension/manifest.json")),
+    ("background.js", include_str!("../extension/background.js")),
+    ("options.html", include_str!("../extension/options.html")),
+    ("options.js", include_str!("../extension/options.js")),
+];
+
+/// How long the extension holds a request for the next job.
+const POLL: Duration = Duration::from_secs(20);
+/// Not heard from in this long: not connected.
+const GONE: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct Ext {
+    jobs: Mutex<VecDeque<Value>>,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    seen: Mutex<Option<Instant>>,
+    more: Notify,
+    next: AtomicU64,
+}
+
+static EXT: std::sync::LazyLock<Ext> = std::sync::LazyLock::new(Ext::default);
+
+/// Whether the extension asked for work lately.
+pub fn connected() -> bool {
+    EXT.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE)
+}
+
+/// Gives the extension a job and waits for its answer: {ok, error?, title,
+/// url, text}.
+pub async fn ask(mut job: Value, wait: Duration) -> anyhow::Result<Value> {
+    ask_in(&EXT, &mut job, wait).await
+}
+
+async fn ask_in(ext: &Ext, job: &mut Value, wait: Duration) -> anyhow::Result<Value> {
+    if !ext.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE) {
+        bail!("the awak for Teams extension is not connected: open Chrome (with the extension on, and the token from awak's Settings → Slack and Teams in its options)");
+    }
+    let id = ext.next.fetch_add(1, Ordering::Relaxed) + 1;
+    job["id"] = json!(id);
+    let (tx, rx) = oneshot::channel();
+    ext.waiting.lock().unwrap().insert(id, tx);
+    ext.jobs.lock().unwrap().push_back(job.clone());
+    ext.more.notify_one();
+    let r = tokio::time::timeout(wait, rx).await;
+    ext.waiting.lock().unwrap().remove(&id);
+    ext.jobs.lock().unwrap().retain(|j| j["id"] != json!(id));
+    let r = r.map_err(|_| anyhow!("the Teams tab in Chrome did not answer in {} s", wait.as_secs()))?.map_err(|_| anyhow!("the extension went away"))?;
+    if r["ok"] != true {
+        bail!("{}", r["error"].as_str().unwrap_or("the extension could not do it"));
+    }
+    Ok(r)
+}
+
+/// The next job, waiting up to POLL for one; Null when none.
+async fn next_in(ext: &Ext) -> Value {
+    *ext.seen.lock().unwrap() = Some(Instant::now());
+    let until = Instant::now() + POLL;
+    loop {
+        let more = ext.more.notified();
+        if let Some(j) = ext.jobs.lock().unwrap().pop_front() {
+            return j;
+        }
+        if tokio::time::timeout_at(until.into(), more).await.is_err() {
+            *ext.seen.lock().unwrap() = Some(Instant::now());
+            return Value::Null;
+        }
+    }
+}
+
+fn answer_in(ext: &Ext, r: Value) {
+    *ext.seen.lock().unwrap() = Some(Instant::now());
+    if let Some(tx) = r["id"].as_u64().and_then(|id| ext.waiting.lock().unwrap().remove(&id)) {
+        let _ = tx.send(r);
+    }
+}
+
+#[derive(Clone)]
+struct Web {
+    token: std::sync::Arc<String>,
+}
+
+fn allowed(web: &Web, h: &HeaderMap) -> bool {
+    h.get("x-awak-token").and_then(|v| v.to_str().ok()).is_some_and(|t| crate::web::same(t, &web.token))
+}
+
+async fn next(State(web): State<Web>, h: HeaderMap) -> Response {
+    if !allowed(&web, &h) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(next_in(&EXT).await).into_response()
+}
+
+async fn result(State(web): State<Web>, h: HeaderMap, Json(r): Json<Value>) -> Response {
+    if !allowed(&web, &h) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    answer_in(&EXT, r);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn router(token: String) -> Router {
+    Router::new().route("/ext/next", get(next)).route("/ext/result", post(result)).with_state(Web { token: std::sync::Arc::new(token) })
+}
+
+/// Listens for the extension on 127.0.0.1 (AWAK_EXT_PORT overrides the port).
+pub async fn serve(app: Shared) {
+    let port = std::env::var("AWAK_EXT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let token = match crate::web::token(&app.data) {
+        Ok(t) => t,
+        Err(e) => return tracing::warn!("Teams extension: no token: {e:#}"),
+    };
+    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => {
+            if let Err(e) = axum::serve(l, router(token)).await {
+                tracing::warn!("Teams extension listener: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("Teams extension: cannot listen on 127.0.0.1:{port}: {e}"),
+    }
+}
+
+/// Writes the extension's files to `<data>/chrome-extension` (for Chrome's
+/// "Load unpacked") and returns the folder.
+pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
+    let dir = app.data.join("chrome-extension");
+    std::fs::create_dir_all(&dir)?;
+    for (name, body) in FILES {
+        std::fs::write(dir.join(name), body)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_job_goes_to_the_extension_and_back() {
+        let ext = std::sync::Arc::new(Ext::default());
+        let mut job = json!({"kind": "read", "url": "https://teams.microsoft.com/v2/"});
+        assert!(ask_in(&ext, &mut job.clone(), Duration::from_secs(1)).await.unwrap_err().to_string().contains("not connected"));
+        *ext.seen.lock().unwrap() = Some(Instant::now());
+        let e = ext.clone();
+        let tab = tokio::spawn(async move {
+            let j = next_in(&e).await;
+            assert_eq!(j["kind"], "read");
+            answer_in(&e, json!({"id": j["id"], "ok": true, "text": "Activity\nAndi mentioned you"}));
+            let j = next_in(&e).await;
+            answer_in(&e, json!({"id": j["id"], "ok": false, "error": "no reply box"}));
+        });
+        let r = ask_in(&ext, &mut job, Duration::from_secs(5)).await.unwrap();
+        assert!(r["text"].as_str().unwrap().contains("Lee"));
+        let e = ask_in(&ext, &mut json!({"kind": "type", "text": "hi"}), Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(e.to_string(), "no reply box");
+        tab.await.unwrap();
+        assert!(ext.jobs.lock().unwrap().is_empty() && ext.waiting.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_job_is_taken_back() {
+        let ext = Ext::default();
+        *ext.seen.lock().unwrap() = Some(Instant::now());
+        let e = ask_in(&ext, &mut json!({"kind": "read"}), Duration::from_millis(100)).await.unwrap_err();
+        assert!(e.to_string().contains("did not answer"));
+        assert!(ext.jobs.lock().unwrap().is_empty(), "not left for the extension to do later");
+    }
+
+    #[test]
+    fn the_files_are_a_loadable_extension() {
+        let m: Value = serde_json::from_str(FILES[0].1).unwrap();
+        assert_eq!(m["manifest_version"], 3);
+        for (name, _) in FILES {
+            assert!(FILES[0].1.contains(name) || *name == "manifest.json" || *name == "options.js", "{name} is used");
+        }
+        assert!(FILES[1].1.contains("/ext/next") && FILES[1].1.contains("X-Awak-Token"));
+    }
+}

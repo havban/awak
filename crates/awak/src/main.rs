@@ -16,6 +16,7 @@ mod chat;
 mod complete;
 mod control;
 mod crew;
+mod ext;
 #[cfg(feature = "gui")]
 mod gui;
 mod icon;
@@ -443,6 +444,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(review::run(app.clone()));
             rt.spawn(pagewatch::run(app.clone()));
+            rt.spawn(ext::serve(app.clone()));
             rt.spawn(follow::run(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
@@ -492,6 +494,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(review::run(app.clone()));
     tokio::spawn(pagewatch::run(app.clone()));
+    tokio::spawn(ext::serve(app.clone()));
     tokio::spawn(follow::run(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
@@ -857,9 +860,9 @@ query with identifiers, error messages, file names or a few distinctive words.",
                 }
                 Ok(json!({"tools": tools}))
             }
-            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type")) => {
+            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type" | "browser_click")) => {
                 let a = &req["params"]["arguments"];
-                let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "text": a["text"], "send": a["send"], "wait": a["wait_seconds"], "workspace": me()})).await;
+                let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "text": a["text"], "send": a["send"], "target": a["target"], "wait": a["wait_seconds"], "workspace": me()})).await;
                 Ok(match r {
                     Ok(v) => json!({"content": [{"type": "text", "text": v.as_str().unwrap_or("")}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": format!("background browser: {e}")}], "isError": true}),
