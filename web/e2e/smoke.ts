@@ -1,6 +1,6 @@
 // The web app against a real awak server, in a real browser: what a
 // release must not break. Run before releasing:
-//   cd web && bun run e2e            (uses ../target/release/awak)
+//   cd web && bun run e2e            (uses ../target/deploy/awak, as `cargo test --profile deploy` builds it)
 //   AWAK_BIN=/path/to/awak bun run e2e
 // It starts `awak serve` on a scratch data folder, signs in, and checks the
 // sidebar (Reviews, Slack/Teams), Settings (sections, saving), the Replies
@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const bin = process.env.AWAK_BIN ?? resolve(import.meta.dir, '../../target/release/awak')
+const bin = process.env.AWAK_BIN ?? resolve(import.meta.dir, '../../target/deploy/awak')
 const port = 3000 + Math.floor(Math.random() * 1000) + 3000
 // A short path: awak's socket lives in it (Unix sockets allow ~100 chars).
 const data = mkdtempSync(join(tmpdir(), 'awe-'))
@@ -74,6 +74,14 @@ try {
       await Bun.sleep(800)
       const after = await api(token, 'POST', '/api/state', {})
       check(after.settings.review_inbox === true, 'Settings: Auto review saved')
+      // Leaving with a change not saved: asked first; Discard goes on.
+      await page.locator('label.check', { hasText: 'Check Slack together with Teams' }).locator('input').uncheck()
+      await page.locator('aside button, nav button, .sidebar button', { hasText: 'Replies' }).first().click()
+      await page.waitForSelector('.unsaved', { timeout: 5000 })
+      check(page.url().endsWith('/settings'), 'Settings: leaving with changes asks first')
+      await page.locator('.unsaved button', { hasText: 'Discard' }).click()
+      await page.waitForURL(/\/replies$/, { timeout: 5000 })
+      check((await api(token, 'POST', '/api/state', {})).settings.slack_with_teams === true, 'Settings: Discard leaves them as saved')
     } else {
       await noSideScroll(page, 'Settings')
     }

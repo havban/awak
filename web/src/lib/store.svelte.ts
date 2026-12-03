@@ -385,9 +385,17 @@ export function viewExists(v: View): boolean {
   return true
 }
 
+/** A page with changes not saved says whether leaving for a view may go on now. */
+export const leaving: { guard: ((v: View) => boolean) | null } = { guard: null }
+
 /** Shows a view. `push` adds a history entry (the default), `replace`
  * swaps the current one (tabs, a deleted workspace), `none` is for Back. */
 export function go(v: View, mode: 'push' | 'replace' | 'none' = 'push') {
+  // A page with unsaved changes (Settings) asks first, and goes on itself.
+  if (leaving.guard && !leaving.guard(v)) {
+    if (mode === 'none') history.pushState({ awak: 1 }, '', viewPath(s.view))
+    return
+  }
   const path = viewPath(v)
   if (mode === 'replace' || (mode === 'push' && path === location.pathname)) history.replaceState({ awak: 1 }, '', path)
   else if (mode === 'push') history.pushState({ awak: 1 }, '', path)

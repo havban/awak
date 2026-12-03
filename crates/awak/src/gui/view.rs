@@ -2260,7 +2260,27 @@ impl Gui {
             save = save.on_press(Msg::SaveSettings);
         }
         col = col.push(row![save, small("Reset to defaults", "ghost", Msg::ResetSettings)].spacing(10).align_y(Alignment::Center));
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        let page = scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill);
+        // Leaving with changes not saved: asked here, above the page.
+        if self.leaving.is_none() {
+            return page.into();
+        }
+        let ask = container(container(
+            row![
+                text("You changed settings without saving them.").size(13.5).width(Length::Fill),
+                small("Save and leave", "primary", Msg::LeaveSettings(true)),
+                small("Discard", "", Msg::LeaveSettings(false)),
+                small("Stay", "ghost", Msg::StayInSettings),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .max_width(760)
+        .padding([10, 20])
+        .style(panel(PANEL2, ORANGE)))
+        .padding([8, 20])
+        .center_x(Length::Fill);
+        column![ask, page].into()
     }
 
     /// An account pick list, shown only when there is a choice to make.

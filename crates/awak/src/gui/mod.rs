@@ -173,6 +173,9 @@ pub enum Msg {
     /// Edit a field of the settings form.
     SetField(SettingsField),
     SaveSettings,
+    /// Leaving Settings with changes: save them (true) or discard them.
+    LeaveSettings(bool),
+    StayInSettings,
     ResetSettings,
     Keep,
     ShowSchedules,
@@ -673,6 +676,11 @@ pub struct Gui {
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
     pub settings_error: Option<String>,
+    /// Settings as the page opened (or last saved): changes are what differs.
+    pub settings_base: crate::app::Settings,
+    /// Where the user went with Settings changed but not saved: the page
+    /// stays and asks to save or discard first.
+    pub leaving: Option<(Page, Option<String>)>,
     pub crews: Vec<crate::crew::Crew>,
     pub jobs: Vec<crate::crew::Job>,
     /// Crew member whose page is open.
@@ -852,6 +860,8 @@ impl Gui {
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
+            settings_base: app.settings(),
+            leaving: None,
             crews,
             jobs,
             crew_sel: None,
@@ -1383,9 +1393,30 @@ impl Gui {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
-        let task = self.update_inner(msg);
+        let (page, selected) = (self.page, self.selected.clone());
+        let mut task = self.update_inner(msg);
+        // Left Settings with changes not saved: stay, and ask.
+        if page == Page::Settings && self.page != Page::Settings && self.settings != self.settings_base {
+            self.leaving = Some((self.page, self.selected.clone()));
+            self.page = Page::Settings;
+            self.selected = selected;
+            task = Task::none();
+        }
         self.sync_draft();
         task
+    }
+
+    /// Goes where the user was going when Settings asked.
+    fn leave_settings(&mut self) -> Task<Msg> {
+        let Some((page, selected)) = self.leaving.take() else { return Task::none() };
+        match (page, selected) {
+            (Page::Workspace, Some(id)) => self.select(id),
+            (page, selected) => {
+                self.page = page;
+                self.selected = selected;
+                Task::none()
+            }
+        }
     }
 
     /// Keeps each chat's unsent text: when the chat shown changes, the
@@ -1430,6 +1461,8 @@ impl Gui {
             Msg::ShowSettings => {
                 self.menu = false;
                 self.settings = self.app.settings();
+                self.settings_base = self.settings.clone();
+                self.leaving = None;
                 self.settings_error = None;
                 self.page = Page::Settings;
                 return self.check_accounts();
@@ -1638,6 +1671,7 @@ impl Gui {
                 }
                 self.settings_error = None;
                 self.app.save_settings(s.clone());
+                self.settings_base = s.clone();
                 self.job_jira = s.jira_for_jobs;
                 self.job_jira_project = s.jira_project.clone();
                 self.settings = s;
@@ -1646,6 +1680,20 @@ impl Gui {
                 let checks = self.check_accounts();
                 return Task::batch([checks, Task::done(Msg::Toast("Settings saved".into()))]);
             }
+            Msg::LeaveSettings(save) => {
+                if save {
+                    let saved = self.update_inner(Msg::SaveSettings);
+                    if self.settings_error.is_some() {
+                        self.leaving = None;
+                        return saved;
+                    }
+                    return Task::batch([saved, self.leave_settings()]);
+                }
+                self.settings = self.settings_base.clone();
+                self.settings_error = None;
+                return self.leave_settings();
+            }
+            Msg::StayInSettings => self.leaving = None,
             Msg::ResetSettings => {
                 // Accounts and knowledge folders are not "defaults": keep them.
                 let keep = self.settings.clone();
@@ -3732,6 +3780,26 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
         shot(&gui, &out, "settings");
+        // Leaving with that change not saved: asked first; Discard goes on.
+        let _ = gui.update(Msg::ShowSchedules);
+        assert_eq!((gui.page, gui.leaving.as_ref().map(|l| l.0)), (Page::Settings, Some(Page::Schedules)), "stays, and asks");
+        shot(&gui, &out, "settings-unsaved");
+        let _ = gui.update(Msg::StayInSettings);
+        assert!(gui.leaving.is_none() && gui.settings.model == "sonnet", "Stay keeps the change");
+        let _ = gui.update(Msg::ShowSchedules);
+        let _ = gui.update(Msg::LeaveSettings(false));
+        assert_eq!(gui.page, Page::Schedules);
+        assert_ne!(gui.app.settings().model, "sonnet", "discarded");
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
+        let _ = gui.update(Msg::ShowSchedules);
+        // Saving hands queued jobs out (a tokio task).
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let entered = rt.enter();
+        let _ = gui.update(Msg::LeaveSettings(true));
+        drop(entered);
+        assert_eq!((gui.page, gui.app.settings().model.as_str()), (Page::Schedules, "sonnet"), "saved, then gone");
+        let _ = gui.update(Msg::ShowSettings);
         // Accounts, plan usage per account, speed and tokens.
         let mut s = gui.app.settings();
         s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into() }];

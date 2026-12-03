@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, run, s, toast, type Settings } from './store.svelte'
+  import { leaving, api, run, s, toast, type Settings, type View } from './store.svelte'
   import TopBar from './TopBar.svelte'
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
@@ -34,6 +34,40 @@
   }
 
   let f: Settings = $state({ ...s.settings! })
+  // As opened (or last saved): a change is what differs.
+  let base = $state(JSON.stringify(s.settings))
+  const dirty = $derived(JSON.stringify(f) !== base)
+  // Where the user went with changes not saved: asked first.
+  let pending: View | null = $state(null)
+  onMount(() => {
+    leaving.guard = (v) => {
+      if (!dirty) return true
+      pending = v
+      return false
+    }
+    const unload = (e: BeforeUnloadEvent) => {
+      if (dirty) e.preventDefault()
+    }
+    window.addEventListener('beforeunload', unload)
+    return () => {
+      leaving.guard = null
+      window.removeEventListener('beforeunload', unload)
+    }
+  })
+  function goOn() {
+    const v = pending
+    pending = null
+    if (v) go(v)
+  }
+  async function saveAndLeave() {
+    await save()
+    if (!dirty) goOn()
+  }
+  function discard() {
+    f = { ...s.settings! }
+    base = JSON.stringify(f)
+    goOn()
+  }
   let saved = $state(false)
   let pushOn = $state(false)
   let pushBusy = $state(false)
@@ -43,8 +77,8 @@
     pushOn = !!(await push.current().catch(() => null))
   })
 
-  async function save(e: Event) {
-    e.preventDefault()
+  async function save(e?: Event) {
+    e?.preventDefault()
     const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens) }))
     if (r) {
       // Accounts got ids and folders on the server; reload them.
@@ -53,6 +87,7 @@
       s.accounts.forEach((a) => status[a.id] ?? check(a.id))
       s.settings = r
       f = { ...r }
+      base = JSON.stringify(f)
       saved = true
       setTimeout(() => (saved = false), 2000)
     }
@@ -90,6 +125,14 @@
 {/snippet}
 
 <TopBar title="Settings" sub={`awak ${s.version} on ${s.host}`} />
+{#if pending}
+  <div class="unsaved">
+    <span>You changed settings without saving them.</span>
+    <button class="small primary" onclick={saveAndLeave}>Save and leave</button>
+    <button class="small" onclick={discard}>Discard</button>
+    <button class="small ghost" onclick={() => (pending = null)}>Stay</button>
+  </div>
+{/if}
 <div class="page">
   <form class="page-body" onsubmit={save}>
     <section class="card">
@@ -273,6 +316,23 @@
 </div>
 
 <style>
+  .unsaved {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 16px;
+    padding: 10px 14px;
+    border: 1px solid var(--orange, #e8964a);
+    border-radius: 8px;
+    background: var(--panel2, var(--panel));
+  }
+  .unsaved span {
+    flex: 1 1 200px;
+  }
   section {
     display: flex;
     flex-direction: column;
