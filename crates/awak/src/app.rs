@@ -614,8 +614,13 @@ impl App {
         let list = self.schedules.lock().unwrap().clone();
         write_json(&self.data.join("schedules.json"), &list);
         self.emit(Out::Scheds { list });
-        // A watch removed (`awak watch --stop`, or on the Schedules page)
-        // while its chat waits: that work is done now.
+        self.end_stale_watches();
+    }
+
+    /// A chat shown as watching with nothing left to watch (a watch removed,
+    /// `awak watch --stop` or on the Schedules page; its own timer due or
+    /// deleted): that work is done now.
+    pub fn end_stale_watches(&self) {
         let ended: Vec<Workspace> = self
             .workspaces
             .lock()

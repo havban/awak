@@ -946,6 +946,7 @@ pub async fn idle_reaper(app: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app);
+        app.end_stale_watches();
         let minutes = app.settings().idle_stop_minutes;
         if minutes == 0 {
             continue;

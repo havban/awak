@@ -39,9 +39,9 @@ pub struct ChatProc {
     /// One of Claude's own steps (a tool) is running: a message written now
     /// is read as soon as it ends, so new messages go straight to Claude.
     in_tool: bool,
-    /// Claude set a timer of its own (CronCreate, ScheduleWakeup): it lives
-    /// only in this process, so it is not stopped for being idle.
-    timers: bool,
+    /// Claude's own timers (CronCreate, ScheduleWakeup): they live only in
+    /// this process, so it is not stopped for being idle while one is set.
+    timers: Timers,
     /// Messages waiting for the current turn to end, oldest first (id, the
     /// message): editable until then (`unqueue`), each sent when a turn ends.
     held: std::collections::VecDeque<(String, Value)>,
@@ -154,7 +154,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: w.account.clone() });
+    app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: w.account.clone() });
     let born = std::time::Instant::now();
 
     tokio::spawn(async move {
@@ -781,9 +781,40 @@ fn is_current(app: &Shared, id: &str, pid: Option<u32>) -> bool {
     }
 }
 
-/// Claude set a timer of its own in this process (ChatProc::timers).
+/// Claude's own timers in one process, each until it is due or gone.
+#[derive(Default, Debug)]
+pub struct Timers {
+    /// CronCreate: until deleted, or until Claude Code lets it lapse
+    /// (recurring ones after days, one-shots once fired).
+    crons: Vec<chrono::DateTime<chrono::Utc>>,
+    /// ScheduleWakeup: when it is due.
+    wake: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Timers {
+    fn active(&self) -> bool {
+        let now = chrono::Utc::now();
+        self.crons.iter().any(|t| *t > now) || self.wake.is_some_and(|t| t + chrono::Duration::minutes(2) > now)
+    }
+
+    /// What a tool call does to them.
+    fn note(&mut self, name: &str, input: &Value) {
+        let now = chrono::Utc::now();
+        match name {
+            "CronCreate" => self.crons.push(now + if input["recurring"] == false { chrono::Duration::days(1) } else { chrono::Duration::days(7) }),
+            "CronDelete" if !self.crons.is_empty() => {
+                self.crons.remove(0);
+            }
+            "ScheduleWakeup" if input["stop"] == true => self.wake = None,
+            "ScheduleWakeup" => self.wake = Some(now + chrono::Duration::seconds(input["delaySeconds"].as_i64().unwrap_or(1200).clamp(60, 3600))),
+            _ => {}
+        }
+    }
+}
+
+/// Claude has a timer of its own set in this process (ChatProc::timers).
 pub fn has_timers(app: &crate::app::App, id: &str) -> bool {
-    app.procs.lock().unwrap().get(id).is_some_and(|p| p.timers)
+    app.procs.lock().unwrap().get(id).is_some_and(|p| p.timers.active())
 }
 
 pub fn text_of(content: &Value) -> String {
@@ -1045,17 +1076,13 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             if step {
                 send_all_held(app, id);
             }
-            // A timer of its own: Claude's (CronCreate, ScheduleWakeup), or a
-            // shell sleeping in the background to check again later.
-            let timer = v["message"]["content"].as_array().is_some_and(|c| {
-                c.iter().any(|b| {
-                    b["type"] == "tool_use"
-                        && (matches!(b["name"].as_str(), Some("CronCreate" | "ScheduleWakeup"))
-                            || (b["name"] == "Bash" && b["input"]["run_in_background"] == true && b["input"]["command"].as_str().is_some_and(|c| c.contains("sleep "))))
-                })
-            });
-            if timer && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
-                p.timers = true;
+            // Timers of its own (CronCreate, ScheduleWakeup), until due or
+            // deleted. A shell sleeping in the background is a background
+            // task, shown as one while it runs.
+            if let (Some(c), Some(p)) = (v["message"]["content"].as_array(), app.procs.lock().unwrap().get_mut(id)) {
+                for b in c.iter().filter(|b| b["type"] == "tool_use") {
+                    p.timers.note(b["name"].as_str().unwrap_or(""), &b["input"]);
+                }
             }
             if let Some(p) = problem_of(&v) {
                 app.update(id, |w| w.problem = Some(p));
@@ -1559,7 +1586,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         let w = app.get("w1").unwrap();
         let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
@@ -1995,7 +2022,7 @@ mod tests {
         // A new Claude takes over (its entry replaces the old one, whose
         // stdin then closes, so it ends).
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: Some(4_000_000), started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: Some(4_000_000), started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         assert_eq!(app.procs.lock().unwrap().get("w1").and_then(|p| p.pid), Some(4_000_000), "the new Claude is still the chat's");
         assert!(!app.events("w1", 50).iter().any(|e| e["type"] == "awak_exit"), "the old one's end is not the chat's");
@@ -2017,7 +2044,7 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut held = std::collections::VecDeque::new();
         held.push_back(("u1".to_string(), json!({"type": "user"})));
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held, account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held, account: None });
         handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}));
         handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "You've hit your 5-hour limit", "is_error": false}));
         let w = app.get("w1").unwrap();
@@ -2042,7 +2069,7 @@ mod tests {
         app.insert(w);
         let mut bus = app.tx.subscribe();
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 6pm"}]}}));
         handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "You've hit your 5-hour limit · resets 6pm", "is_error": true}));
         let mut done = 0;
@@ -2075,7 +2102,7 @@ mod tests {
             "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: Some("home".into()), busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: Some("home".into()), busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "Error during compaction: You've hit your 5-hour limit"}]}}));
         handle(&app, "w1", json!({"type": "result", "subtype": "error_during_execution", "result": "You've hit your 5-hour limit", "is_error": true}));
         let w = app.get("w1").unwrap();
@@ -2098,7 +2125,7 @@ mod tests {
             "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: true, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         let w = app.get("w1").unwrap();
         send(&app, &w, "any pending job on this topic?", None).unwrap();
         send(&app, &w, "continue", None).unwrap();
@@ -2200,7 +2227,7 @@ mod tests {
         app.insert(w);
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Mid-turn: a question waits for its answer (a tool step).
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: Default::default(), held: Default::default(), account: None });
         let sent = |rx: &mut mpsc::UnboundedReceiver<String>| {
             let mut v = vec![];
             while let Ok(m) = rx.try_recv() {
@@ -2234,7 +2261,7 @@ mod tests {
             "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: Default::default(), held: Default::default(), account: None });
         send(&app, &app.get("w1").unwrap(), "232 approved", None).unwrap();
         let out: Value = serde_json::from_str(rx.try_recv().unwrap().trim()).unwrap();
         assert_eq!(out["type"], "control_response");
@@ -2267,7 +2294,7 @@ mod tests {
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
-        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: false, held: Default::default(), account: None });
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         let mut bus = app.tx.subscribe();
         let done = |bus: &mut tokio::sync::broadcast::Receiver<Out>| {
             let mut n = 0;
@@ -2312,4 +2339,23 @@ mod tests {
         assert_eq!((w.tokens_in, w.tokens_out, w.tokens_cached), (100, 40, 500), "tokens are summed from the report");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn its_own_timer_ends_when_due_or_deleted() {
+        let mut t = Timers::default();
+        assert!(!t.active());
+        t.note("ScheduleWakeup", &json!({"delaySeconds": 600, "prompt": "check CI"}));
+        assert!(t.active(), "a wakeup in 10 minutes");
+        t.note("ScheduleWakeup", &json!({"stop": true}));
+        assert!(!t.active(), "the loop stopped");
+        t.wake = Some(chrono::Utc::now() - chrono::Duration::minutes(5));
+        assert!(!t.active(), "fired, and none set again");
+        t.note("CronCreate", &json!({"cron": "*/5 * * * *"}));
+        assert!(t.active());
+        t.note("CronDelete", &json!({"id": "x"}));
+        assert!(!t.active(), "deleted");
+        t.note("Bash", &json!({"command": "sleep 600", "run_in_background": true}));
+        assert!(!t.active(), "a background shell is a background task, not a timer");
+    }
+
 }
