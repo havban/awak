@@ -79,6 +79,10 @@ pub struct Review {
     /// The newest reply on GitHub its chat was told about (replies).
     #[serde(default)]
     pub replies_seen: Option<DateTime<Utc>>,
+    /// Slack or Teams messages that asked for it again (request --again),
+    /// each acted on once.
+    #[serde(default)]
+    pub asked: Vec<String>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -162,6 +166,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 replies_seen: None,
                 reply_to: None,
                 blockers: None,
+                asked: vec![],
             };
             list.push(r.clone());
             r
@@ -527,10 +532,21 @@ fn approval_dismissed(pr: &Value) -> bool {
 /// back from the archive), posting where it posted before.
 pub async fn again(app: &Shared, url: &str) -> anyhow::Result<crate::app::Workspace> {
     let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow!("no such review: {url}"))?;
+    again_to(app, &r, r.reply_to.clone()).await
+}
+
+async fn again_to(app: &Shared, r: &Review, reply_to: Option<String>) -> anyhow::Result<crate::app::Workspace> {
     if let Some(w) = r.workspace.as_deref().and_then(|w| app.get(w)).filter(|w| w.archived) {
         crate::ops::archive(app, &w.id, false);
     }
-    open(app, url, r.reply_to).await
+    open(app, &r.url, reply_to).await
+}
+
+/// Whether a message asking to review `r` again (its link) starts a new
+/// round: not the message that asked the first time, not one acted on
+/// before, and not while a review is going on.
+fn again_wanted(r: &Review, link: &str) -> bool {
+    !link.is_empty() && r.reply_to.as_deref() != Some(link) && !r.asked.iter().any(|a| a == link) && r.state != State::Reviewing
 }
 
 /// While a review waits for fixes, its chat reads the Slack or Teams thread
@@ -875,8 +891,10 @@ fn review_requests_prompt() -> String {
         "Review requests: GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
 the user, messages that mention them, and threads they are in where someone asks them for a review, with a \
 github.com/<owner>/<repo>/pull/<n> link. Only read for these; the review answers there.\n\
-First run `awak review list`: the PRs there are already submitted to Reviews (open, done or dismissed); skip them \
-without reading further.\n\
+First run `awak review list`: the PRs there are already submitted to Reviews (open, done or dismissed); skip them, \
+unless someone asks the user to look again after the time shown there (\"re-review\", \"PTAL again\", \"addressed your \
+comments\", \"please check again\"): then run `awak review request <PR link> --reply-to <that message's own link> \
+--again`. awak acts once per message, so passing one again is fine.\n\
 For each new request run `awak review request <PR link> --reply-to <link to that message or thread>` (its permalink, \
 so the review answers there). awak skips PRs it already has, so a request you saw before is fine to pass again. Leave out \
 PRs that are merged or closed (`gh pr view <link> --json state`) and ones the user wrote. Not a review request: a PR \
@@ -956,13 +974,21 @@ fn disable_schedule(app: &Shared, name: &str) {
 /// A review asked of the user (the review requests chat): started like
 /// "+ Review", unless awak already has that PR (in Reviews, its history, or
 /// dismissed). None: it had it.
-pub async fn request(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::Result<Option<crate::app::Workspace>> {
+/// `again`: the message asks for another look at a PR reviewed before
+/// (re-review, "addressed your comments"): reviewed again, answering in
+/// that message's thread, once per message.
+pub async fn request(app: &Shared, url: &str, reply_to: Option<String>, again: bool) -> anyhow::Result<Option<crate::app::Workspace>> {
     let (repo, number) = parse_pr(url.trim()).ok_or_else(|| anyhow!("not a GitHub pull request link: {url}"))?;
     let canonical = format!("https://github.com/{repo}/pull/{number}");
-    if load(app).iter().any(|r| r.url == canonical) {
+    let Some(r) = load(app).into_iter().find(|r| r.url == canonical) else {
+        return open(app, &canonical, reply_to).await.map(Some);
+    };
+    let link = reply_to.clone().map(|l| l.trim().to_string()).unwrap_or_default();
+    if !again || !again_wanted(&r, &link) {
         return Ok(None);
     }
-    open(app, &canonical, reply_to).await.map(Some)
+    update(app, &canonical, |x| x.asked.push(link.clone()));
+    again_to(app, &r, reply_to).await.map(Some)
 }
 
 fn daily_prompt(project: &str) -> String {
@@ -1076,8 +1102,8 @@ mod tests {
         assert!(report(&app).unwrap().starts_with("1 review rounds on 1 pull requests"));
 
         // A review asked of the user that awak already has (even approved):
-        // not started again.
-        assert!(request(&app, "https://github.com/a/b/pull/7/files", Some("https://x.slack.com/archives/C1/p2".into())).await.unwrap().is_none());
+        // not started again, unless the message asks again (--again; asked_again_once_per_message).
+        assert!(request(&app, "https://github.com/a/b/pull/7/files", Some("https://x.slack.com/archives/C1/p2".into()), false).await.unwrap().is_none());
         assert_eq!(load(&app).iter().filter(|r| r.url == "https://github.com/a/b/pull/7").count(), 1);
 
         // Auto review on, without the background browser: nothing looks
@@ -1147,6 +1173,26 @@ mod tests {
         assert!(!approval_dismissed(&pr(&[("me", "DISMISSED"), ("me", "APPROVED")])), "approved again since");
         assert!(!approval_dismissed(&pr(&[("me", "APPROVED"), ("lee", "DISMISSED")])), "someone else's");
         assert!(!approval_dismissed(&pr(&[])));
+    }
+
+
+    #[test]
+    fn asked_again_once_per_message() {
+        let now = Utc::now();
+        let mut r = Review {
+            url: "https://github.com/a/b/pull/1".into(), repo: "a/b".into(), number: 1, title: String::new(), author: String::new(),
+            workspace: None, state: State::Approved, head: None, reply_to: Some("https://teams.microsoft.com/l/message/1".into()),
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, thread_checked: None, replies_seen: None, asked: vec![],
+        };
+        assert!(again_wanted(&r, "https://teams.microsoft.com/l/message/2"), "a new message asking again");
+        assert!(!again_wanted(&r, "https://teams.microsoft.com/l/message/1"), "the first request is not a second one");
+        assert!(!again_wanted(&r, ""), "no message: nothing to answer in, nothing to remember");
+        r.asked.push("https://teams.microsoft.com/l/message/2".into());
+        assert!(!again_wanted(&r, "https://teams.microsoft.com/l/message/2"), "acted on already");
+        r.state = State::Reviewing;
+        assert!(!again_wanted(&r, "https://acme.slack.com/archives/C1/p3"), "being reviewed now");
+        r.state = State::WaitingFix;
+        assert!(again_wanted(&r, "https://acme.slack.com/archives/C1/p3"), "waiting for fixes: the author says they are in");
     }
 
 }

@@ -264,6 +264,10 @@ enum ReviewCmd {
         url: String,
         #[arg(long)]
         reply_to: Option<String>,
+        /// The message asks to look again at a PR reviewed before
+        /// (re-review): reviewed again, once per message.
+        #[arg(long)]
+        again: bool,
     },
     /// The reviews and their state.
     List {
@@ -735,11 +739,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     _ => println!("Recorded."),
                 }
             }
-            ReviewCmd::Request { url, reply_to } => {
-                let r = call(json!({"op": "review", "do": "request", "url": url, "reply_to": reply_to})).await?;
-                match r.as_str() {
-                    Some(chat) => println!("Started: {url} is in Reviews ({chat})."),
-                    None => println!("Already there: awak has {url} (in Reviews or its history)."),
+            ReviewCmd::Request { url, reply_to, again } => {
+                let r = call(json!({"op": "review", "do": "request", "url": url, "reply_to": reply_to, "again": again})).await?;
+                match (r.as_str(), again) {
+                    (Some(chat), true) => println!("Reviewing again: {url} is back in Reviews ({chat})."),
+                    (Some(chat), false) => println!("Started: {url} is in Reviews ({chat})."),
+                    (None, true) => println!("Not again: that message was acted on already, or {url} is being reviewed now."),
+                    (None, false) => println!("Already there: awak has {url} (in Reviews or its history). If this message asks for a re-review, pass --again."),
                 }
             }
             ReviewCmd::List { json } => {
@@ -748,7 +754,14 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&list)?);
                 } else {
                     for r in list.as_array().into_iter().flatten() {
-                        println!("{:<11} {}  {}  ({} rounds)", r["state"].as_str().unwrap_or(""), r["url"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["rounds"].as_array().map_or(0, |a| a.len()));
+                        println!(
+                            "{:<11} {}  {}  ({} rounds, last {} UTC)",
+                            r["state"].as_str().unwrap_or(""),
+                            r["url"].as_str().unwrap_or(""),
+                            r["title"].as_str().unwrap_or(""),
+                            r["rounds"].as_array().map_or(0, |a| a.len()),
+                            r["updated_at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ")
+                        );
                     }
                 }
             }
