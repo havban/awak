@@ -2748,8 +2748,13 @@ impl Gui {
 
     fn toasts_view(&self) -> Element<'_, Msg> {
         let mut col = column![].spacing(8).width(340);
-        for t in &self.toasts {
-            let card = container(column![text(&t.title).font(BOLD).size(14), muted(&t.body).size(13)].spacing(2))
+        for (k, t) in self.toasts.iter().enumerate() {
+            let head = row![
+                text(&t.title).font(BOLD).size(14).width(Length::Fill),
+                button(muted("×").size(13)).padding([0, 6]).style(btn("ghost")).on_press(Msg::DismissToast(k)),
+            ]
+            .align_y(Alignment::Start);
+            let card = container(column![head, muted(&t.body).size(13)].spacing(2))
                 .padding([10, 12])
                 .width(Length::Fill)
                 .style(|_| container::Style {
@@ -2759,10 +2764,13 @@ impl Gui {
                     shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
                     ..container::Style::default()
                 });
-            col = col.push(match &t.ws {
-                Some(id) => mouse_area(card).on_press(Msg::Select(id.clone())).into(),
-                None => Element::from(card),
-            });
+            // Opens its chat; one with none: Replies for a reply to approve,
+            // else it just goes.
+            col = col.push(mouse_area(card).on_press(match &t.ws {
+                Some(id) => Msg::Select(id.clone()),
+                None if t.title.starts_with("Reply") => Msg::ShowReplies,
+                None => Msg::DismissToast(k),
+            }));
         }
         // Top right, under the chat's header (its menus stay reachable), so
         // they never cover what is being typed.

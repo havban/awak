@@ -111,6 +111,7 @@ pub enum Msg {
     ReviewOk(String),
     /// The Replies page (auto replies to mentions).
     ShowReplies,
+    DismissToast(usize),
     AutoReply(bool),
     ReplyEdit(String, String),
     ReplySend(String),
@@ -2504,9 +2505,16 @@ impl Gui {
                     "Auto review off.".into()
                 }));
             }
+            Msg::DismissToast(k) => {
+                if k < self.toasts.len() {
+                    self.toasts.remove(k);
+                }
+            }
             Msg::ShowReplies => {
                 self.menu = false;
                 self.page = Page::Replies;
+                // Seen there: the reminders to approve go.
+                self.toasts.retain(|t| !(t.ws.is_none() && t.title.starts_with("Reply")));
             }
             Msg::AutoReply(on) => {
                 let mut s = self.app.settings();
