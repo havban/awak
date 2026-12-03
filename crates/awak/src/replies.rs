@@ -300,6 +300,13 @@ pub fn summary(r: &Reply) -> serde_json::Value {
     json!({"id": r.id, "link": r.link, "state": r.state, "from": r.from, "place": r.place})
 }
 
+
+/// The replies waiting for approval that a message names by id (the
+/// inbox chat mentions its drafts: "reply draft 5f052bfb").
+pub fn named_in<'a>(list: &'a [Reply], text: &str) -> Vec<&'a Reply> {
+    list.iter().filter(|r| r.state == State::Pending && r.id.len() >= 6 && text.contains(&r.id)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,4 +351,16 @@ mod tests {
         assert!(draft(&app, Draft { link: " ".into(), text: "x".into(), ..Draft::default() }).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_message_names_its_drafts() {
+        let r = |id: &str, state: State| Reply {
+            id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, job: None,
+        };
+        let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
+        let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(named, ["5f052bfb"], "only waiting ones it names");
+    }
+
 }

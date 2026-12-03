@@ -621,6 +621,18 @@
       <div class="reply">
         <div class="md">{@html md(it.text)}</div>
         <button class="copy small ghost" onclick={() => copy(it.text, i)}>{copied === i ? 'Copied' : 'Copy'}</button>
+        <!-- Reply drafts it names that wait for you: sent or ignored here. -->
+        {#each s.replies.filter((r) => r.state === 'pending' && r.id.length >= 6 && it.text.includes(r.id)) as r (r.id)}
+          <div class="draftcard">
+            <div class="muted small">Reply to {r.from || 'the message'}{r.place ? ` in ${r.place}` : ''}:</div>
+            <div>{r.text}</div>
+            <div class="row">
+              <button class="small primary" onclick={() => run(api('POST', `/api/replies/${r.id}/send`, { text: null }))}>Reply</button>
+              <button class="small" onclick={() => run(api('POST', `/api/replies/${r.id}/discard`, {}))}>Ignore</button>
+              <button class="small ghost" onclick={() => go({ k: 'replies' })}>Edit in Replies</button>
+            </div>
+          </div>
+        {/each}
       </div>
     {:else if it.k === 'thinking'}
       <details class="thinking"><summary>thinking</summary><pre>{it.text}</pre></details>
@@ -1044,6 +1056,20 @@
     border: 1px solid var(--border);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
     z-index: 2;
+  }
+  .draftcard {
+    margin-top: 8px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .draftcard .row {
+    display: flex;
+    gap: 6px;
   }
   .searchbar {
     display: flex;

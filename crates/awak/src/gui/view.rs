@@ -1565,6 +1565,34 @@ impl Gui {
     }
 
     /// A chat item with its right-click menu, or as selectable text.
+    /// Reply drafts a message names (by id) that still wait for the user:
+    /// sent or ignored right here, as on the Replies page.
+    fn reply_buttons<'a>(&'a self, raw: &str) -> Element<'a, Msg> {
+        let waiting = crate::replies::named_in(&self.replies, raw);
+        let mut col = column![].spacing(4);
+        for r in waiting {
+            let who = if r.from.is_empty() { "the message".to_string() } else { r.from.clone() };
+            col = col.push(
+                container(
+                    column![
+                        text(format!("Reply to {who}{}:", if r.place.is_empty() { String::new() } else { format!(" in {}", r.place) })).size(12.5).color(MUTED),
+                        text(crate::app::shorten(&r.text, 400)).size(13.5),
+                        row![
+                            small("Reply", "primary", Msg::ReplySend(r.id.clone())),
+                            small("Ignore", "", Msg::ReplyDiscard(r.id.clone())),
+                            small("Edit in Replies", "ghost", Msg::ShowReplies),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .style(panel(PANEL2, BORDER)),
+            );
+        }
+        col.into()
+    }
+
     fn chat_item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         if matches!(it, Item::Result { .. } | Item::Sys { .. }) {
             return self.item(w, log, i, it);
@@ -1791,6 +1819,7 @@ impl Gui {
                 .on_move(move |p| Msg::RichHover(i, Some(p)))
                 .on_exit(Msg::RichHover(i, None)), self.hover_link == Some(i)),
                 button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
+                self.reply_buttons(raw),
             ]
             .spacing(2)
             .into(),
