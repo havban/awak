@@ -452,7 +452,15 @@ If you do not have those tools, tell the user to restart this chat (⋯ → Stop
 pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     let mut out = vec![];
     if !crate::ext::connected() {
-        step(app, "Waiting for the Chrome extension…");
+        step(app, "Waiting for the Chrome extension to connect…");
+        for _ in 0..150 {
+            if crate::ext::connected() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+    if !crate::ext::connected() {
         return vec![("Teams".into(), false, "the awak for Teams extension is not connected: open Chrome, and check the extension has awak's token (Settings → Slack and Teams → Get the extension)".into())];
     }
     for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {

@@ -314,6 +314,11 @@ pub enum Msg {
     LogScrolled(bool),
     /// Back to the latest message (the ↓ button).
     ToLatest,
+    /// Search in the chat: open, the text, the next (true: older) match, close.
+    SearchOpen,
+    SearchText(String),
+    SearchNext(bool),
+    SearchClose,
     Copy(String),
     Link(markdown::Uri),
     Term(iced_term::Event),
@@ -672,6 +677,10 @@ pub struct Gui {
     pub deny_reason: HashMap<String, String>,
     /// Keep the chat log scrolled to the newest message.
     pub follow: bool,
+    /// Search in the chat: what is looked for (None: closed), and which
+    /// match is shown (an index in its matches).
+    pub search: Option<String>,
+    pub search_hit: usize,
     pub update: Update,
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
@@ -857,6 +866,8 @@ impl Gui {
             knowledge: KnowledgeForm::default(),
             deny_reason: HashMap::new(),
             follow: true,
+            search: None,
+            search_hit: 0,
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
@@ -1404,6 +1415,22 @@ impl Gui {
         }
         self.sync_draft();
         task
+    }
+
+    /// The chat items that match a search, oldest first.
+    pub(super) fn search_hits(&self, q: &str) -> Vec<usize> {
+        self.selected.as_ref().and_then(|id| self.logs.get(id)).map(|l| log::search(&l.items, q)).unwrap_or_default()
+    }
+
+    /// Scrolls to the match shown.
+    fn show_hit(&mut self, hits: &[usize]) -> Task<Msg> {
+        match hits.get(self.search_hit) {
+            Some(&i) => {
+                self.follow = false;
+                view::scroll_to_item(i)
+            }
+            None => Task::none(),
+        }
     }
 
     /// Goes where the user was going when Settings asked.
@@ -1962,6 +1989,34 @@ impl Gui {
                 }
             }
             Msg::LogScrolled(at_bottom) => self.follow = at_bottom,
+            Msg::SearchOpen => {
+                // The whole chat, not only what is loaded.
+                if let Some(id) = self.selected.clone() {
+                    let all = ChatLog::from_events(&self.app.events(&id, usize::MAX));
+                    if all.items.len() > self.logs.get(&id).map_or(0, |l| l.items.len()) {
+                        self.logs.insert(id, all);
+                    }
+                }
+                self.search.get_or_insert_default();
+                return iced::widget::operation::focus(view::SEARCH_ID);
+            }
+            Msg::SearchText(q) => {
+                let hits = self.search_hits(&q);
+                self.search = Some(q);
+                // The newest first.
+                self.search_hit = hits.len().saturating_sub(1);
+                return self.show_hit(&hits);
+            }
+            Msg::SearchNext(older) => {
+                let hits = self.search_hits(self.search.as_deref().unwrap_or(""));
+                if hits.is_empty() {
+                    return Task::none();
+                }
+                let n = hits.len();
+                self.search_hit = if older { (self.search_hit + n - 1) % n } else { (self.search_hit + 1) % n };
+                return self.show_hit(&hits);
+            }
+            Msg::SearchClose => self.search = None,
             Msg::ToLatest => {
                 self.follow = true;
                 return iced::widget::operation::snap_to_end(view::LOG_ID);
@@ -2605,6 +2660,13 @@ impl Gui {
         }
         if key == keyboard::Key::Named(Named::Escape) && !self.sugg.is_empty() && self.sugg_for == SuggFor::JobPrompt {
             return Task::none();
+        }
+        if key == keyboard::Key::Named(Named::Escape) && self.search.is_some() {
+            self.search = None;
+            return Task::none();
+        }
+        if modifiers.command() && key.as_ref() == keyboard::Key::Character("f") && self.page == Page::Workspace && self.selected.is_some() {
+            return Task::done(Msg::SearchOpen);
         }
         if key == keyboard::Key::Named(Named::Escape) {
             self.job_dialog = false;
@@ -3718,6 +3780,23 @@ mod tests {
         let _ = gui.update(Msg::PromptsFilter("jenkins".into()));
         shot(&gui, &out, "prompts-filtered");
         let _ = gui.update(Msg::TogglePrompts);
+        // Search in the chat: the matches counted, the newest outlined.
+        let _ = gui.update(Msg::SearchOpen);
+        let sel = gui.selected.clone().unwrap();
+        gui.logs.insert(sel, ChatLog::from_events(&[
+            json!({"type": "awak_user", "text": "Build the shop app for PR-755 in jenkins"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "PR-755 #1 failed on Sonar: two new code smells in CartView."}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Fixed both. Running it again."}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "PR-755 #2: SUCCESS, 6m 38s."}]}}),
+        ]));
+        let _ = gui.update(Msg::SearchText("pr-755".into()));
+        let hits = gui.search_hits("pr-755");
+        assert!(hits.len() >= 2 && gui.search_hit == hits.len() - 1, "{hits:?}");
+        shot(&gui, &out, "search");
+        let _ = gui.update(Msg::SearchNext(true));
+        assert_eq!(gui.search_hit, hits.len() - 2, "↑: the one before");
+        let _ = gui.update(Msg::SearchClose);
+        assert!(gui.search.is_none());
         // Reviews: open ones listed, finished ones under History.
         let now = chrono::Utc::now();
         let rv = |n: u64, state: &str, title: &str, by: &str, blockers: serde_json::Value| serde_json::from_value::<crate::review::Review>(json!({

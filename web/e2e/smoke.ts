@@ -7,7 +7,7 @@
 // page (a job request, Discard) and that no page scrolls sideways on a phone.
 import { chromium, type Page } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -94,6 +94,23 @@ try {
       await Bun.sleep(800)
       const r = await api(token, 'POST', '/api/state', {})
       check(r.replies?.filter((x: any) => x.state === 'discarded').length === 1, 'Replies: Discard')
+      // Search in a chat: Ctrl+F, the matches counted, Enter for the one before.
+      const w = await api(token, 'POST', '/api/workspaces', { name: 'shop', cwd: data, kind: 'chat' })
+      mkdirSync(join(data, 'logs'), { recursive: true })
+      const ev = [
+        { type: 'awak_user', text: 'Build the shop app for PR-755' },
+        { type: 'assistant', message: { content: [{ type: 'text', text: 'PR-755 #1 failed on Sonar.' }] } },
+        { type: 'assistant', message: { content: [{ type: 'text', text: 'Fixed it, running again.' }] } },
+      ]
+      writeFileSync(join(data, 'logs', `${w.id}.jsonl`), ev.map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
+      await page.goto(`${base}/w/${w.id}`)
+      await page.waitForSelector('text=Fixed it, running again.', { timeout: 10000 })
+      await page.keyboard.press('Control+f')
+      await page.fill('.searchbar input', 'pr-755')
+      await page.waitForSelector('.searchbar >> text=2 of 2', { timeout: 5000 })
+      check(await page.locator('.sitem.hit', { hasText: '#1 failed' }).count() === 1, 'Search: the newest match outlined')
+      await page.press('.searchbar input', 'Enter')
+      check(await page.locator('.searchbar', { hasText: '1 of 2' }).count() === 1 && (await page.locator('.sitem.hit', { hasText: 'Build the shop' }).count()) === 1, 'Search: Enter goes to the one before')
     } else {
       await noSideScroll(page, 'Replies')
     }

@@ -19,6 +19,31 @@ pub enum Item {
     Agent { id: String },
 }
 
+impl Item {
+    /// Its text, as searched (Search in the chat).
+    pub fn search_text(&self) -> String {
+        match self {
+            Item::User { shown, .. } => shown.clone(),
+            Item::Text { raw, .. } => raw.clone(),
+            Item::Thinking(t) => t.clone(),
+            Item::Tool { name, summary, input, result } => format!("{name} {summary} {input} {}", result.as_ref().map(|r| r.0.as_str()).unwrap_or("")),
+            Item::Perm { req, .. } => req.to_string(),
+            Item::Result { label, .. } => label.clone(),
+            Item::Sys { text, .. } => text.clone(),
+            Item::Agent { .. } => String::new(),
+        }
+    }
+}
+
+/// The chat items holding `query` (case aside), oldest first.
+pub fn search(items: &[Item], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return vec![];
+    }
+    items.iter().enumerate().filter(|(_, it)| it.search_text().to_lowercase().contains(&q)).map(|(i, _)| i).collect()
+}
+
 /// A sub-agent's state and its own steps (sub-agents of its own included).
 #[derive(Default)]
 pub struct Sub {

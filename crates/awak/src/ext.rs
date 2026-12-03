@@ -48,9 +48,22 @@ pub struct Ext {
 
 static EXT: std::sync::LazyLock<Ext> = std::sync::LazyLock::new(Ext::default);
 
+/// When awak started listening: the extension (its worker woken by
+/// Chrome's alarm at most a minute later) reaches it some time after.
+static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// How long a job waits for the extension to come (after awak starts, or
+/// after Chrome stopped its worker for a while).
+const COMING: Duration = Duration::from_secs(75);
+
 /// Whether the extension asked for work lately.
 pub fn connected() -> bool {
     EXT.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE)
+}
+
+/// Not heard from yet, but awak started only just: it is on its way.
+pub fn connecting() -> bool {
+    !connected() && EXT.seen.lock().unwrap().is_none() && STARTED.elapsed() < Duration::from_secs(90)
 }
 
 /// Gives the extension a job and waits for its answer: {ok, error?, title,
@@ -60,6 +73,11 @@ pub async fn ask(mut job: Value, wait: Duration) -> anyhow::Result<Value> {
 }
 
 async fn ask_in(ext: &Ext, job: &mut Value, wait: Duration) -> anyhow::Result<Value> {
+    // Not here yet: give it time to come before saying so.
+    let until = Instant::now() + COMING.min(wait);
+    while !ext.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     if !ext.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE) {
         bail!("the awak for Teams extension is not connected: open Chrome (with the extension on, and the token from awak's Settings → Slack and Teams in its options)");
     }
@@ -132,6 +150,7 @@ fn router(token: String) -> Router {
 
 /// Listens for the extension on 127.0.0.1 (AWAK_EXT_PORT overrides the port).
 pub async fn serve(app: Shared) {
+    std::sync::LazyLock::force(&STARTED);
     let port = std::env::var("AWAK_EXT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let token = match crate::web::token(&app.data) {
         Ok(t) => t,
@@ -171,9 +190,10 @@ mod tests {
         let ext = std::sync::Arc::new(Ext::default());
         let mut job = json!({"kind": "read", "url": "https://teams.microsoft.com/v2/"});
         assert!(ask_in(&ext, &mut job.clone(), Duration::from_secs(1)).await.unwrap_err().to_string().contains("not connected"));
-        *ext.seen.lock().unwrap() = Some(Instant::now());
+        // It comes a moment after the job was asked for: the job waits.
         let e = ext.clone();
         let tab = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
             let j = next_in(&e).await;
             assert_eq!(j["kind"], "read");
             answer_in(&e, json!({"id": j["id"], "ok": true, "text": "Activity\nAndi mentioned you"}));

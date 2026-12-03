@@ -15,6 +15,7 @@ use crate::app::{Kind, Status, Workspace};
 pub const LOG_ID: &str = "chat-log";
 /// The message box, focused again after a completion is picked.
 pub(super) const COMPOSER_ID: &str = "composer";
+pub(super) const SEARCH_ID: &str = "chat-search";
 pub(super) const JOB_PROMPT_ID: &str = "job-prompt";
 pub(super) const TITLE_ID: &str = "chat-title";
 pub(super) const JOB_TITLE_ID: &str = "job-title";
@@ -395,7 +396,7 @@ impl Gui {
         };
         let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
         // The extension not connected: say how, right here.
-        let teams_out = browser && !crate::ext::connected();
+        let teams_out = browser && !crate::ext::connected() && !crate::ext::connecting();
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
         // Testing: what it is doing, step by step.
         if self.testing_connections && !self.browser_step.is_empty() {
@@ -932,6 +933,11 @@ impl Gui {
         }
         right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
         let mut bar = bar.push(right);
+        bar = bar.push(iced::widget::tooltip(
+            button(text("Search").size(12.5)).padding([4, 10]).style(btn("")).on_press(Msg::SearchOpen),
+            container(text("Search this chat (Ctrl/Cmd+F)").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Bottom,
+        ));
         // The phone (Claude's Remote Control): to start it on a chat, or
         // where it stands (green: connected, orange: connecting, grey: off).
         if w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) {
@@ -1042,11 +1048,19 @@ impl Gui {
     pub(super) fn chat_body<'a>(&'a self, w: &'a Workspace, writable: bool) -> Element<'a, Msg> {
         let log = self.logs.get(&w.id);
         let mut items = Column::new().spacing(10).padding([16, 22]).max_width(900);
+        // Search: its matches, and the one shown (outlined).
+        let hits = self.search.as_deref().map(|q| self.search_hits(q)).unwrap_or_default();
+        let hit = hits.get(self.search_hit).copied();
         if let Some(log) = log {
             for (i, it) in log.items.iter().enumerate() {
                 let el = self.chat_item(w, log, i, it);
-                // Your messages can be jumped to (Your prompts tab).
-                items = items.push(if matches!(it, Item::User { .. }) { container(el).id(item_id(i)).into() } else { el });
+                // Each can be jumped to (Your prompts, Search).
+                let el = container(el).id(item_id(i));
+                items = items.push(if hit == Some(i) {
+                    el.padding(6).style(|_| container::Style { border: Border { color: ACCENT, width: 2.0, radius: Radius::new(8) }, ..container::Style::default() })
+                } else {
+                    el
+                });
             }
             if let Some(d) = &log.draft {
                 items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
@@ -1103,6 +1117,27 @@ impl Gui {
             stack![log_view, container(tip).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 0.0, right: 28.0, bottom: 16.0, left: 0.0 })].into()
         };
 
+        // Search in the chat: above the log.
+        let log_view: Element<Msg> = match &self.search {
+            Some(q) => {
+                let count = match (q.trim().is_empty(), hits.len()) {
+                    (true, _) => String::new(),
+                    (false, 0) => "no match".into(),
+                    (false, n) => format!("{} of {n}", self.search_hit + 1),
+                };
+                let bar = row![
+                    text_input("Search this chat", q).id(SEARCH_ID).on_input(Msg::SearchText).on_submit(Msg::SearchNext(true)).size(14).style(input_style).width(Length::Fill),
+                    muted(count).size(12.5),
+                    small("↑", "ghost", Msg::SearchNext(true)),
+                    small("↓", "ghost", Msg::SearchNext(false)),
+                    small("×", "ghost", Msg::SearchClose),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                column![container(container(bar).max_width(900)).padding([6, 22]).center_x(Length::Fill), log_view].into()
+            }
+            None => log_view,
+        };
         let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::Composer;
         // ↑ in an empty box: the last queued message back, to edit it.
         let recall = self.composer.text().trim().is_empty() && log.is_some_and(|l| !l.pending.is_empty());
@@ -2502,7 +2537,13 @@ impl Gui {
             check(s.background_browser, "Read Teams with the Chrome extension", SettingsField::BackgroundBrowser),
             note("The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks only to awak on this computer."),
             {
-                let (dot, said) = if crate::ext::connected() { (GREEN, "Extension connected") } else { (ORANGE, "Extension not connected yet") };
+                let (dot, said) = if crate::ext::connected() {
+                    (GREEN, "Extension connected")
+                } else if crate::ext::connecting() {
+                    (BLUE, "Extension connecting…")
+                } else {
+                    (ORANGE, "Extension not connected")
+                };
                 row![
                     text(format!("● {said}")).size(12.5).color(dot),
                     small("Get the extension…", "primary", Msg::GetExtension),

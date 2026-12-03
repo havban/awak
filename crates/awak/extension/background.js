@@ -13,7 +13,8 @@ const say = (status, badge = '', color = '#d33') =>
 
 // One loop asks awak for the next thing to do (awak holds the request up to
 // 20 s). Each turn calls an extension API, which keeps this worker alive;
-// an alarm restarts the loop if Chrome stopped the worker anyway.
+// an alarm (every 30 s, Chrome's shortest) restarts the loop if Chrome
+// stopped the worker anyway.
 let looping = false
 async function loop() {
   if (looping) return
@@ -58,7 +59,7 @@ async function loop() {
     looping = false
   }
 }
-chrome.alarms.create('wake', { periodInMinutes: 1 })
+chrome.alarms.create('wake', { periodInMinutes: 0.5 })
 chrome.alarms.onAlarm.addListener(loop)
 chrome.runtime.onStartup.addListener(loop)
 chrome.runtime.onInstalled.addListener(loop)

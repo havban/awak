@@ -141,6 +141,64 @@
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
+  /** Search in the chat: the items holding the words, the one shown (outlined). */
+  let searchOpen = $state(false)
+  let searchQ = $state('')
+  let searchHit = $state(0)
+  let searchBox = $state<HTMLInputElement>()
+  function itemText(it: Item): string {
+    switch (it.k) {
+      case 'user':
+      case 'text':
+      case 'thinking':
+      case 'sys':
+        return it.text
+      case 'tool':
+        return `${it.block?.name ?? ''} ${JSON.stringify(it.block?.input ?? {})} ${typeof it.result?.content === 'string' ? it.result.content : JSON.stringify(it.result?.content ?? '')}`
+      case 'perm':
+        return JSON.stringify(it.req ?? {})
+      case 'result':
+        return JSON.stringify(it.ev ?? {})
+      default:
+        return (it as any).desc ?? ''
+    }
+  }
+  const hits = $derived.by(() => {
+    const q = searchQ.trim().toLowerCase()
+    return q ? items.flatMap((it, i) => (itemText(it).toLowerCase().includes(q) ? [i] : [])) : []
+  })
+  async function openSearch() {
+    searchOpen = true
+    setTimeout(() => searchBox?.focus(), 0)
+    // The whole chat, not only what is loaded (live events kept).
+    const all: any[] = await api('POST', `/api/events/${ws.id}?limit=5000`)
+    const last = all.length ? all[all.length - 1].seq : 0
+    if (all.length > (s.events[ws.id]?.length ?? 0)) s.events[ws.id] = all.concat((s.events[ws.id] ?? []).filter((e) => e.seq > last))
+  }
+  function showHit() {
+    const i = hits[searchHit]
+    if (i === undefined) return
+    stick = false
+    scroller?.querySelector(`[data-s="${i}"]`)?.firstElementChild?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+  function searchFor(q: string) {
+    searchQ = q
+    searchHit = Math.max(0, hits.length - 1)
+    tick().then(showHit)
+  }
+  function nextHit(older: boolean) {
+    const n = hits.length
+    if (!n) return
+    searchHit = older ? (searchHit + n - 1) % n : (searchHit + 1) % n
+    showHit()
+  }
+  function onWindowKey(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault()
+      openSearch()
+    }
+  }
+
   /** The Your prompts panel: every message you sent here, newest first, to find one and jump to it. */
   let promptsOpen = $state(false)
   let promptsFilter = $state('')
@@ -630,9 +688,29 @@
     {/if}
 {/snippet}
 
+<svelte:window onkeydown={onWindowKey} />
+{#if searchOpen}
+  <div class="searchbar">
+    <input
+      bind:this={searchBox}
+      value={searchQ}
+      oninput={(e) => searchFor(e.currentTarget.value)}
+      onkeydown={(e) => {
+        if (e.key === 'Enter') nextHit(!e.shiftKey)
+        if (e.key === 'Escape') searchOpen = false
+      }}
+      placeholder="Search this chat"
+      autocomplete="off"
+    />
+    <span class="muted small">{searchQ.trim() ? (hits.length ? `${searchHit + 1} of ${hits.length}` : 'no match') : ''}</span>
+    <button class="small ghost" onclick={() => nextHit(true)} aria-label="Previous match">↑</button>
+    <button class="small ghost" onclick={() => nextHit(false)} aria-label="Next match">↓</button>
+    <button class="small ghost" onclick={() => (searchOpen = false)} aria-label="Close search">✕</button>
+  </div>
+{/if}
 <div class="mainrow">
 <div class="log" bind:this={scroller} onscroll={onScroll}>
-  {#each items as it, i (i)}{@render entry(it, i)}{/each}
+  {#each items as it, i (i)}<div class="sitem" class:hit={searchOpen && hits[searchHit] === i} data-s={i}>{@render entry(it, i)}</div>{/each}
   {#if draft}
     <div class="md streaming">{@html md(draft)}</div>
   {/if}
@@ -702,6 +780,7 @@
   <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
     Outputs{outputs.asked.length + outputs.links.length + outputs.files.length ? ` · ${outputs.asked.length + outputs.links.length + outputs.files.length}` : ''}
   </button>
+  <button class="vtab" class:on={searchOpen} role="tab" aria-selected={searchOpen} onclick={() => (searchOpen ? (searchOpen = false) : openSearch())} title="Search this chat (Ctrl/Cmd+F)">Search</button>
   <button class="vtab" class:on={promptsOpen} role="tab" aria-selected={promptsOpen} onclick={togglePrompts} title="Your prompts in this chat: find one and jump to it">
     Prompts{myPrompts.length ? ` · ${myPrompts.length}` : ''}
   </button>
@@ -965,6 +1044,26 @@
     border: 1px solid var(--border);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
     z-index: 2;
+  }
+  .searchbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px max(16px, calc((100% - 860px) / 2));
+    border-bottom: 1px solid var(--border);
+  }
+  .searchbar input {
+    flex: 1;
+    min-width: 0;
+  }
+  /* Each item, for Search: no box of its own, so the log's layout stays. */
+  .sitem {
+    display: contents;
+  }
+  .sitem.hit > :global(*) {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+    border-radius: 8px;
   }
   .log {
     flex: 1;
