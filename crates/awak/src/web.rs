@@ -220,6 +220,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews", post(review_open))
         .route("/api/reviews/dismiss", post(review_dismiss))
         .route("/api/reviews/again", post(review_again))
+        .route("/api/reviews/ok", post(review_ok))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/job", post(reply_job))
@@ -910,6 +911,11 @@ async fn review_open(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<J
 
 async fn review_again(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     let w = crate::review::again(&web.app, &b.url).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+async fn review_ok(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let w = crate::review::ok_to_approve(&web.app, &b.url).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }
 

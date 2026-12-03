@@ -108,6 +108,7 @@ pub enum Msg {
     ReviewOpen,
     ReviewDismiss(String),
     ReviewAgain(String),
+    ReviewOk(String),
     /// The Replies page (auto replies to mentions).
     ShowReplies,
     AutoReply(bool),
@@ -2408,6 +2409,13 @@ impl Gui {
             Msg::ReviewAgain(url) => {
                 let app = self.app.clone();
                 return Task::perform(async move { crate::review::again(&app, &url).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
+                    Ok(id) => Msg::Select(id),
+                    Err(e) => Msg::Toast(e),
+                });
+            }
+            Msg::ReviewOk(url) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review::ok_to_approve(&app, &url).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });

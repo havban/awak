@@ -1150,7 +1150,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 let trusted = ws.as_ref().is_some_and(|w| w.trusted);
                 let review = ws.as_ref().is_some_and(|w| w.review);
                 let rules = ws.map(|w| w.allow).unwrap_or_default();
-                let why = if decision && trusted {
+                // Approving a PR held for the user: theirs to allow.
+                let held = review && tool == "Bash" && r["input"]["command"].as_str().is_some_and(|c| crate::review::held_approval(app, id, c));
+                let why = if held {
+                    None
+                } else if decision && trusted {
                     Some("trusted workspace")
                 } else if decision && review && tool == "Bash" && r["input"]["command"].as_str().is_some_and(crate::readonly::review_ok) {
                     Some("review step")

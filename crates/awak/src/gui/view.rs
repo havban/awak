@@ -481,9 +481,10 @@ impl Gui {
                 R::Closed => ("×", "closed", MUTED),
             };
             let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
-            let label = match (r.state, r.blockers) {
-                (R::WaitingFix, Some((open, total))) if total > 0 => format!("monitoring · {open}/{total} open"),
-                _ => label.to_string(),
+            let (label, color) = match (r.state, r.blockers, &r.hold) {
+                (_, _, Some(_)) => ("needs your OK".to_string(), ORANGE),
+                (R::WaitingFix, Some((open, total)), _) if total > 0 => (format!("monitoring · {open}/{total} open"), color),
+                _ => (label.to_string(), color),
             };
             // The review's chat: waiting on you (a permission, a question)
             // shows as on a workspace card, ringed; at work, what it does.
@@ -512,6 +513,9 @@ impl Gui {
             .size(11.5)
             .wrapping(iced::widget::text::Wrapping::None);
             let mut body = column![top, state].spacing(2);
+            if let Some(why) = &r.hold {
+                body = body.push(text(crate::app::shorten(why, 140)).size(11.5).color(ORANGE));
+            }
             match chat {
                 // Waiting: the label already says so; the line only for what it asks.
                 Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
@@ -541,6 +545,9 @@ impl Gui {
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
             };
             let mut actions = row![card].align_y(Alignment::Center);
+            if r.hold.is_some() {
+                actions = actions.push(small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())));
+            }
             // Finished: can be reviewed again (e.g. after a new push).
             if !matches!(r.state, R::Reviewing | R::WaitingFix) {
                 actions = actions.push(iced::widget::tooltip(

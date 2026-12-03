@@ -276,6 +276,13 @@ enum ReviewCmd {
     },
     /// The rounds not logged in Jira yet, as a report (ends with their ids).
     Report,
+    /// Approving waits for the user's OK (complex, suspicious, sensitive
+    /// data, security): `awak review hold <PR> --reason "<what and where>"`.
+    Hold {
+        url: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
     /// Mark rounds as logged in a Jira ticket: `awak review logged PROJ-1 id1,id2`.
     Logged {
         ticket: String,
@@ -764,6 +771,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                         );
                     }
                 }
+            }
+            ReviewCmd::Hold { url, reason } => {
+                call(json!({"op": "review", "do": "hold", "url": url, "reason": reason})).await?;
+                println!("Held: {url} waits for the user's OK before it is approved. Tell the user what needs their look, then stop.");
             }
             ReviewCmd::Report => {
                 let r = call(json!({"op": "review", "do": "report"})).await?;

@@ -24,12 +24,20 @@ add a Slack or Teams link where the result should be posted too.
     exact chat or thread.
 3.  While the PR waits for fixes, the review shows as **monitoring**, with how
     many blocking comments are still open. awak only reads GitHub, every five
-    minutes; it never runs the review again, so nothing can loop. Once the
-    author has resolved every blocking comment, awak approves the PR, and the
-    chat posts that to the Slack or Teams link, once. A merged or closed PR
-    ends the watch.
+    minutes. Once the author has resolved every blocking comment, the review's
+    chat takes one last look at what changed and approves the PR, posting that
+    to the Slack or Teams link, once. A merged or closed PR ends the watch.
 4.  If the findings were not posted as comments, awak cannot tell when they
     are fixed, and it tells you instead.
+5.  Before any approval, the chat checks whether you must look first: very
+    complex or suspicious changes, sensitive data (secrets, personal or
+    customer data), or any potential security issue. Then it does not
+    approve: the review shows **needs your OK** with the reason, you are
+    notified, and **OK to approve** lets its chat approve and post. Until then
+    awak never allows an approval of that PR by itself.
+6.  An approval dismissed on GitHub (by someone, or by a new push) puts the
+    review back on the list and reviews it again; so does a message in Slack
+    or Teams asking to look again. **↻** in History does it by hand.
 
 When a review's chat needs you (a permission, a question), its row in the
 sidebar gets the orange ring, as any workspace does, and you get a

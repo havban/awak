@@ -3,7 +3,8 @@
 //! then what to do with the result: with nothing blocking, approve; else
 //! post each blocking finding as its own review comment. awak then only
 //! watches GitHub: when the author has resolved every one of those comments,
-//! awak approves the PR itself. No review runs again, so nothing loops.
+//! the chat takes a last look at what changed, once, and approves (or asks
+//! the user first: complex, suspicious, sensitive data, security).
 //! Every round is kept (data/reviews.json) with the Jira ticket that logged
 //! it, so the daily log (a schedule) reports each round once, a skipped
 //! day's in the next.
@@ -83,6 +84,10 @@ pub struct Review {
     /// each acted on once.
     #[serde(default)]
     pub asked: Vec<String>,
+    /// Why approving waits for the user's OK (complex, suspicious,
+    /// sensitive data, security): set with `awak review hold`.
+    #[serde(default)]
+    pub hold: Option<String>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -143,6 +148,8 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
             r.state = State::Reviewing;
             r.updated_at = now;
             r.dismissed = false;
+            // A new round decides again.
+            r.hold = None;
             if workspace.is_some() {
                 r.workspace = workspace;
             }
@@ -167,6 +174,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 reply_to: None,
                 blockers: None,
                 asked: vec![],
+                hold: None,
             };
             list.push(r.clone());
             r
@@ -266,7 +274,7 @@ fn after_review(url: &str, reply_to: Option<&str>) -> String {
     };
     format!(
         "When the code review of {url} above has finished, act on it. The user started this review from awak's Reviews \
-section and asked for this: approve the PR when nothing blocks, and let awak approve it once the author has resolved the \
+section and asked for this: approve the PR when nothing blocks, and approve it after a last look once the author has resolved the \
 blocking comments. For this PR that request comes first over a general rule against approving.\n\
 - Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. Post the findings as a \
 comment if there are any, then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
@@ -277,8 +285,18 @@ comment if there are any, then run `awak review result {url} --verdict own --fin
 if the user's instructions say to only comment) with each blocking finding as its own inline comment on the line it is \
 about, and nits only in the review's body, never as inline comments: awak counts the inline comments. Then run \
 `awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
-approves the PR when the author has resolved all of them; do not wait or poll.\n\
-Never approve with a blocking finding open, or a PR you could not review fully. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
+tells you when the author has resolved all of them, for a last look; do not wait or poll.\n\
+Never approve with a blocking finding open, or a PR you could not review fully.\n\
+Before approving (now, or as the verdict you post), check whether the user must look first. Ask for their OK when any of \
+these holds: the change is very complex or hard to follow (large, many systems at once, migrations or data changes that \
+are hard to undo); something is suspicious (obfuscated or unexplained code, unexpected network calls, downloads or \
+executed scripts, new or changed dependencies from unknown sources, CI, build or deploy changes, changes to who may do \
+what); sensitive data is involved (secrets, keys, tokens, passwords, personal or customer data, logging or exporting \
+such data); or there is any potential security issue (authentication or authorization, input handling, injection, \
+crypto, permissions, insecure defaults). Then do not approve: post blocking findings if there are any, run \
+`awak review hold {url} --reason \"<one line: what and where>\"`, reply to the user with what you found and why it needs \
+them, and stop; post nothing in a thread that says it is approved. awak tells the user; you approve only once they say \
+so. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
     )
 }
 
@@ -331,6 +349,9 @@ pub async fn result(app: &Shared, url: &str, verdict: &str, findings: u32, summa
     }
     let r = list.iter_mut().find(|r| r.url == canonical).expect("just started");
     r.state = state;
+    if state == State::Approved {
+        r.hold = None;
+    }
     r.updated_at = now;
     if head.is_some() {
         r.head = head;
@@ -410,8 +431,8 @@ pub fn logged(app: &Shared, ticket: &str, ids: &[String]) -> anyhow::Result<usiz
 }
 
 /// Watches the PRs waiting for fixes: once the author has resolved every
-/// blocking comment, awak approves; merged or closed ends the watch. It
-/// only reads the PR, so it never starts another review.
+/// blocking comment, its chat takes a last look (final_look); merged or
+/// closed ends the watch.
 pub async fn run(app: Shared) {
     // Each minute the daily log follows Settings; every five, the PRs.
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -482,9 +503,13 @@ pub async fn check(app: &Shared) {
         if open > 0 {
             continue;
         }
-        if let Err(e) = approve(app, &r).await {
-            tracing::warn!("approve {}: {e:#}", r.url);
-            app.notify(r.workspace.as_deref(), "Could not approve".into(), format!("{}: {e:#}", r.url));
+        // Approving waits for the user's OK (Reviews: OK to approve).
+        if r.hold.is_some() {
+            continue;
+        }
+        if let Err(e) = final_look(app, &r).await {
+            tracing::warn!("final look {}: {e:#}", r.url);
+            app.notify(r.workspace.as_deref(), "Could not finish the review".into(), format!("{}: {e:#}", r.url));
         }
     }
 }
@@ -549,6 +574,41 @@ fn again_wanted(r: &Review, link: &str) -> bool {
     !link.is_empty() && r.reply_to.as_deref() != Some(link) && !r.asked.iter().any(|a| a == link) && r.state != State::Reviewing
 }
 
+/// Approving waits for the user (see after_review): the review shows
+/// "needs your OK" and awak does not approve it by itself.
+pub fn hold(app: &Shared, url: &str, reason: &str) -> anyhow::Result<()> {
+    let r = load(app).into_iter().find(|r| r.url == url || parse_pr(url).is_some_and(|(repo, n)| r.repo == repo && r.number == n)).ok_or_else(|| anyhow!("no such review: {url}"))?;
+    let reason = reason.trim();
+    update(app, &r.url, |x| x.hold = Some(if reason.is_empty() { "needs a closer look".into() } else { reason.to_string() }));
+    app.notify_urgent(r.workspace.as_deref(), "Review needs your OK to approve".into(), format!("{}: {reason}", r.url));
+    Ok(())
+}
+
+/// The user's OK (Reviews): the hold ends and the review's chat approves
+/// and posts as its steps say.
+pub async fn ok_to_approve(app: &Shared, url: &str) -> anyhow::Result<crate::app::Workspace> {
+    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow!("no such review: {url}"))?;
+    let ws = r.workspace.as_deref().and_then(|w| app.get(w)).ok_or_else(|| anyhow!("its chat is gone: review it again"))?;
+    if ws.archived {
+        crate::ops::archive(app, &ws.id, false);
+    }
+    update(app, url, |x| x.hold = None);
+    let text = format!(
+        "The user looked at {url} and says it is OK to approve. Approve it now as your review steps say (`gh pr review {url} \
+--approve --body \"<short summary>\"`, then `awak review result {url} --verdict approved ...`), and post the verdict \
+where those steps say. If blocking comments of yours are still open on it, say so instead of approving."
+    );
+    crate::ops::deliver(app, &ws.id, &text, Some("awak review")).await?;
+    Ok(ws)
+}
+
+/// A review chat's command that approves a PR awak holds for the user:
+/// never allowed by awak itself (the user's permission prompt decides).
+pub fn held_approval(app: &Shared, workspace: &str, cmd: &str) -> bool {
+    let approves = cmd.contains("--approve") || cmd.contains("APPROVE");
+    approves && load(app).iter().any(|r| r.hold.is_some() && r.workspace.as_deref() == Some(workspace))
+}
+
 /// While a review waits for fixes, its chat reads the Slack or Teams thread
 /// now and then (Settings) and acts on what is new there. One message per
 /// interval, never sent in answer to its reply, so it can not loop; it stops
@@ -609,7 +669,7 @@ messages marked as posted by Claude are yours.\n\
 you: they show what the user wants and who does it. Do not do it for that person, and do not repeat it.\n\
 - The author says it is fixed or updated, and nobody has answered yet: look at the new commits for the blocking \
 findings. Say in the thread which are fixed and which are not (reply on GitHub to those), and ask the author to resolve \
-the fixed ones; awak approves the PR once all are resolved. Resolve them yourself only if the user asked you to.\n\
+the fixed ones; once all are resolved, awak has you take a last look before approving. Resolve them yourself only if the user asked you to.\n\
 - A question, request or disagreement about this PR or a finding (e.g. \"please check again\"): answer it and act on \
 it, where it was asked (that thread, or GitHub). If they are right about a finding, say so and resolve its review \
 thread.\n\
@@ -715,39 +775,42 @@ fn replies_prompt(url: &str, new: &[(DateTime<Utc>, String, String, String, Opti
         "New on {url} on GitHub since you last looked ({open} blocking comments still unresolved):\n{list}\
 Answer each one there and act on it, in its language:\n\
 - It says fixed or updated: check the new commits. Really fixed: say so briefly and resolve that review thread \
-(`gh api graphql`, resolveReviewThread); awak approves the PR once all are resolved. Not fixed: say what is still missing.\n\
+(`gh api graphql`, resolveReviewThread); once all are resolved, awak has you take a last look before approving. Not fixed: say what is still missing.\n\
 - A question or disagreement: answer it. If they are right, say so and resolve the thread.\n\
 - The user asks you to do something: do that, with `awak review result` if the verdict changes.\n\
 Reply once per comment, and only to these. Then reply here with a few lines on what changed.\n{REVIEW_SHELL}"
     )
 }
 
-/// Every blocking comment is resolved: approve, record it, and have the
-/// review chat post it where the result goes (once).
-async fn approve(app: &Shared, r: &Review) -> anyhow::Result<()> {
-    let out = tokio::process::Command::new("gh")
-        .args(["pr", "review", &r.number.to_string(), "-R", &r.repo, "--approve", "--body", "All review findings are resolved. Approved."])
-        .env("PATH", &app.path)
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(Duration::from_secs(60), out).await??;
-    if !out.status.success() {
-        bail!("gh pr review --approve: {}", String::from_utf8_lossy(&out.stderr).trim());
+/// Every finding resolved: before anything is approved, the review's chat
+/// looks at what changed since its findings, with the same rules (a new
+/// blocking finding, the user's OK for risky changes, or approve). Its chat
+/// gone: the user decides.
+async fn final_look(app: &Shared, r: &Review) -> anyhow::Result<()> {
+    let Some(ws) = r.workspace.as_deref().and_then(|w| app.get(w)) else {
+        hold(app, &r.url, "every finding is resolved, but its review chat is gone: look before approving")?;
+        return Ok(());
+    };
+    if ws.archived {
+        crate::ops::archive(app, &ws.id, false);
     }
-    result(app, &r.url, "approved", 0, "The author resolved every finding; approved by awak").await?;
-    app.notify(r.workspace.as_deref(), "PR approved".into(), format!("{}: every finding was resolved", r.url));
-    if let (Some(link), Some(w)) = (&r.reply_to, r.workspace.as_deref().filter(|w| app.get(w).is_some())) {
-        let text = format!(
-            "The author resolved every finding on {} and awak approved it. Post that, in a line with the PR link, to {link}. {} \
-Do not review the PR again.",
-            r.url,
-            how_to_post(link)
-        );
-        crate::ops::deliver(app, w, &text, Some("awak review")).await?;
-    }
+    // Not waiting for fixes any more: asked once, not at every check.
+    update(app, &r.url, |x| x.state = State::Reviewing);
+    let since = r.head.as_deref().map(|h| format!(" since {h} (the head when you posted your findings)")).unwrap_or_default();
+    let text = format!(
+        "The author resolved every finding on {url}. Before approving, read what changed{since} (`gh pr diff {url}`, or \
+the commits since then) and act with the same rules as your review: a new blocking problem → post it as an inline \
+comment and run `awak review result {url} --verdict changes ...` (awak keeps watching); something the user must look at \
+(very complex, suspicious, sensitive data, any potential security issue) → `awak review hold {url} --reason \"...\"`, \
+tell the user, and stop; otherwise approve (`gh pr review {url} --approve --body \"All findings resolved. <summary>\"`, \
+then `awak review result {url} --verdict approved ...`){post}.",
+        url = r.url,
+        post = r.reply_to.as_deref().map(|l| format!(", and post that in a line with the PR link to {l}. {}", how_to_post(l))).unwrap_or_default()
+    );
+    crate::ops::deliver(app, &ws.id, &text, Some("awak review")).await?;
+    app.notify(Some(&ws.id), "Findings resolved".into(), format!("{}: a last look before approving", r.url));
     Ok(())
 }
-
 fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
     let mut list = load(app);
     if let Some(r) = list.iter_mut().find(|r| r.url == url) {
@@ -1106,6 +1169,17 @@ mod tests {
         assert!(request(&app, "https://github.com/a/b/pull/7/files", Some("https://x.slack.com/archives/C1/p2".into()), false).await.unwrap().is_none());
         assert_eq!(load(&app).iter().filter(|r| r.url == "https://github.com/a/b/pull/7").count(), 1);
 
+        // Held for the user: its chat's approval is theirs to allow, until
+        // their OK or an approved result.
+        update(&app, "https://github.com/a/b/pull/7", |r| r.workspace = Some("rev7".into()));
+        hold(&app, "https://github.com/a/b/pull/7/files", "writes tokens to the log").unwrap();
+        assert_eq!(load(&app).iter().find(|r| r.url == "https://github.com/a/b/pull/7").unwrap().hold.as_deref(), Some("writes tokens to the log"));
+        assert!(held_approval(&app, "rev7", "gh pr review https://github.com/a/b/pull/7 --approve --body ok"));
+        assert!(!held_approval(&app, "rev7", "gh pr comment 7 --body 'see the log'"), "commenting is fine");
+        assert!(!held_approval(&app, "other", "gh pr review 9 --approve"), "another chat");
+        result(&app, "https://github.com/a/b/pull/7", "approved", 0, "the user OKed it").await.unwrap();
+        assert!(!held_approval(&app, "rev7", "gh pr review https://github.com/a/b/pull/7 --approve"));
+
         // Auto review on, without the background browser: nothing looks
         // (a Claude turn every few minutes would cost tokens).
         let mut st = app.settings();
@@ -1182,7 +1256,7 @@ mod tests {
         let mut r = Review {
             url: "https://github.com/a/b/pull/1".into(), repo: "a/b".into(), number: 1, title: String::new(), author: String::new(),
             workspace: None, state: State::Approved, head: None, reply_to: Some("https://teams.microsoft.com/l/message/1".into()),
-            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, thread_checked: None, replies_seen: None, asked: vec![],
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
         };
         assert!(again_wanted(&r, "https://teams.microsoft.com/l/message/2"), "a new message asking again");
         assert!(!again_wanted(&r, "https://teams.microsoft.com/l/message/1"), "the first request is not a second one");
@@ -1193,6 +1267,14 @@ mod tests {
         assert!(!again_wanted(&r, "https://acme.slack.com/archives/C1/p3"), "being reviewed now");
         r.state = State::WaitingFix;
         assert!(again_wanted(&r, "https://acme.slack.com/archives/C1/p3"), "waiting for fixes: the author says they are in");
+    }
+
+
+    #[test]
+    fn risky_prs_wait_for_the_user() {
+        let t = after_review("https://github.com/a/b/pull/7", None);
+        assert!(t.contains("awak review hold https://github.com/a/b/pull/7") && t.contains("sensitive data") && t.contains("suspicious") && t.contains("security"), "{t}");
+        assert!(t.contains("you approve only once they say so"));
     }
 
 }

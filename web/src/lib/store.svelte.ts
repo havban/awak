@@ -224,6 +224,7 @@ export interface Review {
   reply_to: string | null
   /** Blocking comments still unresolved, of how many. */
   blockers: [number, number] | null
+  hold?: string | null
   rounds: { id: string; verdict: string; findings: number; summary: string; logged_in: string | null }[]
 }
 

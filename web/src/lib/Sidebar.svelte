@@ -59,7 +59,7 @@
   const reviewChats = $derived(s.workspaces.filter((w) => w.review && !w.archived && !s.reviews.some((r) => r.workspace === w.id && !r.dismissed)))
   let reviewUrl = $state<string | null>(null)
   let reviewReply = $state('')
-  const reviewLabel = (r: Review) => (r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open` : REVIEW_STATE[r.state][1])
+  const reviewLabel = (r: Review) => r.hold ? 'needs your OK' : ((r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open` : REVIEW_STATE[r.state][1]))
   const REVIEW_STATE: Record<Review['state'], [string, string]> = {
     reviewing: ['●', 'reviewing'],
     waiting_fix: ['◌', 'monitoring'],
@@ -246,15 +246,19 @@
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
             <span class="grow"></span>
             {#if w && w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-            <span class="rstate {asks ? 'asks' : r.state}">{asks && w ? statusLabel(w) : reviewLabel(r)}</span>
+            <span class="rstate {asks || r.hold ? 'asks' : r.state}">{asks && w ? statusLabel(w) : reviewLabel(r)}</span>
           </div>
           {#if r.title || r.author}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
+          {#if r.hold}<div class="sub waiting">{r.hold}</div>{/if}
           {#if w && (w.status === 'working' || (w.status === 'waiting' && w.activity))}
             <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
           {:else if problemOf(w)}
             <div class="sub error">{problemOf(w)}</div>
           {/if}
         </button>
+        {#if r.hold}
+          <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
+        {/if}
         {#if r.state !== 'reviewing' && r.state !== 'waiting_fix'}
           <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
         {/if}
