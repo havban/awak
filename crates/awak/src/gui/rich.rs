@@ -109,8 +109,56 @@ pub fn format(s: &Sty, _: &Theme) -> highlighter::Format<Font> {
     highlighter::Format { color, font }
 }
 
+/// A code review's findings printed as a JSON block ([{file, line,
+/// summary, failure_scenario, severity}]) as a short numbered list instead:
+/// the raw block filled the window.
+pub fn findings(md: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut rest = md;
+    let mut changed = false;
+    while let Some(i) = rest.find("```") {
+        let after = &rest[i + 3..];
+        let Some(nl) = after.find('\n') else { break };
+        let lang = after[..nl].trim();
+        let Some(end) = after[nl..].find("\n```") else { break };
+        let body = &after[nl + 1..nl + end];
+        let close = i + 3 + nl + end + 4;
+        let list: Option<Vec<serde_json::Value>> = (lang.is_empty() || lang == "json").then(|| serde_json::from_str(body.trim()).ok()).flatten();
+        match list.filter(|l| !l.is_empty() && l.iter().all(|f| f["summary"].is_string())) {
+            Some(list) => {
+                out.push_str(&rest[..i]);
+                out.push_str(&format!("**{} finding{}**\n\n", list.len(), if list.len() == 1 { "" } else { "s" }));
+                for (n, f) in list.iter().enumerate() {
+                    let s = |k: &str| f[k].as_str().unwrap_or("").trim().replace('\n', " ");
+                    let at = match (s("file"), f["line"].as_u64()) {
+                        (file, _) if file.is_empty() => String::new(),
+                        (file, Some(l)) => format!("`{file}:{l}`"),
+                        (file, None) => format!("`{file}`"),
+                    };
+                    let sev = s("severity");
+                    let sev = if sev.is_empty() { String::new() } else { format!("**{sev}**") };
+                    let head = [sev, at].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                    out.push_str(&if head.is_empty() { format!("{}. {}\n\n", n + 1, s("summary")) } else { format!("{}. {head}\n\n   {}\n\n", n + 1, s("summary")) });
+                    if !s("failure_scenario").is_empty() {
+                        out.push_str(&format!("   *When:* {}\n\n", s("failure_scenario")));
+                    }
+                }
+                changed = true;
+            }
+            None => out.push_str(&rest[..close.min(rest.len())]),
+        }
+        rest = &rest[close.min(rest.len())..];
+    }
+    if !changed {
+        return std::borrow::Cow::Borrowed(md);
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 /// Markdown → (text, spans per line, link URLs).
 pub fn render(md: &str) -> (String, Spans, Vec<String>) {
+    let md = &*findings(md);
     let mut out = Out::default();
     let mut urls: Vec<String> = vec![];
     let mut lists: Vec<Option<u64>> = vec![];
@@ -491,6 +539,19 @@ mod tests {
         assert_eq!(styled(&text, &spans, Sty::Bold), ["must"]);
         assert_eq!(styled(&text, &spans, Sty::Code), ["plan.json", "  fn main() {}"]);
         assert_eq!(styled(&text, &spans, Sty::Link(0)), ["a link"]);
+    }
+
+    #[test]
+    fn findings_as_a_list() {
+        let md = "The PR is your own.\n\n```json\n[\n  {\"file\": \"tool/ccsw\", \"line\": 203, \"summary\": \"Worktree sessions are not compacted.\", \"failure_scenario\": \"`ccsw run -w feat` hits the limit.\", \"severity\": \"important\"},\n  {\"file\": \"tool/ccsw\", \"summary\": \"A decode error can crash it.\"}\n]\n```\n\nDone.";
+        let out = findings(md);
+        assert!(out.starts_with("The PR is your own.\n\n**2 findings**"), "{out}");
+        assert!(out.contains("1. **important** · `tool/ccsw:203`\n\n   Worktree sessions are not compacted.\n\n   *When:* `ccsw run -w feat` hits the limit."), "{out}");
+        assert!(out.contains("2. `tool/ccsw`\n\n   A decode error") && out.ends_with("Done."), "{out}");
+        let (text, _, _) = render(md);
+        assert!(!text.contains("\"summary\"") && text.contains("Worktree sessions"), "{text}");
+        let code = "```json\n{\"a\": 1}\n```";
+        assert_eq!(findings(code), code, "other JSON stays as it is");
     }
 
     #[test]

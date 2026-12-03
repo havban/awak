@@ -30,8 +30,30 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   node.replaceWith(a)
 })
 
+/** A code review's findings printed as a JSON block ([{file, line, summary,
+ * failure_scenario, severity}]) as a short numbered list (as gui/rich.rs). */
+export function findings(text: string): string {
+  return text.replace(/```(json)?[ \t]*\n([\s\S]*?)\n```/g, (block, _lang, body) => {
+    let list: any
+    try {
+      list = JSON.parse(body.trim())
+    } catch {
+      return block
+    }
+    if (!Array.isArray(list) || !list.length || !list.every((f) => f && typeof f.summary === 'string')) return block
+    const one = (v: any) => String(v ?? '').trim().replace(/\n/g, ' ')
+    const items = list.map((f: any, n: number) => {
+      const at = one(f.file) ? '`' + one(f.file) + (f.line ? `:${f.line}` : '') + '`' : ''
+      const head = [one(f.severity) ? `**${one(f.severity)}**` : '', at].filter(Boolean).join(' · ')
+      const when = one(f.failure_scenario) ? `\n\n   *When:* ${one(f.failure_scenario)}` : ''
+      return head ? `${n + 1}. ${head}\n\n   ${one(f.summary)}${when}` : `${n + 1}. ${one(f.summary)}${when}`
+    })
+    return `**${list.length} finding${list.length === 1 ? '' : 's'}**\n\n${items.join('\n\n')}`
+  })
+}
+
 export function md(text: string): string {
-  return DOMPurify.sanitize(marked.parse(text, { async: false }) as string)
+  return DOMPurify.sanitize(marked.parse(findings(text), { async: false }) as string)
 }
 
 /** One-line description of a tool call. */
