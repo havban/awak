@@ -17,7 +17,9 @@ PLOYIN=${PLOYIN:-ployin}
 rm -rf "$OUT"
 mkdir -p "$OUT/v$VERSION" "$OUT/img"
 gh release download "$TAG" --dir "$OUT/v$VERSION" --pattern 'awak-*'
-(cd "$OUT/v$VERSION" && chmod +x awak-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
+# The Teams extension: also at a link that stays the same.
+[ -f "$OUT/v$VERSION/awak-teams-extension.zip" ] && cp "$OUT/v$VERSION/awak-teams-extension.zip" "$OUT/"
+(cd "$OUT/v$VERSION" && chmod +x awak-$VERSION-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
 cp install.sh icon.svg "$OUT/"
 cp img/*.png "$OUT/img/"
 # Docs pages (made by docs.py from docs/*.md), without their templates.
