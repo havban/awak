@@ -2,8 +2,8 @@
 //! (crates/awak/extension/) keeps a pinned Teams tab of its own there and
 //! asks awak, on 127.0.0.1 only, what to do in it (read a page, type a
 //! reply, click a button). awak hands out jobs and waits for the answers;
-//! no AI, and nothing leaves the computer. With `teams_extension` on,
-//! browser.rs sends Teams work here instead of to the hidden Chrome.
+//! no AI, and nothing leaves the computer. browser.rs sends all Teams work
+//! here; the hidden Chrome is only for other sites.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -147,10 +147,14 @@ pub async fn serve(app: Shared) {
     }
 }
 
-/// Writes the extension's files to `<data>/chrome-extension` (for Chrome's
-/// "Load unpacked") and returns the folder.
+/// Writes the extension's files to ~/Downloads/awak-teams-extension (Chrome's
+/// "Load unpacked" cannot easily reach ~/Library) and returns the folder.
 pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
-    let dir = app.data.join("chrome-extension");
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let dir = match home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()) {
+        Some(d) => d.join("awak-teams-extension"),
+        None => app.data.join("chrome-extension"),
+    };
     std::fs::create_dir_all(&dir)?;
     for (name, body) in FILES {
         std::fs::write(dir.join(name), body)?;

@@ -59,10 +59,6 @@ fn host(url: &str) -> String {
 /// The DevTools port of the running browser, starting it (and copying the
 /// profile, the first time) if needed.
 async fn port(app: &Shared) -> anyhow::Result<u16> {
-    // One Chrome per profile: not while the sign-in window has it.
-    if SIGNING_IN.load(std::sync::atomic::Ordering::Relaxed) {
-        bail!("the Teams sign-in window is open: close it once you are signed in, and awak checks Teams again");
-    }
     let mut b = app.browser.lock().await;
     if let Some(c) = b.child.as_mut()
         && c.try_wait()?.is_none()
@@ -145,82 +141,6 @@ fn use_own_profile(app: &Shared) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sign in…: the background browser's profile in a Chrome window the user
-/// can see, on Teams and Slack, to sign in there once. The hidden one is
-/// stopped meanwhile (one Chrome per profile); it starts again on the next
-/// look, with those sign-ins. No copy of the user's own Chrome profile.
-pub async fn sign_in_window(app: &Shared) -> anyhow::Result<()> {
-    if SIGNING_IN.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        bail!("the Teams sign-in window is open already");
-    }
-    stop(app).await;
-    if let Err(e) = use_own_profile(app) {
-        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
-        return Err(e);
-    }
-    let Some(chrome) = chrome() else {
-        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
-        bail!("Chrome is not installed here (set AWAK_CHROME to its program)");
-    };
-    let dir = app.data.join("browser");
-    let child = tokio::process::Command::new(&chrome)
-        .arg(format!("--user-data-dir={}", dir.display()))
-        .args(["--profile-directory=Default", "--no-first-run", "--no-default-browser-check", "--new-window", "--use-mock-keychain"])
-        // To see when its last window closes (on a Mac Chrome keeps running).
-        .args(["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"])
-        .args(["--disable-background-networking", "--disable-component-update", "--disable-features=MacAppCodeSignClone"])
-        .arg("https://teams.microsoft.com/v2/")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
-            bail!("opening Chrome ({}): {e}", chrome.display());
-        }
-    };
-    // Closed: the hidden browser may have the profile again, and Teams is
-    // looked at once more at once, so the status says signed in. On a Mac
-    // Chrome keeps running when its last window closes, so its windows are
-    // watched (DevTools), and it is quit when none is left.
-    let app = app.clone();
-    let _ = std::fs::remove_file(dir.join("DevToolsActivePort"));
-    tokio::spawn(async move {
-        let mut port = None;
-        let mut empty = 0;
-        loop {
-            tokio::select! {
-                _ = child.wait() => break,
-                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-            }
-            if port.is_none() {
-                port = std::fs::read_to_string(dir.join("DevToolsActivePort")).ok().and_then(|s| s.lines().next()?.trim().parse::<u16>().ok());
-                continue;
-            }
-            let list: Option<Value> = match reqwest::get(format!("http://127.0.0.1:{}/json/list", port.unwrap())).await {
-                Ok(r) => r.json().await.ok(),
-                Err(_) => break,
-            };
-            let pages = list.as_ref().and_then(Value::as_array).map(|l| l.iter().filter(|t| t["type"] == "page").count()).unwrap_or(0);
-            empty = if pages == 0 { empty + 1 } else { 0 };
-            if empty >= 2 {
-                let _ = child.kill().await;
-                break;
-            }
-        }
-        SIGNING_IN.store(false, std::sync::atomic::Ordering::Relaxed);
-        for w in crate::pagewatch::load(&app).into_iter().filter(|w| w.kind.is_none()) {
-            crate::pagewatch::check_now(&app, &w.workspace);
-        }
-    });
-    Ok(())
-}
-
-/// The sign-in window is open (it has the profile).
-static SIGNING_IN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Who has the profile open (Chrome's SingletonLock: "host-pid"): a hidden
 /// Chrome left by an earlier awak (it can outlive an update's restart) is
 /// closed; the sign-in window is left open, and said so. Without this,
@@ -262,13 +182,6 @@ fn user_agent(chrome: &Path) -> Option<String> {
     let version = said.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))?;
     let os = if cfg!(target_os = "macos") { "Macintosh; Intel Mac OS X 10_15_7" } else { "X11; Linux x86_64" };
     Some(format!("Mozilla/5.0 ({os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"))
-}
-
-/// Stops the browser (awak quitting, or the sign-in window taking over).
-pub async fn stop(app: &Shared) {
-    if let Some(mut c) = app.browser.lock().await.child.take() {
-        let _ = c.kill().await;
-    }
 }
 
 /// The page tab's DevTools connection.
@@ -364,9 +277,9 @@ pub fn signed_out(text: &str) -> bool {
     text.contains("[awak: the background browser is not signed in here") || text.contains("[awak: the Teams tab awak uses in Chrome")
 }
 
-/// Teams goes to the Chrome extension (ext.rs) when that is on.
-fn via_ext(app: &Shared, url: &str) -> bool {
-    app.settings().teams_extension && is_teams(url)
+/// Teams always goes to the Chrome extension (ext.rs).
+fn via_ext(url: &str) -> bool {
+    is_teams(url)
 }
 
 /// The page agents last opened is the extension's Teams tab, so typing and
@@ -387,7 +300,7 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     if is_slack(url) {
         bail!("Slack goes through the Slack connector (its MCP tools, e.g. slack_read_thread), not the browser: read and post there");
     }
-    let ext = via_ext(app, url);
+    let ext = via_ext(url);
     EXT_PAGE.store(ext, std::sync::atomic::Ordering::Relaxed);
     if ext {
         let r = crate::ext::ask(json!({"kind": "read", "url": url}), Duration::from_secs(wait_secs.max(45) + 30)).await?;
@@ -406,7 +319,7 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
 /// ready with run), as typed keys, so editors like Teams' see it; then
 /// Enter if `send`. Returns the page's text after.
 pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<String> {
-    if app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+    if EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
         let r = crate::ext::ask(json!({"kind": "type", "text": text, "send": send}), Duration::from_secs(40)).await?;
         return Ok(format!("{} {} characters.\n\n{}", if send { "Typed and sent" } else { "Typed (not sent)" }, text.chars().count(), ext_page(&r)));
     }
@@ -446,7 +359,7 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 /// left alone. `prepare` runs first (e.g. a click on Teams' Activity).
 /// Read by awak itself: no AI.
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
-    if via_ext(app, url) {
+    if via_ext(url) {
         step(app, format!("Asking the Teams tab in Chrome to read {}…", host(url)));
         let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some()}), Duration::from_secs(wait_secs.max(45) + 40)).await?;
         return Ok(ext_page(&r));
@@ -538,14 +451,13 @@ If you do not have those tools, tell the user to restart this chat (⋯ → Stop
 /// read once (no AI). (name, signed in, what was wrong).
 pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     let mut out = vec![];
-    if app.settings().teams_extension && !crate::ext::connected() {
+    if !crate::ext::connected() {
         step(app, "Waiting for the Chrome extension…");
         return vec![("Teams".into(), false, "the awak for Teams extension is not connected: open Chrome, and check the extension has awak's token (Settings → Slack and Teams → Get the extension)".into())];
     }
     for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {
         out.push(match snapshot(app, url, None, 20).await {
-            Ok(t) if signed_out(&t) && app.settings().teams_extension => (name.to_string(), false, "not signed in: sign in to Teams in the pinned awak tab in Chrome".to_string()),
-            Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: press Sign in… (Settings → Slack and Teams)".to_string()),
+            Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: sign in to Teams in the pinned awak tab in Chrome".to_string()),
             Ok(_) => (name.to_string(), true, String::new()),
             Err(e) => (name.to_string(), false, e.to_string()),
         });
@@ -555,8 +467,8 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
 
 /// Clicks what is named `target` (its label or text) in the Teams tab the
 /// extension keeps, then returns the page's text.
-pub async fn click(app: &Shared, target: &str) -> anyhow::Result<String> {
-    if !(app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed)) {
+pub async fn click(target: &str) -> anyhow::Result<String> {
+    if !(EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed)) {
         bail!("browser_click is for Teams through the Chrome extension (open a Teams link first); elsewhere use browser_run");
     }
     let r = crate::ext::ask(json!({"kind": "click", "target": target}), Duration::from_secs(40)).await?;
@@ -566,7 +478,7 @@ pub async fn click(app: &Shared, target: &str) -> anyhow::Result<String> {
 /// Runs JavaScript in the page that is open (to click a chat, scroll up for
 /// older messages, expand a thread), then returns its result and the text.
 pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<String> {
-    if app.settings().teams_extension && EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+    if EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
         bail!("Teams here goes through the Chrome extension, which cannot run JavaScript: use browser_click (a button's or item's name, e.g. \"Reply\") and browser_type (finds the reply box itself)");
     }
     let port = port(app).await?;
@@ -609,38 +521,6 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ua = user_agent(&fake).unwrap();
         assert!(ua.contains("Chrome/156.0.8078.47 Safari/537.36") && !ua.contains("Headless"), "{ua}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// While the sign-in window is open the hidden browser waits (one
-    /// Chrome per profile); when it closes, Teams is looked at again.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_sign_in_window_has_the_profile_until_it_closes() {
-        let dir = std::env::temp_dir().join(format!("awak-signin-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // A "Chrome" window open for a moment.
-        let fake = dir.join("chrome");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 1\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
-        // SAFETY: only this test reads AWAK_CHROME.
-        unsafe { std::env::set_var("AWAK_CHROME", &fake) };
-        crate::pagewatch::set(&app, crate::pagewatch::PageWatch {
-            id: "t".into(), workspace: "inbox".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(),
-            prepare: None, prompt: String::new(), every: 5, next: Some(chrono::Utc::now() + chrono::Duration::minutes(5)), seen: vec![],
-            started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false,
-        });
-        sign_in_window(&app).await.unwrap();
-        assert!(sign_in_window(&app).await.is_err(), "one window at a time");
-        assert_eq!(std::fs::read_to_string(app.data.join("browser/awak-profile")).unwrap(), OWN, "its own profile");
-        let busy = port(&app).await.unwrap_err().to_string();
-        assert!(busy.contains("sign-in window is open"), "{busy}");
-        tokio::time::sleep(Duration::from_millis(1800)).await;
-        assert!(!SIGNING_IN.load(std::sync::atomic::Ordering::Relaxed), "closed");
-        assert!(crate::pagewatch::load(&app).iter().all(|w| w.next.is_none()), "looked at again at once");
-        unsafe { std::env::remove_var("AWAK_CHROME") };
         let _ = std::fs::remove_dir_all(&dir);
     }
 

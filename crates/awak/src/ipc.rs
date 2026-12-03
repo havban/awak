@@ -129,11 +129,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 tools.push(json!({"name": "search"}));
             }
             if app.settings().background_browser {
-                tools.push(json!({"name": "browser_open", "description": "Open a link in awak's background browser (a copy of the user's Chrome profile, signed in to Teams and other sites) and return the page's visible text.",
+                tools.push(json!({"name": "browser_open", "description": "Open a link and return the page's visible text. Teams links open in awak's pinned Teams tab in the user's Chrome (its extension, signed in); other sites in awak's hidden browser.",
                     "inputSchema": {"type": "object", "properties": {
                         "url": {"type": "string", "description": "https:// link, e.g. https://teams.microsoft.com/v2/ or a message's link"},
                         "wait_seconds": {"type": "integer", "description": "How long to let the page load (default 15)"}}, "required": ["url"]}}));
-                tools.push(json!({"name": "browser_type", "description": "Type text into what has focus in the background browser's page (a reply box you focused with browser_run), as real key presses; new lines become Shift+Enter. send: true presses Enter afterwards to send it. Post only in the conversation the user's link points to, once.",
+                tools.push(json!({"name": "browser_type", "description": "Type text into the open page's reply box (in Teams it finds the box itself; click Reply first with browser_click); new lines become line breaks. send: true presses Enter afterwards to send it. Post only in the conversation the user's link points to, once.",
                     "inputSchema": {"type": "object", "properties": {
                         "text": {"type": "string", "description": "The message"},
                         "send": {"type": "boolean", "description": "Press Enter to send it (default false: check the box first with browser_run)"}}, "required": ["text"]}}));
@@ -142,7 +142,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                         "js": {"type": "string", "description": "An expression or async function body, e.g. document.querySelector('[title=\"Lee\"]').click()"},
                         "wait_seconds": {"type": "integer", "description": "How long to let the page settle after (default 5)"}}, "required": ["js"]}}));
             }
-            if app.settings().background_browser && app.settings().teams_extension {
+            if app.settings().background_browser {
                 tools.push(json!({"name": "browser_click", "description": "Teams (through the Chrome extension): click the button, tab or item with this name (its label or text, e.g. \"Reply\", \"Activity\", a chat's name), then return the page's text.",
                     "inputSchema": {"type": "object", "properties": {
                         "target": {"type": "string", "description": "What to click, by its visible name or label"}}, "required": ["target"]}}));
@@ -255,7 +255,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
         "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
-        "browser_click" => Ok(json!(crate::browser::click(app, need("target")?).await?)),
+        "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

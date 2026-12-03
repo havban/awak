@@ -348,25 +348,6 @@ impl Gui {
         .into()
     }
 
-    /// Code reviews, apart from the crew and the workspaces: each PR with
-    /// where it stands (a click opens the chat reviewing it), a box for a new
-    /// one, and the daily log's chat. Finished ones over three days old fold.
-    /// Teams signed in in awak's browser: (yes, why not, when), from the last
-    /// Test or the inbox's last look, whichever is newer; None: not known.
-    fn teams_state(&self) -> Option<(bool, String, chrono::DateTime<chrono::Utc>)> {
-        let from_watch = self.watches.iter().find(|w| w.name == "Teams Activity").and_then(|w| {
-            let at = w.last?;
-            Some(match &w.problem {
-                Some(p) => (false, p.clone(), at),
-                None => (true, String::new(), at),
-            })
-        });
-        match (self.connections.get("Teams").cloned(), from_watch) {
-            (Some(a), Some(b)) => Some(if a.2 >= b.2 { a } else { b }),
-            (a, b) => a.or(b),
-        }
-    }
-
     /// Slack and Teams: signed in (green), not (red), unknown (grey), from
     /// the last Test or the inbox's last look, whichever is newer.
     fn connections_row(&self) -> Element<'_, Msg> {
@@ -413,12 +394,8 @@ impl Gui {
             )
         };
         let chips = row![slack, chip("Teams", "Teams Activity"), space().width(Length::Fill), test].spacing(4).align_y(Alignment::Center);
-        // Teams not signed in in awak's browser: offer the sign-in right here.
-        let ext = self.app.settings().teams_extension;
-        let teams_out = browser
-            && !ext
-            && (self.connections.get("Teams").is_some_and(|c| !c.0 && c.1.contains("not signed in"))
-                || self.watches.iter().any(|w| w.name == "Teams Activity" && w.problem.as_deref().is_some_and(|p| p.contains("not signed in"))));
+        // The extension not connected: say how, right here.
+        let teams_out = browser && !crate::ext::connected();
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
         // Testing: what it is doing, step by step.
         if self.testing_connections && !self.browser_step.is_empty() {
@@ -426,7 +403,7 @@ impl Gui {
         }
         if teams_out {
             col = col.push(
-                row![text("Teams needs a sign-in in awak's browser").size(11.5).color(ORANGE).width(Length::Fill), small("Sign in…", "primary", Msg::BrowserSignIn)]
+                row![text("Teams: the Chrome extension is not connected").size(11.5).color(ORANGE).width(Length::Fill), small("Get the extension…", "primary", Msg::GetExtension)]
                     .spacing(6)
                     .align_y(Alignment::Center),
             );
@@ -2487,32 +2464,16 @@ impl Gui {
         ]
         .spacing(8);
         let chat_apps = column![
-            head("Slack and Teams", "Read by awak itself in a hidden browser: looking costs no tokens"),
-            check(s.background_browser, "Background browser", SettingsField::BackgroundBrowser),
-            note("A hidden Chrome of awak's own for Teams, signed in once with Sign in…. Agents read and post in Teams there, not in your Chrome. Slack goes through its connector."),
-            check(s.teams_extension, "Teams through the Chrome extension", SettingsField::TeamsExtension),
-            note("Instead of the hidden Chrome: the awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks. It talks only to awak on this computer."),
-            if s.teams_extension {
+            head("Slack and Teams", "Teams through the Chrome extension, Slack through its connector"),
+            check(s.background_browser, "Read Teams with the Chrome extension", SettingsField::BackgroundBrowser),
+            note("The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks only to awak on this computer."),
+            {
                 let (dot, said) = if crate::ext::connected() { (GREEN, "Extension connected") } else { (ORANGE, "Extension not connected yet") };
                 row![
                     text(format!("● {said}")).size(12.5).color(dot),
                     small("Get the extension…", "primary", Msg::GetExtension),
                     small("Copy token", "ghost", Msg::CopyExtToken),
                 ]
-            } else {
-                // Signed in: say so; the button only when a sign-in is needed.
-                match self.teams_state() {
-                Some((true, _, at)) => row![
-                    text(format!("✓ Signed in to Teams (checked {})", at.with_timezone(&chrono::Local).format("%H:%M"))).size(13).color(GREEN),
-                    button(text("Sign in again").size(12)).padding([1, 6]).style(btn("ghost")).on_press(Msg::BrowserSignIn),
-                ],
-                Some((false, why, _)) if why.contains("window is open") => row![text("The Teams sign-in window is open: close it once you are signed in.").size(12.5).color(ORANGE)],
-                Some((false, _, _)) => row![
-                    small("Sign in…", "primary", Msg::BrowserSignIn),
-                    text("Not signed in to Teams: sign in once in the window it opens, then close it.").size(12).color(ORANGE),
-                ],
-                None => row![small("Sign in…", "primary", Msg::BrowserSignIn), muted("Opens its window on Teams: sign in once, then close it.").size(12)],
-                }
             }
             .spacing(8)
             .align_y(Alignment::Center)

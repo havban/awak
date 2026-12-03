@@ -243,18 +243,12 @@ async fn look(app: &Shared, w: &PageWatch) {
         Ok(t) if crate::browser::signed_out(t) => {
             // Where it ended up says why (a login page, an unsupported browser).
             let at = t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>();
-            let fix = if app.settings().teams_extension { "Sign in to Teams in the pinned awak tab in Chrome" } else { "Press Sign in… (Settings → Slack and Teams) and sign in there once" };
-            Some(format!("{}: not signed in (at {at}). {fix}", w.name))
+            Some(format!("{}: not signed in (at {at}). Sign in to Teams in the pinned awak tab in Chrome", w.name))
         }
         // Read, but next to nothing there (still loading, or a blank page):
         // not "watching" in green while nothing is seen.
         Ok(t) if w.kind.is_none() && lines(t).len() < 2 => {
-            let fix = if app.settings().teams_extension {
-                "Teams may still be loading in the pinned awak tab in Chrome: Check now again"
-            } else {
-                "Teams may still be loading, or not signed in: Check now again, or Sign in…. If it keeps happening, switch to Settings → Teams through the Chrome extension (it uses your Chrome's sign-in)"
-            };
-            Some(format!("{}: the page came back nearly empty (at {}). {fix}", w.name, t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>()))
+            Some(format!("{}: the page came back nearly empty (at {}). Teams may still be loading in the pinned awak tab in Chrome: Check now again", w.name, t.lines().nth(1).unwrap_or("").chars().take(90).collect::<String>()))
         }
         Ok(_) => None,
     };

@@ -83,14 +83,6 @@
     location.reload()
   }
   /** Teams signed in in awak's browser, from the inbox's last look. */
-  const teams = $derived.by(() => {
-    const w = s.watches.find((x) => x.name === 'Teams Activity' && x.last)
-    return w ? { ok: !w.problem, at: Date.parse(w.last!), open: !!w.problem?.includes('window is open') } : null
-  })
-  async function teamsSignIn() {
-    const r = await run(api<any>('POST', '/api/browser/sign-in', {}))
-    if (r !== undefined) toast({ ws: null, title: 'Teams', body: 'Sign in to Teams in the Chrome window that opened on the machine awak runs on, then close it.' })
-  }
 </script>
 
 {#snippet opt(label: string, note: string)}
@@ -219,23 +211,9 @@
 
     <section class="card">
       <h3>Slack and Teams</h3>
-      <p class="muted small">Read by awak itself in a hidden browser: looking costs no tokens.</p>
-      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Background browser', 'A hidden Chrome of awak\'s own for Teams, on the machine awak runs on, signed in once with Sign in…. Agents read and post in Teams there. Slack goes through its connector.')}</label>
-      <label class="check"><input type="checkbox" bind:checked={f.teams_extension} onchange={() => { if (f.teams_extension) f.background_browser = true }} />{@render opt('Teams through the Chrome extension', 'Instead of the hidden Chrome: the awak for Teams extension keeps a pinned Teams tab in your Chrome and does there what awak asks. It works with the awak running on the same computer as that Chrome; get it from the desktop app (Settings → Slack and Teams → Get the extension).')}</label>
-      <!-- Signed in: say so; the button only when a sign-in is needed. -->
-      <div class="row sub">
-        {#if f.teams_extension}
-          <span class="small muted">Teams is read in the extension's pinned tab in your Chrome; sign in to Teams there.</span>
-        {:else if teams?.open}
-          <span class="small bad">The Teams sign-in window is open: close it once you are signed in.</span>
-        {:else if teams?.ok}
-          <span class="small ok">✓ Signed in to Teams (checked {new Date(teams.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})</span>
-          <button type="button" class="small ghost" onclick={teamsSignIn}>Sign in again</button>
-        {:else}
-          <button type="button" class="small primary" onclick={teamsSignIn}>Sign in…</button>
-          <span class="small" class:bad={teams && !teams.ok} class:muted={!teams}>{teams && !teams.ok ? 'Not signed in to Teams: sign in once in the window it opens, then close it.' : 'Opens its window on Teams: sign in once, then close it.'}</span>
-        {/if}
-      </div>
+      <p class="muted small">Teams through the Chrome extension, Slack through its connector.</p>
+      <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Read Teams with the Chrome extension', 'The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks to the awak on the same computer as that Chrome.')}</label>
+      <div class="row sub"><a class="small" href="https://awak.ployin.dev/awak-teams-extension.zip" download>Download the extension</a><span class="small muted">Unzip, then in Chrome: chrome://extensions → Developer mode → Load unpacked. Paste awak's token in its options.</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
       <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
       <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>

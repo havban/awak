@@ -158,7 +158,6 @@ export interface Settings {
   review_account: string
   chrome_in_chats: boolean
   background_browser: boolean
-  teams_extension: boolean
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

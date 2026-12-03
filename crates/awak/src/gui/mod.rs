@@ -124,7 +124,6 @@ pub enum Msg {
     /// Look at a chat's watched pages now.
     WatchNow(String),
     /// Open the background browser's window to sign in to Teams and Slack.
-    BrowserSignIn,
     GetExtension,
     CopyExtToken,
     /// Hand a job to another crew member (its menu).
@@ -572,7 +571,6 @@ pub enum SettingsField {
     ReviewAccount(String),
     ChromeInChats(bool),
     BackgroundBrowser(bool),
-    TeamsExtension(bool),
     SlackWithTeams(bool),
     WorkerModel(String),
     IdleStop(u32),
@@ -1581,11 +1579,6 @@ impl Gui {
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
-                    SettingsField::TeamsExtension(on) => {
-                        s.teams_extension = on;
-                        // Reading Teams at all needs the browser setting.
-                        s.background_browser |= on;
-                    }
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -2324,7 +2317,7 @@ impl Gui {
                     Ok(dir) => {
                         let _ = open::that_detached(&dir);
                         format!(
-                            "The extension is in {}. In Chrome: open chrome://extensions, turn on Developer mode, Load unpacked, pick that folder. Then Copy token here and paste it in the extension's options.",
+                            "The extension is in {} (opened in Finder). In Chrome: open chrome://extensions, turn on Developer mode, Load unpacked, pick that folder. Then Copy token here and paste it in the extension's options.",
                             dir.display()
                         )
                     }
@@ -2336,15 +2329,6 @@ impl Gui {
                     Ok(t) => iced::clipboard::write(t).chain(Task::done(Msg::Toast("Token copied: paste it in the extension's options (its icon → Token → Save).".into()))),
                     Err(e) => Task::done(Msg::Toast(e.to_string())),
                 };
-            }
-            Msg::BrowserSignIn => {
-                let app = self.app.clone();
-                return Task::perform(async move { crate::browser::sign_in_window(&app).await.map_err(|e| e.to_string()) }, |r| {
-                    Msg::Toast(match r {
-                        Ok(()) => "Sign in to Teams and Slack in the Chrome window that opened, then close it. The hidden browser uses those sign-ins from then on.".into(),
-                        Err(e) => e,
-                    })
-                });
             }
             Msg::MoveJob(job, to) => {
                 self.job_menu = None;
