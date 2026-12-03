@@ -112,8 +112,13 @@ async function settled(tabId, all, wait) {
 async function run(job) {
   const tab = await teamsTab()
   if (job.kind === 'read') {
-    // Go there (unless there already), and for Activity open it.
-    if (job.url && !(tab.url || '').startsWith(job.url)) await chrome.tabs.update(tab.id, { url: job.url })
+    // Go there (unless there already), and for Activity open it. Teams
+    // moves its home to another address (teams.cloud.microsoft): for the
+    // home, any Teams page will do; reloading it each look would be slow.
+    const home = (u) => /^https:\/\/[^/]+\/(v2\/?)?(\?.*)?$/.test(u)
+    const teams = (u) => /^https:\/\/(teams\.microsoft\.com|teams\.cloud\.microsoft|teams\.live\.com)\//.test(u || '')
+    const there = (tab.url || '').startsWith(job.url) || (home(job.url) && teams(tab.url) && !/login|oauth/i.test(tab.url))
+    if (job.url && !there) await chrome.tabs.update(tab.id, { url: job.url })
     await settled(tab.id, false, 45)
     if (job.activity) {
       await inTab(tab.id, () => {
