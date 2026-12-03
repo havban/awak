@@ -4,7 +4,7 @@
 <div id="msgs"><p>Lee: Could you take a look at PR #540 before the release? It changes the payment retry logic and the timeout handling for the checkout service, so it needs a careful review.</p>
 <p>Budi: I resolved all nine review findings and pushed the fixes. The tests pass on CI and the staging deploy is green, so please approve when you have a moment. Thanks a lot for the quick turnaround.</p></div>
 <button aria-label="Reply" onclick="document.getElementById('box').hidden=false">Reply</button>
-<div id="box" hidden><div contenteditable="true" role="textbox" id="ed"></div><button data-tid="newMessageCommands-send" onclick="if(document.getElementById('ed').innerText.includes('DROPME'))return;const p=document.createElement('p');p.textContent='Me: '+document.getElementById('ed').innerText;document.getElementById('msgs').append(p);document.getElementById('ed').innerHTML=''">Send</button></div>
+<div id="box" hidden><div contenteditable="true" role="textbox" id="ed"></div><input type="file" id="file" hidden onchange="for (const f of this.files) { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📎 ' + f.name + ' (' + f.size + ' bytes)'; document.getElementById('box').prepend(c) }"><button data-tid="newMessageCommands-send" onclick="if(document.getElementById('ed').innerText.includes('DROPME'))return;const p=document.createElement('p');p.textContent='Me: '+document.getElementById('ed').innerText;document.getElementById('msgs').append(p);document.getElementById('ed').innerHTML=''">Send</button></div>
 </div>
 <aside id="feed" hidden>Lee mentioned you in Release thread: please review PR #540</aside>
 <script>

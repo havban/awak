@@ -473,6 +473,40 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     out
 }
 
+/// Attaches a file to the reply box open in the Teams tab (click Reply
+/// first); sent with the next browser_type send. Up to 20 MB.
+pub async fn attach(path: &str) -> anyhow::Result<String> {
+    if !EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+        bail!("browser_attach is for Teams through the Chrome extension: open the Teams link first, and click Reply");
+    }
+    let p = std::path::Path::new(path);
+    let bytes = std::fs::read(p).map_err(|e| anyhow!("reading {path}: {e}"))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        bail!("{path} is over 20 MB: share a link to it instead");
+    }
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "txt" | "md" | "log" => "text/plain",
+        "html" => "text/html",
+        "zip" => "application/zip",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    };
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let r = crate::ext::ask(json!({"kind": "attach", "name": name, "mime": mime, "data": data}), Duration::from_secs(200)).await?;
+    Ok(format!("Attached {name} to the reply box (it goes with your next browser_type send).\n\n{}", ext_page(&r)))
+}
+
 /// Reconnect Teams: the extension closes its Teams tab, opens a new one and
 /// waits until Teams has loaded (stuck on "We're setting things up", or
 /// sending into nowhere); then the Teams watches look again.

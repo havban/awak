@@ -2,7 +2,7 @@
 // starts it): a fake Teams page stands in for teams.microsoft.com.
 import { chromium } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 const [ext, data, bin] = process.argv.slice(2)
 const html = readFileSync(new URL('./fake-teams.html', import.meta.url), 'utf8')
 const token = readFileSync(`${data}/web-token`, 'utf8').trim()
@@ -63,6 +63,12 @@ check(stuck.includes('nine review findings'), 'stuck loading: reloaded, then rea
 await tool('browser_click', { target: 'Reply' })
 const lost = await tool('browser_type', { text: 'DROPME please', send: true })
 check(lost.startsWith('ERROR') && lost.includes('Do not send it again'), 'a send that does not show is reported')
+// A file to the reply box.
+writeFileSync(`${data}/gcp-cost-dashboard.json`, '{"daily": 6.7}')
+await tool('browser_open', { url: 'https://teams.microsoft.com/v2/', wait_seconds: 5 })
+await tool('browser_click', { target: 'Reply' })
+const att = await tool('browser_attach', { path: `${data}/gcp-cost-dashboard.json` })
+check(att.startsWith('Attached gcp-cost-dashboard.json') && att.includes('14 bytes'), 'browser_attach: the file in the reply box: ' + att.slice(0, 120))
 // An editor that takes only a paste: the text still goes in, and is sent.
 await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/paste-only', wait_seconds: 5 })
 await tool('browser_click', { target: 'Reply' })

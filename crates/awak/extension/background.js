@@ -270,6 +270,60 @@ async function run(job) {
     }
     return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
   }
+  if (job.kind === 'attach') {
+    tab = await healthy(tab, tab.url)
+    // A file into the open reply box: Teams' own file input, else as a
+    // paste, else dropped on the box; then it must show as attached.
+    const r = await inTab(
+      tab.id,
+      async (name, mime, b64) => {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+        const file = new File([bytes], name, { type: mime })
+        const shown = () => {
+          const boxes = [...document.querySelectorAll('[contenteditable="true"]')]
+          const area = boxes.length ? boxes[boxes.length - 1].closest('form, [role="group"], [data-tid*="compose" i], [data-tid*="message" i]') || document.body : document.body
+          return area.innerText.includes(name) || document.body.innerText.includes(name)
+        }
+        const before = document.body.innerText.split(name).length
+        const added = () => document.body.innerText.split(name).length > before
+        const dt = () => {
+          const d = new DataTransfer()
+          d.items.add(file)
+          return d
+        }
+        const boxes = [...document.querySelectorAll('[contenteditable="true"][role="textbox"], [contenteditable="true"]')].filter((e) => e.offsetParent !== null)
+        const box = boxes.pop()
+        const inputs = [...document.querySelectorAll('input[type="file"]')]
+        const ways = [
+          () => {
+            const input = inputs.pop()
+            if (!input) return
+            input.files = dt().files
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            input.dispatchEvent(new Event('change', { bubbles: true }))
+          },
+          () => box && box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt(), bubbles: true, cancelable: true })),
+          () => {
+            if (!box) return
+            const d = dt()
+            for (const t of ['dragenter', 'dragover', 'drop']) box.dispatchEvent(new DragEvent(t, { dataTransfer: d, bubbles: true, cancelable: true }))
+          },
+        ]
+        for (const way of ways) {
+          way()
+          for (let i = 0; i < 10; i++) {
+            await new Promise((r) => setTimeout(r, 500))
+            if (added() && shown()) return { ok: true }
+          }
+        }
+        return { ok: false, error: `could not attach ${name}: Teams did not take it (click Reply first, so the reply box is open)` }
+      },
+      [job.name, job.mime || 'application/octet-stream', job.data],
+      'MAIN',
+    )
+    const p = await settled(tab.id, false, 3)
+    return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
+  }
   if (job.kind === 'click') {
     tab = await healthy(tab, tab.url)
     const r = await inTab(

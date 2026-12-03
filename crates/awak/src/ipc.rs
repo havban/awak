@@ -145,6 +145,9 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             if app.settings().background_browser {
                 tools.push(json!({"name": "browser_reset", "description": "Teams: start over with a new Teams tab in the user's Chrome (awak's own, through its extension), when Teams is stuck (\"We're setting things up for you\", a page that does not load, a message that does not go). Then open your link again.",
                     "inputSchema": {"type": "object", "properties": {}}}));
+                tools.push(json!({"name": "browser_attach", "description": "Teams: attach a file (its path on this computer) to the open reply box. Click Reply first; it is sent with your next browser_type send: true. Up to 20 MB.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "path": {"type": "string", "description": "The file's full path"}}, "required": ["path"]}}));
                 tools.push(json!({"name": "browser_click", "description": "Teams (through the Chrome extension): click the button, tab or item with this name (its label or text, e.g. \"Reply\", \"Activity\", a chat's name), then return the page's text.",
                     "inputSchema": {"type": "object", "properties": {
                         "target": {"type": "string", "description": "What to click, by its visible name or label"}}, "required": ["target"]}}));
@@ -265,6 +268,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
         "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
         "browser_reset" => Ok(json!(crate::browser::reset_teams(app).await?)),
+        "browser_attach" => Ok(json!(crate::browser::attach(need("path")?).await?)),
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

@@ -917,9 +917,9 @@ query with identifiers, error messages, file names or a few distinctive words.",
                 }
                 Ok(json!({"tools": tools}))
             }
-            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset")) => {
+            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach")) => {
                 let a = &req["params"]["arguments"];
-                let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "text": a["text"], "send": a["send"], "target": a["target"], "wait": a["wait_seconds"], "workspace": me()})).await;
+                let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "text": a["text"], "send": a["send"], "target": a["target"], "path": a["path"], "wait": a["wait_seconds"], "workspace": me()})).await;
                 Ok(match r {
                     Ok(v) => json!({"content": [{"type": "text", "text": v.as_str().unwrap_or("")}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": format!("background browser: {e}")}], "isError": true}),
