@@ -2527,9 +2527,15 @@ impl Gui {
                 let app = self.app.clone();
                 return Task::batch([
                     Task::done(Msg::Toast("Reconnecting Teams: a new Teams tab in Chrome…".into())),
-                    Task::perform(async move { crate::browser::reset_teams(&app).await.map_err(|e| e.to_string()) }, |r| {
+                    Task::perform(
+                        async move {
+                            let r = crate::browser::reset_teams(&app).await.map_err(|e| e.to_string());
+                            let status = crate::browser::teams_status().await.ok();
+                            (r, status)
+                        },
+                        |(r, status)| {
                         Msg::Toast(match r {
-                            Ok(_) => "Teams reconnected: a new Teams tab, loaded.".into(),
+                            Ok(_) => format!("Teams reconnected. {}", status.unwrap_or_default()),
                             Err(e) => format!("Could not reconnect Teams: {e}"),
                         })
                     }),

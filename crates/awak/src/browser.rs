@@ -470,10 +470,17 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     }
     for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {
         out.push(match snapshot(app, url, None, 20).await {
-            Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: sign in to Teams in the pinned awak tab in Chrome".to_string()),
+            Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: sign in to Teams in awak's Teams tab in Chrome".to_string()),
             Ok(_) => (name.to_string(), true, String::new()),
             Err(e) => (name.to_string(), false, e.to_string()),
         });
+    // How awak's Teams tab looks (for the step line, and why it failed).
+    if let Ok(line) = teams_status().await {
+        step(app, line.clone());
+        if let Some(t) = out.iter_mut().find(|t| t.0 == "Teams" && !t.1) {
+            t.2 = format!("{} ({line})", t.2);
+        }
+    }
     }
     out
 }
@@ -534,6 +541,35 @@ pub async fn attach(path: &str) -> anyhow::Result<String> {
     Ok(format!("Attached {name} to the reply box (it goes with your next browser_type send).\n\n{}", ext_page(&r)))
 }
 
+/// What awak's Teams tab in Chrome shows (the extension's status job), in a
+/// line: where it is, how far Teams got, whether posting can sign in.
+pub async fn teams_status() -> anyhow::Result<String> {
+    let r = crate::ext::ask(json!({"kind": "status"}), Duration::from_secs(30)).await?;
+    Ok(status_line(&r))
+}
+
+fn status_line(r: &Value) -> String {
+    if r["tab"] == "none" {
+        return "Teams tab: not open yet (it opens with the next Teams step)".into();
+    }
+    if let Some(e) = r["error"].as_str() {
+        return format!("Teams tab: cannot read it ({e})");
+    }
+    let state = if r["splash"] == true {
+        "stuck on \"We're setting things up for you\"".to_string()
+    } else if r["textLength"].as_u64().unwrap_or(0) < 300 {
+        format!("nearly empty (at {})", r["url"].as_str().unwrap_or("?"))
+    } else {
+        "loaded".to_string()
+    };
+    let posting = if r["hookAuth"] == true || r["storedAuth"] == true { "found" } else { "not found yet" };
+    format!(
+        "Teams {}: {state}; {}; sign-in for posting {posting}",
+        if r["tab"] == "own window" { "window" } else { "tab" },
+        if r["visibility"] == "visible" { "shown" } else { "in the background" }
+    )
+}
+
 /// Reconnect Teams: the extension closes its Teams tab, opens a new one and
 /// waits until Teams has loaded (stuck on "We're setting things up", or
 /// sending into nowhere); then the Teams watches look again.
@@ -543,6 +579,9 @@ pub async fn reset_teams(app: &Shared) -> anyhow::Result<String> {
     step(app, "");
     let r = r?;
     EXT_PAGE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(s) = teams_status().await {
+        step(app, s);
+    }
     for w in crate::pagewatch::load(app).into_iter().filter(|w| is_teams(&w.url)) {
         crate::pagewatch::check_now(app, &w.workspace);
     }
@@ -616,4 +655,14 @@ mod tests {
         let long = "a".repeat(MAX_TEXT + 10) + "NEWEST";
         assert!(shape("t", "u", &long).ends_with("NEWEST"), "the end (newest messages) is kept");
     }
+
+    #[test]
+    fn says_how_the_teams_tab_looks() {
+        let stuck = status_line(&json!({"tab": "tab", "splash": true, "visibility": "hidden", "textLength": 34, "hookAuth": false, "storedAuth": false}));
+        assert_eq!(stuck, "Teams tab: stuck on \"We're setting things up for you\"; in the background; sign-in for posting not found yet");
+        let ok = status_line(&json!({"tab": "own window", "splash": false, "visibility": "visible", "textLength": 5000, "hookAuth": true}));
+        assert!(ok.starts_with("Teams window: loaded; shown; sign-in for posting found"), "{ok}");
+        assert!(status_line(&json!({"tab": "none"})).contains("not open yet"));
+    }
+
 }

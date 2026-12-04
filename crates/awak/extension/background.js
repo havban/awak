@@ -91,14 +91,46 @@ async function teamsTab() {
 }
 
 // A new Teams tab in place of the old one (stuck, or Reconnect).
-async function freshTab(url) {
+async function freshTab(url, ownWindow = false) {
   const { tabId } = await chrome.storage.session.get('tabId')
   if (tabId) await chrome.tabs.remove(tabId).catch(() => {})
-  const t = await chrome.tabs.create({ url: url || 'https://teams.microsoft.com/v2/', active: false, pinned: true })
+  let t
+  if (ownWindow) {
+    // A window of its own, not focused: Chrome slows background tabs down
+    // so much that Teams can stall on its loading screen; a shown window is
+    // not slowed (keep it open, not minimized).
+    const w = await chrome.windows.create({ url: url || 'https://teams.microsoft.com/v2/', focused: false, width: 520, height: 640, type: 'normal' })
+    t = w.tabs[0]
+  } else {
+    t = await chrome.tabs.create({ url: url || 'https://teams.microsoft.com/v2/', active: false, pinned: true })
+  }
   await chrome.tabs.update(t.id, { autoDiscardable: false }).catch(() => {})
   await chrome.storage.session.set({ tabId: t.id })
   await navigated(t.id)
   return t
+}
+
+// Whether the tab is alone in a window of its own (not a background tab).
+async function inOwnWindow(tab) {
+  const tabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => [])
+  return tabs.length === 1
+}
+
+// What awak's Teams tab shows, for awak's status line and error messages.
+async function status() {
+  const { tabId } = await chrome.storage.session.get('tabId')
+  const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null
+  if (!tab) return { ok: true, tab: 'none' }
+  const own = await inOwnWindow(tab)
+  const page = await inTab(tab.id, () => {
+    const t = document.body ? document.body.innerText : ''
+    let auth = false
+    for (const st of [localStorage, sessionStorage]) {
+      for (let i = 0; i < st.length && !auth; i++) auth = /skype/i.test((st.key(i) || '') + (st.getItem(st.key(i)) || '').slice(0, 300))
+    }
+    return { url: location.href, title: document.title, visibility: document.visibilityState, splash: /setting things up|loading microsoft teams|getting things ready/i.test(t), textLength: t.length, hook: !!window.__awakChat, hookAuth: !!(window.__awakChat && window.__awakChat.auth), storedAuth: auth }
+  }, [], 'MAIN').catch((e) => ({ error: String(e && e.message ? e.message : e) }))
+  return { ok: true, tab: own ? 'own window' : 'tab', discarded: !!tab.discarded, status: tab.status, ...page }
 }
 
 // Teams' loading screen ("We're setting things up for you…"): not Teams yet.
@@ -134,14 +166,21 @@ async function waitLoaded(tabId, secs) {
 // a new tab on the same page. Throws if even that one is stuck.
 async function healthy(tab, url) {
   if (await waitLoaded(tab.id, 15)) return tab
-  await say('Teams was stuck loading: reloading its tab.')
+  // A background tab: into a window of its own (not slowed down), reloaded.
+  if (!(await inOwnWindow(tab))) {
+    await say('Teams was stuck loading in a background tab: moving it to a window of its own.')
+    await chrome.windows.create({ tabId: tab.id, focused: false, width: 520, height: 640, type: 'normal' }).catch(() => {})
+  } else {
+    await say('Teams was stuck loading: reloading it.')
+  }
   await chrome.tabs.reload(tab.id, { bypassCache: true })
   await navigated(tab.id)
   if (await waitLoaded(tab.id, 45)) return tab
-  await say('Teams was still stuck: opening a new tab for it.')
-  const t = await freshTab(url)
+  await say('Teams was still stuck: a new Teams window.')
+  const t = await freshTab(url, true)
   if (await waitLoaded(t.id, 60)) return t
-  throw new Error("Teams does not finish loading in awak's tab (it stays on its loading screen); press Reconnect Teams in awak, or check that tab in Chrome (sign in?)")
+  const s = await status()
+  throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}). Check that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
 }
 
 async function inTab(tabId, func, args = [], world = 'ISOLATED') {
@@ -240,8 +279,10 @@ async function postDirect(conversation, text) {
 
 async function run(job) {
   let tab = await teamsTab()
+  if (job.kind === 'status') return await status()
   if (job.kind === 'reset') {
-    tab = await freshTab('https://teams.microsoft.com/v2/')
+    // A window of its own from the start (a pinned background tab can stall).
+    tab = await freshTab('https://teams.microsoft.com/v2/', true)
     tab = await healthy(tab, 'https://teams.microsoft.com/v2/')
     return { ok: true, ...(await settled(tab.id, false, 5)) }
   }
