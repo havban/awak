@@ -234,5 +234,9 @@ You may use, study, share and change it; if you distribute it, changed or not, y
 pass on the same freedoms with its source. Bundled third-party code keeps its own
 license (`vendor/iced_term`: MIT).
 
+The plugin library (`crates/awak-plugin`) and the example plugins
+(`examples/plugins/`) are under the MIT license (their `LICENSE` files), so
+plugins can be written and shared under any license.
+
 `awak install` and `awak update` send one anonymous download event (versions, OS,
 a random install id); `AWAK_NO_TRACKING=1` turns that off. Nothing else is sent.

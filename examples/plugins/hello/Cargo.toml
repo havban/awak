@@ -2,7 +2,7 @@
 name = "awak-hello-plugin"
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "An awak plugin showing every extension point: a page, a sidebar section, settings, a tool, an event and a timer"
 
 [[bin]]
