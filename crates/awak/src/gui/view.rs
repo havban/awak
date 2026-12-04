@@ -2167,6 +2167,17 @@ impl Gui {
                     .push(text_input("job title", &title).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style))
                     .push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5))
                     .push(muted(format!("{}: {}", if r.acked { "Posted in the thread already" } else { "Then posted in the thread" }, crate::app::shorten(&r.text, 200))).size(12));
+                // Or no job: the user's own answer, posted instead.
+                let alt = self.reply_alts.get(&r.id).cloned().unwrap_or_default();
+                let aid = r.id.clone();
+                card = card.push(
+                    row![
+                        text_input("Or answer it yourself instead (no job)…", &alt).on_input(move |t| Msg::ReplyAlt(aid.clone(), t)).size(13.5).style(input_style),
+                        small("Send my answer", "", Msg::ReplyAnswer(r.id.clone())),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
                 card = card.push(
                     row![
                         pick_list(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))
@@ -2647,6 +2658,8 @@ impl Gui {
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            check(s.inbox_remote_control, "Inbox on your phone (Remote Control)", SettingsField::InboxRemoteControl),
+            note("Talk to the inbox chat from the Claude app on your phone: ask what came in, or have it add or steer jobs. Needs tmux."),
             check(s.slack_with_teams, "Check Slack together with Teams", SettingsField::SlackWithTeams),
             note("Each time Teams is checked, Slack is too, through its connector (a short Claude turn each time)."),
             if s.slack_with_teams {

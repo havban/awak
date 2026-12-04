@@ -858,7 +858,7 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
 }
 
 pub const INBOX_SCHEDULE: &str = "Slack and Teams inbox";
-const INBOX_CHAT: &str = "inbox";
+pub const INBOX_CHAT: &str = "inbox";
 
 /// Settings: Slack and Teams are checked now and then (one chat, one
 /// check) for PR reviews asked of the user, each started as a review
@@ -875,6 +875,16 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
         return Ok(());
     }
     let ws = inbox_chat(app).await?;
+    // Reachable from the phone (Settings): Remote Control, once it is idle.
+    if s.inbox_remote_control && !ws.remote_control && matches!(ws.status, crate::app::Status::Idle | crate::app::Status::Stopped) && ws.pending.is_empty() {
+        if crate::term::available() {
+            if let Err(e) = crate::ops::to_phone(app, &ws.id).await {
+                tracing::warn!("inbox Remote Control: {e:#}");
+            }
+        } else if !NEEDS_TMUX_TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            app.notify(Some(&ws.id), "The inbox needs tmux for Remote Control".into(), "Install tmux (macOS: brew install tmux) to talk to the inbox from the Claude app on your phone.".into());
+        }
+    }
     // With the background browser, awak looks at Teams' and Slack's
     // Activity itself (no AI) and wakes the inbox chat only with what is
     // new; without it, the chat looks on a schedule.
@@ -927,6 +937,7 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     Ok(())
 }
 
+static NEEDS_TMUX_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static NEEDS_BROWSER_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const TEAMS_ACTIVITY: &str = "Teams Activity";
@@ -1216,6 +1227,8 @@ mod tests {
         // (a Claude turn every few minutes would cost tokens).
         let mut st = app.settings();
         st.review_inbox = true;
+        // Remote Control (tmux) for the inbox is tried elsewhere, not here.
+        st.inbox_remote_control = false;
         st.auto_reply = true;
         app.save_settings(st.clone());
         ensure_inbox(&app).await.unwrap();

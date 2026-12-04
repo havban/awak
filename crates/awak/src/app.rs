@@ -350,6 +350,9 @@ pub struct Settings {
     pub backup_folder: String,
     /// Hours between automatic backups (0: none).
     pub backup_hours: u32,
+    /// The inbox chat runs with Claude's Remote Control, so the user can
+    /// talk to it from the Claude app on their phone (needs tmux).
+    pub inbox_remote_control: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
     /// Agents read Teams (and other sites the user is signed in to) in a
@@ -401,6 +404,7 @@ impl Default for Settings {
             slack_with_teams: true,
             backup_folder: String::new(),
             backup_hours: 24,
+            inbox_remote_control: true,
         }
     }
 }
@@ -1012,6 +1016,17 @@ impl App {
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
+        // The inbox: the user also talks to it from their phone (Remote
+        // Control) to run the rest of their work from there.
+        let crew = if w.name == crate::review::INBOX_CHAT {
+            crew + "The user also talks to you from their phone (Claude's Remote Control). Besides the Slack and Teams \
+checks, do what they ask about their other work through awak: `awak list` (every chat and its state), `awak job list` \
+(every crew member's board), `awak job add --crew <name> \"<title>\" \"<what to do>\"` (a new job), `awak send <chat> \
+\"<message>\"` (tell a chat or job what to do next), `awak read <chat>` (its latest replies), `awak posts` (what was \
+posted in Slack and Teams). Answer them briefly, as on a phone.\n\n"
+        } else {
+            crew
+        };
         crew + &format!(
             "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
 this app at their Photos, Documents, Desktop and Downloads. Search the workspace folder, or the exact folder you need.\n\n\

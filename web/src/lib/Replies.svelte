@@ -12,6 +12,13 @@
   const posts = $derived(s.posts.filter((p) => !postsOf || p.app === postsOf).slice().reverse().slice(0, 200))
   let edits = $state<Record<string, string>>({})
   let crewOf = $state<Record<string, string>>({})
+  let alts = $state<Record<string, string>>({})
+  async function answer(r: Reply) {
+    const text = (alts[r.id] ?? '').trim()
+    if (!text) return
+    const ok = await run(api('POST', `/api/replies/${r.id}/answer`, { text }))
+    if (ok !== undefined) delete alts[r.id]
+  }
   const crews = $derived(s.crews.filter((c) => !c.archived_at))
   async function setAnswers(on: boolean) {
     if (!s.settings) return
@@ -67,6 +74,8 @@
         <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" />
         <div class="msg">{r.job.prompt}</div>
         <div class="msg">{r.acked ? "Posted in the thread already" : "Then posted in the thread"}: {r.text}</div>
+        <!-- Or no job: the user's own answer, posted instead. -->
+        <div class="row"><input class="grow" value={alts[r.id] ?? ''} oninput={(e) => (alts[r.id] = (e.target as HTMLInputElement).value)} placeholder="Or answer it yourself instead (no job)…" /><button class="small" disabled={!(alts[r.id] ?? '').trim()} onclick={() => answer(r)}>Send my answer</button></div>
         <div class="row">
           <select value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
             {#each crews as c}<option value={c.name}>{c.name}</option>{/each}

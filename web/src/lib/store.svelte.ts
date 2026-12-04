@@ -157,6 +157,7 @@ export interface Settings {
   slack_with_teams: boolean
   backup_folder: string
   backup_hours: number
+  inbox_remote_control: boolean
   review_account: string
   chrome_in_chats: boolean
   background_browser: boolean

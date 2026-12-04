@@ -217,6 +217,24 @@ pub async fn approve(app: &Shared, id: &str, text: Option<String>) -> anyhow::Re
     Ok(r)
 }
 
+/// The user answers a job request themselves instead: their text is posted
+/// in the thread (with the Claude line added if missing) and no job is made.
+pub async fn answer_instead(app: &Shared, id: &str, text: &str) -> anyhow::Result<Reply> {
+    let text = text.trim();
+    if text.is_empty() {
+        bail!("write the answer first");
+    }
+    let text = if text.contains("Posted by Claude") { text.to_string() } else { format!("{text}\n🤖 Posted by Claude on my behalf") };
+    update(app, id, |r| {
+        r.job = None;
+        r.acked = false;
+        if r.state == State::Sent {
+            r.state = State::Pending;
+        }
+    })?;
+    approve(app, id, Some(text)).await
+}
+
 /// The user turns a job request into a job for `crew` (with their edits to
 /// its title and what to do): added to that crew member's board, and the
 /// acknowledgement posted in the thread.
@@ -399,6 +417,12 @@ mod tests {
             message: "any open feedback in the CI channel?".into(), text: "On it.".into(), job: Some("Open CI feedback".into()), job_prompt: Some("List the open threads.".into()), ..Default::default() }).unwrap();
         let r = sent(&app, &r.id, None).unwrap();
         assert!(r.acked && r.state == State::Pending && r.job.as_ref().unwrap().id.is_none(), "the job request is still there: {r:?}");
+        // Or the user answers it themselves: no job, their text to be posted.
+        let (other, _) = draft(&app, Draft { link: "https://acme.slack.com/archives/C1/p3".into(), app: "slack".into(), kind: "channel".into(), from: "Lee".into(),
+            message: "is the nightly scaled down?".into(), text: "On it.".into(), job: Some("Check the nightly".into()), job_prompt: Some("Look.".into()), ..Default::default() }).unwrap();
+        let _ = answer_instead(&app, &other.id, "Yes, by the 22:00 cron; it is back at 06:00.").await;
+        let o = load(&app).into_iter().find(|x| x.id == other.id).unwrap();
+        assert!(o.job.is_none() && o.state == State::Sending && o.text.starts_with("Yes, by the 22:00 cron") && o.text.contains("Posted by Claude"), "{o:?}");
         let r = make_job_only(&app, &r.id, "Akira", None, None).unwrap();
         let job = crate::crew::jobs_of(&app, &c.id).into_iter().find(|j| Some(&j.id) == r.job.as_ref().unwrap().id.as_ref()).unwrap();
         assert!(job.pinned && job.jira.as_deref() == Some("PROJ"), "in the sidebar, with a ticket: {job:?}");

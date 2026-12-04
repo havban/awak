@@ -227,6 +227,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/job", post(reply_job))
+        .route("/api/replies/{id}/answer", post(reply_answer))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
         .route("/api/jobs/{id}", delete(job_delete))
@@ -948,6 +949,12 @@ async fn review_dismiss(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Re
 #[derive(Deserialize)]
 struct ReplySend {
     text: Option<String>,
+}
+
+/// A job request answered by the user instead (no job).
+async fn reply_answer(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplySend>) -> Res<Json<Value>> {
+    let r = crate::replies::answer_instead(&web.app, &id, b.text.as_deref().unwrap_or("")).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 
 /// An auto reply approved (with the user's edits): the inbox chat posts it.

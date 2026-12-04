@@ -118,6 +118,9 @@ pub enum Msg {
     AutoReply(bool),
     ReplyEdit(String, String),
     ReplySend(String),
+    /// A job request answered by the user instead (their text), no job.
+    ReplyAlt(String, String),
+    ReplyAnswer(String),
     ReplyDiscard(String),
     AutoSendAnswers(bool),
     AutoJobCrew(String),
@@ -591,6 +594,7 @@ pub enum SettingsField {
     BackgroundBrowser(bool),
     SlackWithTeams(bool),
     BackupFolder(String),
+    InboxRemoteControl(bool),
     BackupHours(String),
     WorkerModel(String),
     IdleStop(u32),
@@ -738,6 +742,8 @@ pub struct Gui {
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
+    /// Answers typed instead of a job request's job, by reply id.
+    pub reply_alts: HashMap<String, String>,
     /// Everything agents posted in Slack and Teams (Replies → Posted).
     pub posts: Vec<crate::posts::Post>,
     /// Replies → Posted: "", "slack" or "teams".
@@ -926,6 +932,7 @@ impl Gui {
             show_archived_ws: false,
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
+            reply_alts: HashMap::new(),
             posts: crate::posts::load(&app),
             posts_filter: String::new(),
             watches: crate::pagewatch::load(&app),
@@ -1676,6 +1683,7 @@ impl Gui {
                     SettingsField::ReviewInbox(on) => s.review_inbox = on,
                     SettingsField::SlackWithTeams(on) => s.slack_with_teams = on,
                     SettingsField::BackupFolder(v) => s.backup_folder = v,
+                    SettingsField::InboxRemoteControl(on) => s.inbox_remote_control = on,
                     SettingsField::BackupHours(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.backup_hours = n;
@@ -2547,6 +2555,23 @@ impl Gui {
             }
             Msg::ReplyEdit(id, t) => {
                 self.reply_edits.insert(id, t);
+            }
+            Msg::ReplyAlt(id, t) => {
+                self.reply_alts.insert(id, t);
+            }
+            Msg::ReplyAnswer(id) => {
+                let text = self.reply_alts.get(&id).cloned().unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Task::done(Msg::Toast("Write your answer first.".into()));
+                }
+                self.reply_alts.remove(&id);
+                let app = self.app.clone();
+                return Task::perform(async move { crate::replies::answer_instead(&app, &id, &text).await.map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok(_) => "Your answer goes in the thread now (no job).".into(),
+                        Err(e) => e,
+                    })
+                });
             }
             Msg::ReplySend(id) => {
                 let (app, text) = (self.app.clone(), self.reply_edits.remove(&id));
