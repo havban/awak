@@ -145,7 +145,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             if app.settings().background_browser {
                 tools.push(json!({"name": "browser_reset", "description": "Teams: start over with a new Teams tab in the user's Chrome (awak's own, through its extension), when Teams is stuck (\"We're setting things up for you\", a page that does not load, a message that does not go). Then open your link again.",
                     "inputSchema": {"type": "object", "properties": {}}}));
-                tools.push(json!({"name": "browser_post", "description": "Teams: post a message where a Teams link points (a message's link: its thread; a chat's link: the chat), in one step, the way to post in Teams. Optionally with a file (its path). Returns how it went; if it says it was not posted, do not post again: tell the user.",
+                tools.push(json!({"name": "browser_post", "description": "Teams: post a message where a Teams link points (a message's link: a reply in its thread; a channel's link: a new post in that channel; a chat's link: the chat), in one step, the way to post in Teams. Names are plain text (no @mention ping yet). Optionally with a file (its path). Returns how it went; if it says it was not posted, do not post again: tell the user.",
                     "inputSchema": {"type": "object", "properties": {
                         "url": {"type": "string", "description": "The Teams link of the message (or chat) to answer in"},
                         "text": {"type": "string", "description": "The message; new lines are kept"},

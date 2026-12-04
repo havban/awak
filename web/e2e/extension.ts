@@ -19,6 +19,11 @@ const teams = Bun.serve({
   async fetch(req) {
     const u = new URL(req.url)
     // Teams' message service: what awak posts directly.
+    // The activity feed, as Teams' message service returns it.
+    if (u.pathname.includes('/api/chatsvc/') && u.pathname.includes('notifications') && req.method === 'GET') {
+      const activity = { activityType: 'mention', sourceThreadId: '19:ci@thread.tacv2', sourceMessageId: '1796300000001', sourceReplyChainId: '1796300000000', sourceUserImDisplayName: 'Lee', sourceThreadTopic: 'ci-builds', messagePreview: 'can you review PR 241?', activityTimestamp: '2026-12-04T11:19:00Z' }
+      return Response.json({ messages: [{ properties: { activity: JSON.stringify(activity) } }] })
+    }
     if (u.pathname.includes('/api/chatsvc/') && req.method === 'POST') {
       if (u.pathname.includes('nodirect')) return new Response('no', { status: 403 })
       posts.push({ path: decodeURIComponent(u.pathname), auth: req.headers.get('authentication') ?? '', body: await req.json() })
@@ -87,6 +92,9 @@ const thread = 'https://teams.microsoft.com/l/message/19:abc@thread.skype/179629
 const posted = await tool('browser_post', { url: thread, text: 'Review: changes requested.\n🤖 Posted by Claude on my behalf' })
 const p0 = posts.at(-1)
 check(posted.startsWith('Posted (posted directly)') && !!p0 && p0.path.endsWith('/v1/users/ME/conversations/19:abc@thread.skype;messageid=1796293294966/messages') && p0.auth === 'skypetoken=eyJfake.token.sig' && p0.body.content.includes('<p>Review: changes requested.</p>'), 'browser_post: posted directly into the thread: ' + posted.slice(0, 80) + ' ' + JSON.stringify(p0 ?? {}).slice(0, 160))
+// A channel's link: a new post in that channel.
+const newPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g&tenantId=t', text: 'Review request: PR 241' })
+check(newPost.includes('new post in the channel') && posts.at(-1)!.path.endsWith('/conversations/19:abc@thread.tacv2/messages'), 'browser_post: a new post from a channel link: ' + newPost.slice(0, 90))
 // The service says no: typed in the page instead, and still sent.
 const typedPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:nodirect@thread.skype/5?parentMessageId=5', text: 'Fallback reply' })
 check(typedPost.startsWith('Posted (typed and sent in the page)'), 'browser_post: typed when the direct call fails: ' + typedPost.slice(0, 100))
@@ -101,4 +109,6 @@ let w: any
 // The test's own tool calls hold the Teams tab (as a chat's turn would) for 90 s after the last one.
 for (let i = 0; i < 60 && !w?.last; i++) { await new Promise((r) => setTimeout(r, 3000)); w = (await api('/api/state')).watches?.find((x: any) => x.name === 'Teams Activity') }
 check(!!w?.last && !w.problem && w.started, 'Activity watch looked, no problem: ' + JSON.stringify({ last: w?.last, problem: w?.problem, started: w?.started }))
+const seenLink = (w?.seen ?? []).some((l: string) => l.includes('— link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/1796300000001?parentMessageId=1796300000000'))
+check(seenLink, 'Activity from the message service, each item with its real link: ' + JSON.stringify(w?.seen ?? []).slice(0, 200))
 mcp.kill(); await ctx.close(); teams.stop(true)

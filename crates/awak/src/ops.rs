@@ -668,8 +668,9 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
         }
         "prompt" => {
             if let Some(t) = p["prompt"].as_str() {
-                // Prompts sent through awak are already recorded.
-                let known = app.events(&w.id, 3).iter().any(|e| e["type"] == "awak_user" && e["text"] == t);
+                // Prompts sent through awak are already recorded (a long one
+                // comes back wrapped in <pasted_content>, so the words count).
+                let known = app.events(&w.id, 10).iter().any(|e| e["type"] == "awak_user" && e["text"].as_str().is_some_and(|x| same_prompt(x, t)));
                 if !known {
                     app.record(&w.id, json!({"type": "awak_user", "text": t}));
                 }
@@ -1019,6 +1020,20 @@ static RESUMED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<S
 
 static BACKING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Two prompts with the same words: Claude Code wraps a long paste in
+/// <pasted_content …> tags and may change the spacing.
+fn same_prompt(a: &str, b: &str) -> bool {
+    let words = |s: &str| {
+        let mut t = s.trim();
+        if t.starts_with("<pasted_content") {
+            t = t.split_once('>').map_or(t, |x| x.1);
+            t = t.rsplit_once("</pasted_content").map_or(t, |x| x.0);
+        }
+        t.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    words(a) == words(b)
+}
+
 /// Schedules made by `awak watch` start with this.
 pub const WATCH: &str = "watch: ";
 
@@ -1319,4 +1334,12 @@ mod tests {
         assert!(app.schedules.lock().unwrap().iter().all(|s| s.workspace != w.id));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_prompt_back_from_the_terminal_is_not_shown_twice() {
+        let sent = "[from schedule Slack check] Check Slack.\nThen handle it.";
+        assert!(same_prompt(sent, "<pasted_content id=\"5367\">\n[from schedule Slack check] Check Slack.\n Then handle it.\n</pasted_content id=\"5367\">"));
+        assert!(!same_prompt(sent, "[from schedule Slack check] Check Teams."));
+    }
+
 }

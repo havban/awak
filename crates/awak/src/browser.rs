@@ -492,6 +492,11 @@ pub async fn post(app: &Shared, link: &str, text: &str, file: Option<&str>) -> a
     if !is_teams(link) {
         bail!("browser_post is for Teams links (a message's or chat's link)");
     }
+    // Only Teams' own links say where to post; a link put together from a
+    // channel name or a time does not.
+    if !["/l/message/", "/l/chat/", "/l/channel/"].iter().any(|p| link.contains(p)) {
+        bail!("not a Teams message, chat or channel link ({link}): use the link on the item's Activity line (awak lists each with its link), or ask the user for the message's \"Copy link\". Never build a link yourself.");
+    }
     EXT_PAGE.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(f) = file {
         open(app, link, 15).await?;
@@ -663,6 +668,16 @@ mod tests {
         let ok = status_line(&json!({"tab": "own window", "splash": false, "visibility": "visible", "textLength": 5000, "hookAuth": true}));
         assert!(ok.starts_with("Teams window: loaded; shown; sign-in for posting found"), "{ok}");
         assert!(status_line(&json!({"tab": "none"})).contains("not open yet"));
+    }
+
+
+    #[tokio::test]
+    async fn posting_needs_a_real_teams_link() {
+        let dir = std::env::temp_dir().join(format!("awak-postlink-test-{}", std::process::id()));
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let e = post(&app, "https://teams.microsoft.com/v2/#channel=ci-builds/msg=Lee-2026-12-04T11:19", "hi", None).await.unwrap_err().to_string();
+        assert!(e.contains("Never build a link yourself"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

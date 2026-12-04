@@ -976,7 +976,9 @@ fn inbox_task(reviews: bool, mentions: bool) -> String {
     // auto reply on.
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
     format!(
-        "Open each new Teams item with awak's background browser to read the whole message and its thread, then handle \
+        "Each Teams Activity line ends with that message's real link (\"— link: https://teams.microsoft.com/l/message/…\"): \
+use exactly that link to read its thread (mcp__awak__browser_open), as --link for `awak reply draft`, and to post \
+(mcp__awak__browser_post); never put a link together yourself. Open each new Teams item to read the whole message and its thread, then handle \
 it. Also check Slack with the Slack tool (its connector) for anything new since your last check. {SLACK_SEARCHES} \
 Handle:\n{reviews}{mentions}\
 Then reply with one line per thing done; nothing to do: reply only \"Nothing to do.\"\n{REVIEW_SHELL}"

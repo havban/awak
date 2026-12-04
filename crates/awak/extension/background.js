@@ -219,6 +219,9 @@ function target(link) {
   } catch {
     return null
   }
+  // A channel's link: a new post in that channel.
+  const ch = u.pathname.match(/\/l\/channel\/([^/]+)/)
+  if (ch) return { kind: 'channel', conversation: decodeURIComponent(ch[1]) }
   const m = u.pathname.match(/\/l\/(?:message|chat)\/([^/]+)(?:\/([^/?]+))?/)
   if (!m) return null
   const conv = decodeURIComponent(m[1])
@@ -229,16 +232,16 @@ function target(link) {
   return { kind: 'chat', conversation: conv }
 }
 
-// In the Teams page: posts `text` to a conversation with Teams' own message
-// service, with the sign-in Teams uses (seen by hook.js, else found in the
-// page's storage). Returns {ok, id} or {ok: false, error}.
-async function postDirect(conversation, text) {
+// In the Teams page: Teams' own message service, signed in the way Teams
+// is (seen by hook.js, else found in the page's storage). One function (it
+// runs in the page, on its own): op "post" posts `text` to `conversation`,
+// returning {ok, id}; op "activity" reads the activity feed, returning
+// {ok, text}: one line per item, ending with the message's real link.
+async function chatsvc(op, conversation, text) {
   const seen = window.__awakChat || {}
   let auth = seen.auth || ''
   let bases = seen.base ? [seen.base] : []
-  // Not seen yet: look where Teams keeps it.
-  const stores = [localStorage, sessionStorage]
-  for (const st of stores) {
+  for (const st of [localStorage, sessionStorage]) {
     for (let i = 0; i < st.length; i++) {
       const k = st.key(i) || ''
       const v = st.getItem(k) || ''
@@ -251,24 +254,49 @@ async function postDirect(conversation, text) {
   }
   if (!auth) return { ok: false, error: 'no Teams sign-in found in the page' }
   if (!bases.length) bases = ['amer', 'emea', 'apac'].map((r) => `${location.origin}/api/chatsvc/${r}`)
-  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
-  const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
+  const headers = { 'content-type': 'application/json', authentication: auth.startsWith('skypetoken=') ? auth : `skypetoken=${auth}` }
   let last = ''
   for (const base of bases) {
     try {
-      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json', authentication: auth.startsWith('skypetoken=') ? auth : `skypetoken=${auth}` },
-        body,
-      })
+      if (op === 'activity') {
+        const r = await fetch(`${base}/v1/users/ME/conversations/48%3Anotifications/messages?view=msnp24Equivalent&pageSize=40`, { credentials: 'include', headers })
+        if (!r.ok) {
+          last = `${base}: HTTP ${r.status}`
+          if (r.status === 401 || r.status === 403) break
+          continue
+        }
+        const j = await r.json()
+        const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
+        const lines = []
+        for (const m of j.messages || []) {
+          let a = (m.properties && m.properties.activity) || null
+          if (typeof a === 'string') {
+            try {
+              a = JSON.parse(a)
+            } catch {
+              a = null
+            }
+          }
+          if (!a || !a.sourceThreadId) continue
+          const msg = a.sourceMessageId || a.sourceReplyChainId || ''
+          const root = a.sourceReplyChainId || msg
+          const link = msg ? `https://teams.microsoft.com/l/message/${encodeURIComponent(a.sourceThreadId)}/${msg}?parentMessageId=${root}` : `https://teams.microsoft.com/l/chat/${encodeURIComponent(a.sourceThreadId)}/0`
+          const who = a.sourceUserImDisplayName || ''
+          const where = a.sourceThreadTopic || a.sourceThreadRosterNonBotMemberCount ? (a.sourceThreadTopic || '') : ''
+          const kind = [a.activityType, a.activitySubtype].filter(Boolean).join('/')
+          lines.push(`${a.activityTimestamp || m.originalarrivaltime || ''} ${who} (${kind})${where ? ` in ${where}` : ''}: ${strip(a.messagePreview || m.content).slice(0, 300)} — link: ${link}`)
+        }
+        return { ok: true, text: lines.join('\n') }
+      }
+      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
+      const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
+      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body })
       if (r.ok) {
         const j = await r.json().catch(() => ({}))
         return { ok: true, id: j.OriginalArrivalTime || j.id || '' }
       }
       last = `${base}: HTTP ${r.status}`
-      // Signed out or not allowed: another address will not help.
       if (r.status === 401 || r.status === 403) break
     } catch (e) {
       last = `${base}: ${e && e.message ? e.message : e}`
@@ -299,6 +327,12 @@ async function run(job) {
     }
     await waitLoaded(tab.id, 30)
     tab = await healthy(tab, job.url || tab.url)
+    // The activity feed from Teams' message service: each item with its
+    // real link (the page shows none). The page only if that fails.
+    if (job.activity) {
+      const a = await inTab(tab.id, chatsvc, ['activity', '', ''], 'MAIN').catch(() => null)
+      if (a && a.ok && a.text) return { ok: true, title: 'Activity', url: job.url || tab.url, text: `Activity (from Teams' message service)\n${a.text}` }
+    }
     await settled(tab.id, false, 45)
     if (job.activity) {
       await inTab(tab.id, () => {
@@ -391,12 +425,18 @@ async function run(job) {
     const where = target(job.link || '')
     if (where && !job.ui) {
       tab = await healthy(tab, tab.url)
-      const r = await inTab(tab.id, postDirect, [where.conversation, job.text || ''], 'MAIN')
-      if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted in ${where.kind === 'thread' ? 'the thread' : 'the chat'} (message ${r.id || ''}).` }
+      const r = await inTab(tab.id, chatsvc, ['post', where.conversation, job.text || ''], 'MAIN')
+      if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).` }
       await say(`Direct post did not work (${(r && r.error) || 'no answer'}); typing it instead.`)
     }
     await run({ kind: 'read', url: job.link })
     if (!where || where.kind === 'thread') await run({ kind: 'click', target: 'Reply' }).catch(() => {})
+    if (where && where.kind === 'channel') {
+      for (const t of ['Start a post', 'New post', 'Post in channel', 'New conversation']) {
+        const r = await run({ kind: 'click', target: t }).catch(() => null)
+        if (r && r.ok) break
+      }
+    }
     const typed = await run({ kind: 'type', text: job.text || '', send: true })
     return { ...typed, how: 'typed' }
   }
