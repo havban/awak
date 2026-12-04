@@ -620,12 +620,12 @@
 {#snippet entry(it: Item, i: number)}
     {#if it.k === 'user'}
       {@const a = attachments(it.text)}
+      {@const folded = !!it.from && a.rest.length > 280 && !openMsgs[i]}
       <div class="user" class:flash={flash === i} data-i={i}>
         {#if it.from}<div class="from">from {it.from}</div>{/if}
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
-        {@const folded = !!it.from && a.rest.length > 280 && !openMsgs[i]}
         {#if it.from && a.rest.length > 280}
           <div class="fold">{#if folded}<span class="muted">{(a.rest.split('\n').find((l) => l.trim()) ?? '').slice(0, 110)}…</span>{/if}<button class="small ghost" onclick={() => (openMsgs[i] = !openMsgs[i])}>{folded ? 'show all' : 'hide'}</button></div>
         {/if}
