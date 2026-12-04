@@ -54,7 +54,18 @@ async function loop() {
       try {
         result = await run(job)
       } catch (e) {
-        result = { ok: false, error: String(e && e.message ? e.message : e) }
+        // Its Teams tab went away meanwhile (its window closed): forgotten,
+        // and the step done once more in a fresh one.
+        if (/No tab with id|No window with id|Tabs cannot be edited/i.test(String(e && e.message))) {
+          await chrome.storage.session.remove('tabId')
+          try {
+            result = await run(job)
+          } catch (e2) {
+            result = { ok: false, error: String(e2 && e2.message ? e2.message : e2) }
+          }
+        } else {
+          result = { ok: false, error: String(e && e.message ? e.message : e) }
+        }
       }
       await fetch(`http://127.0.0.1:${port}/ext/result`, {
         method: 'POST',

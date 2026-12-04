@@ -110,6 +110,10 @@ await tool('browser_open', { url: 'https://teams.microsoft.com/v2/', wait_second
 const shot = await tool('browser_screenshot', {})
 const shotPath = shot.match(/: (\S+\.png)/)?.[1] ?? ''
 check(shotPath !== '' && readFileSync(shotPath).subarray(1, 4).toString() === 'PNG', 'browser_screenshot: a PNG of the Teams tab: ' + shot.slice(0, 90))
+// Its Teams tab closed meanwhile (the user closed its window): a fresh one.
+for (const pg of ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com'))) await pg.close()
+const reopened = await tool('browser_open', { url: 'https://teams.microsoft.com/v2/', wait_seconds: 5 })
+check(reopened.includes('nine review findings'), 'a closed Teams tab: a fresh one, no "No tab with id": ' + reopened.slice(0, 80))
 // Reconnect: a new tab, loaded; still one.
 const re = await tool('browser_reset', {})
 check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
