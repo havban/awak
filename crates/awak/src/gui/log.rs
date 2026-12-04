@@ -562,6 +562,16 @@ impl ChatLog {
                 } else {
                     "done".to_string()
                 };
+                // A turn that ended with nothing left in the background (awak
+                // says "interim" otherwise): no sub-agent of it still runs,
+                // even one whose end was never seen (it finished while the
+                // chat was on the phone, say).
+                if ev["subtype"] != "interim" {
+                    let to = if err || ev["subtype"] == "interrupted" { "stopped" } else { "completed" };
+                    for s in self.subs.values_mut().filter(|s| s.status == "running") {
+                        s.status = to.into();
+                    }
+                }
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
                 let at = when(ev);
                 if !at.is_empty() {
@@ -629,4 +639,17 @@ mod tests {
         assert_eq!(user_text(Some("awak"), "[from awak] hi"), (Some("awak".into()), "hi".into()));
         assert_eq!(user_text(None, "fix [from here] the bug"), (None, "fix [from here] the bug".into()), "only a label at the start");
     }
+
+    #[test]
+    fn a_turn_done_ends_its_sub_agents() {
+        let log = ChatLog::from_events(&[
+            serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "Agent", "input": {"description": "Resolve conflicts", "subagent_type": "general-purpose", "run_in_background": true}}]}}),
+            serde_json::json!({"type": "result", "subtype": "interim", "result": "", "background": 1}),
+        ]);
+        assert_eq!(log.running().len(), 1, "still in the background after an interim end");
+        let mut log = log;
+        log.push(&serde_json::json!({"type": "result", "subtype": "success", "result": "Both PRs are done."}));
+        assert!(log.running().is_empty(), "a plain done: nothing runs any more");
+    }
+
 }

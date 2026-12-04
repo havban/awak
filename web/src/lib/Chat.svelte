@@ -368,6 +368,13 @@
           break
         }
         case 'result':
+          // Nothing left in the background (awak says "interim" otherwise):
+          // no sub-agent of that turn still runs, even one whose end was
+          // never seen (as gui/log.rs).
+          if (ev.subtype !== 'interim') {
+            const to = ev.is_error || ev.subtype === 'interrupted' ? 'stopped' : 'completed'
+            for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = to
+          }
           out.push({ k: 'result', ev })
           break
         case 'awak_init':

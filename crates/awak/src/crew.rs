@@ -1494,7 +1494,10 @@ done
         ops::deliver(&app, &w.id, "C", None).await.unwrap();
         wait_for("the question to wait", || pending(&app) == ["r5"]).await;
         wait_for("r4 allowed", || answered("r4")).await;
-        let notes: Vec<String> = app.events(&w.id, 80).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        let notes_of = |app: &crate::app::Shared| -> Vec<String> { app.events(&w.id, 80).iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect() };
+        // The note is written just after the answer: wait for it (slow machines).
+        wait_for("the trusted note", || notes_of(&app).iter().any(|n| n.starts_with("Auto-allowed (trusted workspace)"))).await;
+        let notes = notes_of(&app);
         assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (allowed here) Bash: gh pr merge 5")), "{notes:?}");
         assert!(notes.iter().any(|n| n.starts_with("Auto-allowed (trusted workspace) Bash: rm -rf build")), "{notes:?}");
         ops::remove_rule(&app, &w.id, "Bash:gh pr merge");
