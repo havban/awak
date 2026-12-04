@@ -212,6 +212,9 @@ fn message(w: &PageWatch, new: &[String]) -> String {
     format!("New at {what}, seen by awak without AI; these are the lines that were not there before:\n{}\n\n{}", shown.join("\n"), w.prompt)
 }
 
+/// The Teams tab's holder while a watch reads it.
+const WATCHER: &str = "awak watch";
+
 pub async fn run(app: Shared) {
     // A look cut short (awak quit during it) is not still going on.
     change(&app, |list| list.iter_mut().for_each(|w| w.checking = false));
@@ -237,7 +240,22 @@ async fn look(app: &Shared, w: &PageWatch) {
             x.checking = true;
         }
     });
+    // Teams: not while a chat is in the middle of something in its tab;
+    // looked at again at the next tick instead.
+    let teams = w.kind.is_none() && crate::browser::is_teams(&w.url);
+    if teams && !crate::ext::try_take(WATCHER).await {
+        change(app, |list| {
+            if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+                x.checking = false;
+            }
+        });
+        crate::browser::step(app, format!("{}: Teams is busy with a chat; looking again shortly", w.name));
+        return;
+    }
     let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
+    if teams {
+        crate::ext::release(WATCHER);
+    }
     let problem = match &read {
         Err(e) => Some(e.to_string()),
         Ok(t) if crate::browser::signed_out(t) => {

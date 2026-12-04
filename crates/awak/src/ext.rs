@@ -56,6 +56,70 @@ static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant:
 /// after Chrome stopped its worker for a while).
 const COMING: Duration = Duration::from_secs(75);
 
+/// The Teams tab is one: a chat's steps there (open, click Reply, attach,
+/// type, send) must not be cut into by another chat or a watch moving the
+/// tab. A chat holds it from its first Teams step until its turn ends, or
+/// HOLD after its last step; the others wait their turn.
+#[derive(Default)]
+pub struct Lock {
+    cur: Mutex<Option<(String, Instant)>>,
+    freed: Notify,
+}
+
+const HOLD: Duration = Duration::from_secs(90);
+
+static LOCK: std::sync::LazyLock<Lock> = std::sync::LazyLock::new(Lock::default);
+
+impl Lock {
+    /// Takes (or keeps) the tab for `owner`, waiting up to `queue`; Err:
+    /// who still has it.
+    async fn take(&self, owner: &str, queue: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + queue;
+        loop {
+            let freed = self.freed.notified();
+            let wake = {
+                let mut cur = self.cur.lock().unwrap();
+                let now = Instant::now();
+                match &*cur {
+                    Some((o, until)) if o != owner && *until > now => *until,
+                    _ => {
+                        *cur = Some((owner.to_string(), now + HOLD));
+                        return Ok(());
+                    }
+                }
+            };
+            if Instant::now() >= deadline {
+                return Err(self.cur.lock().unwrap().as_ref().map(|c| c.0.clone()).unwrap_or_default());
+            }
+            let _ = tokio::time::timeout_at(wake.min(deadline).into(), freed).await;
+        }
+    }
+
+    fn release(&self, owner: &str) {
+        let mut cur = self.cur.lock().unwrap();
+        if cur.as_ref().is_some_and(|c| c.0 == owner) {
+            *cur = None;
+            self.freed.notify_waiters();
+        }
+    }
+}
+
+/// Takes the Teams tab for a chat (or awak), waiting up to 5 minutes for
+/// the one using it; Err: who has it.
+pub async fn take(owner: &str) -> Result<(), String> {
+    LOCK.take(owner, Duration::from_secs(300)).await
+}
+
+/// Takes it only if free now (a watch looks again later instead of waiting).
+pub async fn try_take(owner: &str) -> bool {
+    LOCK.take(owner, Duration::ZERO).await.is_ok()
+}
+
+/// Its turn ended, or a watch has read: the next one may go.
+pub fn release(owner: &str) {
+    LOCK.release(owner);
+}
+
 /// Whether the extension asked for work lately.
 pub fn connected() -> bool {
     EXT.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE)
@@ -215,6 +279,21 @@ mod tests {
         let e = ask_in(&ext, &mut json!({"kind": "read"}), Duration::from_millis(100)).await.unwrap_err();
         assert!(e.to_string().contains("did not answer"));
         assert!(ext.jobs.lock().unwrap().is_empty(), "not left for the extension to do later");
+    }
+
+    #[tokio::test]
+    async fn one_chat_at_a_time_in_the_teams_tab() {
+        let lock = std::sync::Arc::new(Lock::default());
+        lock.take("a", Duration::ZERO).await.unwrap();
+        lock.take("a", Duration::ZERO).await.unwrap();
+        assert_eq!(lock.take("b", Duration::from_millis(50)).await, Err("a".to_string()), "b waits, then hears who has it");
+        let l = lock.clone();
+        let b = tokio::spawn(async move { l.take("b", Duration::from_secs(5)).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        lock.release("a");
+        assert_eq!(b.await.unwrap(), Ok(()), "a's turn ended: b goes");
+        lock.release("a");
+        assert!(lock.take("c", Duration::ZERO).await.is_err(), "a cannot free b's hold");
     }
 
     #[test]

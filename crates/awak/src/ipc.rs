@@ -263,12 +263,30 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let f = tokio::task::spawn_blocking(move || crate::backup::make(&app2, &crate::backup::folder(&app2, to.as_deref()))).await??;
             Ok(json!(f.display().to_string()))
         }
-        "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
-        "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
-        "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
-        "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
-        "browser_reset" => Ok(json!(crate::browser::reset_teams(app).await?)),
-        "browser_attach" => Ok(json!(crate::browser::attach(need("path")?).await?)),
+        "browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach" => {
+            // Teams: one chat at a time in its tab (ext::Lock).
+            let op = s(req, "op").unwrap_or("");
+            let teams = match op {
+                "browser_open" => crate::browser::is_teams(s(req, "url").unwrap_or("")),
+                "browser_run" => false,
+                _ => crate::browser::in_teams(),
+            };
+            if teams {
+                let owner = s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.id).unwrap_or_else(|| "agent".into());
+                if let Err(holder) = crate::ext::take(&owner).await {
+                    let who = app.get(&holder).map(|w| w.name).unwrap_or(holder);
+                    bail!("Teams is busy: {who} is using its tab. Try again in a minute; do not send anything meanwhile");
+                }
+            }
+            match op {
+                "browser_open" => Ok(json!(crate::browser::open(app, need("url")?, req["wait"].as_u64().unwrap_or(15)).await?)),
+                "browser_run" => Ok(json!(crate::browser::run(app, need("js")?, req["wait"].as_u64().unwrap_or(5)).await?)),
+                "browser_type" => Ok(json!(crate::browser::type_text(app, need("text")?, req["send"] == true).await?)),
+                "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
+                "browser_reset" => Ok(json!(crate::browser::reset_teams(app).await?)),
+                _ => Ok(json!(crate::browser::attach(need("path")?).await?)),
+            }
+        }
         "publish" => {
             let account = s(req, "workspace").and_then(|k| app.resolve(k)).and_then(|w| w.account);
             let url = crate::publish::publish(app, std::path::Path::new(need("file")?), s(req, "title"), account.as_deref()).await?;

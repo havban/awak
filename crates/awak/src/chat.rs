@@ -1253,6 +1253,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             }
         }
         "result" => {
+            // Its turn is over: the Teams tab is free for the next one.
+            crate::ext::release(id);
             let text = v["result"].as_str().unwrap_or("").to_string();
             // Claude ends a turn awak interrupted (Stop, Send now) with an
             // error: it is a stop, not a problem.

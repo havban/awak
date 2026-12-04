@@ -405,7 +405,12 @@ fn is_slack(url: &str) -> bool {
     host(url).ends_with("slack.com")
 }
 
-fn is_teams(url: &str) -> bool {
+/// The page agents work in is the extension's Teams tab.
+pub fn in_teams() -> bool {
+    EXT_PAGE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn is_teams(url: &str) -> bool {
     url.contains("teams.microsoft.com") || url.contains("teams.cloud.microsoft") || url.contains("teams.live.com")
 }
 
