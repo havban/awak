@@ -364,9 +364,9 @@ mod tests {
 
     #[test]
     fn only_new_lines_wake() {
-        let before = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.21\nPriya R mentioned you in jenkins-ci-build\nHi Sam, can we plan all 4 repos together?\n2m ago\nEdited");
-        assert_eq!(before, ["Priya R mentioned you in jenkins-ci-build", "Hi Sam, can we plan all 4 repos together?"], "no times or labels");
-        let after = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.40\nAndi replied: PR 617 merged\nPriya R mentioned you in jenkins-ci-build\nHi Sam, can we plan all 4 repos together?\n1m ago");
+        let before = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.21\nPriya S mentioned you in ci-builds\nHi Sam, can we plan all 4 repos together?\n2m ago\nEdited");
+        assert_eq!(before, ["Priya S mentioned you in ci-builds", "Hi Sam, can we plan all 4 repos together?"], "no times or labels");
+        let after = lines("Activity\nhttps://teams.microsoft.com/v2/\n\nToday\n10.40\nLee replied: PR 617 merged\nPriya S mentioned you in ci-builds\nHi Sam, can we plan all 4 repos together?\n1m ago");
         assert_eq!(new_lines(&before, &after), ["Lee replied: PR 617 merged"]);
         assert!(new_lines(&after, &after).is_empty(), "unchanged: nothing, so no AI");
     }

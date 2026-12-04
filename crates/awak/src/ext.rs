@@ -260,7 +260,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let j = next_in(&e).await;
             assert_eq!(j["kind"], "read");
-            answer_in(&e, json!({"id": j["id"], "ok": true, "text": "Activity\nAndi mentioned you"}));
+            answer_in(&e, json!({"id": j["id"], "ok": true, "text": "Activity\nLee mentioned you"}));
             let j = next_in(&e).await;
             answer_in(&e, json!({"id": j["id"], "ok": false, "error": "no reply box"}));
         });

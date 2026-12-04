@@ -87,6 +87,15 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
+    /// What agents posted in Slack and Teams lately (Replies → Posted).
+    Posts {
+        /// slack or teams (default: both).
+        #[arg(long)]
+        app: Option<String>,
+        /// The last this many hours (default 24).
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+    },
     /// Restore a backup made with `awak backup` (quit awak first).
     Restore { file: String },
     /// List workspaces.
@@ -728,6 +737,17 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Job { cmd: JobCmd::Add { title, prompt, crew } } => {
             let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" ")})).await?;
             println!("added job {} to the backlog", j["id"].as_str().unwrap_or(""));
+        }
+        Cmd::Posts { app, hours } => {
+            let list = call(json!({"op": "posts", "app": app, "hours": hours})).await?;
+            if list.as_array().is_none_or(|a| a.is_empty()) {
+                println!("Nothing posted in the last {hours} hours.");
+            }
+            for p in list.as_array().into_iter().flatten() {
+                let at = p["at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ");
+                let text: String = p["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(70).collect();
+                println!("{at} UTC  {:<6} {:<9} {}  —  {text}", p["app"].as_str().unwrap_or(""), p["state"].as_str().unwrap_or(""), p["place"].as_str().unwrap_or(""));
+            }
         }
         Cmd::Job { cmd: JobCmd::List { crew } } => {
             let r = call(json!({"op": "job_list", "crew": crew, "from": me()})).await?;

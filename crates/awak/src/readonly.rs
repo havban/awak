@@ -199,7 +199,7 @@ pub fn review_ok(cmd: &str) -> bool {
                 !w.iter().any(|x| x.contains('>') || x.starts_with('<')) && match w.as_slice() {
                     ["gh", "pr", "review" | "comment", ..] => !w.iter().any(|x| x.starts_with("--body-file") || *x == "-F"),
                     ["gh", "api", rest @ ..] => review_api(rest),
-                    ["awak", "review" | "reply" | "notify" | "wait" | "read", ..] => true,
+                    ["awak", "review" | "reply" | "notify" | "wait" | "read" | "posts", ..] => true,
                     _ => false,
                 }
             }

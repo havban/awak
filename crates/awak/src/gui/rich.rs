@@ -564,9 +564,9 @@ mod tests {
 
     #[test]
     fn bare_urls_are_links() {
-        let (text, spans, urls) = render("It's here: https://github.com/acme/agent-plugins/pull/583. And [x](https://a.b/c) too.");
-        assert_eq!(urls, ["https://a.b/c", "https://github.com/acme/agent-plugins/pull/583"]);
-        assert_eq!(styled(&text, &spans, Sty::Link(1)), ["https://github.com/acme/agent-plugins/pull/583"]);
+        let (text, spans, urls) = render("It's here: https://github.com/acme/widgets/pull/583. And [x](https://a.b/c) too.");
+        assert_eq!(urls, ["https://a.b/c", "https://github.com/acme/widgets/pull/583"]);
+        assert_eq!(styled(&text, &spans, Sty::Link(1)), ["https://github.com/acme/widgets/pull/583"]);
         let mut r = Rich::new("see https://x.io/a now");
         r.content.move_to(text_editor::Cursor { position: text_editor::Position { line: 0, column: 8 }, selection: None });
         assert_eq!(r.link_at_cursor().as_deref(), Some("https://x.io/a"));

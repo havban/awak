@@ -1,5 +1,5 @@
-# awak's macOS build on Codemagic (Apple Silicon, M2). The same steps as
-# ~/build/getmac-build-awak.sh: the app only (-p awak), with the web app
+# awak's macOS build on Codemagic (Apple Silicon, M2). The same steps as the
+# release builds: the app only (-p awak), with the web app
 # built first (it is embedded), then packaged and ad-hoc signed. No triggers:
 # it runs when started by hand or by the release script, so no minutes go
 # on pushes.

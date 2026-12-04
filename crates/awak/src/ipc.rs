@@ -213,6 +213,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
             Ok(serde_json::to_value(j)?)
         }
+        "posts" => {
+            let since = chrono::Utc::now() - chrono::Duration::hours(req["hours"].as_i64().unwrap_or(24));
+            let kind = s(req, "app").unwrap_or("");
+            Ok(json!(crate::posts::load(app).into_iter().filter(|p| p.at >= since && (kind.is_empty() || p.app == kind)).collect::<Vec<_>>()))
+        }
         "job_list" => match crew_of(app, req) {
             Ok(crew) => {
                 let (c, jobs) = (crate::crew::summary(app, &crew), crate::crew::jobs_of(app, &crew.id));

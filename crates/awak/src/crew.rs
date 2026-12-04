@@ -1864,7 +1864,7 @@ esac
         let d = |link: &str, kind: &str, job: Option<&str>| crate::replies::Draft {
             link: link.into(),
             app: "teams".into(),
-            place: "jenkins-ci-build".into(),
+            place: "ci-builds".into(),
             kind: kind.into(),
             from: "Priya".into(),
             message: "Can we plan all 4 repositories together?".into(),

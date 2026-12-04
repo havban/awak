@@ -941,8 +941,10 @@ pub const SLACK_SCHEDULE: &str = "Slack check";
 const SLACK_SEARCHES: &str = "Every check runs all three of these searches, each from your last check (at least the last 3 \
 hours), whatever your memory says: (1) mentions of the user by their Slack user id, `<@USERID>` (look the id up once with \
 the Slack tool's own profile or user search and keep it in memory): this alone finds a new post in a channel that \
-@-mentions them; (2) direct and group messages to them; (3) threads they are in (new replies after theirs). Read each \
-hit's thread before acting on it.";
+@-mentions them; (2) direct and group messages to them; (3) threads they are in (new replies after theirs). Slack's \
+search lags new messages by minutes, so also (4) read, from its last reply on, every Slack thread posted in during the \
+last 6 hours by you or the user (`awak posts --app slack --hours 6` lists the ones awak posted): a follow-up there is \
+found this way even before search has it. Read each hit's thread before acting on it.";
 
 /// The Slack timer's check (Settings; a Claude turn each time, so off by
 /// default): Slack read with its connector.
@@ -1230,6 +1232,7 @@ mod tests {
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
         assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
         assert!(slack_task(true, true).contains("<@USERID>") && inbox_task(true, true).contains("<@USERID>"), "mentions by user id, every check");
+        assert!(slack_task(true, true).contains("awak posts --app slack"), "and the threads it posted in, read directly");
         assert!(slack_task(true, true).contains("awak review request"), "and still what to do with what it finds");
         let slack = app.schedules.lock().unwrap().iter().find(|x| x.name == SLACK_SCHEDULE).cloned().unwrap();
         assert!(slack.enabled && slack.cron == "*/5 * * * *", "Slack with Teams, on its timer: {}", slack.cron);

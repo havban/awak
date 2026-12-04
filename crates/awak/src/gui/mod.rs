@@ -3857,7 +3857,7 @@ mod tests {
             json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "/home/dev/projects/shop-app/Jenkinsfile", "content": "…"}}]}}),
             json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "gh pr create -R acme/shop-app --draft"}}]}}),
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "https://github.com/acme/shop-app/pull/755"}]}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n- [PR-755 #1](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/1/): failed on Sonar.\n- [PR-755 #2](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/2/): SUCCESS, 6m 38s.\n\nFix for the AI agent: https://github.com/acme/ci-jobs/pull/221\nTicket: https://acme.atlassian.net/browse/PROJ-5669\nReport: https://claude.ai/artifact/WcT2PHwW4pSxb1k3i2o3Bw"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n- [PR-755 #1](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/1/): failed on Sonar.\n- [PR-755 #2](https://ci.example.com/job/GitHub/job/acme/job/TEAM/job/APPS/job/shop-app/job/PR-755/2/): SUCCESS, 6m 38s.\n\nFix for the AI agent: https://github.com/acme/ci-jobs/pull/221\nTicket: https://acme.atlassian.net/browse/PROJ-5669\nReport: https://claude.ai/artifact/ExampleArtifact123"}]}}),
         ]));
         gui.outputs_open = true;
         shot(&gui, &out, "outputs");
@@ -3898,7 +3898,7 @@ mod tests {
         // A review whose chat asks for a permission: ringed, "has a question".
         gui.reviews[2].workspace = gui.workspaces.iter().find(|w| w.status == Status::Waiting).map(|w| w.id.clone());
         assert!(gui.reviews[2].workspace.is_some(), "the sample has a chat waiting on the user");
-        gui.reviews[3].repo = "acme/jenkins-ci-automation".into();
+        gui.reviews[3].repo = "acme/build-scripts".into();
         gui.review_box = Some("https://github.com/acme/api/pull/92".into());
         gui.show_old_reviews = true;
         shot(&gui, &out, "reviews");

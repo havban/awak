@@ -4,7 +4,7 @@ A Trusted Web Activity: the web app (`awak serve`) full screen in Chrome's
 engine, with its own icon. Every web feature works as on the web, sign-in
 and web push included (Chrome shows awak's notifications as this app's).
 
-Build it on build-host (JDK 17, Android SDK 34 and Gradle 8.7 in `~/opt`):
+Build it on a Linux machine (JDK 17, Android SDK 34 and Gradle 8.7 in `~/opt`):
 
 ```sh
 android/build.sh        # → android/build-out/awak-<version>.apk and assetlinks.json

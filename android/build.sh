@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the signed awak Android app on build-host (JDK 17, Android SDK and
+# Builds the signed awak Android app (needs JDK 17, the Android SDK and
 # Gradle 8.7 in ~/opt; the release key in ~/.config/awak, made once by
 # keytool, never in the repository).
 #   android/build.sh            version from crates/awak/Cargo.toml
