@@ -183,19 +183,33 @@ async function healthy(tab, url) {
   throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}). Check that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
 }
 
-// The fallback when the page's own way fails (as Claude in Chrome works):
-// Chrome's DevTools protocol on awak's Teams tab, with real input events,
-// which an editor cannot tell from a person's, even in a background tab.
-// Attached only for that step (Chrome shows its "debugging" bar meanwhile).
+// As Claude in Chrome works: Chrome's DevTools protocol on awak's Teams
+// tab, with real input events (an editor cannot tell them from a person's,
+// even in a background tab) and buttons found by their accessible names.
+// It stays attached while there is work (Chrome shows its "debugging" bar
+// then) and lets go IDLE after the last step.
+const IDLE = 90000
+let attached = null // { tabId, timer }
+chrome.debugger.onDetach.addListener((source) => {
+  if (attached && source.tabId === attached.tabId) {
+    clearTimeout(attached.timer)
+    attached = null
+  }
+})
 async function withDebugger(tabId, fn) {
   const target = { tabId }
-  await chrome.debugger.attach(target, '1.3')
-  const send = (method, params = {}) => chrome.debugger.sendCommand(target, method, params)
-  try {
-    return await fn(send)
-  } finally {
-    await chrome.debugger.detach(target).catch(() => {})
+  if (!attached || attached.tabId !== tabId) {
+    if (attached) await chrome.debugger.detach({ tabId: attached.tabId }).catch(() => {})
+    await chrome.debugger.attach(target, '1.3')
+    attached = { tabId, timer: 0 }
   }
+  clearTimeout(attached.timer)
+  attached.timer = setTimeout(() => {
+    chrome.debugger.detach(target).catch(() => {})
+    attached = null
+  }, IDLE)
+  const send = (method, params = {}) => chrome.debugger.sendCommand(target, method, params)
+  return await fn(send)
 }
 
 // A real click at the middle of an element found by its accessible name.
@@ -426,6 +440,13 @@ async function run(job) {
   }
   if (job.kind === 'type') {
     tab = await healthy(tab, tab.url)
+    // Real keystrokes first (as Claude in Chrome); the page's own ways only
+    // if Chrome does not let the extension attach (DevTools open there, or
+    // its bar dismissed).
+    let real = null
+    if (job.text) {
+      real = await realType(tab.id, job.text, false).catch(() => null)
+    }
     // In the page's own world: Teams' editor then sees a paste as its own.
     const r = await inTab(
       tab.id,
@@ -480,9 +501,10 @@ async function run(job) {
       [job.text || '', !!job.send],
       'MAIN',
     )
-    // The page's way did not reach the editor: real keystrokes instead.
+    // Neither reached the editor: real keystrokes once more (the box may have
+    // needed the page's focus first).
     let r2 = r
-    if (r && r.fallback) {
+    if (r && r.fallback && real) {
       await say('Typing did not reach Teams\' editor: using real keystrokes.')
       r2 = await realType(tab.id, job.text || '', !!job.send).catch((e) => ({ ok: false, error: `real keystrokes failed too: ${e && e.message ? e.message : e}` }))
     }
@@ -592,6 +614,10 @@ async function run(job) {
   }
   if (job.kind === 'click') {
     tab = await healthy(tab, tab.url)
+    // A real click on the element with that accessible name first (as
+    // Claude in Chrome); the page's own search and click if that fails.
+    const real = await realClick(tab.id, job.target || '').catch(() => null)
+    if (real && real.ok) return { ...real, ...(await settled(tab.id, false, 6)) }
     const r = await inTab(
       tab.id,
       (what) => {
@@ -606,11 +632,7 @@ async function run(job) {
       },
       [job.target || ''],
     )
-    // Not found in the page's code: by its accessible name, with a real click.
-    let r2 = r
-    if (!r || !r.ok) {
-      r2 = await realClick(tab.id, job.target || '').catch((e) => ({ ok: false, error: `${(r && r.error) || 'not found'}; a real click failed too: ${e && e.message ? e.message : e}` }))
-    }
+    const r2 = r
     const p = await settled(tab.id, false, 6)
     return { ...(r2 || { ok: false, error: 'the Teams tab did not answer' }), ...p }
   }
