@@ -259,6 +259,7 @@
         </button>
         {#if r.hold}
           <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
+          <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }))}>Don't approve</button>
         {/if}
         {#if r.state !== 'reviewing' && r.state !== 'waiting_fix'}
           <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>

@@ -70,13 +70,13 @@ fn hook_settings(app: &Shared) -> String {
     .to_string()
 }
 
-/// The PreToolUse hook that keeps Teams and Slack out of the user's Chrome
-/// (browser::guard), while the background browser is on.
+/// The PreToolUse hook (`awak hook guard`): keeps agents out of the folders
+/// macOS asks about (privacy::guard), and, while the background browser is
+/// on, Teams and Slack out of the user's Chrome (browser::guard).
 pub fn guard_hook(app: &Shared) -> Option<serde_json::Value> {
-    app.settings().background_browser.then(|| {
-        json!({"matcher": "Bash|mcp__claude-in-chrome__.*|mcp__claude_in_chrome__.*",
-               "hooks": [{"type": "command", "command": format!("'{}' hook guard", app.bin.display()), "timeout": 10}]})
-    })
+    let event = if app.settings().background_browser { "guard-chat" } else { "guard" };
+    Some(json!({"matcher": "Bash|Read|Glob|Grep|LS|mcp__claude-in-chrome__.*|mcp__claude_in_chrome__.*",
+                "hooks": [{"type": "command", "command": format!("'{}' hook {event}", app.bin.display()), "timeout": 10}]}))
 }
 
 pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {

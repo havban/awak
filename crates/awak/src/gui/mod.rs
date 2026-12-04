@@ -109,6 +109,7 @@ pub enum Msg {
     ReviewDismiss(String),
     ReviewAgain(String),
     ReviewOk(String),
+    ReviewSkip(String),
     /// The Replies page (auto replies to mentions).
     ShowReplies,
     DismissToast(usize),
@@ -2586,6 +2587,12 @@ impl Gui {
                     Ok(id) => Msg::Select(id),
                     Err(e) => Msg::Toast(e),
                 });
+            }
+            Msg::ReviewSkip(url) => {
+                return Task::done(Msg::Toast(match crate::review::skip_approval(&self.app, &url) {
+                    Ok(()) => "Not approved: moved to History. Nothing was posted.".into(),
+                    Err(e) => e.to_string(),
+                }));
             }
             Msg::ReviewOk(url) => {
                 let app = self.app.clone();

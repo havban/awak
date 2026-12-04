@@ -28,6 +28,7 @@ mod ops;
 mod pagewatch;
 mod outputs;
 mod plugins;
+mod privacy;
 mod publish;
 mod push;
 mod rag;
@@ -848,9 +849,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let mut input = String::new();
             let _ = std::io::stdin().read_to_string(&mut input);
             // Except the guard: a refused call exits 2 with why (Claude sees it).
-            if event == "guard" {
+            if event == "guard" || event == "guard-chat" {
                 let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-                if let Some(why) = browser::guard(payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"]) {
+                let (tool, input) = (payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"]);
+                let why = privacy::guard(tool, input, payload["cwd"].as_str().unwrap_or(""), &privacy::home()).or_else(|| (event == "guard-chat").then(|| browser::guard(tool, input)).flatten());
+                if let Some(why) = why {
                     eprintln!("{why}");
                     std::process::exit(2);
                 }

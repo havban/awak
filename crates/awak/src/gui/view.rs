@@ -552,7 +552,10 @@ impl Gui {
             };
             let mut actions = row![card].align_y(Alignment::Center);
             if r.hold.is_some() {
-                actions = actions.push(small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())));
+                actions = actions.push(column![
+                    small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
+                    small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),
+                ].spacing(4));
             }
             // Finished: can be reviewed again (e.g. after a new push).
             if !matches!(r.state, R::Reviewing | R::WaitingFix) {

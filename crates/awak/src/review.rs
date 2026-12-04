@@ -602,6 +602,20 @@ where those steps say. If blocking comments of yours are still open on it, say s
     Ok(ws)
 }
 
+/// The user's no (Reviews: Don't approve): the hold ends without an
+/// approval; the review goes to History as commented, and nothing is
+/// posted or approved later.
+pub fn skip_approval(app: &Shared, url: &str) -> anyhow::Result<()> {
+    if !load(app).iter().any(|r| r.url == url) {
+        bail!("no such review: {url}");
+    }
+    update(app, url, |x| {
+        x.hold = None;
+        x.state = State::Commented;
+    });
+    Ok(())
+}
+
 /// A review chat's command that approves a PR awak holds for the user:
 /// never allowed by awak itself (the user's permission prompt decides).
 pub fn held_approval(app: &Shared, workspace: &str, cmd: &str) -> bool {
@@ -1177,6 +1191,10 @@ mod tests {
         assert!(held_approval(&app, "rev7", "gh pr review https://github.com/a/b/pull/7 --approve --body ok"));
         assert!(!held_approval(&app, "rev7", "gh pr comment 7 --body 'see the log'"), "commenting is fine");
         assert!(!held_approval(&app, "other", "gh pr review 9 --approve"), "another chat");
+        skip_approval(&app, "https://github.com/a/b/pull/7").unwrap();
+        let r7 = load(&app).into_iter().find(|r| r.url == "https://github.com/a/b/pull/7").unwrap();
+        assert!(r7.hold.is_none() && r7.state == State::Commented, "Don't approve: to History, not approved");
+        hold(&app, "https://github.com/a/b/pull/7", "writes tokens to the log").unwrap();
         result(&app, "https://github.com/a/b/pull/7", "approved", 0, "the user OKed it").await.unwrap();
         assert!(!held_approval(&app, "rev7", "gh pr review https://github.com/a/b/pull/7 --approve"));
 

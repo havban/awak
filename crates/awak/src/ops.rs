@@ -936,6 +936,63 @@ pub fn refresh_watching(app: &Shared, id: &str) {
     }
 }
 
+/// Chats stopped by a passing problem (no network overnight, the API
+/// overloaded) keep its red line until their next turn, and a chat that
+/// only watches has none. Once Claude's API answers again: the line goes,
+/// and a chat whose turn was cut off carries on (at most every 10 minutes).
+async fn back_online(app: &Shared) {
+    let hit: Vec<Workspace> = app.list().into_iter().filter(|w| w.status != Status::Working && w.problem.as_deref().is_some_and(chat::passing)).collect();
+    if hit.is_empty() || !api_reachable().await {
+        return;
+    }
+    for w in hit {
+        let cut_off = w.status == Status::Error;
+        app.update(&w.id, |x| {
+            x.problem = None;
+            if x.status == Status::Error {
+                x.status = Status::Idle;
+            }
+        });
+        if !cut_off {
+            continue;
+        }
+        let due = {
+            let mut last = RESUMED.lock().unwrap();
+            let now = std::time::Instant::now();
+            let due = last.get(&w.id).is_none_or(|t| now.duration_since(*t) > Duration::from_secs(600));
+            if due {
+                last.insert(w.id.clone(), now);
+            }
+            due
+        };
+        if due {
+            let note = format!(
+                "The connection to Claude dropped during your last turn ({}). It is back now: carry on from where you stopped. \
+Do not repeat steps that already went through (posts, comments, messages, approvals): check first.",
+                w.problem.clone().unwrap_or_default()
+            );
+            if let Err(e) = deliver(app, &w.id, &note, Some("awak")).await {
+                tracing::warn!("resume after the connection came back {}: {e:#}", w.name);
+            }
+        }
+    }
+    refresh_watching_all(app);
+}
+
+/// Claude's API answers (any HTTP answer counts; the user's proxy settings apply).
+async fn api_reachable() -> bool {
+    let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() else { return false };
+    c.get("https://api.anthropic.com/").send().await.is_ok()
+}
+
+fn refresh_watching_all(app: &Shared) {
+    for w in app.list().into_iter().filter(|w| w.watching.is_some()) {
+        refresh_watching(app, &w.id);
+    }
+}
+
+static RESUMED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+
 static BACKING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Schedules made by `awak watch` start with this.
@@ -949,6 +1006,7 @@ pub async fn idle_reaper(app: Shared) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app);
         app.end_stale_watches();
+        back_online(&app).await;
         // The automatic backup, when due (Settings), off the timer's thread.
         if !BACKING_UP.swap(true, std::sync::atomic::Ordering::Relaxed) {
             let a = app.clone();

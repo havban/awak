@@ -420,6 +420,15 @@ pub fn problem_of(v: &Value) -> Option<String> {
     }
 }
 
+/// A problem that goes away by itself: no network, DNS, a dropped
+/// connection, Claude's API overloaded (as opposed to a limit or sign-in).
+pub fn passing(problem: &str) -> bool {
+    let p = problem.to_lowercase();
+    ["reach the api", "internet", "dns", "connection", "network", "econnreset", "enotfound", "etimedout", "timed out", "fetch failed", "socket hang up", "overloaded", "529", "503", "502"]
+        .iter()
+        .any(|w| p.contains(w))
+}
+
 /// "exit code 1" or "killed by signal 9", for the chat's error line.
 fn exit_detail(s: std::process::ExitStatus) -> String {
     #[cfg(unix)]
@@ -2356,6 +2365,16 @@ mod tests {
         assert!(!t.active(), "deleted");
         t.note("Bash", &json!({"command": "sleep 600", "run_in_background": true}));
         assert!(!t.active(), "a background shell is a background task, not a timer");
+    }
+
+
+    #[test]
+    fn a_passing_problem_is_told_from_one_that_stays() {
+        assert!(passing("Can't reach the API server — check your internet or DNS (ENOTFOUND)"));
+        assert!(passing("API Error: 529 Overloaded"));
+        assert!(passing("Connection error."));
+        assert!(!passing("You've hit your 5-hour limit · resets 8:10pm"));
+        assert!(!passing("Not signed in: log in to this account again"));
     }
 
 }
