@@ -2643,7 +2643,9 @@ impl Gui {
             check(s.background_browser, "Read Teams with the Chrome extension", SettingsField::BackgroundBrowser),
             note("The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks only to awak on this computer."),
             {
-                let (dot, said) = if crate::ext::connected() {
+                let (dot, said) = if crate::ext::connected() && crate::ext::outdated().is_some() {
+                    (ORANGE, "Extension out of date: reload it in chrome://extensions")
+                } else if crate::ext::connected() {
                     (GREEN, "Extension connected")
                 } else if crate::ext::connecting() {
                     (BLUE, "Extension connecting…")

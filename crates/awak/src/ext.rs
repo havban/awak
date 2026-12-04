@@ -39,6 +39,9 @@ const GONE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct Ext {
+    /// The version the extension in Chrome says it is ("" before 1.0.5,
+    /// which said nothing).
+    version: Mutex<Option<String>>,
     jobs: Mutex<VecDeque<Value>>,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     seen: Mutex<Option<Instant>>,
@@ -120,6 +123,31 @@ pub fn release(owner: &str) {
     LOCK.release(owner);
 }
 
+/// The extension's version that comes with this awak.
+pub fn bundled() -> String {
+    serde_json::from_str::<Value>(FILES[0].1).ok().and_then(|m| m["version"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// Older than this awak's: (the one in Chrome, this awak's). Before 1.0.5
+/// the extension did not say its version.
+pub fn outdated() -> Option<(String, String)> {
+    let have = EXT.version.lock().unwrap().clone()?;
+    let want = bundled();
+    older(&have, &want).then(|| (if have.is_empty() { "older than 1.0.5".into() } else { have }, want))
+}
+
+fn older(have: &str, want: &str) -> bool {
+    let v = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    have.is_empty() || v(have) < v(want)
+}
+
+/// What to tell the user about an old extension.
+pub fn outdated_note() -> Option<String> {
+    outdated().map(|(have, want)| {
+        format!("The awak for Teams extension in Chrome is out of date ({have}; this awak comes with {want}). In chrome://extensions, click reload on it (awak keeps the folder ~/Downloads/awak-teams-extension up to date), or load that folder if yours is elsewhere.")
+    })
+}
+
 /// Whether the extension asked for work lately.
 pub fn connected() -> bool {
     EXT.seen.lock().unwrap().is_some_and(|t| t.elapsed() < GONE)
@@ -156,7 +184,12 @@ async fn ask_in(ext: &Ext, job: &mut Value, wait: Duration) -> anyhow::Result<Va
     ext.jobs.lock().unwrap().retain(|j| j["id"] != json!(id));
     let r = r.map_err(|_| anyhow!("the Teams tab in Chrome did not answer in {} s", wait.as_secs()))?.map_err(|_| anyhow!("the extension went away"))?;
     if r["ok"] != true {
-        bail!("{}", r["error"].as_str().unwrap_or("the extension could not do it"));
+        let err = r["error"].as_str().unwrap_or("the extension could not do it");
+        // A job an old extension does not know: say what to do.
+        if err.starts_with("unknown job") {
+            bail!("{}", outdated_note().unwrap_or_else(|| "The awak for Teams extension in Chrome is out of date: reload it in chrome://extensions (awak keeps ~/Downloads/awak-teams-extension up to date).".into()));
+        }
+        bail!("{err}");
     }
     Ok(r)
 }
@@ -197,6 +230,13 @@ async fn next(State(web): State<Web>, h: HeaderMap) -> Response {
     if !allowed(&web, &h) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let version = h.get("x-awak-ext").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let first = EXT.version.lock().unwrap().replace(version.clone()).as_deref() != Some(version.as_str());
+    // Older, and able to reload itself (1.0.5 on): once, it picks up the
+    // newer files awak wrote to its folder.
+    if first && !version.is_empty() && older(&version, &bundled()) {
+        EXT.jobs.lock().unwrap().push_front(json!({"id": 0, "kind": "reload"}));
+    }
     Json(next_in(&EXT).await).into_response()
 }
 
@@ -215,6 +255,15 @@ fn router(token: String) -> Router {
 /// Listens for the extension on 127.0.0.1 (AWAK_EXT_PORT overrides the port).
 pub async fn serve(app: Shared) {
     std::sync::LazyLock::force(&STARTED);
+    // The folder Get the extension writes, kept current: an old extension
+    // loaded from it only needs a reload (newer ones reload themselves).
+    if let Some(home) = std::env::var_os("HOME") {
+        let dir = std::path::PathBuf::from(home).join("Downloads/awak-teams-extension");
+        let have = std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|m| m["version"].as_str().map(str::to_string));
+        if have.is_some_and(|v| v != bundled()) {
+            let _ = write_files(&app);
+        }
+    }
     let port = std::env::var("AWAK_EXT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let token = match crate::web::token(&app.data) {
         Ok(t) => t,
@@ -294,6 +343,14 @@ mod tests {
         assert_eq!(b.await.unwrap(), Ok(()), "a's turn ended: b goes");
         lock.release("a");
         assert!(lock.take("c", Duration::ZERO).await.is_err(), "a cannot free b's hold");
+    }
+
+    #[test]
+    fn an_old_extension_is_told_from_a_current_one() {
+        assert!(older("", "1.0.5"), "said nothing: before 1.0.5");
+        assert!(older("1.0.4", "1.0.5") && older("1.0.9", "1.1.0"));
+        assert!(!older("1.0.5", "1.0.5") && !older("1.1.0", "1.0.9"));
+        assert!(!bundled().is_empty());
     }
 
     #[test]

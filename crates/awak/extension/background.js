@@ -29,7 +29,7 @@ async function loop() {
       }
       let job
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/ext/next`, { headers: { 'X-Awak-Token': token } })
+        const r = await fetch(`http://127.0.0.1:${port}/ext/next`, { headers: { 'X-Awak-Token': token, 'X-Awak-Ext': chrome.runtime.getManifest().version } })
         if (r.status === 401) {
           await say('awak refused the token: paste it again from awak (Settings → Slack and Teams).', '!')
           await nap(10000)
@@ -43,6 +43,13 @@ async function loop() {
         continue
       }
       if (!job || !job.id) continue
+      // awak has a newer version of this extension on disk (it keeps the
+      // folder current): reloading picks it up.
+      if (job.kind === 'reload') {
+        await fetch(`http://127.0.0.1:${port}/ext/result`, { method: 'POST', headers: { 'X-Awak-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: job.id, ok: true }) }).catch(() => {})
+        chrome.runtime.reload()
+        return
+      }
       let result
       try {
         result = await run(job)
