@@ -1,10 +1,34 @@
-# awak
+<p align="center">
+  <img src="assets/icon.svg" width="112" alt="awak">
+</p>
+
+<h1 align="center">awak</h1>
+
+<p align="center">
+  <a href="https://github.com/havban/awak/actions/workflows/release.yml"><img alt="Build" src="https://github.com/havban/awak/actions/workflows/release.yml/badge.svg"></a>
+  <a href="https://github.com/havban/awak/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/havban/awak"></a>
+  <a href="https://github.com/havban/awak/attestations"><img alt="SLSA Build Level 2: signed build provenance" src="https://img.shields.io/badge/SLSA-Build%20L2-4c1"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+</p>
 
 A native desktop app (macOS and Linux, pure Rust with
-[iced](https://iced.rs)) for running Claude Code agents in workspaces.
-Ideas taken from cmux (sidebar with status, notification rings, a CLI that
-every agent can use to drive the others) and Hermes Agent (scheduled
-prompts).
+[iced](https://iced.rs)) for running a crew of Claude Code agents: hire crew
+members, give them jobs, and let awak review pull requests and answer Slack
+and Teams for you. Ideas taken from cmux (sidebar with status, notification
+rings, a CLI that every agent can use to drive the others) and Hermes Agent
+(scheduled prompts).
+
+**The name.** *Awak* is Indonesian for crew, as in *awak kapal*, a ship's
+crew: the people who run the ship together. awak is where your crew of
+agents works.
+
+**Builds you can check.** Every release binary is built by GitHub Actions
+from its tagged commit, in public, and carries a signed build provenance
+(SLSA Build Level 2, signed through Sigstore): proof of the workflow, the
+commit and the binary's hash. Check one with
+`gh attestation verify awak-<version>-<platform> --repo havban/awak`, or see
+them all on the [attestations page](https://github.com/havban/awak/attestations).
+More in [Checking a download](#checking-a-download).
 
 One binary: `awak` opens the window; `awak install` adds it to
 Applications or the app menu; `awak <command>` talks to the running
@@ -34,15 +58,16 @@ app through its control socket.
     stopped; the crew member is archived with their past jobs, chats and
     memory, read-only.
 
-- **Workspaces** in a sidebar: status dot (idle, working, needs you, error),
-  unread count, git branch, folder, what Claude is doing now, last reply.
-  A workspace that needs you gets an orange ring.
-- **Chat workspaces** run `claude -p` in stream-json mode and stay running
-  between turns: streaming text (Markdown), tool calls with diffs and output,
-  cost per turn, queued messages, Stop, permission mode per workspace.
+- **The sidebar**: crew members and their jobs, reviews, replies and awak's
+  inbox, each with a status dot (idle, working, needs you, error), unread
+  count and what Claude is doing now. One that needs you gets an orange ring.
+- **Chats** run `claude -p` in stream-json mode and stay running between
+  turns: streaming text (Markdown), tool calls with diffs and output, cost
+  per turn, queued messages, Stop, permission mode per chat.
   Permission prompts are **Allow / Always allow / Deny** buttons;
   `AskUserQuestion` shows its options and `ExitPlanMode` shows the plan.
-- **Terminal workspaces** run Claude Code's own interface in tmux (private
+- **Remote Control chats** (the inbox, or any chat moved to the phone) run
+  Claude Code's own interface in tmux (private
   socket `tmux -L awak`) inside a native terminal widget (alacritty's
   terminal core). They keep running when awak quits. Claude Code hooks
   report status back, so the sidebar and notifications work there too.
@@ -51,29 +76,26 @@ app through its control socket.
   short system prompt that explains the commands below.
 - **Notifications**: in-window toasts, and system notifications while the
   window is in the background, when an agent finishes or needs permission.
-- **Scheduled prompts**: cron expressions send a prompt to a workspace.
-- **Quick prompts**: a folder and a prompt; Claude answers once and exits,
-  and the result is listed under Quick prompts (`awak ask` from a terminal).
+- **Scheduled prompts**: cron expressions send a prompt to a chat.
 - **Claude's questions**: pick options (several where Claude allows it), or
   type your own answer.
-- **Settings**: defaults for new workspaces (folder, model, permissions,
-  chat or terminal) and for quick prompts; `awak new` and `awak ask` use
-  them too. Ctrl/Cmd+, opens the page.
+- **Settings**: accounts and their caps, speed and tokens, Slack and Teams,
+  Jira, backup. Ctrl/Cmd+, opens the page.
 - **Copy and select**: right-click a message for Copy text, Select text and
   Copy link; double-click a message to select its text.
 - **Updates itself** from https://awak.ployin.dev: an Update button appears
   when a new version is out (`awak update` from a terminal).
 - Conversations resume (`--resume`) after Claude or awak restarts.
-- Keyboard: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs you,
-  Ctrl/Cmd+N new workspace, Enter sends (Shift+Enter new line).
+- Keyboard: Alt+↑/↓ switch chat, Alt+U jump to the one that needs you,
+  Ctrl/Cmd+N the team board (new jobs), Enter sends (Shift+Enter new line).
 
 ## iPad, iPhone and other browsers (`awak serve`)
 
 `awak serve` runs awak without a window and serves it as a web app. The
 agents run on that machine (an always-on Linux box, a Mac mini, …); the
-iPad is a remote control with the same features: workspaces, chat with
-permission buttons and Claude's questions, crew members, their boards and
-review, quick prompts, schedules, settings and terminal workspaces.
+iPad is a remote control with the same features: chats with permission
+buttons and Claude's questions, crew members, their boards and review,
+reviews, replies, schedules and settings.
 
 ```
 awak serve --bind 127.0.0.1:3200,100.x.y.z:3200   # localhost and the Tailscale address
