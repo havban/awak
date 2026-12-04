@@ -5,6 +5,8 @@ import { toolSummary } from './format'
 export type Status = 'stopped' | 'idle' | 'working' | 'waiting' | 'error'
 
 export interface Ws {
+  /** Waiting for a message (awak wait). */
+  waiting_for?: string | null
   id: string
   /** It checks something again later (awak watch, or its own timer): "next 14:13". */
   watching?: string

@@ -173,7 +173,12 @@ enum Cmd {
     /// Before ending your turn: you wait for something that will message
     /// you (a build, a review, another agent). You show as waiting for it,
     /// not done, until a message arrives. Run by agents.
-    Wait { what: Vec<String> },
+    Wait {
+        what: Vec<String>,
+        /// No longer waiting (it came another way, or is not needed).
+        #[arg(long)]
+        done: bool,
+    },
     /// Publish an HTML page (a deck, a report) as a private claude.ai
     /// Artifact, through Claude on the web; you approve it there.
     Publish {
@@ -844,8 +849,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 println!("{} rounds marked as logged in {ticket}.", n);
             }
         },
-        Cmd::Wait { what } => {
+        Cmd::Wait { what, done } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak wait is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+            if done {
+                call(json!({"op": "wait", "workspace": ws, "what": "", "done": true})).await?;
+                println!("Not waiting any more.");
+                return Ok(());
+            }
             let what = what.join(" ");
             call(json!({"op": "wait", "workspace": ws, "what": what})).await?;
             println!("Waiting for {}: end your turn now; a message wakes you.", if what.trim().is_empty() { "a message" } else { what.trim() });

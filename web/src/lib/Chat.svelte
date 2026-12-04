@@ -761,7 +761,7 @@
     <div class="md streaming">{@html md(draft)}</div>
   {/if}
   {#if ws.status === 'working'}
-    <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}</div>
+    <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}{#if ws.waiting_for}<button class="small ghost" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/do/interrupt`))}>Stop waiting</button>{/if}</div>
   {/if}
   <!-- Waiting, but no Claude to read it (it stopped, or awak was closed): not delivered. -->
   {#each waiting as it, i (i)}

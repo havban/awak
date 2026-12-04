@@ -1082,7 +1082,12 @@ impl Gui {
         }
         if w.status == Status::Working {
             let a = if w.activity.is_empty() { "Working…".to_string() } else { w.activity.clone() };
-            items = items.push(text(a).size(13).color(BLUE));
+            // Waiting for a message (`awak wait`): it can be ended here.
+            items = items.push(if w.waiting_for.is_some() {
+                Element::from(row![text(a).size(13).color(BLUE), small("Stop waiting", "ghost", Msg::Interrupt)].spacing(8).align_y(Alignment::Center))
+            } else {
+                text(a).size(13).color(BLUE).into()
+            });
         }
         // Messages Claude has not read yet, last: each joins the chat where
         // Claude takes it.

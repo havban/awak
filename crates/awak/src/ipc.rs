@@ -341,7 +341,12 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "wait" => {
             // The agent ends its turn waiting for something that will message it.
             let w = app.resolve(need("workspace")?).ok_or_else(|| anyhow!("no such workspace"))?;
-            let what = need("what")?.trim().to_string();
+            // `awak wait --done`: not waiting any more (shown when its turn ends).
+            if req["done"] == true {
+                app.update(&w.id, |x| x.waiting_for = None);
+                return Ok(Value::Null);
+            }
+            let what = s(req, "what").unwrap_or("").trim().to_string();
             app.update(&w.id, |x| x.waiting_for = Some(if what.is_empty() { "a message".into() } else { what }));
             Ok(Value::Null)
         }

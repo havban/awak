@@ -1062,7 +1062,8 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
 - `awak wait \"<what>\"`: run it right before you end a turn to wait for something that will message you (a build a \
 plugin reports, a review, another agent's reply), e.g. `awak wait \"PR-423 build #15\"`. Your work then shows as waiting \
-for it, not done (a crew job stays in progress), until a message arrives. Do not use it for your own background tasks.\n\
+for it, not done (a crew job stays in progress), until a message arrives. Do not use it for your own background tasks. \
+Not waiting any more (it came another way, or is not needed): `awak wait --done`.\n\
 - `awak publish <file.html> --title \"<title>\"`: publishes an HTML page you made (a deck, a report) as a private \
 claude.ai Artifact, through Claude on the web (you have no Artifact tool here). Make it one self-contained file; the user \
 approves the publish on claude.ai and finds the link there. Say so when you run it.\n\
