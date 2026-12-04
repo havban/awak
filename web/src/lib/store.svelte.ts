@@ -194,6 +194,19 @@ export function watchStatus(id: string): [string, 'checking' | 'waiting' | 'prob
   return [(last && next ? `Watching ${names} · next check ${hm(next)} (last ${hm(last)})` : `Watching ${names} · first check within a minute`) + recent, 'waiting']
 }
 
+/** Something an agent posted in Slack or Teams (posts.rs). */
+export interface Post {
+  id: string
+  at: string
+  app: string
+  place: string
+  text: string
+  workspace: string
+  chat: string
+  state: 'posting' | 'posted' | 'failed'
+  error: string | null
+}
+
 /** An auto reply to a mention in Slack or Teams (replies.rs). */
 export interface Reply {
   id: string
@@ -283,6 +296,7 @@ export const s = $state({
   workspaces: [] as Ws[],
   reviews: [] as Review[],
   replies: [] as Reply[],
+  posts: [] as Post[],
   /** Pages awak watches without AI (pagewatch.rs). */
   watches: [] as Watch[],
   /** The Slack connector (MCP) connected on an account: true, false, or not seen yet. */
@@ -426,6 +440,7 @@ export async function loadState() {
   s.workspaces = st.workspaces
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
+  s.posts = st.posts ?? []
   s.watches = st.watches ?? []
   s.slackConnector = st.slack_connector ?? null
   s.schedules = st.schedules
@@ -521,6 +536,9 @@ function onMessage(m: any) {
       break
     case 'replies':
       s.replies = m.list
+      break
+    case 'posts':
+      s.posts = m.list
       break
     case 'watches':
       s.watches = m.list

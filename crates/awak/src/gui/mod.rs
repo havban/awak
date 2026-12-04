@@ -113,6 +113,7 @@ pub enum Msg {
     /// The Replies page (auto replies to mentions).
     ShowReplies,
     DismissToast(usize),
+    PostsFilter(String),
     ReconnectTeams,
     AutoReply(bool),
     ReplyEdit(String, String),
@@ -737,6 +738,10 @@ pub struct Gui {
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
+    /// Everything agents posted in Slack and Teams (Replies → Posted).
+    pub posts: Vec<crate::posts::Post>,
+    /// Replies → Posted: "", "slack" or "teams".
+    pub posts_filter: String,
     /// Watched pages (awak looks at them without AI).
     pub watches: Vec<crate::pagewatch::PageWatch>,
     /// What the background browser is doing (or last did), and when.
@@ -921,6 +926,8 @@ impl Gui {
             show_archived_ws: false,
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
+            posts: crate::posts::load(&app),
+            posts_filter: String::new(),
             watches: crate::pagewatch::load(&app),
             browser_step: String::new(),
             browser_step_at: Instant::now(),
@@ -1254,6 +1261,7 @@ impl Gui {
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
             Out::Replies { list } => self.replies = list,
+            Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
             Out::BrowserStep { text } => {
                 self.browser_step = text;
@@ -2519,6 +2527,7 @@ impl Gui {
                     }),
                 ]);
             }
+            Msg::PostsFilter(f) => self.posts_filter = f,
             Msg::DismissToast(k) => {
                 if k < self.toasts.len() {
                     self.toasts.remove(k);

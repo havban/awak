@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, run, s, type Reply } from './store.svelte'
+  import { api, go, run, s, wsById, type Reply } from './store.svelte'
   import TopBar from './TopBar.svelte'
 
   // Auto replies to mentions in Slack and Teams: the switch, the ones
@@ -7,6 +7,9 @@
   const waiting = $derived(s.replies.filter((r) => r.state === 'pending' || r.state === 'failed').slice().reverse())
   const done = $derived(s.replies.filter((r) => r.state === 'sent' || r.state === 'sending' || r.state === 'discarded').slice().reverse().slice(0, 200))
   const on = $derived(!!s.settings?.auto_reply)
+  // Everything agents posted in Slack and Teams (posts.rs), newest first.
+  let postsOf = $state('')
+  const posts = $derived(s.posts.filter((p) => !postsOf || p.app === postsOf).slice().reverse().slice(0, 200))
   let edits = $state<Record<string, string>>({})
   let crewOf = $state<Record<string, string>>({})
   const crews = $derived(s.crews.filter((c) => !c.archived_at))
@@ -79,7 +82,24 @@
     <p class="muted">Nothing to approve.</p>
   {/each}
 
-  <h3>Sent ({done.length})</h3>
+  <div class="row"><h3>Posted in Slack and Teams ({posts.length})</h3><span class="grow"></span>
+    {#each [['', 'All'], ['slack', 'Slack'], ['teams', 'Teams']] as [k, label] (k)}<button class="small ghost" class:on={postsOf === k} onclick={() => (postsOf = k)}>{label}</button>{/each}
+  </div>
+  {#each posts as p (p.id + p.at)}
+    <div class="card post">
+      <div class="head"><b>{p.app === 'slack' ? 'Slack' : 'Teams'}</b><span class="muted">{p.place}</span><span class="grow"></span><span class="muted">{when(p.at)}</span>
+        {#if p.place.startsWith('https://')}<a href={p.place} target="_blank" rel="noreferrer">Open</a>{/if}
+        {#if wsById(p.workspace)}<button class="small ghost" onclick={() => go({ k: 'ws', id: p.workspace })}>Chat{p.chat ? `: ${p.chat}` : ''}</button>{/if}
+      </div>
+      <div class="text">{p.text}</div>
+      <div class="state" class:ok={p.state === 'posted'} class:bad={p.state === 'failed'}>{p.state === 'posted' ? 'posted' : p.state === 'failed' ? 'not posted' : 'posting…'}</div>
+      {#if p.error}<div class="state bad">{p.error}</div>{/if}
+    </div>
+  {:else}
+    <p class="muted">Nothing posted yet. Every post an agent makes in Slack or Teams shows here.</p>
+  {/each}
+
+  <h3>Auto replies sent ({done.length})</h3>
   {#each done as r (r.id)}
     <div class="card">
       <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
@@ -99,6 +119,8 @@
   .grow { flex: 1; }
   .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
   .card.asks { border-color: var(--orange, #e8a15c); }
+  .state.bad { color: var(--red, #e06c6c); }
+  button.on { text-decoration: underline; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .msg { color: var(--muted); font-size: 13px; }
   .text { white-space: pre-wrap; }

@@ -2184,8 +2184,51 @@ impl Gui {
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
         }
+        // Everything agents posted, whatever the task (posts.rs).
+        let posts: Vec<&crate::posts::Post> = self.posts.iter().rev().filter(|p| self.posts_filter.is_empty() || p.app == self.posts_filter).collect();
+        col = col.push(rule::horizontal(1)).push(
+            row![
+                text(format!("Posted in Slack and Teams ({})", posts.len())).font(BOLD).size(16),
+                space().width(Length::Fill),
+                small(if self.posts_filter.is_empty() { "• All" } else { "All" }, "ghost", Msg::PostsFilter(String::new())),
+                small(if self.posts_filter == "slack" { "• Slack" } else { "Slack" }, "ghost", Msg::PostsFilter("slack".into())),
+                small(if self.posts_filter == "teams" { "• Teams" } else { "Teams" }, "ghost", Msg::PostsFilter("teams".into())),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        if posts.is_empty() {
+            col = col.push(muted("Nothing posted yet. Every post an agent makes in Slack or Teams shows here.").size(13));
+        }
+        for p in posts.into_iter().take(200) {
+            let (label, color) = match p.state.as_str() {
+                "posted" => ("posted", GREEN),
+                "failed" => ("not posted", RED),
+                _ => ("posting…", ORANGE),
+            };
+            let mut h = row![
+                text(if p.app == "slack" { "Slack" } else { "Teams" }).font(BOLD).size(13.5),
+                muted(crate::app::shorten(&p.place, 70)).size(12.5),
+                space().width(Length::Fill),
+                muted(when(p.at)).size(12),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if p.place.starts_with("https://") {
+                h = h.push(small("Open", "ghost", Msg::OpenUrl(p.place.clone())));
+            }
+            if self.workspaces.iter().any(|w| w.id == p.workspace) {
+                let label = if p.chat.is_empty() { "Chat".to_string() } else { format!("Chat: {}", crate::app::shorten(&p.chat, 24)) };
+                h = h.push(button(text(label).size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::Select(p.workspace.clone())));
+            }
+            let mut card = column![h, text(&p.text).size(14), text(label).size(12).color(color)].spacing(6);
+            if let Some(e) = &p.error {
+                card = card.push(text(crate::app::shorten(e, 200)).size(12).color(RED));
+            }
+            col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
+        }
         let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending | S::Discarded)).collect();
-        col = col.push(rule::horizontal(1)).push(text(format!("Sent ({})", done.len())).font(BOLD).size(16));
+        col = col.push(rule::horizontal(1)).push(text(format!("Auto replies sent ({})", done.len())).font(BOLD).size(16));
         if done.is_empty() {
             col = col.push(muted("Nothing sent yet.").size(13));
         }

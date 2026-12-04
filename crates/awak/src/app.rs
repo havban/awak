@@ -441,6 +441,8 @@ pub enum Out {
     Reviews { list: Vec<crate::review::Review> },
     /// Auto replies changed.
     Replies { list: Vec<crate::replies::Reply> },
+    /// Everything posted in Slack and Teams (posts.rs).
+    Posts { list: Vec<crate::posts::Post> },
     /// What awak's background browser is doing right now (empty: nothing),
     /// for the inbox line and the Slack/Teams Test.
     BrowserStep { text: String },

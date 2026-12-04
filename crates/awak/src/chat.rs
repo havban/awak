@@ -1093,6 +1093,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     p.timers.note(b["name"].as_str().unwrap_or(""), &b["input"]);
                 }
             }
+            // A post in Slack or Teams: on the Posted list.
+            for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+                crate::posts::note_call(app, id, b);
+            }
             if let Some(p) = problem_of(&v) {
                 app.update(id, |w| w.problem = Some(p));
                 if is_limit(&v) {
@@ -1153,6 +1157,9 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             }
         }
         "user" => {
+            for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                crate::posts::note_result(app, b);
+            }
             // Its step ended (the result is back): Claude writes again.
             if v["parent_tool_use_id"].is_null() {
                 if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
