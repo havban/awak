@@ -262,7 +262,6 @@ impl Gui {
             logo(26.0),
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
-            small("Quick", "", Msg::ShowQuick),
             small("+ Hire", "primary", Msg::ShowHire),
         ]
         .spacing(8)
@@ -288,36 +287,26 @@ impl Gui {
                 .push(self.crew_cards());
         }
         list = list.push(self.reviews_section());
-        let plain: Vec<&Workspace> = self.workspaces.iter().filter(|w| !w.oneshot && w.crew.is_none() && !w.archived && !w.review).collect();
-        if !self.crews.is_empty() && !plain.is_empty() {
-            list = list.push(section("WORKSPACES"));
-        }
-        for w in plain {
+        // No workspaces or quick prompts any more: work is crew jobs. awak's
+        // own chats (the inbox, the review log) show here; any other chat
+        // (from before, or a sign-in) is folded away under Other chats.
+        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT);
+        for w in self.workspaces.iter().filter(own) {
             list = list.push(self.ws_card(w));
         }
-        // Archived workspaces: folded, out of the way.
-        // A review's chat is reached from its review (History), not here.
-        // Archived workspaces and quick prompts alike.
-        let archived: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.crew.is_none() && w.archived && !w.review).collect();
-        if !archived.is_empty() {
+        let other: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.crew.is_none() && !w.review && !own(w)).collect();
+        if !other.is_empty() {
             let arrow = if self.show_archived_ws { "▾" } else { "▸" };
             list = list.push(
-                button(muted(format!("{arrow} Archived ({})", archived.len())).size(11.5))
+                button(muted(format!("{arrow} Other chats ({})", other.len())).size(11.5))
                     .padding([2, 10])
                     .style(btn("ghost"))
                     .on_press(Msg::ToggleArchivedWs),
             );
             if self.show_archived_ws {
-                for w in archived {
+                for w in other {
                     list = list.push(self.ws_card(w));
                 }
-            }
-        }
-        let quick: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.oneshot && w.crew.is_none() && !w.archived).rev().collect();
-        if !quick.is_empty() {
-            list = list.push(container(muted("QUICK PROMPTS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
-            for w in quick {
-                list = list.push(self.ws_card(w));
             }
         }
         list = list.push(self.plugin_sidebar());
@@ -837,8 +826,8 @@ impl Gui {
         container(
             column![
                 logo(72.0),
-                muted("Pick a crew member or a workspace, or hire someone.").size(15),
-                row![small("Hire a crew member", "primary", Msg::ShowHire), small("Plain workspace", "", Msg::ShowNew)].spacing(8),
+                muted("Pick a crew member and give them a job, or hire someone.").size(15),
+                row![small("Hire a crew member", "primary", Msg::ShowHire)].spacing(8),
             ]
             .spacing(14)
             .align_x(Alignment::Center),
@@ -2343,41 +2332,9 @@ impl Gui {
         use super::SettingsField as F;
         let s = &self.settings;
         let label = |t: &'static str| muted(t).size(13);
-        let field = |t: &'static str, input: Element<'static, Msg>| column![label(t), input].spacing(4).width(Length::Fill);
-        let folder = |v: &str, f: fn(String) -> Msg| -> Element<'static, Msg> {
-            text_input("the last folder you used", v).on_input(f).size(14).style(input_style).into()
-        };
-        let model = |v: &str, f: fn(String) -> Msg| -> Element<'static, Msg> {
-            text_input("Claude Code's default (opus, sonnet, haiku…)", v).on_input(f).size(14).style(input_style).into()
-        };
-        let section = |title: &'static str, note: &'static str| {
-            column![text(title).font(BOLD).size(16), muted(note).size(12.5)].spacing(2)
-        };
-        let kinds = row![
-            radio("Chat", Kind::Chat, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
-            radio("Terminal (tmux)", Kind::Terminal, Some(s.kind), |k| Msg::SetField(F::Kind(k))).size(16).text_size(14),
-        ]
-        .spacing(18);
         let mut col = column![
             row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
-            muted("Defaults for new sessions. The New workspace and Quick prompt forms start with these, and so do the awak new and awak ask commands when an option is left out.").size(13),
-            rule::horizontal(1),
-            section("New workspace", "+ New, Ctrl/Cmd+N and awak new"),
-            field("Folder", folder(&s.folder, |v| Msg::SetField(F::Folder(v)))),
-            row![
-                field("Model", model(&s.model, |v| Msg::SetField(F::Model(v)))),
-                field("Permissions", pick_list(modes(), Some(super::mode_of(&s.permission_mode)), |m| Msg::SetField(F::Mode(m))).text_size(14).into()),
-            ]
-            .spacing(12),
-            column![label("Interface"), kinds].spacing(6),
-            rule::horizontal(1),
-            section("Quick prompt", "Quick and awak ask"),
-            field("Folder", folder(&s.quick_folder, |v| Msg::SetField(F::QuickFolder(v)))),
-            row![
-                field("Model", model(&s.quick_model, |v| Msg::SetField(F::QuickModel(v)))),
-                field("Permissions", pick_list(modes(), Some(super::mode_of(&s.quick_permission_mode)), |m| Msg::SetField(F::QuickMode(m))).text_size(14).into()),
-            ]
-            .spacing(12),
+            muted("Work is done as crew jobs: hire someone, then give them jobs on their board or the team board.").size(13),
         ]
         .spacing(12)
         .max_width(720);
@@ -2552,7 +2509,6 @@ impl Gui {
         col.push(
             row![
                 column![muted("New work and crew").size(13), pick(&s.account, SettingsField::Account)].spacing(4).width(Length::Fill),
-                column![muted("Quick prompts").size(13), pick(&s.quick_account, SettingsField::QuickAccount)].spacing(4).width(Length::Fill),
                 column![muted("Reviews").size(13), {
                     let mut rc = self.account_choices(true);
                     rc[0].1 = "Same as new work".into();

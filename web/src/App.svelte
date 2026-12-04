@@ -104,8 +104,9 @@
       return
     }
     if (e.code === 'KeyN') {
+      // New work is a crew job, on the team board.
       e.preventDefault()
-      go({ k: 'new' })
+      go(s.crews.some((c) => !c.archived_at) ? { k: 'board' } : { k: 'hire' })
     } else if (e.code === 'KeyU') {
       e.preventDefault()
       const w = s.workspaces.find((w) => w.status === 'waiting') ?? s.workspaces.find((w) => w.unread > 0)
@@ -158,11 +159,9 @@
         <TopBar title="awak" sub={s.host ? `agents run on ${s.host}` : ''} />
         <div class="empty">
           <img src="/icon.svg" alt="" width="56" />
-          <p>Pick a workspace or crew member, or start something new.</p>
+          <p>Pick a crew member and give them a job, or hire someone.</p>
           <div class="row center">
-            <button class="primary" onclick={() => go({ k: 'new' })}>New workspace</button>
-            <button onclick={() => go({ k: 'quick' })}>Quick prompt</button>
-            <button onclick={() => go({ k: 'hire' })}>Hire crew</button>
+            <button class="primary" onclick={() => go({ k: 'hire' })}>Hire crew</button>
           </div>
         </div>
       {/if}

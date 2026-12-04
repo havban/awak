@@ -110,6 +110,7 @@ jobs:
           (cd crates/awak/extension && zip -q -r ../../../dist/awak-teams-extension.zip .)
           (cd dist && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
       - name: Release (notes from the tag's message)
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "awak ${GITHUB_REF_NAME#v}" --notes-from-tag --latest
+        # In the checkout (gh takes the notes from the tag there; --repo cannot).
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "awak ${GITHUB_REF_NAME#v}" --notes-from-tag --latest
         env:
           GH_TOKEN: ${{ github.token }}

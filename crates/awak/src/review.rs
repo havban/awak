@@ -838,7 +838,7 @@ fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
 }
 
 const LOG_SCHEDULE: &str = "Daily review log";
-const LOG_CHAT: &str = "review-log";
+pub const LOG_CHAT: &str = "review-log";
 
 /// The daily Jira log, when it is on in Settings (with a project): a chat for it
 /// (in the reviews folder, Auto mode) and a schedule (weekdays at the time

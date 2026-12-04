@@ -78,7 +78,6 @@ pub enum Msg {
     Select(String),
     Back,
     ShowNew,
-    ShowQuick,
     ShowSettings,
     // Crew mode.
     ShowHire,
@@ -588,7 +587,6 @@ impl SchedForm {
 #[derive(Debug, Clone)]
 pub enum SettingsField {
     Account(String),
-    QuickAccount(String),
     ReviewAccount(String),
     ChromeInChats(bool),
     BackgroundBrowser(bool),
@@ -614,13 +612,6 @@ pub enum SettingsField {
     RemoteControl(bool),
     Rag(bool),
     CrewLimit(u8),
-    Folder(String),
-    Model(String),
-    Mode(Mode),
-    Kind(Kind),
-    QuickFolder(String),
-    QuickModel(String),
-    QuickMode(Mode),
 }
 
 pub enum Update {
@@ -1513,7 +1504,6 @@ impl Gui {
                 self.save_ui();
             }
             Msg::ShowNew => self.open_form(false),
-            Msg::ShowQuick => self.open_form(true),
             Msg::ShowSettings => {
                 self.menu = false;
                 self.settings = self.app.settings();
@@ -1657,16 +1647,8 @@ impl Gui {
             Msg::SetField(f) => {
                 let s = &mut self.settings;
                 match f {
-                    SettingsField::Folder(v) => s.folder = v,
-                    SettingsField::Model(v) => s.model = v,
-                    SettingsField::Mode(m) => s.permission_mode = m.0.into(),
-                    SettingsField::Kind(k) => s.kind = k,
-                    SettingsField::QuickFolder(v) => s.quick_folder = v,
-                    SettingsField::QuickModel(v) => s.quick_model = v,
-                    SettingsField::QuickMode(m) => s.quick_permission_mode = m.0.into(),
                     SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
                     SettingsField::Account(a) => s.account = a,
-                    SettingsField::QuickAccount(a) => s.quick_account = a,
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
@@ -2762,7 +2744,7 @@ impl Gui {
     }
 
     /// Shortcuts: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs
-    /// you, Ctrl/Cmd+N new workspace.
+    /// you, Ctrl/Cmd+N new work (the team board).
     fn on_key(&mut self, e: keyboard::Event) -> Task<Msg> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = e else { return Task::none() };
         use keyboard::key::Named;
@@ -2816,8 +2798,9 @@ impl Gui {
                 return self.select(self.workspaces[j].id.clone());
             }
         }
+        // Ctrl/Cmd+N: new work is a crew job, on the team board.
         if modifiers.command() && key.as_ref() == keyboard::Key::Character("n") {
-            self.open_form(false);
+            return Task::done(if self.crews.is_empty() { Msg::ShowHire } else { Msg::ShowTeam });
         }
         if modifiers.command() && key.as_ref() == keyboard::Key::Character(",") {
             return Task::done(Msg::ShowSettings);
@@ -3658,8 +3641,6 @@ mod tests {
         .unwrap();
         assert_eq!(w.model.as_deref(), Some("opus"), "an explicit model wins");
         let (mut gui, _) = Gui::new(app.clone());
-        let _ = gui.update(Msg::ShowQuick);
-        assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("sonnet", "plan"));
         let _ = gui.update(Msg::ShowNew);
         assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("haiku", "acceptEdits"));
         // Saved to disk and read back on the next start.
@@ -3972,33 +3953,28 @@ mod tests {
         shot(&gui, &out, "new");
         gui.page = Page::Schedules;
         shot(&gui, &out, "schedules");
-        let _ = gui.update(Msg::ShowQuick);
-        // The shot is for people: a plain folder, not the test's temp one.
-        gui.new.cwd = "/home/dev/projects".into();
-        gui.new.prompt = text_editor::Content::with_text("Why does the nightly build fail on the date tests? Look at the last CI log and parse_date.");
-        shot(&gui, &out, "quick");
         let _ = gui.update(Msg::ShowSettings);
-        let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
+        let _ = gui.update(Msg::SetField(SettingsField::WorkerModel("haiku-test".into())));
         shot(&gui, &out, "settings");
         // Leaving with that change not saved: asked first; Discard goes on.
         let _ = gui.update(Msg::ShowSchedules);
         assert_eq!((gui.page, gui.leaving.as_ref().map(|l| l.0)), (Page::Settings, Some(Page::Schedules)), "stays, and asks");
         shot(&gui, &out, "settings-unsaved");
         let _ = gui.update(Msg::StayInSettings);
-        assert!(gui.leaving.is_none() && gui.settings.model == "sonnet", "Stay keeps the change");
+        assert!(gui.leaving.is_none() && gui.settings.crew_worker_model == "haiku-test", "Stay keeps the change");
         let _ = gui.update(Msg::ShowSchedules);
         let _ = gui.update(Msg::LeaveSettings(false));
         assert_eq!(gui.page, Page::Schedules);
-        assert_ne!(gui.app.settings().model, "sonnet", "discarded");
+        assert_ne!(gui.app.settings().crew_worker_model, "haiku-test", "discarded");
         let _ = gui.update(Msg::ShowSettings);
-        let _ = gui.update(Msg::SetField(SettingsField::Model("sonnet".into())));
+        let _ = gui.update(Msg::SetField(SettingsField::WorkerModel("haiku-test".into())));
         let _ = gui.update(Msg::ShowSchedules);
         // Saving hands queued jobs out (a tokio task).
         let rt = tokio::runtime::Runtime::new().unwrap();
         let entered = rt.enter();
         let _ = gui.update(Msg::LeaveSettings(true));
         drop(entered);
-        assert_eq!((gui.page, gui.app.settings().model.as_str()), (Page::Schedules, "sonnet"), "saved, then gone");
+        assert_eq!((gui.page, gui.app.settings().crew_worker_model.as_str()), (Page::Schedules, "haiku-test"), "saved, then gone");
         let _ = gui.update(Msg::ShowSettings);
         // Accounts, plan usage per account, speed and tokens.
         let mut s = gui.app.settings();

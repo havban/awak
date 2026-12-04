@@ -16,9 +16,13 @@
       .filter(Boolean)
       .join(' · ')
   }
-  const plain = $derived(s.workspaces.filter((w) => !w.oneshot && !w.crew && !w.archived && !w.review))
-  // A review's chat is reached from its review (History), not here.
-  const archivedWs = $derived(s.workspaces.filter((w) => !w.crew && w.archived && !w.review))
+  // No workspaces or quick prompts any more: work is crew jobs. awak's own
+  // chats (the inbox, the review log) show; any other chat (from before, or
+  // a sign-in) is folded under Other chats. A review's chat is reached from
+  // its review.
+  const ownChat = (w: { name: string; crew?: unknown; review?: boolean; archived?: boolean }) => !w.crew && !w.review && !w.archived && (w.name === 'inbox' || w.name === 'review-log')
+  const plain = $derived(s.workspaces.filter(ownChat))
+  const archivedWs = $derived(s.workspaces.filter((w) => !w.crew && !w.review && !ownChat(w)))
 
   // Open reviews on the list; finished ones (approved, commented, closed)
   // under History, newest first, their chats archived once done.
@@ -88,7 +92,6 @@
     else window.open(r.url, '_blank')
   }
   let showArchived = $state(false)
-  const quick = $derived(s.workspaces.filter((w) => w.oneshot && !w.crew && !w.archived).slice().reverse())
 
   /** The time, each minute: a usage window shows as empty once its reset passes. */
   let now = $state(Date.now())
@@ -147,7 +150,7 @@
     <span class="conn" class:on={s.connected} title={s.connected ? `connected to ${s.host}` : 'reconnecting…'}></span>
     <span class="host">{s.host}</span>
     <span class="grow"></span>
-    <button class="primary small" onclick={() => go({ k: 'new' })}>+ New</button>
+    <button class="primary small" onclick={() => go({ k: 'hire' })}>+ Hire</button>
   </header>
 
   <nav>
@@ -297,7 +300,6 @@
       {#if wl}<div class="watchline {wl[1]}"><span>{wl[1] === 'problem' ? '⚠ ' : ''}{wl[0]}</span><button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${w.id}/watch-now`, {}))}>Check now</button></div>{/if}
     {/each}
 
-    <div class="section"><span>Workspaces</span></div>
     {#each plain as w (w.id)}
       <button class="item" class:active={isWs(w.id)} class:ring={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>
         <div class="line">
@@ -320,36 +322,19 @@
           <div class="preview">{w.preview}</div>
         {/if}
       </button>
-    {:else}
-      <p class="none">No workspaces yet.</p>
     {/each}
     {#if archivedWs.length}
-      <button class="ghost small gone" onclick={() => (showArchived = !showArchived)}>{showArchived ? '▾' : '▸'} Archived ({archivedWs.length})</button>
+      <button class="ghost small gone" onclick={() => (showArchived = !showArchived)}>{showArchived ? '▾' : '▸'} Other chats ({archivedWs.length})</button>
       {#if showArchived}
         {#each archivedWs as w (w.id)}
           <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
-            <div class="line"><span class="dot stopped"></span><span class="name muted">{w.name}</span><span class="chip">archived</span></div>
+            <div class="line"><span class="dot {w.archived ? 'stopped' : w.status}"></span><span class="name muted">{w.oneshot ? w.preview || w.name : w.name}</span>{#if w.archived}<span class="chip">archived</span>{/if}</div>
             <div class="meta"><span class="path">{shortPath(w.cwd)}</span></div>
           </button>
         {/each}
       {/if}
     {/if}
 
-    <div class="section">
-      <span>Quick prompts</span>
-      <span class="grow"></span>
-      <button class="ghost small" onclick={() => go({ k: 'quick' })}>+ Ask</button>
-    </div>
-    {#each quick.slice(0, 12) as w (w.id)}
-      <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
-        <div class="line">
-          <span class="dot {w.status}"></span>
-          <span class="name">{w.preview || w.name}</span>
-          <span class="grow"></span>
-          {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-        </div>
-      </button>
-    {/each}
   </nav>
 
   <footer>

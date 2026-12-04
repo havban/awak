@@ -567,7 +567,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if !f.busy && !f.name.trim().is_empty() && !self.new.cwd.is_empty() {
             hire = hire.on_press(Msg::Hire);
         }
-        col = col.push(row![hire, small("Plain workspace instead", "ghost", Msg::ShowNew)].spacing(10).align_y(Alignment::Center));
+        col = col.push(hire);
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 

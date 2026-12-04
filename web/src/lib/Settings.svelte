@@ -213,12 +213,6 @@
       <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
       <div class="fields">
         <AccountSelect bind:value={f.account} label="New work and crew" />
-        <label class="field">Quick prompts
-          <select bind:value={f.quick_account}>
-            <option value="auto">Auto</option>
-            {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
-          </select>
-        </label>
         <label class="field">Reviews
           <select bind:value={f.review_account}>
             <option value="">Same as new work</option>
@@ -280,31 +274,6 @@
       <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} />{@render opt('A Jira ticket for every crew job', 'Found or created in that project; each job can turn it off.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.review_log} />{@render opt('Daily review log', 'The day\'s code reviews go in a ticket in that project, marked Done.')}</label>
       <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" /></div>
-    </section>
-
-    <section class="card">
-      <h3>New workspaces</h3>
-      <div class="fields">
-        <label class="field">Folder <input bind:value={f.folder} placeholder="the last one used" /></label>
-        <label class="field">Model <input bind:value={f.model} placeholder="Claude Code's default" list="models" /></label>
-        <label class="field">Permissions
-          <select bind:value={f.permission_mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
-        </label>
-        <label class="field">Interface
-          <select bind:value={f.kind}><option value="chat">Chat</option>{#if s.terminal}<option value="terminal">Terminal</option>{/if}</select>
-        </label>
-      </div>
-    </section>
-
-    <section class="card">
-      <h3>Quick prompts</h3>
-      <div class="fields">
-        <label class="field">Folder <input bind:value={f.quick_folder} placeholder="home folder" /></label>
-        <label class="field">Model <input bind:value={f.quick_model} placeholder="Claude Code's default" list="models" /></label>
-        <label class="field">Permissions
-          <select bind:value={f.quick_permission_mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
-        </label>
-      </div>
     </section>
 
     <section class="card">
