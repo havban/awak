@@ -224,17 +224,28 @@ pub fn question_keys(input: &Value, answers: &serde_json::Map<String, Value>) ->
     out
 }
 
-/// Waits (up to 4 s) until Claude's terminal shows `what`.
+/// Waits (up to 8 s) until Claude's terminal shows `what`.
 fn wait_for_screen(id: &str, what: &str) -> bool {
-    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
-    for _ in 0..20 {
-        let screen = capture(id, 0).split_whitespace().collect::<Vec<_>>().join(" ");
-        if screen.contains(&what) {
+    let want = screen_key(what);
+    for _ in 0..40 {
+        if screen_words(&capture(id, 0)).contains(&want) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     false
+}
+
+/// A screen's words, without the box Claude draws around a question (its
+/// borders split a long question's lines).
+fn screen_words(screen: &str) -> String {
+    screen.chars().map(|c| if matches!(c, '│' | '┃' | '╭' | '╮' | '╰' | '╯' | '─' | '━' | '|') { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What to look for: the start of it (a long question wraps, and its end may
+/// be cut off), its first eight words.
+fn screen_key(what: &str) -> String {
+    screen_words(what).split(' ').take(8).collect::<Vec<_>>().join(" ")
 }
 
 /// Answers the question Claude's terminal shows (question_keys): each
@@ -300,7 +311,7 @@ pub fn attach_command(id: &str) -> (String, Vec<String>) {
 
 #[cfg(test)]
 mod rc_tests {
-    use super::{Key, question_keys};
+    use super::{Key, question_keys, screen_key, screen_words};
     use serde_json::json;
 
     #[test]
@@ -330,4 +341,13 @@ mod rc_tests {
         assert_eq!(super::remote_url("no link here"), None);
         assert_eq!(super::remote_url("https://claude.ai/code/session_"), None);
     }
+
+    #[test]
+    fn a_long_question_is_found_in_its_box() {
+        let q = "Alfonsus asked for the agent-plugins#684 review to run on Opus with effort extra. Team memory says reviews always run at medium unless you ask otherwise. Which effort should the review use?";
+        let screen = "╭──────────────────────────────────────────╮\n│ Alfonsus asked for the agent-plugins#684 review to run on Opus │\n│ with effort extra. Team memory says reviews always run at      │\n│ medium unless you ask otherwise. Which effort should the …     │\n╰──────────────────────────────────────────╯\n 1. xhigh\n 2. medium";
+        assert!(screen_words(screen).contains(&screen_key(q)));
+        assert!(!screen_words("│ Something else entirely │").contains(&screen_key(q)));
+    }
+
 }
