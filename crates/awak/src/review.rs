@@ -239,7 +239,7 @@ fn review_account(app: &Shared, reply_to: Option<&str>) -> String {
     let link = reply_to.unwrap_or("").to_lowercase();
     let words: Vec<&str> = link.split(|c: char| !c.is_alphanumeric()).collect();
     let needs: Vec<&str> = ["slack", "teams"].into_iter().filter(|n| words.contains(n)).collect();
-    app.resolve_account_for(wanted.trim(), &needs)
+    app.account_for_new(wanted.trim(), &needs)
 }
 
 /// How a review chat runs commands, so awak allows its steps without asking

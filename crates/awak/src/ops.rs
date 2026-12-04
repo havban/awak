@@ -71,7 +71,8 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         .clone()
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| if b.oneshot { s.quick_account.clone() } else { s.account.clone() });
-    let account = app.resolve_account(&wanted);
+    // At its cap: new work starts where there is room.
+    let account = app.account_for_new(&wanted, &[]);
     let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
         .with_context(|| format!("folder {}", b.cwd))?
         .display()
@@ -124,7 +125,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -177,6 +178,29 @@ pub fn keep(app: &Shared, id: &str) {
 /// Sends a prompt to a workspace. `from` is the sending agent's name, if any.
 pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) -> anyhow::Result<Workspace> {
     let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    // A message: it works again (no longer waiting at a limit).
+    if w.limit_paused && from != Some("awak") {
+        app.update(&w.id, |x| x.limit_paused = false);
+    }
+    // Its account went past its cap while it was idle: it moves to the one
+    // with the most room before it works again (the move then takes this
+    // message along).
+    let from_acct = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    if w.kind == Kind::Chat
+        && !w.oneshot
+        && w.moving_to.is_none()
+        && !matches!(w.status, Status::Working | Status::Waiting)
+        && app.settings().auto_switch_account
+        && app.at_cap(&from_acct)
+        && let Some(to) = app.fresh_account_for(&from_acct, &app.needs(&w.id))
+    {
+        let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
+        app.record(&w.id, json!({"type": "awak_note", "text": format!("{} is past the {:.0}% of its 5-hour window set for it: this chat moves to {} first.", name(&from_acct), app.cap(&from_acct) * 100.0, name(&to))}));
+        if let Err(e) = set_account(app, &w.id, &to) {
+            tracing::warn!("cap move {}: {e:#}", w.name);
+        }
+    }
+    let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
     crate::crew::reopen_for(app, &w.id);
     // The shared memory changed while it was idle: it hears that first.
@@ -1004,7 +1028,7 @@ pub const WATCH: &str = "watch: ";
 pub async fn idle_reaper(app: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        resume_after_limit(&app);
+        resume_after_limit(&app).await;
         app.end_stale_watches();
         back_online(&app).await;
         // The automatic backup, when due (Settings), off the timer's thread.
@@ -1031,30 +1055,48 @@ pub async fn idle_reaper(app: Shared) {
     }
 }
 
-/// Chats left waiting at a usage limit (no account had room) carry on by
-/// themselves once one has: their own after its reset, or another.
-fn resume_after_limit(app: &Shared) {
-    for w in app.list().into_iter().filter(|w| w.kind == Kind::Chat && w.status == Status::Idle && w.activity.starts_with(LIMIT_WAIT)) {
+/// Chats stopped by a usage limit carry on by themselves, jobs and review
+/// chats included: on their own account once it has reset (and is under its
+/// cap), else moved to one with room. Every minute; nothing to press.
+async fn resume_after_limit(app: &Shared) {
+    let stopped_at_limit = |w: &Workspace| {
+        w.problem.as_deref().is_some_and(|p| {
+            let p = p.to_lowercase();
+            (p.contains("hit your") && p.contains("limit")) || p.contains("usage limit")
+        })
+    };
+    let paused: Vec<Workspace> = app
+        .list()
+        .into_iter()
+        .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none())
+        .filter(|w| w.limit_paused || w.activity.starts_with(LIMIT_WAIT) || (w.status == Status::Error && stopped_at_limit(w)))
+        .collect();
+    for w in paused {
         let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-        if !app.is_limited(&from) {
-            app.update(&w.id, |x| {
-                x.activity.clear();
-                x.problem = None;
-            });
-            if let Err(e) = chat::send(app, &w, "The usage limit has reset. Continue where you left off.", Some("awak")) {
-                tracing::warn!("{}: not resumed after the limit: {e:#}", w.name);
+        let free = !app.is_limited(&from) && !app.at_cap(&from);
+        let to = if free { None } else if app.settings().auto_switch_account { app.fresh_account_for(&from, &app.needs(&w.id)) } else { None };
+        if !free && to.is_none() {
+            continue;
+        }
+        app.update(&w.id, |x| {
+            x.activity.clear();
+            x.problem = None;
+            x.limit_paused = false;
+            if x.status == Status::Error {
+                x.status = Status::Idle;
             }
-        } else if app.settings().auto_switch_account
-            && let Some(to) = app.fresh_account_for(&from, &app.needs(&w.id))
+        });
+        if let Some(to) = &to
+            && let Err(e) = set_account(app, &w.id, to)
         {
-            app.update(&w.id, |x| x.activity.clear());
-            if let Err(e) = set_account(app, &w.id, &to) {
-                tracing::warn!("{}: not moved after the limit: {e:#}", w.name);
-            }
+            tracing::warn!("{}: not moved after the limit: {e:#}", w.name);
+        }
+        let note = if free { "The usage limit has reset. Continue where you left off." } else { "This chat moved to an account with room after the usage limit. Continue where you left off." };
+        if let Err(e) = deliver(app, &w.id, note, Some("awak")).await {
+            tracing::warn!("{}: not resumed after the limit: {e:#}", w.name);
         }
     }
 }
-
 /// How a chat waiting at a usage limit says so (chat::handle).
 pub const LIMIT_WAIT: &str = "Usage limit: waiting";
 
@@ -1226,12 +1268,32 @@ mod tests {
         });
         // Still at its limit, no other account: it keeps waiting.
         app.mark_limited(crate::app::DEFAULT_ACCOUNT);
-        resume_after_limit(&app);
+        resume_after_limit(&app).await;
         assert_eq!(app.get(&w.id).unwrap().activity, waiting);
         // The reset: it carries on with a message from awak.
         app.limited.lock().unwrap().clear();
-        resume_after_limit(&app);
+        resume_after_limit(&app).await;
         assert!(app.get(&w.id).unwrap().activity.is_empty());
+        // A review chat whose line the watch rewrote, or one that stopped in
+        // an error at the limit: still carried on.
+        let r = create(&app, NewWs { name: Some("review".into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..Default::default() }).await.unwrap();
+        app.update(&r.id, |x| {
+            x.status = Status::Idle;
+            x.activity = "Watching · next 15:42".into();
+            x.limit_paused = true;
+        });
+        let e = create(&app, NewWs { name: Some("errored".into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..Default::default() }).await.unwrap();
+        app.update(&e.id, |x| {
+            x.status = Status::Error;
+            x.problem = Some("You've hit your 5-hour limit · resets 2:40pm".into());
+        });
+        resume_after_limit(&app).await;
+        for id in [&r.id, &e.id] {
+            let x = app.get(id).unwrap();
+            assert!(!x.limit_paused && x.problem.is_none(), "{}: resumed", x.name);
+            assert!(app.events(id, 10).iter().any(|ev| ev["type"] == "awak_user" && ev["from"] == "awak"), "{}: told to carry on", x.name);
+            crate::chat::stop(&app, id);
+        }
         assert!(app.events(&w.id, 10).iter().any(|e| e["type"] == "awak_user" && e["from"] == "awak" && e["text"].as_str().is_some_and(|t| t.contains("usage limit has reset"))));
         crate::chat::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);

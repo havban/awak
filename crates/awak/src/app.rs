@@ -119,6 +119,11 @@ pub struct Workspace {
     /// Claude's own): when, e.g. "next 14:13". Not done meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watching: Option<String>,
+    /// Stopped by a usage limit, to carry on by itself once an account has
+    /// room (ops::resume_after_limit). Its own flag: the status line it
+    /// shows is rewritten by other things (a watch's next check).
+    #[serde(default)]
+    pub limit_paused: bool,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -857,6 +862,19 @@ impl App {
             .or_else(|| room.iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal)))
             .map(|x| x.0.clone())
             .unwrap_or_else(|| DEFAULT_ACCOUNT.into())
+    }
+
+    /// The account new work starts on (a new chat, job, quick prompt or
+    /// review): as resolve_account_for, but one at its cap (Settings) is
+    /// passed over for the one with the most room, while another has it
+    /// (with "Switch account at a usage limit" on). A move the user makes
+    /// by hand goes where they say (resolve_account).
+    pub fn account_for_new(&self, wanted: &str, needs: &[&str]) -> String {
+        let id = self.resolve_account_for(wanted, needs);
+        if self.settings.lock().unwrap().auto_switch_account && (self.at_cap(&id) || self.is_limited(&id)) {
+            return self.fresh_account_for(&id, needs).unwrap_or(id);
+        }
+        id
     }
 
     /// An account's cap on its 5-hour window, 0.0 to 1.0 (Settings).
