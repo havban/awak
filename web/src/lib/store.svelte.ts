@@ -662,7 +662,9 @@ export function ago(iso: string | null | undefined): string {
 }
 
 /** A job's chat is titled by its job; any other chat by its name. */
-export const wsTitle = (w: Ws) => (w.job && s.jobs.find((j) => j.id === w.job)?.title) || w.name
+/** The inbox chat (awak's own), shown as the Concierge. */
+export const isConcierge = (w: Ws) => w.name === 'inbox' && !w.crew && !w.review
+export const wsTitle = (w: Ws) => (isConcierge(w) ? 'Concierge' : (w.job && s.jobs.find((j) => j.id === w.job)?.title) || w.name)
 
 export const accountName = (id: string | null | undefined) =>
   s.accounts.find((a) => a.id === (id || 'default'))?.name ?? id ?? 'Default'

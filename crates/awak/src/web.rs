@@ -811,6 +811,10 @@ fn svg(body: String) -> Response {
 /// A crew member's portrait. Not secret (a drawing from their name), so a
 /// GET is fine even where a CDN caches it.
 async fn avatar(State(web): State<Web>, Path(id): Path<String>) -> Res<Response> {
+    // The inbox's Concierge.
+    if id == "concierge" {
+        return Ok(svg(crate::avatar::concierge_svg()));
+    }
     let c = crew::get(&web.app, &id).ok_or_else(|| missing("crew member"))?;
     Ok(svg(c.avatar()))
 }

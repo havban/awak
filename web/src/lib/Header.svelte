@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, api, go, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -75,6 +75,7 @@
           onkeydown={(e) => { if (e.key === 'Enter') saveTitle(); else if (e.key === 'Escape') editing = null }}
           aria-label={ws.job ? 'Job title' : 'Name'} />
       {:else}
+        {#if isConcierge(ws)}<img class="concierge" src="/api/avatar/concierge" alt="" />{/if}
         <button class="ghost titlebtn" title={ws.job ? 'Rename the job' : 'Rename'} onclick={() => (editing = wsTitle(ws))}>{wsTitle(ws)}</button>
       {/if}
       <span class="status {ws.status}">{statusLabel(ws)}</span>
@@ -140,6 +141,12 @@
 </header>
 
 <style>
+  .concierge {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    flex: none;
+  }
   header {
     display: flex;
     align-items: center;

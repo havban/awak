@@ -62,6 +62,25 @@ pub fn seed(name: &str, look: u32) -> u64 {
     h.wrapping_add((look as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
+/// The inbox's face: the Concierge, a crew-style portrait in a bellhop's
+/// cap with a bow tie (the same face everywhere).
+pub fn concierge_svg() -> String {
+    concierge_with(CONCIERGE_LOOK)
+}
+
+fn concierge_with(look: u32) -> String {
+    let base = svg("Concierge", Gender::Female, look);
+    let cap = r##"<g transform="rotate(-9 128 58)"><path d="M96 44 L160 44 L156 72 L100 72 Z" fill="#c9453f"/><path d="M98 60 L158 60 L157 68 L99 68 Z" fill="#e8c46a"/><ellipse cx="128" cy="44" rx="32" ry="7" fill="#de5a50"/><path d="M96 72 L160 72" stroke="#8f2b26" stroke-width="3" stroke-linecap="round"/><circle cx="128" cy="38" r="4.5" fill="#e8c46a"/></g>"##;
+    let tie = r##"<path d="M128 208 L106 196 L106 220 Z" fill="#c9453f"/><path d="M128 208 L150 196 L150 220 Z" fill="#c9453f"/><circle cx="128" cy="208" r="5" fill="#a8332d"/>"##;
+    match base.rfind("</g>") {
+        Some(i) => format!("{}{tie}{cap}{}", &base[..i], &base[i..]),
+        None => base,
+    }
+}
+
+/// The look (in svg's sense) the Concierge's face is drawn with.
+const CONCIERGE_LOOK: u32 = 7;
+
 /// The avatar as SVG: a round portrait, 256 px square.
 pub fn svg(name: &str, gender: Gender, look: u32) -> String {
     let seed = seed(name, look);
@@ -224,4 +243,21 @@ mod tests {
         assert_ne!(id(&a), id(&b));
         assert!(!a.contains(r#"id="hair""#));
     }
+
+    #[test]
+    fn the_concierge_has_a_cap_and_a_bow_tie() {
+        let svg = concierge_svg();
+        assert!(svg.contains("#e8c46a") && svg.ends_with("</svg>") && svg.matches("<svg").count() == 1);
+        // AWAK_SNAPSHOTS: written out to look at.
+        if let Ok(dir) = std::env::var("AWAK_SNAPSHOTS") {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(std::path::Path::new(&dir).join("concierge.svg"), &svg);
+            if std::env::var("AWAK_CONCIERGE_LOOKS").is_ok() {
+                for look in 0..24 {
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("look-{look}.svg")), concierge_with(look));
+                }
+            }
+        }
+    }
+
 }

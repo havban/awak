@@ -139,6 +139,20 @@ fn rc_state(w: &Workspace) -> (Color, &'static str, &'static str) {
 pub(super) const PROMPTS_FILTER_ID: &str = "prompts-filter";
 
 /// The id of a message in the chat log (its container), to scroll to it.
+/// The inbox's persona.
+const CONCIERGE: &str = "Concierge";
+
+/// The inbox chat (awak's own): shown as the Concierge.
+fn is_concierge(w: &Workspace) -> bool {
+    w.name == crate::review::INBOX_CHAT && w.crew.is_none() && !w.review
+}
+
+/// The Concierge's face (avatar.rs), round.
+fn concierge_avatar<'a>(size: f32) -> Element<'a, Msg> {
+    let handle = iced::widget::svg::Handle::from_memory(crate::avatar::concierge_svg().into_bytes());
+    iced::widget::svg(handle).width(size).height(size).into()
+}
+
 fn item_id(i: usize) -> iced::widget::Id {
     iced::widget::Id::from(format!("chat-item-{i}"))
 }
@@ -764,7 +778,12 @@ impl Gui {
                 .into(),
             None => dot(w.status),
         };
-        let mut top = row![mark, text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center);
+        // The inbox is the Concierge: its face and name.
+        let mut top = if is_concierge(w) {
+            row![mark, concierge_avatar(24.0), text(CONCIERGE).font(BOLD).size(14.5), muted("inbox").size(11.5)].spacing(8).align_y(Alignment::Center)
+        } else {
+            row![mark, text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center)
+        };
         if w.remote_control {
             top = top.push(row![text("●").size(9).color(rc_state(w).0), muted("📱").size(10.5)].spacing(2).align_y(Alignment::Center));
         } else if w.kind == Kind::Terminal {
@@ -838,6 +857,9 @@ impl Gui {
 
     /// A job's chat is titled by its job; any other by its name.
     pub(super) fn ws_title(&self, w: &Workspace) -> String {
+        if is_concierge(w) {
+            return CONCIERGE.into();
+        }
         w.job.as_ref().and_then(|id| self.jobs.iter().find(|j| &j.id == id)).map(|j| j.title.clone()).unwrap_or_else(|| w.name.clone())
     }
 
@@ -900,9 +922,13 @@ impl Gui {
             sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
         }
         let title = column![
-            row![dot(w.status), container(self.title_view(w)).width(Length::Fill).clip(true)]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            {
+                let mut r = row![dot(w.status)].spacing(8).align_y(Alignment::Center);
+                if is_concierge(w) {
+                    r = r.push(concierge_avatar(30.0));
+                }
+                r.push(container(self.title_view(w)).width(Length::Fill).clip(true))
+            },
             sub
         ]
         .spacing(2)

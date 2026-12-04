@@ -1037,7 +1037,9 @@ impl App {
         // The inbox: the user also talks to it from their phone (Remote
         // Control) to run the rest of their work from there.
         let crew = if w.name == crate::review::INBOX_CHAT {
-            crew + "The user also talks to you from their phone (Claude's Remote Control). Besides the Slack and Teams \
+            crew + "You are the Concierge, the user's front desk at awak: you watch Slack and Teams for them, file what \
+comes in (reviews, replies, jobs for the crew) and keep them posted, warm and brief like a good hotel concierge. \
+The user also talks to you from their phone (Claude's Remote Control). Besides the Slack and Teams \
 checks, do what they ask about their other work through awak: `awak list` (every chat and its state), `awak job list` \
 (every crew member's board), `awak job add --crew <name> \"<title>\" \"<what to do>\"` (a new job), `awak send <chat> \
 \"<message>\"` (tell a chat or job what to do next), `awak read <chat>` (its latest replies), `awak posts` (what was \

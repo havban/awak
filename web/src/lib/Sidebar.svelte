@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, toast, watchStatus, crewStatus, go, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
+  import { api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
   import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
@@ -304,7 +304,7 @@
       <button class="item" class:active={isWs(w.id)} class:ring={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>
         <div class="line">
           <span class="dot {w.status}" title={statusLabel(w)}></span>
-          <span class="name">{w.name}</span>
+          {#if isConcierge(w)}<img class="concierge" src="/api/avatar/concierge" alt="" /><span class="name">Concierge</span><span class="muted small">inbox</span>{:else}<span class="name">{w.name}</span>{/if}
           {#if w.remote_control}<span class="rcmark" title={w.remote_url && w.status !== 'stopped' && w.status !== 'error' ? 'Remote Control connected' : 'Remote Control'}><i class:ok={!!w.remote_url && w.status !== 'stopped' && w.status !== 'error'}></i>📱</span>
           {:else if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
           <span class="grow"></span>
@@ -384,6 +384,11 @@
 {/if}
 
 <style>
+  .concierge {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+  }
   .ctx {
     position: fixed;
     z-index: 50;
