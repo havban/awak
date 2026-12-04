@@ -16,6 +16,14 @@ concurrency:
   group: mac
   cancel-in-progress: true
 
+# Build provenance: a signed statement (Sigstore, through GitHub) that the
+# binary was built here, by this workflow, from this commit. Anyone can check
+# it: gh attestation verify awak-<version>-macos --repo havban/awak
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
 jobs:
   macos:
     runs-on: macos-latest
@@ -40,6 +48,13 @@ jobs:
           echo "compile: $(( $(date +%s) - start ))s"
       - name: Package
         run: packaging/package.sh macos
+      # GitHub offers attestations for public repositories (private ones need
+      # GitHub Enterprise Cloud): skipped while the repository is private.
+      - name: Build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/awak-*-macos
       - uses: actions/upload-artifact@v4
         with:
           name: awak-macos

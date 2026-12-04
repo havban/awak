@@ -216,6 +216,17 @@ Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
 `logs/<id>.jsonl` transcripts, `ui.json`, and the control socket
 `awak.sock` (mode 600).
 
+## Checking a download
+
+Each release lists `SHA256SUMS` for its files (`awak update` checks them
+itself). The macOS binary is built by GitHub Actions from the tagged commit,
+with a signed build provenance you can check:
+
+```sh
+shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify awak-<version>-macos --repo havban/awak
+```
+
 ## License
 
 awak is free software under the [GNU General Public License v3.0 or later](LICENSE).
