@@ -44,6 +44,31 @@ pub fn search(items: &[Item], query: &str) -> Vec<usize> {
     items.iter().enumerate().filter(|(_, it)| it.search_text().to_lowercase().contains(&q)).map(|(i, _)| i).collect()
 }
 
+/// A message as shown: without the `<pasted_content>` wrapper Claude Code
+/// puts around a long paste (terminal and Remote Control chats), and with
+/// awak's "[from …] " label taken off as who sent it.
+pub fn user_text(from: Option<&str>, text: &str) -> (Option<String>, String) {
+    let mut t = text.trim().to_string();
+    if t.starts_with("<pasted_content") {
+        if let Some(end) = t.find('>') {
+            t = t[end + 1..].to_string();
+        }
+        if let Some(close) = t.rfind("</pasted_content") {
+            t.truncate(close);
+        }
+        t = t.trim().to_string();
+    }
+    let mut from = from.map(str::to_string);
+    if let Some(rest) = t.strip_prefix("[from ")
+        && let Some(end) = rest.find("] ")
+        && from.as_deref().is_none_or(|f| f == &rest[..end])
+    {
+        from = Some(rest[..end].to_string());
+        t = rest[end + 2..].to_string();
+    }
+    (from, t)
+}
+
 /// A sub-agent's state and its own steps (sub-agents of its own included).
 #[derive(Default)]
 pub struct Sub {
@@ -347,13 +372,7 @@ impl ChatLog {
         }
         match ev["type"].as_str().unwrap_or("") {
             "awak_user" => {
-                let from = ev["from"].as_str().map(str::to_string);
-                let mut text = ev["text"].as_str().unwrap_or("").to_string();
-                if let Some(f) = &from {
-                    if let Some(rest) = text.strip_prefix(&format!("[from {f}] ")) {
-                        text = rest.to_string();
-                    }
-                }
+                let (from, text) = user_text(ev["from"].as_str(), ev["text"].as_str().unwrap_or(""));
                 self.outputs.add_asked(&text);
                 let (shown, files) = crate::uploads::attachments(&text);
                 // With an id, it waits until Claude says it took it (older
@@ -596,5 +615,18 @@ impl ChatLog {
             "awak_note" => self.items.push(Item::Sys { text: ev["text"].as_str().unwrap_or("").to_string(), err: false }),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pasted_message_from_awak_reads_as_such() {
+        let (from, t) = user_text(None, "<pasted_content id=\"5367\">\n[from schedule Slack check] Check Slack.\nThen handle it.\n</pasted_content id=\"5367\">");
+        assert_eq!((from.as_deref(), t.as_str()), (Some("schedule Slack check"), "Check Slack.\nThen handle it."));
+        assert_eq!(user_text(Some("awak"), "[from awak] hi"), (Some("awak".into()), "hi".into()));
+        assert_eq!(user_text(None, "fix [from here] the bug"), (None, "fix [from here] the bug".into()), "only a label at the start");
     }
 }

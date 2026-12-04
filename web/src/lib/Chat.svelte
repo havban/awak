@@ -141,6 +141,28 @@
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
+  /** A message as shown (as gui/log.rs user_text): without the
+   * <pasted_content> wrapper a terminal chat puts around a long paste, and
+   * awak's "[from …] " label taken off as who sent it. */
+  function userText(from: string | null | undefined, text: string): { from: string | null; text: string } {
+    let t = text.trim()
+    if (t.startsWith('<pasted_content')) {
+      t = t.slice(t.indexOf('>') + 1)
+      const close = t.lastIndexOf('</pasted_content')
+      if (close >= 0) t = t.slice(0, close)
+      t = t.trim()
+    }
+    let f = from ?? null
+    const m = t.match(/^\[from ([^\]]+)\] /)
+    if (m && (!f || f === m[1])) {
+      f = m[1]
+      t = t.slice(m[0].length)
+    }
+    return { from: f, text: t }
+  }
+  // awak's own long messages, opened on demand.
+  let openMsgs = $state<Record<number, boolean>>({})
+
   /** Search in the chat: the items holding the words, the one shown (outlined). */
   let searchOpen = $state(false)
   let searchQ = $state('')
@@ -254,7 +276,8 @@
       switch (ev.type) {
         case 'awak_user': {
           // With an id, it waits until Claude says it took it (older messages have none).
-          const u: Item & { k: 'user' } = { k: 'user', text: ev.from ? ev.text.replace(`[from ${ev.from}] `, '') : ev.text, from: ev.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false, ts: ev.ts }
+          const ut = userText(ev.from, ev.text ?? '')
+          const u: Item & { k: 'user' } = { k: 'user', text: ut.text, from: ut.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false, ts: ev.ts }
           // Until Claude takes it, it waits below the chat.
           if (ev.uuid) queued.set(ev.uuid, u)
           else out.push(u)
@@ -602,7 +625,11 @@
         {#if a.files.length}
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
-        {#if a.rest || !a.files.length}
+        {@const folded = !!it.from && a.rest.length > 280 && !openMsgs[i]}
+        {#if it.from && a.rest.length > 280}
+          <div class="fold">{#if folded}<span class="muted">{(a.rest.split('\n').find((l) => l.trim()) ?? '').slice(0, 110)}…</span>{/if}<button class="small ghost" onclick={() => (openMsgs[i] = !openMsgs[i])}>{folded ? 'show all' : 'hide'}</button></div>
+        {/if}
+        {#if !folded && (a.rest || !a.files.length)}
           <!-- Commands, @-files and links stand out; links open. -->
           <div class="bubble {it.queue}">{#each messageParts(a.rest, known) as p, k (k)}{#if p.kind === 'link'}<a href={p.text} target="_blank" rel="noopener noreferrer">{p.text}</a>{:else if p.kind === 'plain'}{p.text}{:else}<span class={p.kind}>{p.text}</span>{/if}{/each}</div>
         {/if}
@@ -1070,6 +1097,13 @@
   .draftcard .row {
     display: flex;
     gap: 6px;
+  }
+  .fold {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    max-width: 640px;
+    font-size: 13px;
   }
   .searchbar {
     display: flex;

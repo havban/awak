@@ -1775,7 +1775,19 @@ impl Gui {
                     }
                     c = c.push(r.wrap().vertical_spacing(6));
                 }
-                if !shown.is_empty() || files.is_empty() {
+                // awak's own long messages (a schedule's or a check's task):
+                // one line, opened on demand.
+                let folded = from.is_some() && shown.chars().count() > 280 && !log.expanded.contains(&i);
+                if from.is_some() && shown.chars().count() > 280 {
+                    let first = shown.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                    let line = if folded { crate::app::shorten(first, 110) } else { String::new() };
+                    c = c.push(
+                        row![muted(line).size(13), button(text(if folded { "show all" } else { "hide" }).size(12).color(BLUE)).padding([0, 4]).style(btn("ghost")).on_press(Msg::ToggleTool(i))]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                    );
+                }
+                if !folded && (!shown.is_empty() || files.is_empty()) {
                     // Commands, @-files and links stand out; links open.
                     let known = crate::complete::known(&self.app, &w.cwd);
                     let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::message_parts_with(shown, &known)
