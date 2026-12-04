@@ -11,11 +11,19 @@ const token = readFileSync(`${data}/web-token`, 'utf8').trim()
 spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=teams.microsoft.com', '-keyout', `${data}/key.pem`, '-out', `${data}/cert.pem`], { stdio: 'ignore' })
 // Teams stuck on its loading screen for this many page loads.
 let splash = 0
+const posts: { path: string; auth: string; body: any }[] = []
 const teams = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
   tls: { cert: readFileSync(`${data}/cert.pem`, 'utf8'), key: readFileSync(`${data}/key.pem`, 'utf8') },
-  fetch() {
+  async fetch(req) {
+    const u = new URL(req.url)
+    // Teams' message service: what awak posts directly.
+    if (u.pathname.includes('/api/chatsvc/') && req.method === 'POST') {
+      if (u.pathname.includes('nodirect')) return new Response('no', { status: 403 })
+      posts.push({ path: decodeURIComponent(u.pathname), auth: req.headers.get('authentication') ?? '', body: await req.json() })
+      return Response.json({ OriginalArrivalTime: '1796300000000' }, { status: 201 })
+    }
     if (splash > 0) {
       splash--
       return new Response("<html><body>We're setting things up for you…</body></html>", { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
@@ -74,6 +82,14 @@ await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/paste-o
 await tool('browser_click', { target: 'Reply' })
 const pasted = await tool('browser_type', { text: 'Pasted reply', send: true })
 check(pasted.startsWith('Typed and sent') && pasted.includes('Me: Pasted reply'), 'an editor that takes only a paste: ' + pasted.slice(0, 80))
+// Posting: one call to Teams' message service, into the thread the link points to.
+const thread = 'https://teams.microsoft.com/l/message/19:abc@thread.skype/1796293294966?tenantId=t&parentMessageId=1796293294966&channelName=ci'
+const posted = await tool('browser_post', { url: thread, text: 'Review: changes requested.\n🤖 Posted by Claude on my behalf' })
+const p0 = posts.at(-1)
+check(posted.startsWith('Posted (posted directly)') && !!p0 && p0.path.endsWith('/v1/users/ME/conversations/19:abc@thread.skype;messageid=1796293294966/messages') && p0.auth === 'skypetoken=eyJfake.token.sig' && p0.body.content.includes('<p>Review: changes requested.</p>'), 'browser_post: posted directly into the thread: ' + posted.slice(0, 80) + ' ' + JSON.stringify(p0 ?? {}).slice(0, 160))
+// The service says no: typed in the page instead, and still sent.
+const typedPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:nodirect@thread.skype/5?parentMessageId=5', text: 'Fallback reply' })
+check(typedPost.startsWith('Posted (typed and sent in the page)'), 'browser_post: typed when the direct call fails: ' + typedPost.slice(0, 100))
 // Reconnect: a new tab, loaded; still one.
 const re = await tool('browser_reset', {})
 check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
@@ -82,6 +98,7 @@ const conns = await api('/api/browser/connections')
 check(conns[0]?.name === 'Teams' && conns[0]?.ok === true, 'Test (no AI): Teams connected ' + JSON.stringify(conns))
 // The Teams Activity watch (auto review), read by awak without AI.
 let w: any
-for (let i = 0; i < 30 && !w?.last; i++) { await new Promise((r) => setTimeout(r, 3000)); w = (await api('/api/state')).watches?.find((x: any) => x.name === 'Teams Activity') }
+// The test's own tool calls hold the Teams tab (as a chat's turn would) for 90 s after the last one.
+for (let i = 0; i < 60 && !w?.last; i++) { await new Promise((r) => setTimeout(r, 3000)); w = (await api('/api/state')).watches?.find((x: any) => x.name === 'Teams Activity') }
 check(!!w?.last && !w.problem && w.started, 'Activity watch looked, no problem: ' + JSON.stringify({ last: w?.last, problem: w?.problem, started: w?.started }))
 mcp.kill(); await ctx.close(); teams.stop(true)

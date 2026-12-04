@@ -1004,7 +1004,7 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach" } else { "mcp__awak__search" };
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach,mcp__awak__browser_post" } else { "mcp__awak__search" };
         vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
@@ -1062,16 +1062,16 @@ wrote and posted it for the user, e.g. end it with \"🤖 Posted by Claude on my
         } + if self.settings.lock().unwrap().background_browser {
             "\n\nTeams (reading a thread or chat, or posting an update there, whatever the task: a job, a review, a \
 question): use awak's Teams tools, which work in a pinned Teams tab of awak's own in the user's Chrome (its \
-extension), never other tabs: `mcp__awak__browser_open` (a link; returns the page's text), `mcp__awak__browser_click` \
-(a button or item by its name, e.g. \"Reply\") and `mcp__awak__browser_type` (finds the reply box itself; send: true \
-sends); to send a file, `mcp__awak__browser_attach` (its path) after clicking Reply and before the send. For Teams, open the message's or thread's link, or https://teams.microsoft.com/v2/ (the activity feed and \
-chats). To post: open the link the user gave, check the open conversation is that one (its name or thread), click \
-Reply, type with send: false, check the page shows your text, then send it once, and check it shows in the thread. \
-Never search for a person or chat by name or post anywhere else. Anything you post ends with a line \"🤖 Posted by \
-Claude on my behalf\". If Teams is stuck (\"We're setting things up for you\", a page that does not load) or a \
-message does not show after sending, never send again blindly: run `mcp__awak__browser_reset` once, open the link \
-again, read the chat, and send only if your message is not there. Slack always goes through its connector (the Slack \
-MCP tools), never a browser. If a tool says Teams is not signed in or the extension is not connected, tell the user."
+extension), never other tabs. To read: `mcp__awak__browser_open` (a message's or thread's link, or \
+https://teams.microsoft.com/v2/ for the activity feed and chats). To post: `mcp__awak__browser_post` with the link \
+the user gave (a message's link posts in its thread; a chat's link in the chat) and your text, plus `path` for a file; \
+call it once. It says whether it was posted; if it was not, never post again: tell the user (the text on the \
+clipboard with pbcopy). Only if browser_post is missing: browser_click \"Reply\", then browser_type with send: \
+true. Never search for a person or chat by name or post anywhere else. Anything you post ends with a line \"🤖 \
+Posted by Claude on my behalf\". If Teams is stuck (\"We're setting things up for you\", a page that does not \
+load), run `mcp__awak__browser_reset` once and open the link again. Slack always goes through its connector (the \
+Slack MCP tools), never a browser. If a tool says Teams is not signed in or the extension is not connected, tell the \
+user."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {

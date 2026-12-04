@@ -8,6 +8,10 @@
 </div>
 <aside id="feed" hidden>Lee mentioned you in Release thread: please review PR #540</aside>
 <script>
+// Where Teams keeps its sign-in for its message service (a stand-in).
+localStorage.setItem('ts.cache.skype', JSON.stringify({ skypeToken: 'eyJfake.token.sig', chatService: location.origin + '/api/chatsvc/emea' }))
+</script>
+<script>
 // "paste-only": an editor that ignores typed text and takes only a paste,
 // as Teams' can in a background tab.
 if (location.pathname.includes('paste-only')) {

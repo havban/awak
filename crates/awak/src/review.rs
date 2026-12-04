@@ -250,8 +250,9 @@ allows your review steps (reviews, comments, replies, resolving threads, awak re
 
 fn how_to_post(link: &str) -> String {
     format!(
-        "To post to {link}: use a Slack or Teams tool, skill or command line if you have one, or for Teams awak's background \
-browser (the mcp__awak__browser_* tools) if you have them. If not, open exactly that link \
+        "To post to {link}: for Teams, `mcp__awak__browser_post` with that link and the text, once (it posts in that \
+thread or chat and says whether it went); for Slack, its tool. Else a Slack or Teams tool, skill or command line if you \
+have one. If not, open exactly that link \
 in the user's browser, where they are signed in, with the browser control you have (Claude in Chrome, a browser or \
 Playwright tool), in a new tab, and post only in the conversation it opens. Close that tab when you are done (posted \
 or gave up), so no idle tabs are left; never close a tab you did not open. The message must say plainly that Claude \

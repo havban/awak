@@ -478,6 +478,28 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
     out
 }
 
+/// Posts `text` where a Teams link points (a channel post's thread, or a
+/// chat): one call to Teams' message service from inside the Teams tab,
+/// else opened and typed. A file goes the typed way (attached first).
+pub async fn post(app: &Shared, link: &str, text: &str, file: Option<&str>) -> anyhow::Result<String> {
+    if !is_teams(link) {
+        bail!("browser_post is for Teams links (a message's or chat's link)");
+    }
+    EXT_PAGE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(f) = file {
+        open(app, link, 15).await?;
+        let _ = click("Reply").await;
+        attach(f).await?;
+        return type_text(app, text, true).await;
+    }
+    step(app, "Posting to Teams…");
+    let r = crate::ext::ask(json!({"kind": "post", "link": link, "text": text}), Duration::from_secs(240)).await;
+    step(app, "");
+    let r = r?;
+    let how = if r["how"] == "direct" { "posted directly" } else { "typed and sent in the page" };
+    Ok(format!("Posted ({how}). {}", r["text"].as_str().unwrap_or("").lines().next().unwrap_or("")))
+}
+
 /// Attaches a file to the reply box open in the Teams tab (click Reply
 /// first); sent with the next browser_type send. Up to 20 MB.
 pub async fn attach(path: &str) -> anyhow::Result<String> {

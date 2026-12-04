@@ -164,6 +164,73 @@ async function settled(tabId, all, wait) {
   }
 }
 
+// Where a Teams link posts: a channel post's thread, or a chat. Links look
+// like /l/message/<conversation>/<message>?…&parentMessageId=<root>.
+function target(link) {
+  let u
+  try {
+    u = new URL(link)
+  } catch {
+    return null
+  }
+  const m = u.pathname.match(/\/l\/(?:message|chat)\/([^/]+)(?:\/([^/?]+))?/)
+  if (!m) return null
+  const conv = decodeURIComponent(m[1])
+  const msg = m[2] && /^\d+$/.test(m[2]) ? m[2] : ''
+  const root = u.searchParams.get('parentMessageId') || msg
+  // Channels: @thread.tacv2 / @thread.skype; a reply goes under its root.
+  if (/@thread\.(tacv2|skype)$/i.test(conv) && root && root !== '0') return { kind: 'thread', conversation: `${conv};messageid=${root}` }
+  return { kind: 'chat', conversation: conv }
+}
+
+// In the Teams page: posts `text` to a conversation with Teams' own message
+// service, with the sign-in Teams uses (seen by hook.js, else found in the
+// page's storage). Returns {ok, id} or {ok: false, error}.
+async function postDirect(conversation, text) {
+  const seen = window.__awakChat || {}
+  let auth = seen.auth || ''
+  let bases = seen.base ? [seen.base] : []
+  // Not seen yet: look where Teams keeps it.
+  const stores = [localStorage, sessionStorage]
+  for (const st of stores) {
+    for (let i = 0; i < st.length; i++) {
+      const k = st.key(i) || ''
+      const v = st.getItem(k) || ''
+      if (!auth && /skype/i.test(k + v.slice(0, 200))) {
+        const t = v.match(/"skypeToken"\s*:\s*"([^"]+)"/i) || v.match(/"skypetoken"\s*:\s*"([^"]+)"/i) || v.match(/^(eyJ[\w-]+\.[\w-]+\.[\w-]+)$/)
+        if (t) auth = `skypetoken=${t[1]}`
+      }
+      for (const b of v.match(/https:\/\/[^"\s]+\/api\/chatsvc\/[a-z0-9-]+|https:\/\/[a-z0-9-]+\.ng\.msg\.teams\.microsoft\.com/gi) || []) if (!bases.includes(b)) bases.push(b)
+    }
+  }
+  if (!auth) return { ok: false, error: 'no Teams sign-in found in the page' }
+  if (!bases.length) bases = ['amer', 'emea', 'apac'].map((r) => `${location.origin}/api/chatsvc/${r}`)
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
+  const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
+  let last = ''
+  for (const base of bases) {
+    try {
+      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json', authentication: auth.startsWith('skypetoken=') ? auth : `skypetoken=${auth}` },
+        body,
+      })
+      if (r.ok) {
+        const j = await r.json().catch(() => ({}))
+        return { ok: true, id: j.OriginalArrivalTime || j.id || '' }
+      }
+      last = `${base}: HTTP ${r.status}`
+      // Signed out or not allowed: another address will not help.
+      if (r.status === 401 || r.status === 403) break
+    } catch (e) {
+      last = `${base}: ${e && e.message ? e.message : e}`
+    }
+  }
+  return { ok: false, error: last || 'Teams did not take it' }
+}
+
 async function run(job) {
   let tab = await teamsTab()
   if (job.kind === 'reset') {
@@ -269,6 +336,21 @@ async function run(job) {
       if (bit) return { ok: false, error: 'Send was clicked, but the message does not show in the chat. Do not send it again: read the chat (browser_open) to see whether it arrived, and tell the user if it did not.' }
     }
     return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
+  }
+  if (job.kind === 'post') {
+    // One call to Teams' message service from inside the Teams page, as
+    // Teams posts; if that does not work, the page as a person would.
+    const where = target(job.link || '')
+    if (where && !job.ui) {
+      tab = await healthy(tab, tab.url)
+      const r = await inTab(tab.id, postDirect, [where.conversation, job.text || ''], 'MAIN')
+      if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted in ${where.kind === 'thread' ? 'the thread' : 'the chat'} (message ${r.id || ''}).` }
+      await say(`Direct post did not work (${(r && r.error) || 'no answer'}); typing it instead.`)
+    }
+    await run({ kind: 'read', url: job.link })
+    if (!where || where.kind === 'thread') await run({ kind: 'click', target: 'Reply' }).catch(() => {})
+    const typed = await run({ kind: 'type', text: job.text || '', send: true })
+    return { ...typed, how: 'typed' }
   }
   if (job.kind === 'attach') {
     tab = await healthy(tab, tab.url)

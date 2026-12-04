@@ -920,7 +920,7 @@ query with identifiers, error messages, file names or a few distinctive words.",
                 }
                 Ok(json!({"tools": tools}))
             }
-            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach")) => {
+            "tools/call" if matches!(req["params"]["name"].as_str(), Some("browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach" | "browser_post")) => {
                 let a = &req["params"]["arguments"];
                 let r = call(json!({"op": req["params"]["name"], "url": a["url"], "js": a["js"], "text": a["text"], "send": a["send"], "target": a["target"], "path": a["path"], "wait": a["wait_seconds"], "workspace": me()})).await;
                 Ok(match r {
