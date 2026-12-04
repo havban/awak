@@ -55,6 +55,10 @@ pub struct Reply {
     pub at: DateTime<Utc>,
     #[serde(default)]
     pub sent_at: Option<DateTime<Utc>>,
+    /// A job request whose acknowledgement is posted already; the job
+    /// itself still waits for the user.
+    #[serde(default)]
+    pub acked: bool,
     /// A request for work: the job proposed for it (title, what to do).
     /// It always waits for the user, who picks the crew member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,6 +151,7 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         error: None,
         at: Utc::now(),
         sent_at: None,
+        acked: false,
         job,
     };
     list.push(r.clone());
@@ -169,10 +174,17 @@ fn update(app: &Shared, id: &str, f: impl FnOnce(&mut Reply)) -> anyhow::Result<
     Ok(r)
 }
 
-/// The inbox chat posted it, or could not.
+/// The inbox chat posted it, or could not. A job request's acknowledgement
+/// posted before the job is made: the request stays, waiting for the user.
 pub fn sent(app: &Shared, id: &str, error: Option<String>) -> anyhow::Result<Reply> {
     update(app, id, |r| {
+        let waiting_job = r.job.as_ref().is_some_and(|j| j.id.is_none()) && matches!(r.state, State::Pending | State::Failed);
         match error.filter(|e| !e.trim().is_empty()) {
+            None if waiting_job => {
+                r.acked = true;
+                r.sent_at = Some(Utc::now());
+                r.error = None;
+            }
             Some(e) => {
                 r.state = State::Failed;
                 r.error = Some(e);
@@ -209,7 +221,12 @@ pub async fn approve(app: &Shared, id: &str, text: Option<String>) -> anyhow::Re
 /// its title and what to do): added to that crew member's board, and the
 /// acknowledgement posted in the thread.
 pub async fn make_job(app: &Shared, id: &str, crew: &str, title: Option<String>, prompt: Option<String>) -> anyhow::Result<Reply> {
+    let acked = load(app).iter().any(|r| r.id == id && r.acked);
     let r = make_job_only(app, id, crew, title, prompt)?;
+    // Acknowledged in the thread already: not again.
+    if acked {
+        return update(app, id, |x| x.state = State::Sent);
+    }
     let chat = crate::review::inbox_chat(app).await?;
     crate::ops::deliver(app, &chat.id, &post_prompt(&r), Some("awak")).await?;
     Ok(r)
@@ -235,7 +252,11 @@ Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak
         link = r.link,
         msg = r.message
     );
-    let job = crate::crew::add_job(app, crew, &title, &full, None, None)?;
+    // In the sidebar (pinned), with a Jira ticket (found or made) when a
+    // project is set.
+    let project = app.settings().jira_project;
+    let job = crate::crew::add_job(app, crew, &title, &full, None, (!project.trim().is_empty()).then_some(project))?;
+    let _ = crate::crew::set_pinned(app, &job.id, true);
     let r = update(app, id, |x| {
         if let Some(j) = x.job.as_mut() {
             j.id = Some(job.id.clone());
@@ -356,11 +377,32 @@ mod tests {
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, job: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, acked: false, job: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();
         assert_eq!(named, ["5f052bfb"], "only waiting ones it names");
+    }
+
+
+    #[tokio::test]
+    async fn an_acknowledged_job_request_keeps_waiting_and_becomes_a_pinned_job() {
+        let dir = std::env::temp_dir().join(format!("awak-ack-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let mut st = app.settings();
+        st.jira_project = "PROJ".into();
+        app.save_settings(st);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let c = crate::crew::hire(&app, crate::crew::Hire { name: "Akira".into(), cwd: dir.join("work").display().to_string(), ..Default::default() }).await.unwrap();
+        let (r, _) = draft(&app, Draft { link: "https://acme.slack.com/archives/C1/p2".into(), app: "slack".into(), kind: "channel".into(), from: "Lee".into(),
+            message: "any open feedback in the CI channel?".into(), text: "On it.".into(), job: Some("Open CI feedback".into()), job_prompt: Some("List the open threads.".into()), ..Default::default() }).unwrap();
+        let r = sent(&app, &r.id, None).unwrap();
+        assert!(r.acked && r.state == State::Pending && r.job.as_ref().unwrap().id.is_none(), "the job request is still there: {r:?}");
+        let r = make_job_only(&app, &r.id, "Akira", None, None).unwrap();
+        let job = crate::crew::jobs_of(&app, &c.id).into_iter().find(|j| Some(&j.id) == r.job.as_ref().unwrap().id.as_ref()).unwrap();
+        assert!(job.pinned && job.jira.as_deref() == Some("PROJ"), "in the sidebar, with a ticket: {job:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

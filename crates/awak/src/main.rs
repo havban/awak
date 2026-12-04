@@ -731,14 +731,18 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Job { cmd: JobCmd::List { crew } } => {
             let r = call(json!({"op": "job_list", "crew": crew, "from": me()})).await?;
-            println!("{}'s board", r["crew"]["name"].as_str().unwrap_or(""));
-            for col in ["backlog", "doing", "review", "done"] {
-                let jobs: Vec<&Value> = r["jobs"].as_array().into_iter().flatten().filter(|j| j["column"] == col).collect();
-                println!("\n{} ({})", col.to_uppercase(), jobs.len());
-                for j in jobs {
-                    let failed = if j["failed"] == true { " [failed]" } else { "" };
-                    println!("  - {}{failed}", j["title"].as_str().unwrap_or(""));
+            for b in r["boards"].as_array().into_iter().flatten() {
+                println!("{}'s board", b["crew"]["name"].as_str().unwrap_or(""));
+                for col in ["backlog", "doing", "review", "done"] {
+                    let jobs: Vec<&Value> = b["jobs"].as_array().into_iter().flatten().filter(|j| j["column"] == col).collect();
+                    println!("\n{} ({})", col.to_uppercase(), jobs.len());
+                    for j in jobs {
+                        let failed = if j["failed"] == true { " [failed]" } else { "" };
+                        let pin = if j["pinned"] == true { " [pinned]" } else { "" };
+                        println!("  - {}{failed}{pin}", j["title"].as_str().unwrap_or(""));
+                    }
                 }
+                println!();
             }
         }
         Cmd::Reply { cmd } => match cmd {

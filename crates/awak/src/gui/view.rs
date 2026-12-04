@@ -2166,7 +2166,7 @@ impl Gui {
                     .push(text("Job request").size(12).font(BOLD).color(ACCENT))
                     .push(text_input("job title", &title).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style))
                     .push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5))
-                    .push(muted(format!("Then posted in the thread: {}", crate::app::shorten(&r.text, 200))).size(12));
+                    .push(muted(format!("{}: {}", if r.acked { "Posted in the thread already" } else { "Then posted in the thread" }, crate::app::shorten(&r.text, 200))).size(12));
                 card = card.push(
                     row![
                         pick_list(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))

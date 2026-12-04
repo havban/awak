@@ -213,10 +213,18 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
             Ok(serde_json::to_value(j)?)
         }
-        "job_list" => {
-            let crew = crew_of(app, req)?;
-            Ok(json!({"crew": crate::crew::summary(app, &crew), "jobs": crate::crew::jobs_of(app, &crew.id)}))
-        }
+        "job_list" => match crew_of(app, req) {
+            Ok(crew) => {
+                let (c, jobs) = (crate::crew::summary(app, &crew), crate::crew::jobs_of(app, &crew.id));
+                Ok(json!({"crew": c, "jobs": jobs, "boards": [{"crew": c, "jobs": jobs}]}))
+            }
+            // No crew named, and not asked by one: every board.
+            Err(_) if s(req, "crew").is_none() => {
+                let crews = app.crews.lock().unwrap().clone();
+                Ok(json!({"boards": crews.iter().filter(|c| c.active()).map(|c| json!({"crew": crate::crew::summary(app, c), "jobs": crate::crew::jobs_of(app, &c.id)})).collect::<Vec<_>>()}))
+            }
+            Err(e) => Err(e),
+        },
         "reply" => match need("do")? {
             "draft" => {
                 let had = |link: &str| crate::replies::load(app).into_iter().any(|r| r.link == link.trim());

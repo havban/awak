@@ -935,6 +935,15 @@ const TEAMS_ACTIVITY: &str = "Teams Activity";
 const SLACK_ACTIVITY: &str = "Slack Activity";
 pub const SLACK_SCHEDULE: &str = "Slack check";
 
+/// What a Slack check always searches: a new channel post that @-mentions
+/// the user is found only by a search for their user id, so it never
+/// depends on what the chat remembers.
+const SLACK_SEARCHES: &str = "Every check runs all three of these searches, each from your last check (at least the last 3 \
+hours), whatever your memory says: (1) mentions of the user by their Slack user id, `<@USERID>` (look the id up once with \
+the Slack tool's own profile or user search and keep it in memory): this alone finds a new post in a channel that \
+@-mentions them; (2) direct and group messages to them; (3) threads they are in (new replies after theirs). Read each \
+hit's thread before acting on it.";
+
 /// The Slack timer's check (Settings; a Claude turn each time, so off by
 /// default): Slack read with its connector.
 fn slack_task(reviews: bool, mentions: bool) -> String {
@@ -942,8 +951,7 @@ fn slack_task(reviews: bool, mentions: bool) -> String {
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
     format!(
         "Check Slack with the Slack tool (its MCP connector) for what is new since your last Slack check (the last day, the \
-first time): direct messages to the user, mentions, and threads they are in. Then handle it:\n{reviews}{mentions}\
-If the Slack tool is not connected, say so once (`awak notify`), not at every check. Then reply with one line per thing \
+first time). {SLACK_SEARCHES} Then handle it:\n{reviews}{mentions}If the Slack tool is not connected, say so once (`awak notify`), not at every check. Then reply with one line per thing \
 done; nothing new: reply only \"Nothing new in Slack.\"\n{REVIEW_SHELL}"
     )
 }
@@ -956,7 +964,8 @@ fn inbox_task(reviews: bool, mentions: bool) -> String {
     let mentions = if mentions { format!("{}\n", crate::replies::prompt()) } else { format!("{}\n", crate::replies::jobs_prompt()) };
     format!(
         "Open each new Teams item with awak's background browser to read the whole message and its thread, then handle \
-it. Also check Slack with the Slack tool (its connector) for anything new since your last check. Handle:\n{reviews}{mentions}\
+it. Also check Slack with the Slack tool (its connector) for anything new since your last check. {SLACK_SEARCHES} \
+Handle:\n{reviews}{mentions}\
 Then reply with one line per thing done; nothing to do: reply only \"Nothing to do.\"\n{REVIEW_SHELL}"
     )
 }
@@ -1220,6 +1229,8 @@ mod tests {
         assert_eq!(watches.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), [TEAMS_ACTIVITY], "Slack goes through its connector");
         assert!(watches.iter().all(|w| w.every == 5 && w.prompt.contains("awak review request") && w.prompt.contains("awak reply draft")));
         assert!(inbox_task(true, false).contains("--job"), "requests for work are looked for with auto reply off too");
+        assert!(slack_task(true, true).contains("<@USERID>") && inbox_task(true, true).contains("<@USERID>"), "mentions by user id, every check");
+        assert!(slack_task(true, true).contains("awak review request"), "and still what to do with what it finds");
         let slack = app.schedules.lock().unwrap().iter().find(|x| x.name == SLACK_SCHEDULE).cloned().unwrap();
         assert!(slack.enabled && slack.cron == "*/5 * * * *", "Slack with Teams, on its timer: {}", slack.cron);
         st.slack_with_teams = false;

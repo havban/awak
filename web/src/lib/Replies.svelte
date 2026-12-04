@@ -66,7 +66,7 @@
         <div class="jobtag">Job request</div>
         <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" />
         <div class="msg">{r.job.prompt}</div>
-        <div class="msg">Then posted in the thread: {r.text}</div>
+        <div class="msg">{r.acked ? "Posted in the thread already" : "Then posted in the thread"}: {r.text}</div>
         <div class="row">
           <select value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
             {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
