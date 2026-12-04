@@ -4,6 +4,7 @@
 <div id="msgs"><p>Lee: Could you take a look at PR #540 before the release? It changes the payment retry logic and the timeout handling for the checkout service, so it needs a careful review.</p>
 <p>Budi: I resolved all nine review findings and pushed the fixes. The tests pass on CI and the staging deploy is green, so please approve when you have a moment. Thanks a lot for the quick turnaround.</p></div>
 <button aria-label="Reply" onclick="document.getElementById('box').hidden=false">Reply</button>
+<span role="link" tabindex="0" aria-label="Start a post" onclick="document.getElementById('box').hidden=false">✎</span>
 <div id="box" hidden><div contenteditable="true" role="textbox" id="ed"></div><input type="file" id="file" hidden onchange="for (const f of this.files) { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📎 ' + f.name + ' (' + f.size + ' bytes)'; document.getElementById('box').prepend(c) }"><button data-tid="newMessageCommands-send" onclick="if(document.getElementById('ed').innerText.includes('DROPME'))return;const p=document.createElement('p');p.textContent='Me: '+document.getElementById('ed').innerText;document.getElementById('msgs').append(p);document.getElementById('ed').innerHTML=''">Send</button></div>
 </div>
 <aside id="feed" hidden>Lee mentioned you in Release thread: please review PR #540</aside>
@@ -12,6 +13,14 @@
 localStorage.setItem('ts.cache.skype', JSON.stringify({ skypeToken: 'eyJfake.token.sig', chatService: location.origin + '/api/chatsvc/emea' }))
 </script>
 <script>
+// "keys-only": an editor that takes only real keystrokes (no page script,
+// no paste), as Teams' can be.
+if (location.pathname.includes('keys-only')) {
+  const ed = document.getElementById('ed')
+  document.execCommand = () => false
+  ed.addEventListener('beforeinput', (e) => { if (!e.isTrusted) e.preventDefault() })
+  ed.addEventListener('paste', (e) => e.preventDefault())
+}
 // "paste-only": an editor that ignores typed text and takes only a paste,
 // as Teams' can in a background tab.
 if (location.pathname.includes('paste-only')) {

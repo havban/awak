@@ -150,6 +150,8 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                         "url": {"type": "string", "description": "The Teams link of the message (or chat) to answer in"},
                         "text": {"type": "string", "description": "The message; new lines are kept"},
                         "path": {"type": "string", "description": "Optional: a file to send with it (full path)"}}, "required": ["url", "text"]}}));
+                tools.push(json!({"name": "browser_screenshot", "description": "Teams: a picture of awak's Teams tab in Chrome (shown or not), saved as a PNG whose path is returned: read it to see what Teams really shows when something does not work.",
+                    "inputSchema": {"type": "object", "properties": {}}}));
                 tools.push(json!({"name": "browser_attach", "description": "Teams: attach a file (its path on this computer) to the open reply box. Click Reply first; it is sent with your next browser_type send: true. Up to 20 MB.",
                     "inputSchema": {"type": "object", "properties": {
                         "path": {"type": "string", "description": "The file's full path"}}, "required": ["path"]}}));
@@ -281,12 +283,13 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let f = tokio::task::spawn_blocking(move || crate::backup::make(&app2, &crate::backup::folder(&app2, to.as_deref()))).await??;
             Ok(json!(f.display().to_string()))
         }
-        "browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach" | "browser_post" => {
+        "browser_open" | "browser_run" | "browser_type" | "browser_click" | "browser_reset" | "browser_attach" | "browser_post" | "browser_screenshot" => {
             // Teams: one chat at a time in its tab (ext::Lock).
             let op = s(req, "op").unwrap_or("");
             let teams = match op {
                 "browser_open" => crate::browser::is_teams(s(req, "url").unwrap_or("")),
                 "browser_post" => true,
+                "browser_screenshot" => false,
                 "browser_run" => false,
                 _ => crate::browser::in_teams(),
             };
@@ -304,6 +307,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 "browser_click" => Ok(json!(crate::browser::click(need("target")?).await?)),
                 "browser_reset" => Ok(json!(crate::browser::reset_teams(app).await?)),
                 "browser_post" => Ok(json!(crate::browser::post(app, need("url")?, need("text")?, s(req, "path")).await?)),
+                "browser_screenshot" => Ok(json!(crate::browser::screenshot(app).await?)),
                 _ => Ok(json!(crate::browser::attach(need("path")?).await?)),
             }
         }

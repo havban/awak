@@ -1028,7 +1028,7 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach,mcp__awak__browser_post" } else { "mcp__awak__search" };
+        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach,mcp__awak__browser_post,mcp__awak__browser_screenshot" } else { "mcp__awak__search" };
         vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
     }
 
@@ -1104,7 +1104,8 @@ call it once. It says whether it was posted; if it was not, never post again: te
 clipboard with pbcopy). Only if browser_post is missing: browser_click \"Reply\", then browser_type with send: \
 true. Never search for a person or chat by name or post anywhere else. Anything you post ends with a line \"🤖 \
 Posted by Claude on my behalf\". If Teams is stuck (\"We're setting things up for you\", a page that does not \
-load), run `mcp__awak__browser_reset` once and open the link again. Slack always goes through its connector (the \
+load), run `mcp__awak__browser_reset` once and open the link again; `mcp__awak__browser_screenshot` shows what the \
+Teams tab really looks like. Slack always goes through its connector (the \
 Slack MCP tools), never a browser. If a tool says Teams is not signed in or the extension is not connected, tell the \
 user."
         } else {

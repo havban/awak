@@ -575,6 +575,18 @@ fn status_line(r: &Value) -> String {
     )
 }
 
+/// A picture of awak's Teams tab (shown or not), saved as a PNG; the path.
+pub async fn screenshot(app: &Shared) -> anyhow::Result<String> {
+    let r = crate::ext::ask(json!({"kind": "screenshot"}), Duration::from_secs(60)).await?;
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.decode(r["png"].as_str().unwrap_or(""))?;
+    let dir = app.data.join("uploads");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("teams-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    std::fs::write(&path, png)?;
+    Ok(format!("Screenshot of the Teams tab: {} (read it to see what Teams shows).", path.display()))
+}
+
 /// Reconnect Teams: the extension closes its Teams tab, opens a new one and
 /// waits until Teams has loaded (stuck on "We're setting things up", or
 /// sending into nowhere); then the Teams watches look again.

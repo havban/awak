@@ -183,6 +183,86 @@ async function healthy(tab, url) {
   throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}). Check that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
 }
 
+// The fallback when the page's own way fails (as Claude in Chrome works):
+// Chrome's DevTools protocol on awak's Teams tab, with real input events,
+// which an editor cannot tell from a person's, even in a background tab.
+// Attached only for that step (Chrome shows its "debugging" bar meanwhile).
+async function withDebugger(tabId, fn) {
+  const target = { tabId }
+  await chrome.debugger.attach(target, '1.3')
+  const send = (method, params = {}) => chrome.debugger.sendCommand(target, method, params)
+  try {
+    return await fn(send)
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {})
+  }
+}
+
+// A real click at the middle of an element found by its accessible name.
+async function realClick(tabId, name) {
+  return withDebugger(tabId, async (send) => {
+    await send('DOM.enable')
+    await send('Accessibility.enable')
+    const doc = await send('DOM.getDocument', { depth: 0 })
+    let nodes = []
+    for (const role of ['button', 'tab', 'menuitem', 'link', 'treeitem', 'option', 'listitem']) {
+      const r = await send('Accessibility.queryAXTree', { backendNodeId: doc.root.backendNodeId, accessibleName: name, role }).catch(() => ({ nodes: [] }))
+      nodes = nodes.concat(r.nodes || [])
+      if (nodes.length) break
+    }
+    const node = nodes.find((n) => n.backendDOMNodeId)
+    if (!node) return { ok: false, error: `nothing to click named "${name}"` }
+    await send('DOM.scrollIntoViewIfNeeded', { backendNodeId: node.backendDOMNodeId }).catch(() => {})
+    const box = await send('DOM.getBoxModel', { backendNodeId: node.backendDOMNodeId })
+    const q = box.model.content
+    const x = (q[0] + q[2] + q[4] + q[6]) / 4
+    const y = (q[1] + q[3] + q[5] + q[7]) / 4
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+    }
+    return { ok: true, how: 'real click' }
+  })
+}
+
+// Real keystrokes into the reply box (focused in the page first); new lines
+// as Shift+Enter. Then, if asked, Enter or the Send button.
+async function realType(tabId, text, send) {
+  return withDebugger(tabId, async (cdp) => {
+    await cdp('Runtime.evaluate', {
+      expression: `(() => { let b = document.activeElement; const ed = (e) => e && (e.isContentEditable || /^(INPUT|TEXTAREA)$/.test(e.tagName)); if (!ed(b)) { b = [...document.querySelectorAll('[contenteditable="true"][role="textbox"], [contenteditable="true"]')].filter((e) => e.offsetParent !== null).pop() } if (b) b.focus(); return !!b })()`,
+      returnByValue: true,
+    })
+    const lines = text.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (i) {
+        await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8 })
+        await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: 8 })
+      }
+      if (lines[i]) await cdp('Input.insertText', { text: lines[i] })
+    }
+    if (send) {
+      await new Promise((r) => setTimeout(r, 300))
+      const clicked = await cdp('Runtime.evaluate', {
+        expression: `(() => { const b = document.querySelector('[data-tid="newMessageCommands-send"], button[aria-label^="Send" i], button[title^="Send" i]'); if (b) b.click(); return !!b })()`,
+        returnByValue: true,
+      })
+      if (!clicked.result || clicked.result.value !== true) {
+        await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' })
+        await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+      }
+    }
+    return { ok: true, how: 'real keystrokes' }
+  })
+}
+
+// A picture of awak's Teams tab (shown or not), as a PNG in base64.
+async function screenshot(tabId) {
+  return withDebugger(tabId, async (send) => {
+    const r = await send('Page.captureScreenshot', { format: 'png' })
+    return { ok: true, png: r.data }
+  })
+}
+
 async function inTab(tabId, func, args = [], world = 'ISOLATED') {
   const [r] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world })
   return r ? r.result : undefined
@@ -389,7 +469,7 @@ async function run(job) {
           way()
           await new Promise((r) => setTimeout(r, 400))
         }
-        if (!has()) return { ok: false, error: "could not put the text into Teams' reply box; nothing was sent" }
+        if (!has()) return { ok: false, fallback: true, error: "could not put the text into Teams' reply box; nothing was sent" }
         if (send) {
           const b = document.querySelector('[data-tid="newMessageCommands-send"], button[aria-label^="Send" i], button[title^="Send" i]')
           if (!b) return { ok: false, error: 'typed, but no Send button found; nothing was sent' }
@@ -400,8 +480,14 @@ async function run(job) {
       [job.text || '', !!job.send],
       'MAIN',
     )
+    // The page's way did not reach the editor: real keystrokes instead.
+    let r2 = r
+    if (r && r.fallback) {
+      await say('Typing did not reach Teams\' editor: using real keystrokes.')
+      r2 = await realType(tab.id, job.text || '', !!job.send).catch((e) => ({ ok: false, error: `real keystrokes failed too: ${e && e.message ? e.message : e}` }))
+    }
     const p = await settled(tab.id, false, 4)
-    if (r && r.ok && job.send) {
+    if (r2 && r2.ok && job.send) {
       // Sent: it must show in the chat, else say so (and not to send again).
       const line = (job.text || '').split('\n').map((l) => l.trim()).find((l) => l.length > 0) || ''
       const bit = line.slice(0, 40)
@@ -415,9 +501,19 @@ async function run(job) {
         if (await inTab(tab.id, shows, [bit])) return { ok: true, ...p }
         await sleep(1000)
       }
+      // Still in the box: Send did nothing. A real Enter, as a person would.
+      await say('Send did not go: pressing Enter for real.')
+      await withDebugger(tab.id, async (cdp) => {
+        await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' })
+        await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+      }).catch(() => {})
+      for (let i = 0; i < 6 && bit; i++) {
+        if (await inTab(tab.id, shows, [bit])) return { ok: true, ...p }
+        await sleep(1000)
+      }
       if (bit) return { ok: false, error: 'Send was clicked, but the message does not show in the chat. Do not send it again: read the chat (browser_open) to see whether it arrived, and tell the user if it did not.' }
     }
-    return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
+    return { ...(r2 || { ok: false, error: 'the Teams tab did not answer' }), ...p }
   }
   if (job.kind === 'post') {
     // One call to Teams' message service from inside the Teams page, as
@@ -510,8 +606,16 @@ async function run(job) {
       },
       [job.target || ''],
     )
+    // Not found in the page's code: by its accessible name, with a real click.
+    let r2 = r
+    if (!r || !r.ok) {
+      r2 = await realClick(tab.id, job.target || '').catch((e) => ({ ok: false, error: `${(r && r.error) || 'not found'}; a real click failed too: ${e && e.message ? e.message : e}` }))
+    }
     const p = await settled(tab.id, false, 6)
-    return { ...(r || { ok: false, error: 'the Teams tab did not answer' }), ...p }
+    return { ...(r2 || { ok: false, error: 'the Teams tab did not answer' }), ...p }
+  }
+  if (job.kind === 'screenshot') {
+    return await screenshot(tab.id)
   }
   return { ok: false, error: `unknown job ${job.kind}` }
 }

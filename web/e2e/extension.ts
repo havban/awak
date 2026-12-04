@@ -98,6 +98,18 @@ check(newPost.includes('new post in the channel') && posts.at(-1)!.path.endsWith
 // The service says no: typed in the page instead, and still sent.
 const typedPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:nodirect@thread.skype/5?parentMessageId=5', text: 'Fallback reply' })
 check(typedPost.startsWith('Posted (typed and sent in the page)'), 'browser_post: typed when the direct call fails: ' + typedPost.slice(0, 100))
+// An editor that takes only real keystrokes, opened by a "link" the page's
+// code does not list: both done for real (Chrome's DevTools protocol).
+await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/keys-only', wait_seconds: 5 })
+const opened = await tool('browser_click', { target: 'Start a post' })
+check(opened.startsWith('Clicked'), 'a real click by accessible name: ' + opened.slice(0, 80))
+const keys = await tool('browser_type', { text: 'Real keys reply', send: true })
+check(keys.startsWith('Typed and sent') && keys.includes('Me: Real keys reply'), 'real keystrokes when the page way fails: ' + keys.slice(0, 100))
+// Not in the page's code by that name: found by its accessible name, a real click.
+await tool('browser_open', { url: 'https://teams.microsoft.com/v2/', wait_seconds: 5 })
+const shot = await tool('browser_screenshot', {})
+const shotPath = shot.match(/: (\S+\.png)/)?.[1] ?? ''
+check(shotPath !== '' && readFileSync(shotPath).subarray(1, 4).toString() === 'PNG', 'browser_screenshot: a PNG of the Teams tab: ' + shot.slice(0, 90))
 // Reconnect: a new tab, loaded; still one.
 const re = await tool('browser_reset', {})
 check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
