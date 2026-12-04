@@ -488,6 +488,9 @@ impl Gui {
             };
             let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
             let (label, color) = match (r.state, r.blockers, &r.hold) {
+                // Blocking comments still open: the author first, the user after.
+                (R::WaitingFix, Some((open, total)), Some(_)) if total > 0 => (format!("monitoring · {open}/{total} open · then your OK"), color),
+                (R::WaitingFix, _, Some(_)) => ("monitoring · then your OK".to_string(), color),
                 (_, _, Some(_)) => ("needs your OK".to_string(), ORANGE),
                 (R::WaitingFix, Some((open, total)), _) if total > 0 => (format!("monitoring · {open}/{total} open"), color),
                 _ => (label.to_string(), color),
@@ -551,7 +554,7 @@ impl Gui {
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
             };
             let mut actions = row![card].align_y(Alignment::Center);
-            if r.hold.is_some() {
+            if r.hold.is_some() && r.state != R::WaitingFix {
                 actions = actions.push(column![
                     small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
                     small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),

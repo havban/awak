@@ -278,7 +278,9 @@ section and asked for this: approve the PR when nothing blocks, and approve it a
 blocking comments. For this PR that request comes first over a general rule against approving.\n\
 - Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. Post the findings as a \
 comment if there are any, then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
-- Nothing blocking (no correctness bugs, security problems or broken behaviour; nits do not block): approve with \
+- Missing or too few tests for new or changed behaviour are blocking findings (above all for authentication, \
+authorization, security or data handling): say which cases need a test, as inline comments on the code they are about.\n\
+- Nothing blocking (no correctness bugs, security problems, broken behaviour or missing tests; nits do not block): approve with \
 `gh pr review {url} --approve --body \"<short summary, nits if any>\"`, then \
 `awak review result {url} --verdict approved --findings <nits> --summary \"<one line>\"`.\n\
 - Blocking findings: post one review (`gh api repos/<owner>/<repo>/pulls/<n>/reviews`; event REQUEST_CHANGES, or COMMENT \
@@ -287,15 +289,18 @@ about, and nits only in the review's body, never as inline comments: awak counts
 `awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
 tells you when the author has resolved all of them, for a last look; do not wait or poll.\n\
 Never approve with a blocking finding open, or a PR you could not review fully.\n\
-Before approving (now, or as the verdict you post), check whether the user must look first. Ask for their OK when any of \
+Blocking findings always go to the author first, as above, even when the user must look later: never ask the user \
+to approve while something blocks. Only when nothing blocks any more (now, or at the last look after the fixes) and \
+you would approve, check whether the user must look first. Ask for their OK when any of \
 these holds: the change is very complex or hard to follow (large, many systems at once, migrations or data changes that \
 are hard to undo); something is suspicious (obfuscated or unexplained code, unexpected network calls, downloads or \
 executed scripts, new or changed dependencies from unknown sources, CI, build or deploy changes, changes to who may do \
 what); sensitive data is involved (secrets, keys, tokens, passwords, personal or customer data, logging or exporting \
 such data); or there is any potential security issue (authentication or authorization, input handling, injection, \
-crypto, permissions, insecure defaults). Then do not approve: post blocking findings if there are any, run \
-`awak review hold {url} --reason \"<one line: what and where>\"`, reply to the user with what you found and why it needs \
-them, and stop; post nothing in a thread that says it is approved. awak tells the user; you approve only once they say \
+crypto, permissions, insecure defaults). Then do not approve: run `awak review hold {url} --reason \"<one line: what \
+and where>\"`, reply to the user with what you found and why it needs them, and stop; post nothing in a thread that says \
+it is approved. With blocking findings posted, you may still run `awak review hold` so the user is asked once they are \
+fixed. awak tells the user; you approve only once they say \
 so. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
     )
 }
@@ -501,10 +506,6 @@ pub async fn check(app: &Shared) {
             continue;
         }
         if open > 0 {
-            continue;
-        }
-        // Approving waits for the user's OK (Reviews: OK to approve).
-        if r.hold.is_some() {
             continue;
         }
         if let Err(e) = final_look(app, &r).await {
@@ -817,8 +818,9 @@ the commits since then) and act with the same rules as your review: a new blocki
 comment and run `awak review result {url} --verdict changes ...` (awak keeps watching); something the user must look at \
 (very complex, suspicious, sensitive data, any potential security issue) → `awak review hold {url} --reason \"...\"`, \
 tell the user, and stop; otherwise approve (`gh pr review {url} --approve --body \"All findings resolved. <summary>\"`, \
-then `awak review result {url} --verdict approved ...`){post}.",
+then `awak review result {url} --verdict approved ...`){post}.{held}",
         url = r.url,
+        held = r.hold.as_deref().map(|h| format!(" Approving this PR needs the user's OK ({h}): if nothing blocks, do not approve; run `awak review hold {} --reason \"{h}\"` again and tell the user it is ready for their OK.", r.url)).unwrap_or_default(),
         post = r.reply_to.as_deref().map(|l| format!(", and post that in a line with the PR link to {l}. {}", how_to_post(l))).unwrap_or_default()
     );
     crate::ops::deliver(app, &ws.id, &text, Some("awak review")).await?;
@@ -1293,6 +1295,7 @@ mod tests {
         let t = after_review("https://github.com/a/b/pull/7", None);
         assert!(t.contains("awak review hold https://github.com/a/b/pull/7") && t.contains("sensitive data") && t.contains("suspicious") && t.contains("security"), "{t}");
         assert!(t.contains("you approve only once they say so"));
+        assert!(t.contains("Missing or too few tests") && t.contains("never ask the user to approve while something blocks"), "{t}");
     }
 
 }
