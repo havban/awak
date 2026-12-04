@@ -219,12 +219,12 @@ Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
 ## Checking a download
 
 Each release lists `SHA256SUMS` for its files (`awak update` checks them
-itself). The macOS binary is built by GitHub Actions from the tagged commit,
-with a signed build provenance you can check:
+itself). Every binary is built by GitHub Actions from the tagged commit, with
+a signed build provenance you can check:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
-gh attestation verify awak-<version>-macos --repo havban/awak
+gh attestation verify awak-<version>-<platform> --repo havban/awak
 ```
 
 ## License
