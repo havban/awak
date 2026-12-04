@@ -17,6 +17,8 @@ pub enum Item {
     Sys { text: String, err: bool },
     /// A sub-agent (the Agent tool); its steps are in `ChatLog::subs`.
     Agent { id: String },
+    /// The Concierge's own word (awak's, not Claude's: concierge.rs).
+    Concierge(String),
 }
 
 impl Item {
@@ -31,6 +33,7 @@ impl Item {
             Item::Result { label, .. } => label.clone(),
             Item::Sys { text, .. } => text.clone(),
             Item::Agent { .. } => String::new(),
+            Item::Concierge(t) => t.clone(),
         }
     }
 }
@@ -285,6 +288,7 @@ impl ChatLog {
             }
             Some(Item::Perm { req, .. }) => serde_json::to_string_pretty(&req["input"]).unwrap_or_default(),
             Some(Item::Result { label, .. }) => label.clone(),
+            Some(Item::Concierge(t)) => t.clone(),
             Some(Item::Sys { text, .. }) => text.clone(),
             Some(Item::Agent { id }) => self.subs.get(id).map(|s| format!("{} {}: {}", s.kind, s.desc, s.progress)).unwrap_or_default(),
             None => String::new(),
@@ -601,6 +605,7 @@ impl ChatLog {
                     self.items.push(it);
                 }
             }
+            "awak_concierge" => self.items.push(Item::Concierge(ev["text"].as_str().unwrap_or("").to_string())),
             "awak_init" => {
                 self.stop_running();
                 let model = ev["model"].as_str().map(|m| format!(" · {m}")).unwrap_or_default();

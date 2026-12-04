@@ -246,6 +246,11 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
             app.update(&w.id, |w| w.status = Status::Working);
         }
     }
+    // The user asked the Concierge (the inbox): a word at once, from awak
+    // itself (no AI), before Claude answers.
+    if from.is_none() && w.crew.is_none() && w.name == crate::review::INBOX_CHAT {
+        app.record(&w.id, json!({"type": "awak_concierge", "text": crate::concierge::ack(text)}));
+    }
     Ok(w)
 }
 

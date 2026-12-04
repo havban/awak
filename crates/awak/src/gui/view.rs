@@ -1077,6 +1077,17 @@ impl Gui {
         // Search: its matches, and the one shown (outlined).
         let hits = self.search.as_deref().map(|q| self.search_hits(q)).unwrap_or_default();
         let hit = hits.get(self.search_hit).copied();
+        // The Concierge's welcome, on top: awak's own words (no AI), from
+        // what waits for the user.
+        if is_concierge(w) {
+            let next = self.watches.iter().filter_map(|x| x.next).min();
+            let (title, lines) = crate::concierge::greeting_from(&self.replies, &self.reviews, &self.jobs, next);
+            let mut card = column![row![concierge_avatar(40.0), column![text(title).font(BOLD).size(15), muted("Concierge · the inbox").size(12)].spacing(2)].spacing(10).align_y(Alignment::Center)].spacing(6);
+            for l in lines {
+                card = card.push(text(format!("• {l}")).size(13.5));
+            }
+            items = items.push(container(card).padding([12, 14]).width(Length::Fill).style(panel(PANEL2, BORDER)));
+        }
         if let Some(log) = log {
             for (i, it) in log.items.iter().enumerate() {
                 let el = self.chat_item(w, log, i, it);
@@ -1754,6 +1765,11 @@ impl Gui {
     fn item<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog, i: usize, it: &'a Item) -> Element<'a, Msg> {
         match it {
             Item::Agent { id } => self.sub_card(log, id),
+            // The Concierge's own word: its face beside it, no copy button.
+            Item::Concierge(t) => row![concierge_avatar(22.0), text(t.as_str()).size(14).color(MUTED).font(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
             Item::User { from, shown, files, queue, at, .. } => {
                 let mut c = column![].spacing(4).align_x(Alignment::End);
                 if let Some(f) = from {

@@ -14,6 +14,7 @@ mod avatar;
 mod backup;
 mod browser;
 mod chat;
+mod concierge;
 mod complete;
 mod control;
 mod crew;

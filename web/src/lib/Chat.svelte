@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, go, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, go, isConcierge, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -53,6 +53,7 @@
     | { k: 'perm'; req: any; decision?: string }
     | { k: 'result'; ev: any }
     | { k: 'sys'; text: string; err?: boolean }
+    | { k: 'concierge'; text: string }
     | Agent
 
   /** A sub-agent (the Agent tool): its own steps, nested sub-agents too. */
@@ -139,6 +140,28 @@
     outputsOpen = !outputsOpen
     promptsOpen = false
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
+  }
+
+  /** The Concierge's welcome (as concierge.rs greeting_from). */
+  function greeting(): { title: string; lines: string[] } {
+    const h = new Date().getHours()
+    const hello = h >= 5 && h <= 11 ? 'Good morning' : h >= 12 && h <= 16 ? 'Good afternoon' : h >= 17 && h <= 21 ? 'Good evening' : 'Hello'
+    const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
+    const lines: string[] = []
+    const replies = s.replies.filter((r) => r.state === 'pending').length
+    if (replies) lines.push(`${n(replies, 'reply waits', 'replies wait')} for your OK in Replies.`)
+    const held = s.reviews.filter((r) => r.hold && !r.dismissed && r.state !== 'waiting_fix').length
+    const watched = s.reviews.filter((r) => !r.dismissed && (r.state === 'waiting_fix' || r.state === 'reviewing')).length
+    if (held) lines.push(`${n(held, 'review needs', 'reviews need')} your OK to approve.`)
+    if (watched) lines.push(`${n(watched, 'review is', 'reviews are')} under way or watched for fixes.`)
+    const doing = s.jobs.filter((j) => j.column === 'doing').length
+    const review = s.jobs.filter((j) => j.column === 'review').length
+    if (doing) lines.push(`Your crew is on ${n(doing, 'job', 'jobs')}.`)
+    if (review) lines.push(`${n(review, 'finished job waits', 'finished jobs wait')} for your review.`)
+    const next = s.watches.map((w) => w.next).filter(Boolean).sort()[0]
+    if (next) lines.push(`I look at Slack and Teams again at ${new Date(next as string).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`)
+    if (!lines.length) lines.push('All quiet: nothing waits for you. Ask me anything about your work.')
+    return { title: `${hello}. Welcome back.`, lines }
   }
 
   /** A message as shown (as gui/log.rs user_text): without the
@@ -367,6 +390,9 @@
           if (p) p.decision = ev.decision
           break
         }
+        case 'awak_concierge':
+          out.push({ k: 'concierge', text: ev.text ?? '' })
+          break
         case 'result':
           // Nothing left in the background (awak says "interim" otherwise):
           // no sub-agent of that turn still runs, even one whose end was
@@ -668,6 +694,9 @@
           </div>
         {/each}
       </div>
+    {:else if it.k === 'concierge'}
+      <!-- The Concierge's own word (awak's, not Claude's). -->
+      <div class="csay"><img src="/api/avatar/concierge" alt="" /><i>{it.text}</i></div>
     {:else if it.k === 'thinking'}
       <details class="thinking"><summary>thinking</summary><pre>{it.text}</pre></details>
     {:else if it.k === 'tool'}
@@ -756,6 +785,14 @@
 {/if}
 <div class="mainrow">
 <div class="log" bind:this={scroller} onscroll={onScroll}>
+  {#if isConcierge(ws)}
+    {@const g = greeting()}
+    <!-- The Concierge's welcome: awak's own words (no AI), from what waits. -->
+    <div class="welcome">
+      <div class="whead"><img src="/api/avatar/concierge" alt="" /><div><b>{g.title}</b><div class="muted small">Concierge · the inbox</div></div></div>
+      {#each g.lines as l (l)}<div>• {l}</div>{/each}
+    </div>
+  {/if}
   {#each items as it, i (i)}<div class="sitem" class:hit={searchOpen && hits[searchHit] === i} data-s={i}>{@render entry(it, i)}</div>{/each}
   {#if draft}
     <div class="md streaming">{@html md(draft)}</div>
@@ -1104,6 +1141,37 @@
   .draftcard .row {
     display: flex;
     gap: 6px;
+  }
+  .welcome {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel2, var(--panel));
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .whead {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .whead img {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+  }
+  .csay {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--muted);
+  }
+  .csay img {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
   }
   .fold {
     display: flex;
