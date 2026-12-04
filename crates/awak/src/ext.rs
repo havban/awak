@@ -279,6 +279,33 @@ pub async fn serve(app: Shared) {
     }
 }
 
+/// Get the extension: the newest from awak's site (awak.ployin.dev), unzipped
+/// to ~/Downloads/awak-teams-extension; the copy built into awak if the
+/// site cannot be reached. Returns the folder and where it came from.
+pub async fn fetch_files(app: &Shared) -> anyhow::Result<(std::path::PathBuf, &'static str)> {
+    let site = crate::update::site();
+    let got = async {
+        let bytes = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?.get(format!("{site}/awak-teams-extension.zip")).send().await?.error_for_status()?.bytes().await?;
+        let dir = write_files(app)?;
+        let zip = std::env::temp_dir().join(format!("awak-teams-extension-{}.zip", std::process::id()));
+        std::fs::write(&zip, &bytes)?;
+        let out = tokio::process::Command::new("unzip").args(["-o", "-q"]).arg(&zip).arg("-d").arg(&dir).output().await?;
+        let _ = std::fs::remove_file(&zip);
+        if !out.status.success() || !dir.join("manifest.json").is_file() {
+            anyhow::bail!("unzip: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        anyhow::Ok(dir)
+    }
+    .await;
+    match got {
+        Ok(dir) => Ok((dir, "awak.ployin.dev")),
+        Err(e) => {
+            tracing::warn!("extension from the site: {e:#}; the built-in copy instead");
+            Ok((write_files(app)?, "the copy built into awak"))
+        }
+    }
+}
+
 /// Writes the extension's files to ~/Downloads/awak-teams-extension (Chrome's
 /// "Load unpacked" cannot easily reach ~/Library) and returns the folder.
 pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {

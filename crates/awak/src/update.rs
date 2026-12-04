@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// `AWAK_UPDATE_URL` points at another site (tests, a mirror).
-fn site() -> String {
+pub fn site() -> String {
     std::env::var("AWAK_UPDATE_URL").unwrap_or_else(|_| "https://awak.ployin.dev".into()).trim_end_matches('/').into()
 }
 

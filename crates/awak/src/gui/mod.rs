@@ -2487,16 +2487,19 @@ impl Gui {
                 return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
             }
             Msg::GetExtension => {
-                return Task::done(Msg::Toast(match crate::ext::write_files(&self.app) {
-                    Ok(dir) => {
-                        let _ = open::that_detached(&dir);
-                        format!(
-                            "The extension is in {} (opened in Finder). In Chrome: open chrome://extensions, turn on Developer mode, Load unpacked, pick that folder. Then Copy token here and paste it in the extension's options.",
-                            dir.display()
-                        )
-                    }
-                    Err(e) => format!("Could not write the extension: {e}"),
-                }));
+                let app = self.app.clone();
+                return Task::perform(async move { crate::ext::fetch_files(&app).await.map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok((dir, from)) => {
+                            let _ = open::that_detached(&dir);
+                            format!(
+                                "The extension (from {from}) is in {} (opened). In Chrome: open chrome://extensions, turn on Developer mode, Load unpacked, pick that folder (or click reload on it if it is loaded already). Then Copy token here and paste it in the extension's options.",
+                                dir.display()
+                            )
+                        }
+                        Err(e) => format!("Could not get the extension: {e}"),
+                    })
+                });
             }
             Msg::CopyExtToken => {
                 return match crate::web::token(&self.app.data) {
