@@ -215,3 +215,13 @@ runs a round trip through the control socket with a real `claude` (haiku).
 Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
 `logs/<id>.jsonl` transcripts, `ui.json`, and the control socket
 `awak.sock` (mode 600).
+
+## License
+
+awak is free software under the [GNU General Public License v3.0 or later](LICENSE).
+You may use, study, share and change it; if you distribute it, changed or not, you
+pass on the same freedoms with its source. Bundled third-party code keeps its own
+license (`vendor/iced_term`: MIT).
+
+`awak install` and `awak update` send one anonymous download event (versions, OS,
+a random install id); `AWAK_NO_TRACKING=1` turns that off. Nothing else is sent.
