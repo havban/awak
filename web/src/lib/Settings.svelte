@@ -34,6 +34,8 @@
   }
 
   let f: Settings = $state({ ...s.settings! })
+  const TABS: [string, string][] = [['general', 'General'], ['accounts', 'Accounts'], ['speed', 'Speed and tokens'], ['chat', 'Slack and Teams'], ['jira', 'Jira'], ['backup', 'Backup']]
+  let tab = $state('general')
   // As opened (or last saved): a change is what differs.
   let base = $state(JSON.stringify(s.settings))
   const dirty = $derived(JSON.stringify(f) !== base)
@@ -142,6 +144,13 @@
 {/if}
 <div class="page">
   <form class="page-body" onsubmit={save}>
+    <!-- One tab at a time: the page was too long to read. -->
+    <div class="tabs" role="tablist">
+      {#each TABS as [k, name] (k)}
+        <button type="button" role="tab" aria-selected={tab === k} class="tab" class:on={tab === k} onclick={() => (tab = k)}>{name}</button>
+      {/each}
+    </div>
+    {#if tab === 'general'}
     <section class="card">
       <h3>Sidebar</h3>
       <p class="muted small">The order of the sidebar's sections, top to bottom.</p>
@@ -154,7 +163,9 @@
         </div>
       {/each}
     </section>
+    {/if}
 
+    {#if tab === 'general'}
     <section class="card">
       <h3>This device</h3>
       <div class="row between">
@@ -173,7 +184,9 @@
         <button type="button" class="danger small" onclick={signOut}>Sign out</button>
       </div>
     </section>
+    {/if}
 
+    {#if tab === 'accounts'}
     <section class="card">
       <h3>Claude accounts</h3>
       {#snippet capBox(id: string)}
@@ -236,7 +249,9 @@
       </div>
       <p class="muted small">Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.</p>
     </section>
+    {/if}
 
+    {#if tab === 'speed'}
     <section class="card">
       <h3>Speed and tokens</h3>
       <p class="muted small">Applies to Claude processes started from now on.</p>
@@ -265,7 +280,9 @@
       <label class="check"><input type="checkbox" bind:checked={f.remote_control} />{@render opt('Remote Control for terminal workspaces', 'They show in the Claude app (Code) on your phone and at claude.ai/code.')}</label>
       <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>
     </section>
+    {/if}
 
+    {#if tab === 'chat'}
     <section class="card">
       <h3>Slack and Teams</h3>
       <p class="muted small">Teams through the Chrome extension, Slack through its connector.</p>
@@ -279,7 +296,9 @@
       {#if !f.slack_with_teams}<div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} /><span class="muted small">minutes (0: only when Teams has something new)</span></div>{/if}
       <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} />{@render opt('Claude in Chrome in every chat', 'Browser control in your own Chrome (with its extension). Review chats always have it.')}</label>
     </section>
+    {/if}
 
+    {#if tab === 'jira'}
     <section class="card">
       <h3>Jira</h3>
       <p class="muted small">Tickets for crew jobs and the daily review log.</p>
@@ -288,13 +307,17 @@
       <label class="check"><input type="checkbox" bind:checked={f.review_log} />{@render opt('Daily review log', 'The day\'s code reviews go in a ticket in that project, marked Done.')}</label>
       <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" /></div>
     </section>
+    {/if}
 
+    {#if tab === 'general'}
     <section class="card">
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
       </div>
     </section>
+    {/if}
+    {#if tab === 'backup'}
     <section class="card">
       <h3>Backup</h3>
       <p class="muted small">To move to another computer: chats, crew memory, settings, and the Claude accounts' sessions and memory (not their sign-in). Made on the machine awak runs on ({s.host}).</p>
@@ -305,6 +328,7 @@
         <span class="muted small">Restore on the other computer: Settings → Backup in the desktop app, or <code>awak restore &lt;file&gt;</code>.</span>
       </div>
     </section>
+    {/if}
     <datalist id="models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
 
     <div class="row">
@@ -316,6 +340,25 @@
 </div>
 
 <style>
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  .tab {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 12px;
+    color: var(--fg, inherit);
+  }
+  .tab.on {
+    background: var(--panel2, var(--panel));
+    border-color: var(--border);
+    font-weight: 600;
+  }
   .unsaved {
     position: sticky;
     top: 0;

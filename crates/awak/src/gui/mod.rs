@@ -188,6 +188,8 @@ pub enum Msg {
     ShowUsage,
     /// Settings → Sidebar: move section i up (true) or down.
     SidebarMove(usize, bool),
+    /// Settings: which tab shows.
+    SettingsTab(&'static str),
     UsageRefresh,
     KnowledgeAdd(String),
     KnowledgeAddSave,
@@ -685,6 +687,8 @@ pub struct Gui {
     pub knowledge: KnowledgeForm,
     /// The Usage page's numbers (savings::report), read when it opens.
     pub usage_report: Option<serde_json::Value>,
+    /// The Settings page's tab (general, accounts, speed, chat, jira, backup, plugins).
+    pub settings_tab: &'static str,
     /// Reasons typed for denying permission requests, by request id.
     pub deny_reason: HashMap<String, String>,
     /// Keep the chat log scrolled to the newest message.
@@ -885,6 +889,7 @@ impl Gui {
             account_status: HashMap::new(),
             knowledge: KnowledgeForm::default(),
             usage_report: None,
+            settings_tab: "general",
             deny_reason: HashMap::new(),
             follow: true,
             search: None,
@@ -1523,6 +1528,7 @@ impl Gui {
                 self.usage_report = Some(crate::savings::report(&self.app));
             }
             Msg::UsageRefresh => self.usage_report = Some(crate::savings::report(&self.app)),
+            Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
             Msg::ShowKnowledge => {
                 self.menu = false;
@@ -3860,7 +3866,9 @@ mod tests {
         });
         shot(&gui, &out, "plugin-page");
         let _ = gui.update(Msg::ShowSettings);
-        shot_sized(&gui, &out, "plugin-settings", 2400.0);
+        let _ = gui.update(Msg::SettingsTab("plugins"));
+        shot(&gui, &out, "plugin-settings");
+        let _ = gui.update(Msg::SettingsTab("general"));
         gui.plugins.clear();
         gui.plugin_page = None;
         let _ = gui.update(Msg::Select("a1".into()));
@@ -4000,8 +4008,12 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: None }));
         gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
-        shot_sized(&gui, &out, "settings-accounts", 1500.0);
-        shot_sized(&gui, &out, "settings-all", 4000.0);
+        // Settings, one tab at a time.
+        for tab in ["general", "accounts", "speed", "chat", "jira", "backup"] {
+            let _ = gui.update(Msg::SettingsTab(tab));
+            shot(&gui, &out, &format!("settings-{tab}"));
+        }
+        let _ = gui.update(Msg::SettingsTab("general"));
         // Knowledge: a folder, its index and a search.
         let docs = crate::test_dir().join("awak-snapshot-docs");
         let _ = std::fs::remove_dir_all(&docs);

@@ -66,8 +66,12 @@ try {
 
     await page.goto(base + '/settings')
     await page.waitForSelector('h3', { timeout: 10000 })
-    const heads = await page.locator('h3').allInnerTexts()
-    for (const h of ['Claude accounts', 'Speed and tokens', 'Slack and Teams', 'Jira']) check(heads.includes(h), `Settings (${name}): ${h}`)
+    // One tab at a time: each shows its own section.
+    for (const [t, h] of [['Accounts', 'Claude accounts'], ['Speed and tokens', 'Speed and tokens'], ['Jira', 'Jira'], ['Slack and Teams', 'Slack and Teams']]) {
+      await page.locator('.tabs .tab', { hasText: t }).click()
+      const heads = await page.locator('h3').allInnerTexts()
+      check(heads.includes(h) && !heads.includes('Sidebar'), `Settings (${name}): the ${t} tab`)
+    }
     if (name === 'desktop') {
       await page.locator('label.check', { hasText: 'Auto review' }).locator('input').check()
       await page.locator('button', { hasText: 'Save' }).first().click()

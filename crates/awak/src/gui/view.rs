@@ -2405,23 +2405,47 @@ impl Gui {
             }
             sidebar = sidebar.push(row![text(name).size(14), space().width(Length::Fill), up, down].spacing(4).align_y(Alignment::Center));
         }
-        col = col.push(rule::horizontal(1)).push(sidebar);
-        col = col.push(rule::horizontal(1)).push(self.accounts_section()).push(rule::horizontal(1)).push(self.speed_section());
-        col = col.push(rule::horizontal(1)).push(self.plugins_settings());
-        col = col
-            .push(rule::horizontal(1))
-            .push(column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2))
-            .push(
-                column![
-                    row![
-                        label("Jobs each crew member runs at once (sub-agents)"),
-                        space().width(Length::Fill),
-                        text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
-                    ],
-                    iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
-                ]
-                .spacing(6),
-            );
+        let crew = column![
+            column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2),
+            column![
+                row![
+                    label("Jobs each crew member runs at once (sub-agents)"),
+                    space().width(Length::Fill),
+                    text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
+                ],
+                iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
+            ]
+            .spacing(6),
+        ]
+        .spacing(12);
+        // One tab at a time: the page was too long to read.
+        let tab = |key: &'static str, name: &'static str| {
+            let active = self.settings_tab == key;
+            button(text(name).size(13.5).font(if active { BOLD } else { iced::Font::DEFAULT }))
+                .padding([6, 12])
+                .style(btn(if active { "" } else { "ghost" }))
+                .on_press(Msg::SettingsTab(key))
+        };
+        col = col.push(
+            row![
+                tab("general", "General"),
+                tab("accounts", "Accounts"),
+                tab("speed", "Speed and tokens"),
+                tab("chat", "Slack and Teams"),
+                tab("jira", "Jira"),
+                tab("backup", "Backup"),
+                tab("plugins", "Plugins"),
+            ]
+            .spacing(2)
+            .wrap(),
+        );
+        col = col.push(rule::horizontal(1));
+        col = match self.settings_tab {
+            "accounts" => col.push(self.accounts_section()),
+            "speed" | "chat" | "jira" | "backup" => col.push(self.speed_section(self.settings_tab)),
+            "plugins" => col.push(self.plugins_settings()),
+            _ => col.push(sidebar).push(rule::horizontal(1)).push(crew),
+        };
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));
         }
@@ -2592,7 +2616,7 @@ impl Gui {
         .into()
     }
 
-    fn speed_section(&self) -> Element<'_, Msg> {
+    fn speed_section(&self, which: &str) -> Element<'_, Msg> {
         let s = &self.settings;
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         struct Idle(u32);
@@ -2762,7 +2786,13 @@ impl Gui {
             note("Restoring replaces this computer's awak data (it is kept aside, next to it) and restarts awak."),
         ]
         .spacing(8);
-        column![speed, rule::horizontal(1), chat_apps, rule::horizontal(1), jira, rule::horizontal(1), backup].spacing(14).into()
+        // One of them, for its Settings tab.
+        match which {
+            "chat" => chat_apps.into(),
+            "jira" => jira.into(),
+            "backup" => backup.into(),
+            _ => speed.into(),
+        }
     }
 
     fn usage_page(&self) -> Element<'_, Msg> {
