@@ -1302,7 +1302,7 @@ mod tests {
     fn csp_allows_only_this_server() {
         let c = csp(HOST);
         assert!(c.contains("img-src 'self' data: blob:;"));
-        assert!(c.contains("connect-src 'self' wss://awak-app.ployin.dev ws://awak-app.ployin.dev;"));
+        assert!(c.contains("connect-src 'self' wss://awak-app.ployin.dev ws://awak-app.ployin.dev;")); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
         assert!(c.contains("frame-ancestors 'none'"));
         // A Host that could add directives is left out.
         assert!(csp(Some("x; script-src *")).contains("connect-src 'self';"));

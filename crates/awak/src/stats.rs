@@ -13,7 +13,7 @@ use std::time::Duration;
 const URL: &str = "https://tracker.ployin.dev/rest/v1/awak_downloads";
 /// The project's anon key: public by design; its only right here is to add
 /// download events (no reading).
-const ANON_KEY: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJwbG95aW4tcHJvamVjdCIsInJvbGUiOiJhbm9uIiwicmVmIjoiNmIwMWMxNzIxY2M2ZDViZjJiODk0ZDhlIiwidiI6MSwiaWF0IjoxNzk1Mjc3MTgxfQ.KKKFgUqKPIXzgiDtzJHozAGLwr9I5uwo2461cKo6GeU"; // gitleaks:allow nosemgrep: public by design (see above)
+const ANON_KEY: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJwbG95aW4tcHJvamVjdCIsInJvbGUiOiJhbm9uIiwicmVmIjoiNmIwMWMxNzIxY2M2ZDViZjJiODk0ZDhlIiwidiI6MSwiaWF0IjoxNzk1Mjc3MTgxfQ.KKKFgUqKPIXzgiDtzJHozAGLwr9I5uwo2461cKo6GeU"; // gitleaks:allow nosemgrep: generic.secrets.security.detected-jwt-token.detected-jwt-token
 
 pub fn enabled() -> bool {
     !std::env::var("AWAK_NO_TRACKING").is_ok_and(|v| !v.is_empty() && v != "0")
