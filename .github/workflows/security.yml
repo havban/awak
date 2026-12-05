@@ -8,7 +8,8 @@
 #   semgrep  → static analysis, security rules for Rust, TypeScript, Svelte,
 #              shell and the workflows themselves
 #   codeql   → GitHub's static analysis (Rust, TypeScript, Actions); its
-#              findings show under the repository's Security tab
+#              findings show under the Security tab, and an open high or
+#              critical one fails the run (codeql-gate)
 name: security
 on:
   workflow_call:
@@ -106,3 +107,23 @@ jobs:
       - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         with:
           category: /language:${{ matrix.language }}
+
+  # CodeQL only reports; this fails the run on any open high or critical
+  # alert for this commit's branch. A false alarm is dismissed in the
+  # Security tab with its reason.
+  codeql-gate:
+    needs: codeql
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      security-events: read
+    steps:
+      - name: No open high or critical CodeQL alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.ref }}
+        run: |
+          open=$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=$REF&per_page=100" --paginate \
+            -q '.[] | select(.tool.name == "CodeQL") | select(.rule.security_severity_level == "high" or .rule.security_severity_level == "critical") | "\(.rule.security_severity_level) \(.rule.id) \(.most_recent_instance.location.path):\(.most_recent_instance.location.start_line) \(.html_url)"')
+          if [ -n "$open" ]; then echo "$open"; exit 1; fi
+          echo "none"
