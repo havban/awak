@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn a_post_is_kept_with_how_it_went() {
-        let dir = std::env::temp_dir().join(format!("awak-posts-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-posts-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         note_call(&app, "w1", &json!({"type": "tool_use", "id": "t1", "name": "mcp__awak__browser_post", "input": {"url": "https://teams.microsoft.com/l/message/1", "text": "Approved."}}));

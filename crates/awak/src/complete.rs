@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn walks_without_git() {
-        let d = std::env::temp_dir().join(format!("awak-cmp-{}", uuid::Uuid::new_v4().simple()));
+        let d = crate::test_dir().join(format!("awak-cmp-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(d.join("src/deep")).unwrap();
         std::fs::create_dir_all(d.join("node_modules/x")).unwrap();
         std::fs::write(d.join("src/deep/a.rs"), "").unwrap();

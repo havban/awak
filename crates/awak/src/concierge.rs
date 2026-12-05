@@ -78,7 +78,7 @@ mod tests {
         assert_eq!((hello(8), hello(14), hello(19), hello(2)), ("Good morning", "Good afternoon", "Good evening", "Hello"));
         assert!(ack("status?").contains("check") || ack("status?").contains("look") || ack("status?").contains("find"));
         assert_eq!(ack("post the summary in the thread"), ack("post the summary in the thread"), "the same words, the same reply");
-        let dir = std::env::temp_dir().join(format!("awak-concierge-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-concierge-test-{}", std::process::id()));
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let (title, lines) = greeting(&app);
         assert!(title.ends_with("Welcome back.") && lines[0].starts_with("All quiet"), "{title} {lines:?}");

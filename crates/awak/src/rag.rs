@@ -430,7 +430,7 @@ pub fn format(hits: &[Hit]) -> String {
 mod tests {
     #[test]
     fn stays_out_of_private_folders() {
-        let home = std::env::temp_dir().join(format!("awak-rag-home-{}", std::process::id()));
+        let home = crate::test_dir().join(format!("awak-rag-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         for d in ["Pictures/Photos Library.photoslibrary", "Documents", "Library/Mail", "code/src", "notes.photoslibrary"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn finds_the_right_chunk() {
-        let dir = std::env::temp_dir().join(format!("awak-rag-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-rag-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();

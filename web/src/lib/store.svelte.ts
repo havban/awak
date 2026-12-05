@@ -469,7 +469,12 @@ export async function loadState() {
   if ((v.k === 'ws' && !wsById(v.id)) || (v.k === 'crew' && !crewById(v.id))) s.view = { k: 'home' }
 }
 
+/** A key from the server, safe to index the store's maps with (never one
+ * that reaches Object's prototype). */
+const safe = (k: string) => (k === '__proto__' || k === 'constructor' || k === 'prototype' ? `_${k}` : k)
+
 export async function loadEvents(id: string) {
+  id = safe(id)
   // Live events that arrive while this loads are kept and merged by seq.
   if (!s.events[id]) s.events[id] = []
   const fresh: any[] = await api('POST', `/api/events/${id}?limit=800`)
@@ -527,10 +532,10 @@ function onMessage(m: any) {
         const list = s.events[m.id]
         if (list && !list.slice(-50).some((e) => e.seq === m.ev.seq)) list.push(m.ev)
       }
-      if (m.ev.type === 'assistant' || m.ev.type === 'result') s.drafts[m.id] = ''
+      if (m.ev.type === 'assistant' || m.ev.type === 'result') s.drafts[safe(m.id)] = ''
       break
     case 'delta':
-      s.drafts[m.id] = (s.drafts[m.id] ?? '') + m.text
+      s.drafts[safe(m.id)] = (s.drafts[safe(m.id)] ?? '') + m.text
       break
     case 'notify':
       onNotify(m)
@@ -558,7 +563,7 @@ function onMessage(m: any) {
       s.usage = m.usage
       break
     case 'accountusage':
-      s.usages[m.account] = m.usage
+      s.usages[safe(m.account)] = m.usage
       break
     case 'crews':
       s.crews = m.crews

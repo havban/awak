@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn looks_like_a_normal_chrome() {
-        let dir = std::env::temp_dir().join(format!("awak-ua-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-ua-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("chrome");
         std::fs::write(&fake, "#!/bin/sh\necho 'Google Chrome 156.0.8078.47 '\n").unwrap();
@@ -685,7 +685,7 @@ mod tests {
 
     #[tokio::test]
     async fn posting_needs_a_real_teams_link() {
-        let dir = std::env::temp_dir().join(format!("awak-postlink-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-postlink-test-{}", std::process::id()));
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let e = post(&app, "https://teams.microsoft.com/v2/#channel=ci-builds/msg=Lee-2026-12-04T11:19", "hi", None).await.unwrap_err().to_string();
         assert!(e.contains("Never build a link yourself"), "{e}");

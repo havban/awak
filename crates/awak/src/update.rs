@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn replaces_a_file_in_place() {
-        let dir = std::env::temp_dir().join("awak-update-test");
+        let dir = crate::test_dir().join("awak-update-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("awak");

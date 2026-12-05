@@ -311,7 +311,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn plugin_testing_over_the_socket() {
         crate::plugins::tests::hello_binary();
-        let data = std::env::temp_dir().join(format!("awak-ctl-{}", std::process::id()));
+        let data = crate::test_dir().join(format!("awak-ctl-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let app = std::sync::Arc::new(crate::app::App::load(data.clone(), "claude".into(), String::new()).unwrap());
         let listener = ipc::bind(&app.socket).await.unwrap();

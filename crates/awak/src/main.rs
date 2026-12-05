@@ -45,6 +45,12 @@ mod update;
 mod uploads;
 mod web;
 
+/// Where tests keep their throwaway folders (each test names its own).
+#[cfg(test)]
+pub fn test_dir() -> std::path::PathBuf {
+    std::env::temp_dir() // nosemgrep: rust.lang.security.temp-dir.temp-dir
+}
+
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 

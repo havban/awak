@@ -1497,7 +1497,7 @@ mod tests {
     /// line says what is going on; a sub-agent's text stays out of the chat.
     #[test]
     fn activity_while_quiet() {
-        let dir = std::env::temp_dir().join(format!("awak-act-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-act-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -1529,7 +1529,7 @@ mod tests {
     /// its reason, for the sidebar, not as done; the next message clears it.
     #[test]
     fn limit_hit_is_a_problem_not_done() {
-        let dir = std::env::temp_dir().join(format!("awak-limit-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-limit-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -1590,7 +1590,7 @@ mod tests {
     /// to Claude when a turn ends.
     #[test]
     fn queued_messages_wait_and_can_be_edited_or_sent_now() {
-        let dir = std::env::temp_dir().join(format!("awak-queue-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-queue-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -1681,7 +1681,7 @@ mod tests {
     /// it can still be taken back to edit. A stop awak asked for is no error.
     #[tokio::test(flavor = "multi_thread")]
     async fn unread_messages_survive_a_restart() {
-        let dir = std::env::temp_dir().join(format!("awak-redeliver-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-redeliver-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("logs")).unwrap();
         // A Claude that says when it takes a message, then answers it.
@@ -1737,7 +1737,7 @@ mod tests {
     /// with the most plan left and carries on there, by itself.
     #[tokio::test(flavor = "multi_thread")]
     async fn limit_moves_to_the_freshest_account() {
-        let dir = std::env::temp_dir().join(format!("awak-autoswitch-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-autoswitch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("logs")).unwrap();
         // A Claude whose default account is at its limit; another carries on.
@@ -1805,7 +1805,7 @@ mod tests {
     /// when none has it, a new conversation starts. No loop either way.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lost_conversation_is_recovered() {
-        let dir = std::env::temp_dir().join(format!("awak-lost-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-lost-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let proj = dir.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
@@ -1870,7 +1870,7 @@ mod tests {
     /// it moves to the one with the most room when its turn ends.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_capped_account_hands_over() {
-        let dir = std::env::temp_dir().join(format!("awak-cap-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-cap-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-claude");
@@ -1929,7 +1929,7 @@ mod tests {
     /// user can connect them.
     #[tokio::test(flavor = "multi_thread")]
     async fn servers_it_cannot_use_are_named() {
-        let dir = std::env::temp_dir().join(format!("awak-mcp-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-mcp-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-claude");
@@ -1967,7 +1967,7 @@ mod tests {
     /// conversation, Remote Control off.
     #[test]
     fn back_to_chat_mode() {
-        let dir = std::env::temp_dir().join(format!("awak-tochat-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-tochat-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -1986,7 +1986,7 @@ mod tests {
     /// reports) is not done; Stop ends the wait, and then it is.
     #[test]
     fn waiting_for_a_message_is_not_done() {
-        let dir = std::env::temp_dir().join(format!("awak-wait-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-wait-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2019,7 +2019,7 @@ mod tests {
     /// account move) leaves the new one alone: no error, nothing removed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_replaced_claude_ending_leaves_the_new_one() {
-        let dir = std::env::temp_dir().join(format!("awak-replaced-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-replaced-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Ends on a SIGTERM (exit code 143) once its stdin closes.
@@ -2058,7 +2058,7 @@ mod tests {
     /// (its account menu works), not "working" with messages stuck.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_limit_with_nowhere_to_go_frees_the_chat() {
-        let dir = std::env::temp_dir().join(format!("awak-limit-free-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-limit-free-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2084,7 +2084,7 @@ mod tests {
     /// (the job is not failed or finished), it waits for room.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_job_at_the_limit_waits_not_fails() {
-        let dir = std::env::temp_dir().join(format!("awak-job-limit-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-job-limit-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2118,7 +2118,7 @@ mod tests {
     /// on as it is, with no second switch from the limit and no error.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_limit_during_a_compaction_is_not_a_second_switch() {
-        let dir = std::env::temp_dir().join(format!("awak-compact-limit-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-compact-limit-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2141,7 +2141,7 @@ mod tests {
     #[test]
     fn queued_behind_a_compaction_goes_after_it() {
         // (handle() sends what waits after every result, a compaction's too.)
-        let dir = std::env::temp_dir().join(format!("awak-compact-queue-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-compact-queue-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2172,7 +2172,7 @@ mod tests {
     /// stays in progress) and shows as watching; ending the watch ends it.
     #[test]
     fn watching_is_not_done() {
-        let dir = std::env::temp_dir().join(format!("awak-watching-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-watching-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2211,7 +2211,7 @@ mod tests {
     /// Claude exits then, it is no error.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_finished_job_closing_is_no_error() {
-        let dir = std::env::temp_dir().join(format!("awak-close-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-close-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-claude");
@@ -2241,7 +2241,7 @@ mod tests {
     /// answer).
     #[test]
     fn no_compaction_mid_turn() {
-        let dir = std::env::temp_dir().join(format!("awak-midcompact-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-midcompact-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2275,7 +2275,7 @@ mod tests {
     /// A question Claude waits on is answered by what you type.
     #[test]
     fn typing_answers_a_question() {
-        let dir = std::env::temp_dir().join(format!("awak-typed-answer-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-typed-answer-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
@@ -2305,7 +2305,7 @@ mod tests {
 
     #[test]
     fn background_tasks_keep_the_turn_open() {
-        let dir = std::env::temp_dir().join(format!("awak-bg-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-bg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();

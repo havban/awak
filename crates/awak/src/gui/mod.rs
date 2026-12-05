@@ -3019,7 +3019,7 @@ mod tests {
     /// delivered again live, shows once (the double prompt seen on macOS).
     #[test]
     fn prompt_shown_once() {
-        let app = sample_app(&std::env::temp_dir().join("awak-dup-test"));
+        let app = sample_app(&crate::test_dir().join("awak-dup-test"));
         let mut rx = app.tx.subscribe();
         let (mut gui, _) = Gui::new(app.clone());
         app.record("d4", json!({"type": "awak_user", "text": "Add a discount field to the cart"}));
@@ -3112,7 +3112,7 @@ mod tests {
     /// thumbnail takes it out of the message, and the text stays.
     #[test]
     fn pasted_file_and_unattach() {
-        let app = sample_app(&std::env::temp_dir().join("awak-unattach-test"));
+        let app = sample_app(&crate::test_dir().join("awak-unattach-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::Select("a1".into()));
         gui.composer = text_editor::Content::with_text("how do I start the run? ");
@@ -3131,7 +3131,7 @@ mod tests {
     /// so a click lands where it was aimed.
     #[test]
     fn running_card_keeps_its_height() {
-        let app = sample_app(&std::env::temp_dir().join("awak-cardheight-test"));
+        let app = sample_app(&crate::test_dir().join("awak-cardheight-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::OpenCrew("c1".into()));
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
@@ -3155,7 +3155,7 @@ mod tests {
     /// instructions, from the crew member's folder.
     #[test]
     fn job_form_completes() {
-        let app = sample_app(&std::env::temp_dir().join("awak-jobcomplete-test"));
+        let app = sample_app(&crate::test_dir().join("awak-jobcomplete-test"));
         crate::complete::learn(&app, "/home/dev/projects/shop", vec!["code-review".into(), "compact".into(), "security-review".into()]);
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::OpenCrew("c1".into()));
@@ -3184,7 +3184,7 @@ mod tests {
         // Adding a job may start it (a task on the runtime).
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in = rt.enter();
-        let app = sample_app(&std::env::temp_dir().join("awak-pinnew-test"));
+        let app = sample_app(&crate::test_dir().join("awak-pinnew-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::OpenCrew("c2".into()));
         let pinned = |gui: &Gui, t: &str| gui.app.jobs.lock().unwrap().iter().find(|j| j.title == t).map(|j| j.pinned);
@@ -3203,7 +3203,7 @@ mod tests {
     /// it; Rename… opens the job's chat with its title to edit.
     #[test]
     fn job_menu_in_the_sidebar() {
-        let app = sample_app(&std::env::temp_dir().join("awak-jobmenu-test"));
+        let app = sample_app(&crate::test_dir().join("awak-jobmenu-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::PinJob("j2".into(), true));
         let _ = gui.update(Msg::JobMenu(Some("j2".into())));
@@ -3221,7 +3221,7 @@ mod tests {
     /// its job, another chat itself; Esc cancels.
     #[test]
     fn rename_from_the_title() {
-        let app = sample_app(&std::env::temp_dir().join("awak-title-test"));
+        let app = sample_app(&crate::test_dir().join("awak-title-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::Select("g7".into()));
         let before = gui.ws_title(&app.get("g7").unwrap());
@@ -3257,7 +3257,7 @@ mod tests {
     /// pages, typing, a plugin button, a screenshot's PNG.
     #[test]
     fn control_requests() {
-        let app = sample_app(&std::env::temp_dir().join("awak-control-gui-test"));
+        let app = sample_app(&crate::test_dir().join("awak-control-gui-test"));
         let (mut gui, _) = Gui::new(app);
         let ask = |gui: &mut Gui, call: serde_json::Value| {
             let (r, mut rx) = control::Req::new(call);
@@ -3364,7 +3364,7 @@ mod tests {
     /// busy chats (a restart would cut their reply short).
     #[test]
     fn update_states_and_idle_restart() {
-        let app = sample_app(&std::env::temp_dir().join("awak-update-test"));
+        let app = sample_app(&crate::test_dir().join("awak-update-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::CheckedNow(Ok(None)));
         assert!(matches!(gui.update, Update::UpToDate));
@@ -3387,7 +3387,7 @@ mod tests {
     /// Each chat keeps its unsent text when another one is shown.
     #[test]
     fn drafts_follow_the_chat() {
-        let app = sample_app(&std::env::temp_dir().join("awak-draft-test"));
+        let app = sample_app(&crate::test_dir().join("awak-draft-test"));
         let (mut gui, _) = Gui::new(app.clone());
         let ids: Vec<String> = app.workspaces.lock().unwrap().iter().filter(|w| w.kind == Kind::Chat).map(|w| w.id.clone()).take(2).collect();
         let (a, b) = (ids[0].clone(), ids[1].clone());
@@ -3411,7 +3411,7 @@ mod tests {
     /// `/` in the composer lists commands; Down + Enter inserts the second.
     #[test]
     fn completes_commands() {
-        let app = sample_app(&std::env::temp_dir().join("awak-complete-test"));
+        let app = sample_app(&crate::test_dir().join("awak-complete-test"));
         crate::complete::learn(&app, "/home/dev/projects/shop", vec!["compact".into(), "code-review".into(), "simplify".into()]);
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::Select("d4".into()));
@@ -3436,7 +3436,7 @@ mod tests {
     #[test]
     fn clicking_a_link_in_a_reply() {
         use iced_test::simulator::Simulator;
-        let app = sample_app(&std::env::temp_dir().join("awak-linkclick-test"));
+        let app = sample_app(&crate::test_dir().join("awak-linkclick-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         let md = "- **Tools:** [acme-ops/tools#3](https://github.com/acme-ops/tools/pull/3) and more text here";
@@ -3509,7 +3509,7 @@ mod tests {
         use iced::advanced::renderer::Headless;
         use iced::mouse::Interaction;
         use iced_runtime::user_interface::{Cache, State, UserInterface};
-        let app = sample_app(&std::env::temp_dir().join("awak-hand-test"));
+        let app = sample_app(&crate::test_dir().join("awak-hand-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         let md = "See [acme-ops/tools#3](https://github.com/acme-ops/tools/pull/3) and plain words after it";
@@ -3548,7 +3548,7 @@ mod tests {
     /// the box (the list must not take the keyboard away).
     #[test]
     fn typing_on_after_slash() {
-        let app = sample_app(&std::env::temp_dir().join("awak-slash-focus-test"));
+        let app = sample_app(&crate::test_dir().join("awak-slash-focus-test"));
         crate::complete::learn(&app, "/home/dev/projects/shop", vec!["compact".into(), "code-review".into(), "mcp".into()]);
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
@@ -3571,7 +3571,7 @@ mod tests {
     /// A one-choice option clicked again is unpicked.
     #[test]
     fn one_choice_unpicks() {
-        let app = sample_app(&std::env::temp_dir().join("awak-unpick-test"));
+        let app = sample_app(&crate::test_dir().join("awak-unpick-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         let pick = |gui: &mut Gui| gui.update(Msg::Choose("r1".into(), "How?".into(), "Merge as is now".into(), false));
@@ -3585,7 +3585,7 @@ mod tests {
     /// Claude's questions: options, multi-select and typed answers.
     #[test]
     fn question_answers() {
-        let app = sample_app(&std::env::temp_dir().join("awak-question-test"));
+        let app = sample_app(&crate::test_dir().join("awak-question-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.select("b2".into());
         let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
@@ -3607,7 +3607,7 @@ mod tests {
     /// Settings fill in what new workspaces leave out, and prefill the forms.
     #[tokio::test]
     async fn settings_are_defaults() {
-        let dir = std::env::temp_dir().join("awak-settings-test");
+        let dir = crate::test_dir().join("awak-settings-test");
         let app = sample_app(&dir);
         app.save_settings(crate::app::Settings {
             model: "haiku".into(),
@@ -3641,7 +3641,7 @@ mod tests {
     #[test]
     fn enter_sends_only_when_focused() {
         use iced_test::simulator;
-        let app = sample_app(&std::env::temp_dir().join("awak-enter-test"));
+        let app = sample_app(&crate::test_dir().join("awak-enter-test"));
         let (mut gui, _) = Gui::new(app);
         let _ = gui.select("b2".into());
         let sends = |focus: bool| {
@@ -3678,7 +3678,7 @@ mod tests {
     /// it), yours only, and the first one reachable in a long chat.
     #[test]
     fn prompts_reach_back_to_the_first() {
-        let app = sample_app(&std::env::temp_dir().join(format!("awak-prompts-test-{}", std::process::id())));
+        let app = sample_app(&crate::test_dir().join(format!("awak-prompts-test-{}", std::process::id())));
         let _ = std::fs::remove_file(app.log_path("d4"));
         app.record("d4", json!({"type": "awak_user", "text": "The very first prompt", "uuid": "p1"}));
         app.record("d4", json!({"type": "awak_taken", "uuid": "p1"}));
@@ -3705,7 +3705,7 @@ mod tests {
     /// opened); an ordinary one goes after its seconds.
     #[test]
     fn waiting_toast_stays_until_answered() {
-        let app = sample_app(&std::env::temp_dir().join(format!("awak-toast-test-{}", std::process::id())));
+        let app = sample_app(&crate::test_dir().join(format!("awak-toast-test-{}", std::process::id())));
         let (mut gui, _) = Gui::new(app);
         gui.focused = true;
         let _ = gui.update(Msg::Select("a1".into()));
@@ -3734,7 +3734,7 @@ mod tests {
         let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let app = sample_app(&std::env::temp_dir().join("awak-snapshot-data"));
+        let app = sample_app(&crate::test_dir().join("awak-snapshot-data"));
         let (mut gui, _) = Gui::new(app);
         shot(&gui, &out, "empty");
         let _ = gui.update(Msg::Select("a1".into()));
@@ -3980,7 +3980,7 @@ mod tests {
         shot_sized(&gui, &out, "settings-accounts", 1500.0);
         shot_sized(&gui, &out, "settings-all", 4000.0);
         // Knowledge: a folder, its index and a search.
-        let docs = std::env::temp_dir().join("awak-snapshot-docs");
+        let docs = crate::test_dir().join("awak-snapshot-docs");
         let _ = std::fs::remove_dir_all(&docs);
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(docs.join("billing.md"), "# Billing\n\nInvoices round tax per line, then sum.\nSee compute_invoice_tax in src/billing.rs.\n").unwrap();

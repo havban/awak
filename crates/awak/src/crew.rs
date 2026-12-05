@@ -1346,7 +1346,7 @@ mod tests {
         let crews: Vec<Crew> = serde_json::from_str(old).unwrap();
         assert_eq!(crews[0].traits.verbosity, 6, "kept what still means the same");
         assert_eq!(crews[0].traits.formality, 6);
-        let dir = std::env::temp_dir().join("awak-migrate-test");
+        let dir = crate::test_dir().join("awak-migrate-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("crews.json"), old).unwrap();
@@ -1404,7 +1404,7 @@ done
     /// noted; a write still waits for the user.
     #[tokio::test(flavor = "multi_thread")]
     async fn read_only_commands_are_allowed() {
-        let dir = std::env::temp_dir().join("awak-readonly-test");
+        let dir = crate::test_dir().join("awak-readonly-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let log = dir.join("stdin.log");
@@ -1449,7 +1449,7 @@ done
     /// trusted workspace allows everything but still asks the user questions.
     #[tokio::test(flavor = "multi_thread")]
     async fn always_allow_rules_and_trust() {
-        let dir = std::env::temp_dir().join("awak-trust-test");
+        let dir = crate::test_dir().join("awak-trust-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let log = dir.join("stdin.log");
@@ -1509,7 +1509,7 @@ done
     /// not a reply of its own; moving a big chat compacts on the old account.
     #[tokio::test(flavor = "multi_thread")]
     async fn compacts_before_message_and_move() {
-        let dir = std::env::temp_dir().join("awak-compact-test");
+        let dir = crate::test_dir().join("awak-compact-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let log = dir.join("inputs.log");
@@ -1576,7 +1576,7 @@ done
     /// again with the new result, with one notification.
     #[tokio::test(flavor = "multi_thread")]
     async fn job_continued_on_phone() {
-        let dir = std::env::temp_dir().join("awak-jobphone-test");
+        let dir = crate::test_dir().join("awak-jobphone-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
@@ -1610,7 +1610,7 @@ done
     /// in a Remote Control session told to continue, and stays in progress.
     #[tokio::test(flavor = "multi_thread")]
     async fn running_job_continued_on_phone() {
-        let dir = std::env::temp_dir().join("awak-busyphone-test");
+        let dir = crate::test_dir().join("awak-busyphone-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let log = dir.join("typed.log");
@@ -1658,7 +1658,7 @@ esac
     /// name for their own chat, else its name.
     #[test]
     fn chats_are_titled_as_shown() {
-        let dir = std::env::temp_dir().join(format!("awak-title-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-title-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = Utc::now();
@@ -1677,7 +1677,7 @@ esac
     /// (none is woken for it); chats outside the crew are left alone.
     #[test]
     fn team_memory_changes_reach_the_crew() {
-        let dir = std::env::temp_dir().join(format!("awak-team-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-team-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         let now = Utc::now();
@@ -1697,7 +1697,7 @@ esac
     /// most room left; an unknown one is refused.
     #[tokio::test(flavor = "multi_thread")]
     async fn crew_account_auto_picks_by_room() {
-        let dir = std::env::temp_dir().join(format!("awak-crewacct-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-crewacct-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
@@ -1724,7 +1724,7 @@ esac
     /// and carries on (not just "Claude stopped with an error").
     #[tokio::test(flavor = "multi_thread")]
     async fn a_job_at_the_limit_moves_on() {
-        let dir = std::env::temp_dir().join(format!("awak-joblimit-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-joblimit-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let fake = dir.join("fake-claude");
@@ -1762,7 +1762,7 @@ esac
 
     #[tokio::test(flavor = "multi_thread")]
     async fn job_account_pin_and_move() {
-        let dir = std::env::temp_dir().join("awak-jobacct-test");
+        let dir = crate::test_dir().join("awak-jobacct-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
@@ -1857,7 +1857,7 @@ esac
     /// the thread to report back to.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_request_becomes_a_job() {
-        let dir = std::env::temp_dir().join(format!("awak-reqjob-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-reqjob-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
@@ -1919,7 +1919,7 @@ esac
     /// that failed before this was kept counts as seen.
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_job_stays_until_opened() {
-        let dir = std::env::temp_dir().join(format!("awak-failseen-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-failseen-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
@@ -1942,7 +1942,7 @@ esac
     /// traits), then saved, and their chat's prompt says the new role.
     #[tokio::test(flavor = "multi_thread")]
     async fn character_change_in_words() {
-        let dir = std::env::temp_dir().join(format!("awak-character-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-character-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         // A Claude answering one-off questions with a proposal.
@@ -1980,7 +1980,7 @@ esac
     /// Hire, queue three jobs with a limit of two, finish, review, fire.
     #[tokio::test(flavor = "multi_thread")]
     async fn crew_pipeline() {
-        let dir = std::env::temp_dir().join("awak-crew-test");
+        let dir = crate::test_dir().join("awak-crew-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
@@ -2063,7 +2063,8 @@ esac
         assert!(memory_path(&app, &c.id).exists(), "memory kept");
         assert!(app.get(&c.desk).is_some(), "desk chat kept");
         assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).count(), 0, "nothing unfinished left with Rina");
-        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 3, "finished jobs stay with Rina");
+        // (The job just added may have finished before the handover.)
+        assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 4 - unfinished.len(), "finished jobs stay with Rina");
         for id in &unfinished {
             let j = app.jobs.lock().unwrap().iter().find(|j| &j.id == id).cloned().unwrap();
             assert_eq!(j.crew, kai.id, "handed over");
@@ -2105,7 +2106,7 @@ mod real {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn crew_real_claude() {
-        let dir = std::env::temp_dir().join("awak-crew-real");
+        let dir = crate::test_dir().join("awak-crew-real");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let home = std::env::var("HOME").unwrap();
@@ -2150,7 +2151,7 @@ mod suggest_real {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn suggest_real() {
-        let dir = std::env::temp_dir().join("awak-suggest-real");
+        let dir = crate::test_dir().join("awak-suggest-real");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var("HOME").unwrap();
@@ -2168,7 +2169,7 @@ mod suggest_real {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn character_real() {
-        let dir = std::env::temp_dir().join("awak-character-real");
+        let dir = crate::test_dir().join("awak-character-real");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let home = std::env::var("HOME").unwrap();
@@ -2186,7 +2187,7 @@ mod suggest_real {
     /// over it; the worker is told to find or create the ticket.
     #[test]
     fn jobs_find_their_jira_ticket() {
-        let dir = std::env::temp_dir().join(format!("awak-jira-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-jira-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());

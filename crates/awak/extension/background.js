@@ -371,7 +371,7 @@ async function chatsvc(op, conversation, text) {
           continue
         }
         const j = await r.json()
-        const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim()
+        const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
         const lines = []
         for (const m of j.messages || []) {
           let a = (m.properties && m.properties.activity) || null

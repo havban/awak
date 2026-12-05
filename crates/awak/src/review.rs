@@ -1210,7 +1210,7 @@ mod tests {
     /// go into the next report; logged ones never again.
     #[tokio::test(flavor = "multi_thread")]
     async fn rounds_are_logged_once() {
-        let dir = std::env::temp_dir().join(format!("awak-review-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-review-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // No gh here: the facts stay empty, the rounds are kept all the same.

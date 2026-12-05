@@ -624,7 +624,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn install_link_copy_remove() {
         let bin = hello_binary();
-        let data = std::env::temp_dir().join(format!("awak-install-test-{}", std::process::id()));
+        let data = crate::test_dir().join(format!("awak-install-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/hello");
 
@@ -658,7 +658,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn hello_plugin_end_to_end() {
         let bin = hello_binary();
-        let data = std::env::temp_dir().join(format!("awak-plugin-test-{}", std::process::id()));
+        let data = crate::test_dir().join(format!("awak-plugin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let pdir = dir(&data).join("hello");
         std::fs::create_dir_all(&pdir).unwrap();

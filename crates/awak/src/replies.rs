@@ -352,7 +352,7 @@ mod tests {
 
     #[tokio::test]
     async fn who_is_answered_right_away() {
-        let dir = std::env::temp_dir().join(format!("awak-replies-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-replies-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
@@ -405,7 +405,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_acknowledged_job_request_keeps_waiting_and_becomes_a_pinned_job() {
-        let dir = std::env::temp_dir().join(format!("awak-ack-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-ack-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let mut st = app.settings();

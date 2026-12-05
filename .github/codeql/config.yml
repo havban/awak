@@ -1,0 +1,6 @@
+# CodeQL (security.yml): our code only. Left out: the browser tests (they
+# drive a fake Teams on 127.0.0.1), experiments and vendored code.
+paths-ignore:
+  - web/e2e
+  - prototypes
+  - vendor

@@ -287,8 +287,10 @@ pub async fn fetch_files(app: &Shared) -> anyhow::Result<(std::path::PathBuf, &'
     let got = async {
         let bytes = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?.get(format!("{site}/awak-teams-extension.zip")).send().await?.error_for_status()?.bytes().await?;
         let dir = write_files(app)?;
-        let zip = std::env::temp_dir().join(format!("awak-teams-extension-{}.zip", std::process::id()));
-        std::fs::write(&zip, &bytes)?;
+        // In awak's own data folder, not the shared temp folder: another
+        // user could plant a link or swap the zip there before unzip.
+        let zip = app.data.join("awak-teams-extension.zip.part");
+        crate::web::write_private(&zip, &bytes)?;
         let out = tokio::process::Command::new("unzip").args(["-o", "-q"]).arg(&zip).arg("-d").arg(&dir).output().await?;
         let _ = std::fs::remove_file(&zip);
         if !out.status.success() || !dir.join("manifest.json").is_file() {

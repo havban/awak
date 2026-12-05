@@ -195,7 +195,7 @@ mod tests {
     /// filled in under the prompts they answered, once.
     #[test]
     fn replies_are_filled_in_at_their_place() {
-        let dir = std::env::temp_dir().join(format!("awak-backfill-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-backfill-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = dir.join("cfg");
         let proj = dir.join("proj");
@@ -255,7 +255,7 @@ mod tests {
     /// seen, line by line, a line still being written next time.
     #[test]
     fn follows_from_the_end() {
-        let dir = std::env::temp_dir().join(format!("awak-follow-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-follow-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = dir.join("cfg");
         let proj = dir.join("proj");

@@ -24,11 +24,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Web app packages
         run: cd web && bun install --frozen-lockfile && bun audit
 
@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The release binary at a pinned version, checked against its sum
       # (not a third-party action).
       - name: Trivy (fails on medium and up)
@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Gitleaks (the whole history)
@@ -69,9 +69,21 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Left out, as they flag a construct, not a fault: unsafe (needed for
+      # the macOS and libc calls), current_exe (awak restarts and updates
+      # itself) and an exported Android launcher (a launcher must be).
+      # A finding that is fine where it is gets a "nosemgrep: <rule>" with
+      # the reason.
       - name: Semgrep (fails on any finding)
-        run: semgrep scan --error --metrics=off --config p/default --config p/rust --config p/typescript --config p/github-actions --exclude prototypes --exclude vendor .
+        run: >
+          semgrep scan --error --metrics=off
+          --config p/default --config p/rust --config p/typescript --config p/github-actions
+          --exclude prototypes --exclude vendor
+          --exclude-rule rust.lang.security.unsafe-usage.unsafe-usage
+          --exclude-rule rust.lang.security.current-exe.current-exe
+          --exclude-rule java.android.security.exported_activity.exported_activity
+          .
 
   codeql:
     runs-on: ubuntu-24.04
@@ -84,12 +96,13 @@ jobs:
       matrix:
         language: [rust, javascript-typescript, actions]
     steps:
-      - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@v3
+          config-file: ./.github/codeql/config.yml
+      - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         with:
           category: /language:${{ matrix.language }}

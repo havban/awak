@@ -161,7 +161,7 @@ mod tests {
     /// Attached files come out of the message text; other lines stay.
     #[test]
     fn attachments_in_a_message() {
-        let data = std::env::temp_dir().join(format!("awak-attach-test-{}", std::process::id()));
+        let data = crate::test_dir().join(format!("awak-attach-test-{}", std::process::id()));
         let shot = save(&data, "Screen Shot.png", b"png").unwrap();
         let notes = save(&data, "notes.txt", b"hi").unwrap();
         let text = format!("why do we still have this list\n{}\n{}\n/no/such/file.png", shot.display(), notes.display());
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn saves_and_prunes() {
-        let d = std::env::temp_dir().join(format!("awak-up-{}", uuid::Uuid::new_v4().simple()));
+        let d = crate::test_dir().join(format!("awak-up-{}", uuid::Uuid::new_v4().simple()));
         let p = save(&d, "a b.txt", b"hi").unwrap();
         assert!(p.starts_with(dir(&d)));
         assert!(p.file_name().unwrap().to_str().unwrap().ends_with("-a_b.txt"));

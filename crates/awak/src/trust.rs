@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn asks_once_then_trusts() {
-        let dir = std::env::temp_dir().join(format!("awak-trust-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-trust-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (cfg, proj) = (dir.join("cfg-work"), dir.join("proj"));
         std::fs::create_dir_all(proj.join(".claude")).unwrap();

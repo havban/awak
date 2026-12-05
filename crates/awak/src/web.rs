@@ -285,7 +285,8 @@ async fn android_apk(State(web): State<Web>) -> Response {
 /// cover ws:/wss: (older Safari).
 pub fn csp(host: Option<&str>) -> String {
     let host = host.filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']')));
-    let ws = host.map(|h| format!(" wss://{h} ws://{h}")).unwrap_or_default();
+    // ws: only for plain-http use on a LAN (an https page cannot use it).
+    let ws = host.map(|h| format!(" wss://{h} ws://{h}")).unwrap_or_default(); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
     format!(
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
          font-src 'self' data:; connect-src 'self'{ws}; worker-src 'self'; manifest-src 'self'; object-src 'none'; \

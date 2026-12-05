@@ -1148,6 +1148,12 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             a.config_dir = format!("~/.claude-{}", a.id);
         }
         let dir = expand(a.config_dir.trim());
+        // In the home folder, and nowhere odd: a settings change cannot
+        // make awak create folders elsewhere.
+        let home = expand("~");
+        if home.is_empty() || !std::path::Path::new(&dir).starts_with(&home) || dir.trim_end_matches('/') == home || a.config_dir.split(['/', '\\']).any(|p| p == "..") {
+            bail!("{}'s folder must be inside your home folder", a.name);
+        }
         if dir == expand("~/.claude") {
             bail!("~/.claude is the default account; give {} its own folder", a.name);
         }
@@ -1239,7 +1245,7 @@ mod tests {
     /// watches of that chat, show as watching, and end with --stop.
     #[tokio::test]
     async fn page_and_pr_watches() {
-        let dir = std::env::temp_dir().join(format!("awak-pagepr-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-pagepr-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
@@ -1270,7 +1276,7 @@ mod tests {
     /// account has reset.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_chat_at_the_limit_carries_on_after_the_reset() {
-        let dir = std::env::temp_dir().join(format!("awak-resume-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-resume-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let fake = dir.join("fake-claude");
@@ -1319,7 +1325,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_watch_outlives_claude() {
-        let dir = std::env::temp_dir().join(format!("awak-watch-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-watch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());

@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_backup_moves_to_another_home() {
-        let root = std::env::temp_dir().join(format!("awak-backup-test-{}", std::process::id()));
+        let root = crate::test_dir().join(format!("awak-backup-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (old, new) = (root.join("old-home"), root.join("new-home"));
         // The first computer: awak's data, and a Claude account with a session.

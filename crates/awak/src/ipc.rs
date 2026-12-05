@@ -419,7 +419,7 @@ mod tests {
     /// first one does not answer on its socket (frozen).
     #[tokio::test]
     async fn one_awak_per_data_folder() {
-        let dir = std::env::temp_dir().join(format!("awak-lock-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-lock-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("awak.sock");
@@ -437,7 +437,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn ipc_roundtrip() {
-        let dir = std::env::temp_dir().join("awak-ipc-test");
+        let dir = crate::test_dir().join("awak-ipc-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let path = std::env::var("PATH").unwrap();

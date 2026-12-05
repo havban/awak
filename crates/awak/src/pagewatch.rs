@@ -376,7 +376,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pr_watch_wakes_only_on_a_change() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("awak-prwatch-test-{}", std::process::id()));
+        let dir = crate::test_dir().join(format!("awak-prwatch-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("work")).unwrap();
