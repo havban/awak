@@ -143,8 +143,10 @@ pub(super) const PROMPTS_FILTER_ID: &str = "prompts-filter";
 const CONCIERGE: &str = "Concierge";
 
 /// The inbox chat (awak's own): shown as the Concierge.
+/// The inbox chat, whether or not it checks Slack and Teams (then it is a
+/// review chat too).
 fn is_concierge(w: &Workspace) -> bool {
-    w.name == crate::review::INBOX_CHAT && w.crew.is_none() && !w.review
+    w.name == crate::review::INBOX_CHAT && w.crew.is_none()
 }
 
 /// The Concierge's face (avatar.rs), round.

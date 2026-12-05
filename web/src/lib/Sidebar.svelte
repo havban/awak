@@ -292,7 +292,7 @@
       {@const wl = watchStatus(w.id)}
       {@const looking = wl && (w.status === 'idle' || w.status === 'stopped')}
       <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
-        <div class="line"><span class="dot {looking ? 'look-' + wl[1] : w.status}" title={looking ? wl[0] : statusLabel(w)}></span><span class="name">{w.name}</span><span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
+        <div class="line"><span class="dot {looking ? 'look-' + wl[1] : w.status}" title={looking ? wl[0] : statusLabel(w)}></span>{#if isConcierge(w)}<img class="concierge" src="/api/avatar/concierge" alt="" /><span class="name">Concierge</span><span class="muted small">inbox</span>{:else}<span class="name">{w.name}</span>{/if}<span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
         {#if w.preview}<div class="preview">{w.preview}</div>{/if}
       </button>
       {#if wl}<div class="watchline {wl[1]}"><span>{wl[1] === 'problem' ? '⚠ ' : ''}{wl[0]}</span><button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${w.id}/watch-now`, {}))}>Check now</button></div>{/if}

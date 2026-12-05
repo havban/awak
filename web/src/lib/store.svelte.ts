@@ -668,7 +668,9 @@ export function ago(iso: string | null | undefined): string {
 
 /** A job's chat is titled by its job; any other chat by its name. */
 /** The inbox chat (awak's own), shown as the Concierge. */
-export const isConcierge = (w: Ws) => w.name === 'inbox' && !w.crew && !w.review
+// The inbox chat, whether or not it checks Slack and Teams (then it is a
+// review chat too).
+export const isConcierge = (w: Ws) => w.name === 'inbox' && !w.crew
 export const wsTitle = (w: Ws) => (isConcierge(w) ? 'Concierge' : (w.job && s.jobs.find((j) => j.id === w.job)?.title) || w.name)
 
 export const accountName = (id: string | null | undefined) =>
