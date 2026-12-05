@@ -255,8 +255,8 @@ impl Gui {
         if let Some(menu) = self.job_menu_view() {
             layers = layers.push(menu);
         }
-        if self.job_dialog && self.page == Page::Crew {
-            if let Some(d) = self.job_dialog_view() {
+        if self.job_dialog && self.page == Page::Crew
+            && let Some(d) = self.job_dialog_view() {
                 // Over everything; a click outside closes it (what was typed stays).
                 let card = iced::widget::opaque(d);
                 layers = layers.push(iced::widget::opaque(
@@ -267,7 +267,6 @@ impl Gui {
                     .on_press(Msg::JobDialog(false)),
                 ));
             }
-        }
         layers.push(self.toasts_view()).into()
     }
 
@@ -302,26 +301,11 @@ impl Gui {
         }
         list = list.push(self.reviews_section());
         // No workspaces or quick prompts any more: work is crew jobs. awak's
-        // own chats (the inbox, the review log) show here; any other chat
-        // (from before, or a sign-in) is folded away under Other chats.
-        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT);
+        // own chats (the inbox, the review log) show here, and a loose chat
+        // only while it waits for the user (so no question goes unseen).
+        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT || w.status == crate::app::Status::Waiting);
         for w in self.workspaces.iter().filter(own) {
             list = list.push(self.ws_card(w));
-        }
-        let other: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.crew.is_none() && !w.review && !own(w)).collect();
-        if !other.is_empty() {
-            let arrow = if self.show_archived_ws { "▾" } else { "▸" };
-            list = list.push(
-                button(muted(format!("{arrow} Other chats ({})", other.len())).size(11.5))
-                    .padding([2, 10])
-                    .style(btn("ghost"))
-                    .on_press(Msg::ToggleArchivedWs),
-            );
-            if self.show_archived_ws {
-                for w in other {
-                    list = list.push(self.ws_card(w));
-                }
-            }
         }
         list = list.push(self.plugin_sidebar());
         let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);

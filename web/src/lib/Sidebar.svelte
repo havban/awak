@@ -17,12 +17,11 @@
       .join(' · ')
   }
   // No workspaces or quick prompts any more: work is crew jobs. awak's own
-  // chats (the inbox, the review log) show; any other chat (from before, or
-  // a sign-in) is folded under Other chats. A review's chat is reached from
-  // its review.
-  const ownChat = (w: { name: string; crew?: unknown; review?: boolean; archived?: boolean }) => !w.crew && !w.review && !w.archived && (w.name === 'inbox' || w.name === 'review-log')
+  // chats (the inbox, the review log) show, and a loose chat only while it
+  // waits for the user (so no question goes unseen). A review's chat is
+  // reached from its review.
+  const ownChat = (w: { name: string; crew?: unknown; review?: boolean; archived?: boolean; status?: string }) => !w.crew && !w.review && !w.archived && (w.name === 'inbox' || w.name === 'review-log' || w.status === 'waiting')
   const plain = $derived(s.workspaces.filter(ownChat))
-  const archivedWs = $derived(s.workspaces.filter((w) => !w.crew && !w.review && !ownChat(w)))
 
   // Open reviews on the list; finished ones (approved, commented, closed)
   // under History, newest first, their chats archived once done.
@@ -91,7 +90,6 @@
     if (r.workspace && wsById(r.workspace)) go({ k: 'ws', id: r.workspace })
     else window.open(r.url, '_blank')
   }
-  let showArchived = $state(false)
 
   /** The time, each minute: a usage window shows as empty once its reset passes. */
   let now = $state(Date.now())
@@ -323,17 +321,6 @@
         {/if}
       </button>
     {/each}
-    {#if archivedWs.length}
-      <button class="ghost small gone" onclick={() => (showArchived = !showArchived)}>{showArchived ? '▾' : '▸'} Other chats ({archivedWs.length})</button>
-      {#if showArchived}
-        {#each archivedWs as w (w.id)}
-          <button class="item" class:active={isWs(w.id)} onclick={() => go({ k: 'ws', id: w.id })}>
-            <div class="line"><span class="dot {w.archived ? 'stopped' : w.status}"></span><span class="name muted">{w.oneshot ? w.preview || w.name : w.name}</span>{#if w.archived}<span class="chip">archived</span>{/if}</div>
-            <div class="meta"><span class="path">{shortPath(w.cwd)}</span></div>
-          </button>
-        {/each}
-      {/if}
-    {/if}
 
   </nav>
 

@@ -442,7 +442,8 @@ pub fn logged(app: &Shared, ticket: &str, ids: &[String]) -> anyhow::Result<usiz
 pub async fn run(app: Shared) {
     // Each minute the daily log follows Settings; every five, the PRs.
     let mut tick = tokio::time::interval(Duration::from_secs(60));
-    for n in 0u64.. {
+    let mut n = 0u64;
+    loop {
         tick.tick().await;
         if let Err(e) = ensure_daily_log(&app).await {
             tracing::warn!("daily review log: {e:#}");
@@ -451,11 +452,13 @@ pub async fn run(app: Shared) {
             tracing::warn!("review requests: {e:#}");
         }
         tidy(&app);
+        adopt(&app);
         watch_threads(&app).await;
-        if n % 5 == 0 {
+        if n.is_multiple_of(5) {
             check(&app).await;
             recheck_approved(&app).await;
         }
+        n += 1;
     }
 }
 
@@ -549,9 +552,7 @@ fn approval_dismissed(pr: &Value) -> bool {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|x| x["author"]["login"].as_str() == Some(me))
-        .filter(|x| matches!(x["state"].as_str(), Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")))
-        .next_back()
+        .filter(|x| x["author"]["login"].as_str() == Some(me)).rfind(|x| matches!(x["state"].as_str(), Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED")))
         .is_some_and(|x| x["state"] == "DISMISSED")
 }
 
@@ -659,7 +660,6 @@ async fn watch_threads(app: &Shared) {
                 }
             }
         }
-        return;
     }
     // Without it, no reading the thread on a timer (a Claude turn each
     // time, tokens): the review chat acts on GitHub's changes only.
@@ -712,6 +712,29 @@ fn tidy(app: &Shared) {
     for w in done.filter_map(|r| r.workspace).filter_map(|w| app.get(&w)) {
         if !w.archived && matches!(w.status, Status::Idle | Status::Stopped) && w.pending.is_empty() {
             crate::ops::archive(app, &w.id, true);
+        }
+    }
+}
+
+/// The repo name and number in a review chat's name ("review api#135",
+/// "review-api#135").
+fn named_pr(name: &str) -> Option<(&str, u64)> {
+    let rest = name.strip_prefix("review")?.trim_start_matches([' ', '-']);
+    let (repo, n) = rest.rsplit_once('#')?;
+    Some((repo, n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?))
+}
+
+/// Review chats made some other way (by the inbox, by hand) join their
+/// review: marked as review chats (shown under it, not as loose chats),
+/// and the review's chat when it has none.
+pub fn adopt(app: &Shared) {
+    let reviews = load(app);
+    for w in app.list().into_iter().filter(|w| w.crew.is_none() && !w.review) {
+        let Some((repo, n)) = named_pr(&w.name) else { continue };
+        let Some(r) = reviews.iter().find(|r| r.number == n && r.repo.rsplit('/').next() == Some(repo)) else { continue };
+        app.update(&w.id, |x| x.review = true);
+        if r.workspace.as_ref().is_none_or(|id| app.get(id).is_none()) {
+            update(app, &r.url, |r| r.workspace = Some(w.id.clone()));
         }
     }
 }
@@ -904,7 +927,8 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
         } else {
             disable_schedule(app, SLACK_SCHEDULE);
         }
-        for (name, url) in [(TEAMS_ACTIVITY, "https://teams.microsoft.com/v2/")] {
+        {
+            let (name, url) = (TEAMS_ACTIVITY, "https://teams.microsoft.com/v2/");
             crate::pagewatch::set(app, crate::pagewatch::PageWatch {
                 id: crate::pagewatch::new_id(),
                 workspace: ws.id.clone(),
@@ -991,8 +1015,7 @@ pub async fn inbox_chat(app: &Shared) -> anyhow::Result<crate::app::Workspace> {
 }
 
 fn review_requests_prompt() -> String {
-    format!(
-        "Review requests: GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
+    "Review requests: GitHub pull requests the user is asked to review. Look at the last 2 days: direct messages to \
 the user, messages that mention them, and threads they are in where someone asks them for a review, with a \
 github.com/<owner>/<repo>/pull/<n> link. Only read for these; the review answers there.\n\
 First run `awak review list`: the PRs there are already submitted to Reviews (open, done or dismissed); skip them, \
@@ -1002,8 +1025,7 @@ comments\", \"please check again\"): then run `awak review request <PR link> --r
 For each new request run `awak review request <PR link> --reply-to <link to that message or thread>` (its permalink, \
 so the review answers there). awak skips PRs it already has, so a request you saw before is fine to pass again. Leave out \
 PRs that are merged or closed (`gh pr view <link> --json state`) and ones the user wrote. Not a review request: a PR \
-only mentioned, shared for information, or asked of someone else.\n"
-    )
+only mentioned, shared for information, or asked of someone else.\n".to_string()
 }
 
 /// A chat for one of awak's own schedules (the daily log, the review
@@ -1110,6 +1132,14 @@ then go into the next day's log."
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_chat_name_gives_its_pr() {
+        assert_eq!(named_pr("review-internal-api#135"), Some(("internal-api", 135)));
+        assert_eq!(named_pr("review api#7-2"), Some(("api", 7)));
+        assert_eq!(named_pr("review-log"), None);
+        assert_eq!(named_pr("projects"), None);
+    }
     use serde_json::json;
 
     #[test]

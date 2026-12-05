@@ -100,7 +100,6 @@ pub enum Msg {
     SetAccount(Choice),
     /// Archive (hide) the open workspace, or bring one back.
     Archive(String, bool),
-    ToggleArchivedWs,
     /// Reviews section: the PR link box, open a review, take one off, show older ones.
     ReviewBox(Option<String>),
     ReviewReply(String),
@@ -729,7 +728,6 @@ pub struct Gui {
     pub team_filter: Option<String>,
     pub show_archived: bool,
     /// Archived workspaces folded open in the sidebar.
-    pub show_archived_ws: bool,
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
@@ -920,7 +918,6 @@ impl Gui {
             handover: None,
             team_filter: None,
             show_archived: false,
-            show_archived_ws: false,
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
             reply_alts: HashMap::new(),
@@ -1115,11 +1112,10 @@ impl Gui {
         if !term::available() {
             return Task::none();
         }
-        if !term::alive(&w.id) {
-            if let Err(e) = term::start(&self.app, w) {
+        if !term::alive(&w.id)
+            && let Err(e) = term::start(&self.app, w) {
                 return Task::done(Msg::Toast(format!("Could not start Claude: {e}")));
             }
-        }
         let (program, args) = term::attach_command(&w.id);
         let settings = iced_term::settings::Settings {
             backend: iced_term::settings::BackendSettings {
@@ -1227,8 +1223,8 @@ impl Gui {
                 if ev["type"] == "awak_user" && ev["from"].is_null() && self.selected.as_deref() == Some(id.as_str()) {
                     self.prompts.push((ev["text"].as_str().unwrap_or("").to_string(), ev["seq"].as_u64().unwrap_or(0)));
                 }
-                if self.workspaces.iter().any(|w| w.id == id && w.job.is_some()) {
-                    if let Some(s) = log::snippet(&ev) {
+                if self.workspaces.iter().any(|w| w.id == id && w.job.is_some())
+                    && let Some(s) = log::snippet(&ev) {
                         let steps = self.steps.entry(id.clone()).or_default();
                         if steps.last() != Some(&s) {
                             steps.push(s.clone());
@@ -1239,7 +1235,6 @@ impl Gui {
                         }
                         self.snippets.insert(id.clone(), s);
                     }
-                }
                 if self.selected.as_deref() == Some(&id) {
                     if ev["type"] == "awak_user" {
                         self.follow = true;
@@ -1913,14 +1908,14 @@ impl Gui {
             Msg::EditTitle(on) => {
                 self.title_edit = on;
                 if on {
-                    self.rename = self.current().map(|w| self.ws_title(&w)).unwrap_or_default();
+                    self.rename = self.current().map(|w| self.ws_title(w)).unwrap_or_default();
                     return iced::widget::operation::focus(view::TITLE_ID).chain(iced::widget::operation::select_all(view::TITLE_ID));
                 }
             }
             Msg::RenameSave => {
                 self.title_edit = false;
                 let n = self.rename.clone();
-                if n.trim().is_empty() || self.current().is_some_and(|w| self.ws_title(&w) == n.trim()) {
+                if n.trim().is_empty() || self.current().is_some_and(|w| self.ws_title(w) == n.trim()) {
                     return Task::none();
                 }
                 match self.current().and_then(|w| w.job.clone()) {
@@ -2177,11 +2172,10 @@ impl Gui {
                     .chain(Task::done(Msg::Toast("Reopened with Remote Control: open it in the Claude app (Code), or use the link in the header.".into())));
             }
             Msg::ToggleSub(id) => {
-                if let Some(log) = self.current_log_mut() {
-                    if !log.toggled.remove(&id) {
+                if let Some(log) = self.current_log_mut()
+                    && !log.toggled.remove(&id) {
                         log.toggled.insert(id);
                     }
-                }
             }
             Msg::SubInput(id, s) => {
                 self.sub_msgs.insert(id, s);
@@ -2214,11 +2208,10 @@ impl Gui {
                 }
             }
             Msg::SelAction(i, a) => {
-                if !a.is_edit() {
-                    if let Some(c) = self.current_log_mut().and_then(|l| l.selecting.get_mut(&i)) {
+                if !a.is_edit()
+                    && let Some(c) = self.current_log_mut().and_then(|l| l.selecting.get_mut(&i)) {
                         c.perform(a);
                     }
-                }
             }
             Msg::CopyItem(i) => {
                 let text = self.selected.as_ref().and_then(|id| self.logs.get(id)).map(|l| l.plain(i));
@@ -2230,11 +2223,10 @@ impl Gui {
                 }
             }
             Msg::ToggleTool(i) => {
-                if let Some(log) = self.selected.as_ref().and_then(|id| self.logs.get_mut(id)) {
-                    if !log.expanded.remove(&i) {
+                if let Some(log) = self.selected.as_ref().and_then(|id| self.logs.get_mut(id))
+                    && !log.expanded.remove(&i) {
                         log.expanded.insert(i);
                     }
-                }
             }
             Msg::Copy(s) => {
                 if let Some(log) = self.current_log_mut() {
@@ -2414,17 +2406,15 @@ impl Gui {
             // set ours again once the window is up.
             Msg::Opened => crate::icon::set_dock_icon(),
             Msg::SetAccount(c) => {
-                if let Some(id) = self.selected.clone() {
-                    if let Err(e) = ops::set_account(&self.app, &id, &c.0) {
+                if let Some(id) = self.selected.clone()
+                    && let Err(e) = ops::set_account(&self.app, &id, &c.0) {
                         return Task::done(Msg::Toast(e.to_string()));
                     }
-                }
             }
             Msg::Archive(id, on) => {
                 ops::archive(&self.app, &id, on);
                 self.menu = false;
             }
-            Msg::ToggleArchivedWs => self.show_archived_ws = !self.show_archived_ws,
             Msg::ToggleOldReviews => self.show_old_reviews = !self.show_old_reviews,
             Msg::ReviewBox(v) => {
                 let opening = self.review_box.is_none() && v.is_some();
@@ -2726,11 +2716,10 @@ impl Gui {
                     self.save_ui();
                 }
                 self.focused = f;
-                if f {
-                    if let Some(id) = self.selected.clone() {
+                if f
+                    && let Some(id) = self.selected.clone() {
                         ops::seen(&self.app, &id);
                     }
-                }
             }
             Msg::Tick => {
                 self.frame = self.frame.wrapping_add(1);
@@ -3132,7 +3121,7 @@ mod tests {
         gui.attach_files(Field::Composer, std::slice::from_ref(&shot));
         let typed = gui.composer.text();
         assert!(typed.starts_with("how do I start the run? \n") && typed.contains(&shot.display().to_string()), "{typed:?}");
-        assert_eq!(crate::uploads::attachments(&typed).1, [shot.clone()]);
+        assert_eq!(crate::uploads::attachments(&typed).1, std::slice::from_ref(&shot));
         let _ = gui.update(Msg::Unattach(shot));
         assert_eq!(gui.composer.text().trim_end(), "how do I start the run?");
     }
@@ -3795,7 +3784,7 @@ mod tests {
         for c in "Half-typed message".chars() {
             let _ = gui.update(Msg::Composer(text_editor::Action::Edit(text_editor::Edit::Insert(c))));
         }
-        gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into(), false);
+        let _ = gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into(), false);
         shot(&gui, &out, "toast");
         gui.toasts.clear();
         gui.composer = text_editor::Content::new();
@@ -3999,9 +3988,9 @@ mod tests {
         s.knowledge = vec![docs.display().to_string()];
         gui.app.save_settings(s);
         gui.page = Page::Knowledge;
-        gui.knowledge.indexes = Some(gui.app.rag.refresh(&[docs.clone()]));
+        gui.knowledge.indexes = Some(gui.app.rag.refresh(std::slice::from_ref(&docs)));
         gui.knowledge.query = "invoice tax".into();
-        gui.knowledge.hits = Some(gui.app.rag.search(&[docs.clone()], "invoice tax", 5));
+        gui.knowledge.hits = Some(gui.app.rag.search(std::slice::from_ref(&docs), "invoice tax", 5));
         assert!(!gui.knowledge.hits.as_ref().unwrap().is_empty(), "knowledge search found nothing");
         shot(&gui, &out, "knowledge");
         // The New workspace form offers the accounts.
@@ -4085,7 +4074,7 @@ mod tests {
         let _ = gui.update(Msg::TypeAnswer("r2".into(), q2.into(), "security scan".into()));
         shot(&gui, &out, "question");
         gui.page = Page::Workspace;
-        gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
+        let _ = gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
         let _ = gui.select("c3".into());
         shot(&gui, &out, "terminal-no-tmux");
     }
