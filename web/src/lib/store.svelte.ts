@@ -140,6 +140,7 @@ export interface Settings {
   quick_account: string
   crew_worker_model: string
   idle_stop_minutes: number
+  sidebar_order?: string[]
   rag: boolean
   compact_at_tokens: number
   compact_on_switch: boolean
@@ -763,6 +764,15 @@ setInterval(() => {
 }, 1000)
 
 /** "45k tokens (+300k cached)": what a session used; cached input is cheap. */
+/** The sidebar's sections, top to bottom: the user's order, unknown keys
+ * dropped and missing ones added (as app.rs sidebar_order does). */
+export const SIDEBAR_SECTIONS: [string, string][] = [['crew', 'Crew'], ['reviews', 'Reviews'], ['replies', 'Replies'], ['chats', 'Concierge and review log']]
+export function sidebarOrder(saved: string[] | undefined): string[] {
+  const keys = SIDEBAR_SECTIONS.map(([k]) => k)
+  const out = (saved ?? []).filter((k, i, a) => keys.includes(k) && a.indexOf(k) === i)
+  return [...out, ...keys.filter((k) => !out.includes(k))]
+}
+
 export function tokensLine(w: { tokens_in: number; tokens_out: number; tokens_cached: number; api_usd?: number } | null | undefined): string {
   if (!w || !(w.tokens_in + w.tokens_out)) return ''
   const main = `${kTokens(w.tokens_in + w.tokens_out)} tokens`

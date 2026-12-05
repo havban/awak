@@ -96,6 +96,8 @@ app through its control socket.
 - **The sidebar**: crew members and their jobs, reviews, replies and awak's
   inbox, each with a status dot (idle, working, needs you, error), unread
   count and what Claude is doing now. One that needs you gets an orange ring.
+  Settings → Sidebar sets the order of its sections (for example the
+  Concierge and Replies above Reviews).
 - **Chats** run `claude -p` in stream-json mode and stay running between
   turns: streaming text (Markdown), tool calls with diffs and output, cost
   per turn, queued messages, Stop, permission mode per chat.

@@ -186,6 +186,8 @@ pub enum Msg {
     ShowSchedules,
     ShowKnowledge,
     ShowUsage,
+    /// Settings → Sidebar: move section i up (true) or down.
+    SidebarMove(usize, bool),
     UsageRefresh,
     KnowledgeAdd(String),
     KnowledgeAddSave,
@@ -1521,6 +1523,7 @@ impl Gui {
                 self.usage_report = Some(crate::savings::report(&self.app));
             }
             Msg::UsageRefresh => self.usage_report = Some(crate::savings::report(&self.app)),
+            Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
             Msg::ShowKnowledge => {
                 self.menu = false;
                 self.page = Page::Knowledge;
@@ -4123,6 +4126,13 @@ mod tests {
         // A job's chat: what it used, under the message box.
         let _ = gui.update(Msg::OpenJob("g7".into()));
         shot(&gui, &out, "status-line");
+        // The Concierge and Replies moved above Reviews (Settings → Sidebar).
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SidebarMove(3, true));
+        let _ = gui.update(Msg::SidebarMove(2, true));
+        let _ = gui.update(Msg::SidebarMove(3, true));
+        assert_eq!(gui.settings.sidebar_order(), ["crew", "chats", "replies", "reviews"]);
+        shot(&gui, &out, "sidebar-order");
         let _ = gui.select("b2".into());
         let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
         let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));

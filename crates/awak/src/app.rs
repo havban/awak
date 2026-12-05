@@ -306,6 +306,8 @@ pub struct Settings {
     pub crew_worker_model: String,
     /// Stop chat processes idle this long (they resume when used); 0: never.
     pub idle_stop_minutes: u32,
+    /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
+    pub sidebar_order: Vec<String>,
     /// Give agents the awak `search` tool over the indexed folders.
     pub rag: bool,
     /// Folders indexed for every agent, besides its own workspace folder.
@@ -385,6 +387,42 @@ pub struct Settings {
     pub background_browser: bool,
 }
 
+/// The sidebar's sections: key and name, in their default order.
+pub const SIDEBAR_SECTIONS: [(&str, &str); 4] = [("crew", "Crew"), ("reviews", "Reviews"), ("replies", "Replies"), ("chats", "Concierge and review log")];
+
+impl Settings {
+    /// The sidebar's sections in the user's order: unknown keys dropped,
+    /// missing ones (a new section) added at their default place's end.
+    pub fn sidebar_order(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = vec![];
+        for k in &self.sidebar_order {
+            if let Some((key, _)) = SIDEBAR_SECTIONS.iter().find(|(key, _)| key == k)
+                && !out.contains(key)
+            {
+                out.push(key);
+            }
+        }
+        for (key, _) in SIDEBAR_SECTIONS {
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        out
+    }
+
+    /// The order with section `i` moved one place up (`up`) or down.
+    pub fn sidebar_moved(&self, i: usize, up: bool) -> Vec<String> {
+        let mut o: Vec<String> = self.sidebar_order().into_iter().map(String::from).collect();
+        let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < o.len()) };
+        if let Some(j) = j
+            && i < o.len()
+        {
+            o.swap(i, j);
+        }
+        o
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -402,6 +440,7 @@ impl Default for Settings {
             quick_account: DEFAULT_ACCOUNT.into(),
             crew_worker_model: String::new(),
             idle_stop_minutes: 30,
+            sidebar_order: vec![],
             rag: true,
             knowledge: vec![],
             compact_at_tokens: 150_000,
@@ -1171,4 +1210,22 @@ pub fn git_branch(cwd: &str) -> Option<String> {
     let out = std::process::Command::new("git").args(["-C", cwd, "branch", "--show-current"]).output().ok()?;
     let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !b.is_empty()).then_some(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sidebar_order_is_the_users_with_gaps_filled() {
+        let mut s = Settings::default();
+        assert_eq!(s.sidebar_order(), ["crew", "reviews", "replies", "chats"]);
+        // The Concierge and Replies above Reviews; an unknown key and a
+        // repeat are dropped, a missing section comes last.
+        s.sidebar_order = vec!["chats".into(), "replies".into(), "nope".into(), "chats".into(), "reviews".into()];
+        assert_eq!(s.sidebar_order(), ["chats", "replies", "reviews", "crew"]);
+        assert_eq!(s.sidebar_moved(3, true), ["chats", "replies", "crew", "reviews"]);
+        assert_eq!(s.sidebar_moved(0, true), ["chats", "replies", "reviews", "crew"], "the top cannot go higher");
+        assert_eq!(s.sidebar_moved(3, false), ["chats", "replies", "reviews", "crew"], "nor the bottom lower");
+    }
 }

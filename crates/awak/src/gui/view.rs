@@ -289,26 +289,28 @@ impl Gui {
             list = list.push(muted("Nobody here yet. Press + Hire.").size(13));
         }
         let section = |t: &'static str| container(muted(t).size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
-        if !self.crews.is_empty() {
-            let team_on = self.page == Page::Team;
-            list = list
-                .push(
-                    row![
-                        section("CREW"),
-                        space().width(Length::Fill),
-                        button(text("Team board").size(12)).padding([2, 8]).style(btn(if team_on { "" } else { "ghost" })).on_press(Msg::ShowTeam),
-                    ]
-                    .align_y(Alignment::End),
-                )
-                .push(self.crew_cards());
-        }
-        list = list.push(self.reviews_section());
-        // No workspaces or quick prompts any more: work is crew jobs. Only
-        // awak's own chats (the Concierge, the review log) show here; any
-        // other chat is reached from its crew member, review or search.
-        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT);
-        for w in self.workspaces.iter().filter(own) {
-            list = list.push(self.ws_card(w));
+        // The sections in the user's order (Settings → Sidebar).
+        for key in self.settings.sidebar_order() {
+            match key {
+                "crew" => {
+                    if !self.crews.is_empty() {
+                        let team_on = self.page == Page::Team;
+                        list = list
+                            .push(
+                                row![
+                                    section("CREW"),
+                                    space().width(Length::Fill),
+                                    button(text("Team board").size(12)).padding([2, 8]).style(btn(if team_on { "" } else { "ghost" })).on_press(Msg::ShowTeam),
+                                ]
+                                .align_y(Alignment::End),
+                            )
+                            .push(self.crew_cards());
+                    }
+                }
+                "reviews" => list = list.push(self.reviews_section()),
+                "replies" => list = list.push(self.replies_row()),
+                _ => list = list.push(self.awak_chats()),
+            }
         }
         list = list.push(self.plugin_sidebar());
         let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
@@ -576,6 +578,12 @@ impl Gui {
                 }
             }
         }
+        col.into()
+    }
+
+    /// The Replies row: auto replies waiting for you, and their page.
+    fn replies_row(&self) -> Element<'_, Msg> {
+        let mut col = Column::new();
         // Auto replies: those waiting for you, and the page with them all.
         {
             let waiting = self.replies.iter().filter(|r| matches!(r.state, crate::replies::State::Pending | crate::replies::State::Failed)).count();
@@ -594,6 +602,13 @@ impl Gui {
                     .on_press(Msg::ShowReplies),
             );
         }
+        col.into()
+    }
+
+    /// awak's own chats: the Concierge (the inbox) and the review log,
+    /// with what awak's own looking (no AI) is doing for them.
+    fn awak_chats(&self) -> Element<'_, Msg> {
+        let mut col = Column::new().spacing(3);
         // The chats under Reviews that are not one review's: the daily log.
         for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)) {
             col = col.push(self.ws_card(w));
@@ -629,6 +644,13 @@ impl Gui {
                     .padding(Padding { top: 0.0, right: 6.0, bottom: 4.0, left: 30.0 }),
                 );
             }
+        }
+        // No workspaces or quick prompts any more: work is crew jobs. Only
+        // awak's own chats show here; any other chat is reached from its
+        // crew member, review or search.
+        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT);
+        for w in self.workspaces.iter().filter(own) {
+            col = col.push(self.ws_card(w));
         }
         col.into()
     }
@@ -2368,6 +2390,22 @@ impl Gui {
         ]
         .spacing(12)
         .max_width(720);
+        // The sidebar's sections, top to bottom.
+        let order = s.sidebar_order();
+        let mut sidebar = column![text("Sidebar").font(BOLD).size(16), muted("The order of the sidebar's sections, top to bottom.").size(12.5)].spacing(6);
+        for (i, key) in order.iter().enumerate() {
+            let name = crate::app::SIDEBAR_SECTIONS.iter().find(|(k, _)| k == key).map(|(_, n)| *n).unwrap_or(key);
+            let mut up = button(text("↑").size(13)).padding([2, 10]).style(btn("ghost"));
+            let mut down = button(text("↓").size(13)).padding([2, 10]).style(btn("ghost"));
+            if i > 0 {
+                up = up.on_press(Msg::SidebarMove(i, true));
+            }
+            if i + 1 < order.len() {
+                down = down.on_press(Msg::SidebarMove(i, false));
+            }
+            sidebar = sidebar.push(row![text(name).size(14), space().width(Length::Fill), up, down].spacing(4).align_y(Alignment::Center));
+        }
+        col = col.push(rule::horizontal(1)).push(sidebar);
         col = col.push(rule::horizontal(1)).push(self.accounts_section()).push(rule::horizontal(1)).push(self.speed_section());
         col = col.push(rule::horizontal(1)).push(self.plugins_settings());
         col = col

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View } from './store.svelte'
+  import { api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
   import Avatar from './Avatar.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
@@ -150,7 +150,7 @@
     <button class="primary small" onclick={() => go({ k: 'hire' })}>+ Hire</button>
   </header>
 
-  <nav>
+  {#snippet crewSection()}
     <div class="section">
       <span>Crew</span>
       <span class="grow"></span>
@@ -212,7 +212,8 @@
         <div class="line"><span class="icon">▦</span> Team board</div>
       </button>
     {/if}
-
+  {/snippet}
+  {#snippet reviewsSection()}
     <div class="section">
       <span>Reviews</span>
       <span class="grow"></span>
@@ -283,10 +284,14 @@
         {#each oldReviews as r (r.url)}{@render reviewItem(r)}{/each}
       {/if}
     {/if}
+  {/snippet}
+  {#snippet repliesSection()}
     <!-- Auto replies to mentions: those waiting for you, and the page with them all. -->
     <button class="item small-item" class:active={active({ k: 'replies' })} onclick={() => go({ k: 'replies' })}>
       <div class="line" class:asks={toApprove > 0}>💬 Replies{toApprove ? ` · ${toApprove} to approve` : ''}</div>
     </button>
+  {/snippet}
+  {#snippet chatsSection()}
     {#each reviewChats as w (w.id)}
       {@const wl = watchStatus(w.id)}
       {@const looking = wl && (w.status === 'idle' || w.status === 'stopped')}
@@ -320,7 +325,16 @@
         {/if}
       </button>
     {/each}
+  {/snippet}
 
+  <nav>
+    <!-- The sections in the user's order (Settings → Sidebar). -->
+    {#each sidebarOrder(s.settings?.sidebar_order) as key (key)}
+      {#if key === 'crew'}{@render crewSection()}
+      {:else if key === 'reviews'}{@render reviewsSection()}
+      {:else if key === 'replies'}{@render repliesSection()}
+      {:else}{@render chatsSection()}{/if}
+    {/each}
   </nav>
 
   <footer>

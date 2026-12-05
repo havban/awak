@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { leaving, api, run, s, toast, type Settings, type View } from './store.svelte'
+  import { leaving, api, run, s, toast, type Settings, type View, SIDEBAR_SECTIONS, sidebarOrder } from './store.svelte'
   import TopBar from './TopBar.svelte'
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
@@ -142,6 +142,19 @@
 {/if}
 <div class="page">
   <form class="page-body" onsubmit={save}>
+    <section class="card">
+      <h3>Sidebar</h3>
+      <p class="muted small">The order of the sidebar's sections, top to bottom.</p>
+      {#each sidebarOrder(f.sidebar_order) as key, i (key)}
+        {@const all = sidebarOrder(f.sidebar_order)}
+        <div class="row order">
+          <span class="grow">{SIDEBAR_SECTIONS.find(([k]) => k === key)?.[1] ?? key}</span>
+          <button type="button" class="ghost small" disabled={i === 0} aria-label="Move up" onclick={() => { const o = [...all]; [o[i - 1], o[i]] = [o[i], o[i - 1]]; f.sidebar_order = o }}>↑</button>
+          <button type="button" class="ghost small" disabled={i === all.length - 1} aria-label="Move down" onclick={() => { const o = [...all]; [o[i + 1], o[i]] = [o[i], o[i + 1]]; f.sidebar_order = o }}>↓</button>
+        </div>
+      {/each}
+    </section>
+
     <section class="card">
       <h3>This device</h3>
       <div class="row between">
