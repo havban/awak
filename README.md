@@ -134,7 +134,7 @@ A server-only binary (no window, no GUI libraries) builds with
 
 ```
 awak                               # open the app (returns to the terminal at once)
-awak list                          # workspaces, status, last reply
+awak list                          # chats, status, last reply
 awak ask "why does the build fail?" # one-time prompt here, prints the reply
 awak new --cwd ~/proj --name api "fix the failing test"
 awak new --terminal --cwd ~/proj   # Claude's TUI in tmux
@@ -212,9 +212,10 @@ The Update button cannot fetch builds for Intel Macs; pull and rebuild
 instead.
 
 Linux needs the usual windowing libraries at run time (Wayland or X11,
-libxkbcommon). GitHub Actions (`.github/workflows/build.yml`) builds the
-Apple Silicon macOS binary and the Linux binaries; pushing a tag
-`v*` publishes them as a GitHub release. Then publish the website and the
+libxkbcommon). GitHub Actions (`.github/workflows/release.yml`) runs the
+tests and the security checks (`security.yml`) on every push; an annotated
+tag `v*` also builds the Apple Silicon macOS binary and the Linux binaries,
+with build provenance, and publishes them as a GitHub release. Then publish the website and the
 update feed (needs the `ployin` CLI, logged in):
 
 ```

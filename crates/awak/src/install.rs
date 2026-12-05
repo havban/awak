@@ -52,7 +52,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 const DESKTOP: &str = "[Desktop Entry]
 Type=Application
 Name=awak
-Comment=Workspaces for Claude Code agents
+Comment=A crew of Claude Code agents
 Exec=@EXEC@
 Icon=awak
 Terminal=false

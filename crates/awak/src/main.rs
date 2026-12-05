@@ -58,7 +58,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "awak", version, about = "Workspaces for Claude Code agents")]
+#[command(name = "awak", version, about = "A crew of Claude Code agents: jobs, code reviews, Slack and Teams")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
