@@ -2803,6 +2803,19 @@ impl Gui {
         for x in &kinds {
             col = col.push(line(x["label"].as_str().unwrap_or("").into(), format!("{} checks", x["checks"]), k(&x["tokens"]), usd(&x["usd"])));
         }
+        // Other savings, each estimated by its own rule; not in the
+        // comparison above.
+        let estimates = saved["estimates"].as_array().cloned().unwrap_or_default();
+        if estimates.iter().any(|e| e["usd"].as_f64().unwrap_or(0.0) > 0.0) {
+            col = col.push(text("Other savings (estimates)").font(BOLD).size(14)).push(
+                muted("Search tool: files the hits came from, read whole (each up to what Claude's Read takes at once), minus what the search returned. Compaction: tokens it removed, read again on every later turn. Cheaper model: jobs priced on their crew member's model. Not in the comparison above.").size(12),
+            );
+            for e in &estimates {
+                let tokens = if e["tokens"].as_u64().unwrap_or(0) > 0 { k(&e["tokens"]) } else { "—".into() };
+                let extra = e["checks"].as_u64().filter(|n| *n > 0).map(|n| format!("{n} searches")).unwrap_or_default();
+                col = col.push(line(e["label"].as_str().unwrap_or("").into(), extra, tokens, usd(&e["usd"])));
+            }
+        }
         col = col.push(rule::horizontal(1)).push(text("Used").font(BOLD).size(16)).push(
             muted(format!("{} in · {} out · {} read from cache", k(&used["tokens_in"]), k(&used["tokens_out"]), k(&used["tokens_cached"]))).size(12.5),
         );

@@ -990,7 +990,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             "compact_boundary" => {
                 let m = &v["compact_metadata"];
                 if let (Some(pre), Some(post)) = (m["pre_tokens"].as_u64(), m["post_tokens"].as_u64()) {
-                    app.update(id, |w| w.context_tokens = post);
+                    app.update(id, |w| {
+                        w.context_tokens = post;
+                        w.compacted_away += pre.saturating_sub(post);
+                    });
                     app.record(id, json!({"type": "awak_note", "text": format!("Compacted: {}k → {}k context", pre / 1000, post / 1000)}));
                 }
             }
@@ -1296,7 +1299,24 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             let (tin, tout, tcached) = (n("input_tokens") + n("cache_creation_input_tokens"), n("output_tokens"), n("cache_read_input_tokens"));
             if tin + tout + tcached > 0 {
                 let write = n("cache_creation_input_tokens");
+                // A job on the cheaper sub-agent model: its crew member's
+                // model, to price the same turn (savings.rs).
+                let base = app.get(id).filter(|w| w.job.is_some() && !app.settings().crew_worker_model.is_empty()).and_then(|w| {
+                    let desk = crate::crew::of_workspace(app, &w.id)?.desk;
+                    app.get(&desk).map(|d| d.last_model).filter(|m| !m.is_empty() && *m != w.last_model)
+                });
                 app.update(id, |w| {
+                    if w.compacted_away > 0 {
+                        w.saved_compact += w.compacted_away;
+                        w.saved_compact_usd += crate::cost::turn_usd(&w.last_model, 0, 0, w.compacted_away, 0);
+                    }
+                    if let Some(base) = &base {
+                        let (b, mine) = (
+                            crate::cost::turn_usd(base, n("input_tokens"), write, tcached, tout),
+                            crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout),
+                        );
+                        w.saved_model_usd += (b - mine).max(0.0);
+                    }
                     w.tokens_in += tin;
                     w.tokens_out += tout;
                     w.tokens_cached += tcached;
@@ -1513,7 +1533,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let mut bus = app.tx.subscribe();
@@ -1545,7 +1565,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let say = |t: &str, err: Option<&str>| {
@@ -1606,7 +1626,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1707,7 +1727,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         // Before the crash: one read, two not.
@@ -1787,7 +1807,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         send(&app, &app.get("w1").unwrap(), "Clean up the npm cache job", None).unwrap();
@@ -2321,7 +2341,7 @@ mod tests {
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -2371,6 +2391,13 @@ mod tests {
         // Priced per turn at API rates (no model reported: Claude Code's usual).
         assert_eq!(w.tokens_cache_write, 90);
         assert!((w.api_usd - crate::cost::turn_usd("", 10, 90, 500, 40)).abs() < 1e-12, "{}", w.api_usd);
+        // A compaction from 150k to 30k: each later turn would have read
+        // the 120k removed again (an estimate, at the cache read price).
+        handle(&app, "w1", json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"pre_tokens": 150_000, "post_tokens": 30_000}}));
+        handle(&app, "w1", json!({"type": "result", "result": "ok", "is_error": false, "usage": {"input_tokens": 5, "output_tokens": 5}}));
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.context_tokens, w.compacted_away, w.saved_compact), (30_000, 120_000, 120_000));
+        assert!((w.saved_compact_usd - crate::cost::turn_usd("", 0, 0, 120_000, 0)).abs() < 1e-12);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -65,12 +65,26 @@ has expired (after about 5 minutes), a real turn pays more than a cache read.
 everything it saved: the same work, done by sessions that check by asking
 Claude.
 
+### Other savings (estimates)
+
+Three more savings are shown on their own, each worked out by its own rule.
+They are not in the comparison with the bare CLI, which counts only the checks
+above.
+
+- **Search tool (Knowledge).** For each search an agent runs, the files its
+  hits came from, read whole, minus what the search returned. Each file counts
+  at most 25,000 tokens (about 4 bytes a token), what Claude's Read tool takes
+  in at once. Priced as new input on the chat's model. An agent might have read
+  only part of a file, so this is an upper estimate.
+- **Compaction.** When a chat is compacted (at 150k tokens, Settings), the
+  tokens it removed would have been read again on every later turn. Each later
+  turn adds them, at the cache read price.
+- **Cheaper model for jobs.** When jobs run on the cheaper sub-agent model
+  (Settings), each turn is also priced on the crew member's own model; the
+  difference is the saving. Dollars only: the tokens are the same.
+
 ### What is not counted
 
-- **The search tool (Knowledge).** Agents find lines through a local index
-  instead of reading whole files, which saves input tokens, but what an agent
-  would have read otherwise cannot be known, so it is not in the savings. The
-  Knowledge page shows how often agents search.
 - **The Concierge's greeting and quick answers.** They are written by awak and
   cost nothing, but they replace no Claude turn a bare CLI would take.
 - **Stopping idle chats.** A stopped Claude uses nothing, and resuming costs

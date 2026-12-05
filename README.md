@@ -80,7 +80,8 @@ app through its control socket.
   would cost at API prices (under the message box, on job cards, in each
   crew member's report). The **Usage** page (and `awak usage`) adds them up,
   counts the checks awak did without AI as the Claude turns they replaced,
-  and compares the total with bare Claude CLI sessions. How it is counted:
+  and compares the total with bare Claude CLI sessions; the search tool,
+  compaction and the cheaper job model are shown as estimates of their own. How it is counted:
   [docs/usage-and-tokens.md](docs/usage-and-tokens.md).
 - **Search tool** (Knowledge): agents search their folder, crew memory and
   your knowledge folders through a local index instead of reading whole

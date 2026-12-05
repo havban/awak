@@ -2906,6 +2906,10 @@ mod tests {
             tokens_cached: 0,
             tokens_cache_write: 0,
             last_model: String::new(),
+            compacted_away: 0,
+            saved_compact: 0,
+            saved_compact_usd: 0.0,
+            saved_model_usd: 0.0,
             search_calls: 0,
             grep_calls: 0,
             created_at: now,
@@ -4088,7 +4092,19 @@ mod tests {
                 w.tokens_cached = 420_000 * n;
                 w.context_tokens = 40_000 + 8_000 * n;
                 w.api_usd = crate::cost::turn_usd(&w.last_model, 4_000 * n, 14_000 * n, w.tokens_cached, w.tokens_out);
+                w.saved_compact = 360_000 * n;
+                w.saved_compact_usd = crate::cost::turn_usd(&w.last_model, 0, 0, w.saved_compact, 0);
+                if w.job.is_some() {
+                    w.saved_model_usd = 0.85 * n as f64;
+                }
             });
+        }
+        // Searches whose hits came from bigger files than they returned.
+        let src = gui.app.data.join("cart.rs");
+        std::fs::write(&src, "x".repeat(48_000)).unwrap();
+        let hit = crate::rag::Hit { path: src.display().to_string(), start: 1, end: 20, score: 1.0, text: String::new() };
+        for _ in 0..41 {
+            crate::savings::search(&gui.app, &ids[0], std::slice::from_ref(&hit), &"x".repeat(2_400));
         }
         for (kind, times) in [("pr", 96), ("teams", 140), ("review", 36), ("page", 22)] {
             for i in 0..times {

@@ -9,7 +9,7 @@
     crew: (Sum & { name: string; active: boolean })[]
     jobs: (Sum & { title: string; crew: string; column: string })[]
     compare: { cli_tokens: number; cli_usd: number; awak_tokens: number; awak_usd: number }
-    saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[] }
+    saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
   }
 
   let r = $state<Report | null>(null)
@@ -63,6 +63,16 @@
           <div class="line row"><span class="grow">{k.label}</span><span class="muted small">{k.checks} checks</span><span class="num">{kTokens(k.tokens)}</span><span class="num">{usd(k.usd)}</span></div>
         {/each}
       </section>
+
+      {#if r.saved.estimates.some((e) => e.usd > 0)}
+        <section class="card">
+          <h3>Other savings (estimates)</h3>
+          <p class="muted small">Search tool: files the hits came from, read whole (each up to what Claude's Read takes at once), minus what the search returned. Compaction: tokens it removed, read again on every later turn. Cheaper model: jobs priced on their crew member's model. Not in the comparison above.</p>
+          {#each r.saved.estimates as e}
+            <div class="line row"><span class="grow">{e.label}</span><span class="muted small">{e.checks ? `${e.checks} searches` : ''}</span><span class="num">{e.tokens ? kTokens(e.tokens) : '—'}</span><span class="num">{usd(e.usd)}</span></div>
+          {/each}
+        </section>
+      {/if}
 
       <section class="card">
         <h3>Used</h3>

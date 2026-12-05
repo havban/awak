@@ -167,6 +167,18 @@ pub struct Workspace {
     /// The model Claude last reported for this chat (its init).
     #[serde(default)]
     pub last_model: String,
+    /// Tokens this chat's compactions removed: each later turn would have
+    /// read them again (savings.rs, an estimate).
+    #[serde(default)]
+    pub compacted_away: u64,
+    #[serde(default)]
+    pub saved_compact: u64,
+    #[serde(default)]
+    pub saved_compact_usd: f64,
+    /// A job on the cheaper sub-agent model: what its turns would have cost
+    /// more on its crew member's model.
+    #[serde(default)]
+    pub saved_model_usd: f64,
     /// How often this agent used the awak search tool, and grep-style
     /// searches (grep, rg, find, Grep, Glob): is the search tool used?
     #[serde(default)]

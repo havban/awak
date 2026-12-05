@@ -769,6 +769,14 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             for x in s["kinds"].as_array().into_iter().flatten() {
                 println!("  {:<28} {:>6} checks  {:>8} tokens  {:>9}", x["label"].as_str().unwrap_or(""), x["checks"], k(&x["tokens"]), usd(&x["usd"]));
             }
+            let est: Vec<&Value> = s["estimates"].as_array().into_iter().flatten().filter(|e| e["usd"].as_f64().unwrap_or(0.0) > 0.0).collect();
+            if !est.is_empty() {
+                println!("Other savings (estimates, not in the comparison):");
+                for x in est {
+                    let t = if x["tokens"].as_u64().unwrap_or(0) > 0 { k(&x["tokens"]) } else { "—".into() };
+                    println!("  {:<36} {:>8} tokens  {:>9}", x["label"].as_str().unwrap_or(""), t, usd(&x["usd"]));
+                }
+            }
             if let Some(j) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
                 println!("Recent jobs:");
                 for x in j.iter().take(10) {

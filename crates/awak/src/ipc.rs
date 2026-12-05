@@ -374,7 +374,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 s(req, "scope").unwrap_or("all"),
             )
             .await?;
-            Ok(json!({"text": crate::rag::format(&hits), "hits": hits}))
+            let text = crate::rag::format(&hits);
+            if let Some(w) = s(req, "workspace") {
+                crate::savings::search(app, w, &hits, &text);
+            }
+            Ok(json!({"text": text, "hits": hits}))
         }
         "hook" => {
             ops::hook(app, need("workspace")?, need("event")?, &req["payload"])?;
