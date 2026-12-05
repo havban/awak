@@ -16,11 +16,10 @@
       .filter(Boolean)
       .join(' · ')
   }
-  // No workspaces or quick prompts any more: work is crew jobs. awak's own
-  // chats (the inbox, the review log) show, and a loose chat only while it
-  // waits for the user (so no question goes unseen). A review's chat is
+  // No workspaces or quick prompts any more: work is crew jobs. Only awak's
+  // own chats (the Concierge, the review log) show. A review's chat is
   // reached from its review.
-  const ownChat = (w: { name: string; crew?: unknown; review?: boolean; archived?: boolean; status?: string }) => !w.crew && !w.review && !w.archived && (w.name === 'inbox' || w.name === 'review-log' || w.status === 'waiting')
+  const ownChat = (w: { name: string; crew?: unknown; review?: boolean; archived?: boolean }) => !w.crew && !w.review && !w.archived && (w.name === 'inbox' || w.name === 'review-log')
   const plain = $derived(s.workspaces.filter(ownChat))
 
   // Open reviews on the list; finished ones (approved, commented, closed)

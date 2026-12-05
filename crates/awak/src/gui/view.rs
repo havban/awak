@@ -303,10 +303,10 @@ impl Gui {
                 .push(self.crew_cards());
         }
         list = list.push(self.reviews_section());
-        // No workspaces or quick prompts any more: work is crew jobs. awak's
-        // own chats (the inbox, the review log) show here, and a loose chat
-        // only while it waits for the user (so no question goes unseen).
-        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT || w.status == crate::app::Status::Waiting);
+        // No workspaces or quick prompts any more: work is crew jobs. Only
+        // awak's own chats (the Concierge, the review log) show here; any
+        // other chat is reached from its crew member, review or search.
+        let own = |w: &&Workspace| w.crew.is_none() && !w.review && !w.archived && (w.name == crate::review::INBOX_CHAT || w.name == crate::review::LOG_CHAT);
         for w in self.workspaces.iter().filter(own) {
             list = list.push(self.ws_card(w));
         }

@@ -2966,7 +2966,8 @@ mod tests {
             desk("i9", "leo", "c3"),
             api,
             reviewer,
-            ws("c3", "docs", Kind::Terminal, Status::Working, 0, "", "Using Edit"),
+            // The inbox (the Concierge), on Remote Control.
+            ws("c3", crate::review::INBOX_CHAT, Kind::Terminal, Status::Working, 0, "", "Checking Slack and Teams"),
             ws("d4", "scratch", Kind::Chat, Status::Stopped, 0, "Done.", ""),
             Workspace { oneshot: true, ..ws("e5", "quick", Kind::Chat, Status::Stopped, 1, "The failing test was a timezone bug in parse_date.", "") },
         ];
@@ -3725,7 +3726,7 @@ mod tests {
         gui.focused = true;
         let _ = gui.update(Msg::Select("a1".into()));
         let _ = gui.notify(Some("b2".into()), "reviewer needs permission".into(), "Bash: gh pr diff 7".into(), true);
-        let _ = gui.notify(Some("c3".into()), "docs finished".into(), "Done.".into(), false);
+        let _ = gui.notify(Some("c3".into()), "Concierge finished".into(), "Done.".into(), false);
         for t in gui.toasts.iter_mut() {
             t.until = Instant::now() - Duration::from_secs(1);
         }
