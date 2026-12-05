@@ -980,7 +980,7 @@ impl App {
     /// connected, 1 not known yet, 0 one is missing there.
     fn fit(&self, account: &str, needs: &[&str]) -> u8 {
         let known: Vec<Option<bool>> = needs.iter().map(|n| self.has_connector(account, n)).collect();
-        if known.iter().any(|k| *k == Some(false)) {
+        if known.contains(&Some(false)) {
             0
         } else if known.iter().all(|k| *k == Some(true)) {
             2

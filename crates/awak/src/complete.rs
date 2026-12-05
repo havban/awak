@@ -113,11 +113,10 @@ fn subsequence(s: &str, q: &str) -> bool {
 /// since it runs on every key press.
 fn files(cwd: &str) -> Vec<String> {
     static CACHE: Mutex<Option<HashMap<String, (Instant, Vec<String>)>>> = Mutex::new(None);
-    if let Some((t, v)) = CACHE.lock().unwrap().get_or_insert_default().get(cwd) {
-        if t.elapsed() < Duration::from_secs(10) {
+    if let Some((t, v)) = CACHE.lock().unwrap().get_or_insert_default().get(cwd)
+        && t.elapsed() < Duration::from_secs(10) {
             return v.clone();
         }
-    }
     let mut list = git_files(cwd).unwrap_or_else(|| walk(Path::new(cwd)));
     let mut dirs: Vec<String> = list
         .iter()

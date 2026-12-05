@@ -117,11 +117,10 @@ impl Gui {
             return ("needs your permission".into(), ORANGE);
         }
         // Their chat could not go on (the usage limit, an error).
-        if let Some(p) = self.workspaces.iter().find(|x| x.id == c.desk).filter(|x| !matches!(x.status, Status::Working | Status::Waiting)).and_then(|x| x.problem.clone()) {
-            if n(Col::Doing) == 0 {
+        if let Some(p) = self.workspaces.iter().find(|x| x.id == c.desk).filter(|x| !matches!(x.status, Status::Working | Status::Waiting)).and_then(|x| x.problem.clone())
+            && n(Col::Doing) == 0 {
                 return (p, RED);
             }
-        }
         let (doing, backlog) = (n(Col::Doing), n(Col::Backlog));
         let mut parts = vec![];
         if doing > 0 {
@@ -334,11 +333,10 @@ impl Gui {
             }
             Msg::CrewTab(t) => {
                 self.crew_tab = t;
-                if t == CrewTab::Memory {
-                    if let Some(id) = self.crew_sel.clone() {
+                if t == CrewTab::Memory
+                    && let Some(id) = self.crew_sel.clone() {
                         self.load_memory(id);
                     }
-                }
                 if t == CrewTab::Chat {
                     self.follow = true;
                     return iced::widget::operation::snap_to_end(super::view::LOG_ID);
@@ -350,11 +348,10 @@ impl Gui {
             }
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
             Msg::CrewAccount(a) => {
-                if let Some(c) = self.crew().cloned() {
-                    if let Err(e) = crew::set_account(&self.app, &c.id, Some(a.0)) {
+                if let Some(c) = self.crew().cloned()
+                    && let Err(e) = crew::set_account(&self.app, &c.id, Some(a.0)) {
                         return Task::done(Msg::Toast(e.to_string()));
                     }
-                }
             }
             Msg::JobPrompt(a) => {
                 self.job_prompt.perform(a);
@@ -1165,11 +1162,10 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 if j.failed {
                     head = head.push(text("did not finish").size(12).color(RED));
                 }
-                if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)) {
-                    if w.tokens_in + w.tokens_out > 0 {
+                if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w))
+                    && w.tokens_in + w.tokens_out > 0 {
                         head = head.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(12));
                     }
-                }
                 if let Some(w) = j.worker.clone() {
                     head = head.push(small("Open", "ghost", Msg::OpenJob(w)));
                 }

@@ -1,0 +1,6 @@
+# Trivy settings (CI: .github/workflows/security.yml).
+scan:
+  scanners: [vuln, secret, misconfig]
+severity: [MEDIUM, HIGH, CRITICAL]
+secret:
+  config: trivy-secret.yaml

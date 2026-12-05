@@ -932,7 +932,7 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         return Ok(());
     }
     broadcast(app);
-    ops::deliver(app, &w.id, &work_prompt(&j), None).await?;
+    ops::deliver(app, &w.id, &work_prompt(j), None).await?;
     Ok(())
 }
 
@@ -2017,11 +2017,10 @@ esac
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         while let Ok(o) = bus.try_recv() {
-            if let Out::Notify { title, .. } = o {
-                if title.contains("finished") {
+            if let Out::Notify { title, .. } = o
+                && title.contains("finished") {
                     finished.push(title);
                 }
-            }
         }
         finished.sort();
         assert_eq!(finished, ["Rina finished: one", "Rina finished: three", "Rina finished: two"]);

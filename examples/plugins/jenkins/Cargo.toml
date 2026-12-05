@@ -2,6 +2,7 @@
 name = "awak-jenkins-plugin"
 version = "0.1.0"
 edition = "2024"
+publish = false
 license = "MIT"
 description = "Jenkins builds in awak: sidebar, a page with Build / Give to crew, tools for agents"
 

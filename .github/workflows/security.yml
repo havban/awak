@@ -1,0 +1,95 @@
+# Security checks. release.yml runs them on every push to main, every PR
+# and every tag, and a release is built only when they all pass; here they
+# also run each Monday, for advisories published since the last push.
+#   deps     → cargo deny (RustSec vulnerabilities, licenses, sources) and
+#              bun audit (the web app's packages)
+#   trivy    → vulnerabilities, secrets and misconfigurations in the tree
+#   gitleaks → secrets anywhere in the git history
+#   semgrep  → static analysis, security rules for Rust, TypeScript, Svelte,
+#              shell and the workflows themselves
+#   codeql   → GitHub's static analysis (Rust, TypeScript, Actions); its
+#              findings show under the repository's Security tab
+name: security
+on:
+  workflow_call:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - uses: oven-sh/setup-bun@v2
+      - name: Web app packages
+        run: cd web && bun install --frozen-lockfile && bun audit
+
+  trivy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # The release binary at a pinned version, checked against its sum
+      # (not a third-party action).
+      - name: Trivy (fails on medium and up)
+        run: |
+          v=0.77.0
+          curl -sSfLo trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v$v/trivy_${v}_Linux-64bit.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tgz" | sha256sum -c -
+          tar xzf trivy.tgz trivy && rm trivy.tgz
+          # prototypes/: experiments, never built or shipped.
+          ./trivy fs --config trivy.yaml --exit-code 1 --skip-dirs target,web/node_modules,prototypes .
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks (the whole history)
+        run: |
+          v=8.30.1
+          curl -sSfLo gl.tgz "https://github.com/gitleaks/gitleaks/releases/download/v$v/gitleaks_${v}_linux_x64.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gl.tgz" | sha256sum -c -
+          tar xzf gl.tgz gitleaks && rm gl.tgz
+          ./gitleaks git --no-banner --redact -v .
+
+  semgrep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep (fails on any finding)
+        run: semgrep scan --error --metrics=off --config p/default --config p/rust --config p/typescript --config p/github-actions --exclude prototypes --exclude vendor .
+
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:${{ matrix.language }}

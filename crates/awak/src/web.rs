@@ -105,7 +105,7 @@ fn extra_origins() -> &'static [String] {
 /// https proxy, or it is listed in `extra`.
 pub fn origin_allowed(origin: &str, host: Option<&str>, forwarded_host: Option<&str>, https: bool, extra: &[String]) -> bool {
     let origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
-    if extra.iter().any(|e| *e == origin) {
+    if extra.contains(&origin) {
         return true;
     }
     let Some((scheme, authority)) = origin.split_once("://") else { return false };
@@ -163,11 +163,10 @@ pub fn write_private(p: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
 /// The access token for the web app, made on first use.
 pub fn token(data: &FsPath) -> anyhow::Result<String> {
     let p = data.join("web-token");
-    if let Ok(t) = std::fs::read_to_string(&p) {
-        if t.trim().len() >= 20 {
+    if let Ok(t) = std::fs::read_to_string(&p)
+        && t.trim().len() >= 20 {
             return Ok(t.trim().to_string());
         }
-    }
     let mut bytes = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     use base64::Engine as _;

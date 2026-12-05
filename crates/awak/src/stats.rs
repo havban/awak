@@ -13,7 +13,7 @@ use std::time::Duration;
 const URL: &str = "https://tracker.ployin.dev/rest/v1/awak_downloads";
 /// The project's anon key: public by design; its only right here is to add
 /// download events (no reading).
-const ANON_KEY: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJwbG95aW4tcHJvamVjdCIsInJvbGUiOiJhbm9uIiwicmVmIjoiNmIwMWMxNzIxY2M2ZDViZjJiODk0ZDhlIiwidiI6MSwiaWF0IjoxNzk1Mjc3MTgxfQ.KKKFgUqKPIXzgiDtzJHozAGLwr9I5uwo2461cKo6GeU";
+const ANON_KEY: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJwbG95aW4tcHJvamVjdCIsInJvbGUiOiJhbm9uIiwicmVmIjoiNmIwMWMxNzIxY2M2ZDViZjJiODk0ZDhlIiwidiI6MSwiaWF0IjoxNzk1Mjc3MTgxfQ.KKKFgUqKPIXzgiDtzJHozAGLwr9I5uwo2461cKo6GeU"; // gitleaks:allow
 
 pub fn enabled() -> bool {
     !std::env::var("AWAK_NO_TRACKING").is_ok_and(|v| !v.is_empty() && v != "0")
@@ -22,11 +22,10 @@ pub fn enabled() -> bool {
 /// A random id for this installation, kept in the data folder.
 fn install_id() -> String {
     let path = crate::data_dir().join("install-id");
-    if let Ok(id) = std::fs::read_to_string(&path) {
-        if id.trim().len() >= 16 {
+    if let Ok(id) = std::fs::read_to_string(&path)
+        && id.trim().len() >= 16 {
             return id.trim().to_string();
         }
-    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let _ = std::fs::create_dir_all(crate::data_dir());
     let _ = std::fs::write(&path, &id);

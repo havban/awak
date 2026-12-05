@@ -258,11 +258,10 @@ pub fn label(url: &str) -> (Kind, String) {
             return (Kind::Pr, format!("{what} {}#{}", path[1], path[3]));
         }
     }
-    if let Some(i) = path.iter().position(|p| *p == "browse") {
-        if let Some(key) = path.get(i + 1) {
+    if let Some(i) = path.iter().position(|p| *p == "browse")
+        && let Some(key) = path.get(i + 1) {
             return (Kind::Ticket, key.to_string());
         }
-    }
     if host.contains("jenkins") || path.windows(2).any(|w| w[0] == "job") {
         // …/job/A/job/B/job/PR-755/2 → "Jenkins · PR-755 #2"
         let jobs: Vec<&str> = path.windows(2).filter(|w| w[0] == "job").map(|w| w[1]).collect();

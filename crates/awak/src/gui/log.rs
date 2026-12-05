@@ -318,15 +318,14 @@ impl ChatLog {
     pub fn running(&self) -> Vec<(usize, String)> {
         fn walk(log: &ChatLog, items: &[Item], depth: usize, out: &mut Vec<(usize, String)>) {
             for it in items {
-                if let Item::Agent { id } = it {
-                    if let Some(s) = log.subs.get(id) {
+                if let Item::Agent { id } = it
+                    && let Some(s) = log.subs.get(id) {
                         let running = s.status == "running";
                         if running {
                             out.push((depth, id.clone()));
                         }
                         walk(log, &s.items, depth + usize::from(running), out);
                     }
-                }
             }
         }
         let mut out = vec![];
@@ -459,8 +458,8 @@ impl ChatLog {
                 // e.g. by a multi-agent step) its own, under the call that
                 // started it or in the main list.
                 let mut key = task.as_ref().and_then(|t| self.tasks.get(t).cloned()).or_else(|| tool.clone().filter(|t| self.subs.contains_key(t)));
-                if key.is_none() && ev["subtype"] == "task_started" {
-                    if let Some(t) = &task {
+                if key.is_none() && ev["subtype"] == "task_started"
+                    && let Some(t) = &task {
                         let k = format!("task:{t}");
                         self.subs.insert(
                             k.clone(),
@@ -484,7 +483,6 @@ impl ChatLog {
                         self.list(&at).push(Item::Agent { id: k.clone() });
                         key = Some(k);
                     }
-                }
                 let Some(key) = key else { return };
                 if let Some(t) = &task {
                     self.tasks.insert(t.clone(), key.clone());

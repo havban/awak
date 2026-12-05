@@ -1,0 +1,33 @@
+# cargo deny check: known vulnerabilities (RustSec), licenses that fit
+# GPL-3.0, and crates only from crates.io. Run in CI on every push.
+
+[graph]
+all-features = true
+# The platforms awak ships for.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-gnu"]
+
+[advisories]
+# Any vulnerability fails the build. An entry here needs a reason and is
+# looked at again when the crate that pulls it in has a new version.
+# (Unmaintained and unsound crates count only when we use them directly;
+# the ones deep in iced and D-Bus show in cargo audit, without a fix.)
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no replacement yet; used for dates only" },
+]
+
+[licenses]
+allow = [
+    "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib",
+    "0BSD", "BSL-1.0", "CC0-1.0", "Unlicense", "Unicode-3.0", "MPL-2.0", "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

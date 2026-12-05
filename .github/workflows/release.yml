@@ -4,7 +4,10 @@
 #                   with signed build provenance, then the GitHub release with
 #                   them, the Teams extension and SHA256SUMS; the notes are the
 #                   tag's message (git tag -a v0.2.56 -m "…").
-#   main, PRs     → the tests, on Linux.
+#   main, PRs     → the checks, on Linux: clippy (warnings fail), the
+#                   Rust tests, svelte-check, the browser tests, and the
+#                   security checks (security.yml).
+# A tag builds only when every check passes.
 #   by hand       → the tests and the builds, no release.
 # The site (awak.ployin.dev) is deployed by hand afterwards:
 # deploy/site/build.sh <tag>.
@@ -26,23 +29,39 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           key: test
       - uses: oven-sh/setup-bun@v2
       - name: Web app (embedded in the binary)
-        run: cd web && bun install --frozen-lockfile && bun run build
+        run: cd web && bun install --frozen-lockfile && bun run check && bun run build
+      - name: Clippy (warnings fail)
+        run: cargo clippy --profile deploy -p awak --all-targets -- -D warnings
       - name: Tests
         run: cargo test --profile deploy
+      - name: Browser tests (the web app and the Teams extension)
+        run: |
+          cargo build --profile deploy -p awak
+          cd web && bunx playwright install --with-deps chromium
+          bun run e2e
+          AWAK_E2E_CHROME=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | sort -V | tail -1) bun run e2e:ext
+
+  security:
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      security-events: write
 
   # On a tag, or by hand (gh workflow run release.yml) to try the builds.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: test
+    needs: [test, security]
     strategy:
       fail-fast: false
       matrix:

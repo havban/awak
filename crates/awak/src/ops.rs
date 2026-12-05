@@ -635,12 +635,11 @@ fn last_reply(transcript: &str) -> Option<String> {
 /// Status reports from Claude Code hooks in terminal workspaces.
 pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()> {
     let w = app.get(ws).ok_or_else(|| anyhow!("no such workspace"))?;
-    if let Some(sid) = p["session_id"].as_str() {
-        if w.session_id.as_deref() != Some(sid) {
+    if let Some(sid) = p["session_id"].as_str()
+        && w.session_id.as_deref() != Some(sid) {
             let sid = sid.to_string();
             app.update(&w.id, |w| w.session_id = Some(sid));
         }
-    }
     // A question in the terminal is answered (here, on the phone or in the
     // terminal) once Claude goes on.
     if event != "notification" && w.pending.iter().any(|p| p["terminal"] == true) {
@@ -813,8 +812,8 @@ pub fn list_dirs(path: &str) -> anyhow::Result<(String, Option<String>, Vec<Stri
 pub fn rag_roots(app: &Shared, ws: Option<&Workspace>, scope: &str) -> Vec<std::path::PathBuf> {
     let mut roots = vec![];
     let home = std::path::PathBuf::from(expand("~"));
-    if scope != "knowledge" {
-        if let Some(w) = ws {
+    if scope != "knowledge"
+        && let Some(w) = ws {
             // The whole home folder is too broad to index; it gets the
             // knowledge folders only.
             if std::path::Path::new(&w.cwd) != home {
@@ -824,7 +823,6 @@ pub fn rag_roots(app: &Shared, ws: Option<&Workspace>, scope: &str) -> Vec<std::
                 roots.push(crate::crew::memory_dir(app));
             }
         }
-    }
     if scope != "workspace" || ws.is_none() || roots.is_empty() {
         for k in app.settings().knowledge {
             if !k.trim().is_empty() {

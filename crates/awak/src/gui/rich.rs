@@ -193,12 +193,11 @@ pub fn render(md: &str) -> (String, Spans, Vec<String>) {
             Event::Start(Tag::CodeBlock(kind)) => {
                 out.block();
                 code_block = true;
-                if let CodeBlockKind::Fenced(lang) = kind {
-                    if !lang.is_empty() {
+                if let CodeBlockKind::Fenced(lang) = kind
+                    && !lang.is_empty() {
                         out.push(&format!("  {lang}"), &[Sty::Quote]);
                         out.newline();
                     }
-                }
             }
             Event::End(TagEnd::CodeBlock) => {
                 code_block = false;
@@ -438,6 +437,7 @@ pub enum Part {
 }
 
 /// Splits a message into plain text, commands, @-mentions and links.
+#[cfg(test)]
 pub fn message_parts(text: &str) -> Vec<(String, Part)> {
     message_parts_with(text, &[])
 }
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn parts_of_a_message() {
         use Part::*;
-        let p = |t: &str| message_parts(t).into_iter().map(|(s, k)| (s, k)).collect::<Vec<_>>();
+        let p = |t: &str| message_parts(t).into_iter().collect::<Vec<_>>();
         let s = |x: &str, k| (x.to_string(), k);
         assert_eq!(p("/code-review https://github.com/acme-ops/tools/pull/8/changes"),
                    [s("/code-review", Command), s(" ", Plain), s("https://github.com/acme-ops/tools/pull/8/changes", Link)]);

@@ -479,7 +479,7 @@ mod tests {
         std::fs::write(dir.join("node_modules/x/index.js"), "computeInvoiceTax()").unwrap();
         std::fs::write(dir.join("logo.png"), [0u8, 1, 2]).unwrap();
         let rag = Rag::default();
-        let hits = rag.search(&[dir.clone()], "invoice tax", 5);
+        let hits = rag.search(std::slice::from_ref(&dir), "invoice tax", 5);
         assert!(!hits.is_empty());
         assert!(hits[0].path.ends_with("src/billing.rs"), "{hits:?}");
         assert!(hits[0].start <= 201 && hits[0].end >= 201, "{:?}", hits[0]);
@@ -492,7 +492,7 @@ mod tests {
             let ix = rag.indexes.lock().unwrap().get(&root).cloned().unwrap();
             *ix.checked.lock().unwrap() = Instant::now() - FRESH * 2;
         }
-        let hits = rag.search(&[dir.clone()], "refund shipping", 3);
+        let hits = rag.search(std::slice::from_ref(&dir), "refund shipping", 3);
         assert!(hits.first().is_some_and(|h| h.path.ends_with("src/new.rs")), "{hits:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }

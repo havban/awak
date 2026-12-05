@@ -65,7 +65,7 @@ async fn session(app: &Shared, account: &str, fresh: bool) -> anyhow::Result<Str
         }
         if screen.contains("Error:") {
             crate::term::kill(&term);
-            bail!("claude --cloud: {}", screen.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("failed"));
+            bail!("claude --cloud: {}", screen.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("failed"));
         }
     }
     crate::term::kill(&term);

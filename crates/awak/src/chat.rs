@@ -846,19 +846,17 @@ fn trim(mut v: Value) -> Value {
             if let Some(o) = b.as_object_mut() {
                 o.remove("signature");
                 o.remove("caller");
-                if let Some(Value::String(s)) = o.get_mut("content") {
-                    if s.len() > MAX_TOOL_RESULT {
+                if let Some(Value::String(s)) = o.get_mut("content")
+                    && s.len() > MAX_TOOL_RESULT {
                         let cut = s.char_indices().take_while(|(i, _)| *i < MAX_TOOL_RESULT).count();
                         *s = format!("{}\n… ({} bytes cut)", s.chars().take(cut).collect::<String>(), s.len() - MAX_TOOL_RESULT);
                     }
-                }
                 if let Some(Value::Array(parts)) = o.get_mut("content") {
                     for p in parts.iter_mut() {
-                        if let Some(Value::String(s)) = p.get_mut("text") {
-                            if s.len() > MAX_TOOL_RESULT {
+                        if let Some(Value::String(s)) = p.get_mut("text")
+                            && s.len() > MAX_TOOL_RESULT {
                                 *s = shorten(s, MAX_TOOL_RESULT);
                             }
-                        }
                         if p["type"] == "image" {
                             *p = json!({"type": "text", "text": "[image]"});
                         }
@@ -1020,7 +1018,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // when the fork is done.
                 let desc = v["description"].as_str().unwrap_or("");
                 if v["subtype"] == "task_started" && v["tool_use_id"].is_null() && desc.starts_with('/') {
-                    let asked = undelivered(app, id).into_iter().find(|(_, t, _)| t.trim_start().split_whitespace().next() == Some(desc));
+                    let asked = undelivered(app, id).into_iter().find(|(_, t, _)| t.split_whitespace().next() == Some(desc));
                     if let Some((u, _, _)) = asked {
                         app.record(id, json!({"type": "awak_taken", "uuid": u}));
                     }
@@ -1074,11 +1072,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     });
                 }
             }
-            if !sub && e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
-                if let Some(t) = e["delta"]["text"].as_str() {
+            if !sub && e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta"
+                && let Some(t) = e["delta"]["text"].as_str() {
                     app.emit(Out::Delta { id: id.to_string(), text: t.to_string() });
                 }
-            }
         }
         "assistant" => {
             // Claude's own step (not a sub-agent's) starts.
@@ -1100,11 +1097,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             }
             if let Some(p) = problem_of(&v) {
                 app.update(id, |w| w.problem = Some(p));
-                if is_limit(&v) {
-                    if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+                if is_limit(&v)
+                    && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                         p.limit_hit = true;
                     }
-                }
             }
             let text = text_of(&v["message"]["content"]);
             // Everything Claude read for this reply: its context size.
@@ -1162,11 +1158,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 crate::posts::note_result(app, b);
             }
             // Its step ended (the result is back): Claude writes again.
-            if v["parent_tool_use_id"].is_null() {
-                if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+            if v["parent_tool_use_id"].is_null()
+                && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                     p.in_tool = false;
                 }
-            }
             app.record(id, trim(v))
         }
         "rate_limit_event" => {
@@ -1270,11 +1265,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // Resuming a conversation this account does not have: recovered
             // when this Claude exits (recover_session).
             let lost = v.to_string().contains(LOST_SESSION);
-            if lost {
-                if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
+            if lost
+                && let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                     p.lost_session = true;
                 }
-            }
             let is_error = v["is_error"].as_bool().unwrap_or(false) && !interrupted;
             // The limit said only in the turn's result (no message before it).
             if is_error && is_limit(&json!({"message": {"content": [{"type": "text", "text": text}]}, "error": v["error"]})) {
@@ -1455,8 +1449,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // most room, compacting here first (the cap leaves room for it).
             if let Some(w) = app.get(id).filter(|w| !w.oneshot && w.moving_to.is_none()) {
                 let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-                if app.settings().auto_switch_account && app.at_cap(&from) {
-                    if let Some(to) = app.fresh_account_for(&from, &app.needs(id)) {
+                if app.settings().auto_switch_account && app.at_cap(&from)
+                    && let Some(to) = app.fresh_account_for(&from, &app.needs(id)) {
                         let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
                         app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(&from), app.cap(&from) * 100.0, name(&to))}));
                         let (a, id) = (app.clone(), id.to_string());
@@ -1466,7 +1460,6 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                             }
                         });
                     }
-                }
             }
             if app.get(id).is_some_and(|w| w.oneshot) {
                 // Dropping the stdin sender closes Claude's input; it exits.

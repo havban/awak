@@ -194,14 +194,13 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
                         let _ = p.tx.send(reply.to_string());
                     }
                 });
-            } else if let Some(id) = v["id"].as_u64() {
-                if let Some(t) = p3.pending.lock().unwrap().remove(&id) {
+            } else if let Some(id) = v["id"].as_u64()
+                && let Some(t) = p3.pending.lock().unwrap().remove(&id) {
                     let _ = t.send(match v.get("error") {
                         Some(e) => Err(e["message"].as_str().unwrap_or("error").to_string()),
                         None => Ok(v["result"].clone()),
                     });
                 }
-            }
         }
         // Its output closed: it ended.
         let code = child.wait().await.ok().and_then(|s| s.code()).map_or("none".into(), |c| c.to_string());
@@ -237,11 +236,10 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
         info["description"] = json!(m.description);
     }
     let c = info["contributes"].clone();
-    if c["tools"] == true {
-        if let Ok(t) = request(&p, "tools/list", json!({})).await {
+    if c["tools"] == true
+        && let Ok(t) = request(&p, "tools/list", json!({})).await {
             *p.tools.lock().unwrap() = t["tools"].as_array().cloned().unwrap_or_default();
         }
-    }
     {
         let mut st = p.state.lock().unwrap();
         st.status = "running".into();
@@ -708,11 +706,10 @@ pub(crate) mod tests {
         let t = Instant::now();
         let mut got = None;
         while t.elapsed() < Duration::from_secs(10) && got.is_none() {
-            if let Ok(Ok(Out::Notify { title, body, .. })) = tokio::time::timeout(Duration::from_millis(200), bus.recv()).await {
-                if title == "hello plugin" {
+            if let Ok(Ok(Out::Notify { title, body, .. })) = tokio::time::timeout(Duration::from_millis(200), bus.recv()).await
+                && title == "hello plugin" {
                     got = Some(body);
                 }
-            }
         }
         assert_eq!(got.as_deref(), Some("api finished"), "the plugin heard the event and notified");
 
