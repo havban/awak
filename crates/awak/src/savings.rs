@@ -82,43 +82,66 @@ pub fn label(kind: &str) -> &str {
     }
 }
 
+/// Tokens and their API price, summed.
+#[derive(Default, Clone, Copy)]
+struct Sum {
+    tin: u64,
+    tout: u64,
+    cached: u64,
+    usd: f64,
+}
+
+impl Sum {
+    fn add(&mut self, w: &crate::app::Workspace) {
+        self.tin += w.tokens_in;
+        self.tout += w.tokens_out;
+        self.cached += w.tokens_cached;
+        self.usd += w.api_usd;
+    }
+    fn tokens(&self) -> u64 {
+        self.tin + self.tout + self.cached
+    }
+    fn json(&self) -> Value {
+        json!({"tokens_in": self.tin, "tokens_out": self.tout, "tokens_cached": self.cached, "tokens": self.tokens(), "usd": self.usd})
+    }
+}
+
 /// Everything the Usage page shows: tokens used (all chats, per crew
-/// member, recent jobs) and what awak saved.
+/// member, recent jobs), what awak saved, and the two side by side (the
+/// same work in bare Claude CLI sessions: used + saved). One pass over the
+/// chats, only when the page opens: nothing runs in the background.
 pub fn report(app: &Shared) -> Value {
     let all = app.list();
-    let tokens = |w: &crate::app::Workspace| w.tokens_in + w.tokens_out + w.tokens_cached;
-    let sum = |ws: &[&crate::app::Workspace]| {
-        json!({
-            "tokens_in": ws.iter().map(|w| w.tokens_in).sum::<u64>(),
-            "tokens_out": ws.iter().map(|w| w.tokens_out).sum::<u64>(),
-            "tokens_cached": ws.iter().map(|w| w.tokens_cached).sum::<u64>(),
-            "tokens": ws.iter().map(|w| tokens(w)).sum::<u64>(),
-            "usd": ws.iter().map(|w| w.api_usd).sum::<f64>(),
-        })
-    };
-    let everyone: Vec<&crate::app::Workspace> = all.iter().collect();
+    let mut used = Sum::default();
+    let mut by_crew: std::collections::HashMap<&str, Sum> = Default::default();
+    let mut by_job: std::collections::HashMap<&str, Sum> = Default::default();
+    for w in &all {
+        used.add(w);
+        if let Some(c) = w.crew.as_deref() {
+            by_crew.entry(c).or_default().add(w);
+        }
+        if let Some(j) = w.job.as_deref() {
+            by_job.entry(j).or_default().add(w);
+        }
+    }
     let crews = app.crews.lock().unwrap().clone();
     let crew: Vec<Value> = crews
         .iter()
-        .map(|c| {
-            let mine: Vec<&crate::app::Workspace> = all.iter().filter(|w| w.crew.as_deref() == Some(c.id.as_str())).collect();
-            let mut v = sum(&mine);
+        .filter_map(|c| {
+            let s = by_crew.get(c.id.as_str()).filter(|s| s.tokens() > 0)?;
+            let mut v = s.json();
             v["name"] = json!(c.name);
             v["active"] = json!(c.active());
-            v
+            Some(v)
         })
-        .filter(|v| v["tokens"].as_u64().unwrap_or(0) > 0)
         .collect();
     let mut jobs = app.jobs.lock().unwrap().clone();
     jobs.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
     let jobs: Vec<Value> = jobs
         .iter()
         .filter_map(|j| {
-            let ws: Vec<&crate::app::Workspace> = all.iter().filter(|w| w.job.as_deref() == Some(j.id.as_str())).collect();
-            let mut v = sum(&ws);
-            if v["tokens"].as_u64().unwrap_or(0) == 0 {
-                return None;
-            }
+            let s = by_job.get(j.id.as_str()).filter(|s| s.tokens() > 0)?;
+            let mut v = s.json();
             v["title"] = json!(j.title);
             v["crew"] = json!(crews.iter().find(|c| c.id == j.crew).map(|c| c.name.clone()).unwrap_or_default());
             v["column"] = json!(j.column);
@@ -132,16 +155,23 @@ pub fn report(app: &Shared) -> Value {
         .iter()
         .map(|(k, v)| json!({"kind": k, "label": label(k), "checks": v.checks, "tokens": v.tokens, "usd": v.usd}))
         .collect();
+    let (saved_tokens, saved_usd) = (s.kinds.values().map(|k| k.tokens).sum::<u64>(), s.kinds.values().map(|k| k.usd).sum::<f64>());
     json!({
-        "used": sum(&everyone),
+        "used": used.json(),
         "crew": crew,
         "jobs": jobs,
         "saved": {
             "since": s.since,
             "checks": s.kinds.values().map(|k| k.checks).sum::<u64>(),
-            "tokens": s.kinds.values().map(|k| k.tokens).sum::<u64>(),
-            "usd": s.kinds.values().map(|k| k.usd).sum::<f64>(),
+            "tokens": saved_tokens,
+            "usd": saved_usd,
             "kinds": kinds,
+        },
+        "compare": {
+            "cli_tokens": used.tokens() + saved_tokens,
+            "cli_usd": used.usd + saved_usd,
+            "awak_tokens": used.tokens(),
+            "awak_usd": used.usd,
         },
     })
 }
@@ -165,6 +195,20 @@ mod tests {
         assert!((usd - 3.0 * crate::cost::wake_usd("", FLOOR)).abs() < 1e-9, "{usd}");
         assert_eq!(r["saved"]["kinds"][0]["label"], "Pull requests watched");
         assert_eq!(r["used"]["tokens"], 0);
+        assert_eq!(r["compare"]["cli_tokens"], 3 * FLOOR, "bare CLI = used + saved");
+        // Thousands of chats: one pass, well under a frame.
+        for i in 0..3000 {
+            let w: crate::app::Workspace = serde_json::from_value(json!({
+                "id": format!("w{i}"), "name": format!("w{i}"), "cwd": "/tmp", "kind": "chat", "permission_mode": "default",
+                "status": "idle", "created_at": Utc::now(), "updated_at": Utc::now(), "tokens_in": 1000, "api_usd": 0.01,
+                "job": format!("j{}", i % 500), "crew": format!("c{}", i % 20)
+            }))
+            .unwrap();
+            app.workspaces.lock().unwrap().push(w);
+        }
+        let t = std::time::Instant::now();
+        let _ = report(&app);
+        assert!(t.elapsed() < std::time::Duration::from_millis(50), "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

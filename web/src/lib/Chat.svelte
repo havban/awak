@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, go, isConcierge, run, s, shortPath, toast, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, go, isConcierge, kTokens, run, s, shortPath, toast, tokensLine, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -984,9 +984,15 @@
        reach it; an empty message is ignored instead. -->
   <button type="button" class="primary" bind:this={sendBtn} onclick={send} aria-disabled={!text.trim() || sending} class:dim={!text.trim() || sending}>Send</button>
 </div>
+{#if tokensLine(ws)}<div class="statusline muted">{ws.context_tokens ? `${kTokens(ws.context_tokens)} in context · ` : ''}{tokensLine(ws)}</div>{/if}
 {/if}
 
 <style>
+  .statusline {
+    font-size: 11.5px;
+    padding: 0 14px 6px;
+    text-align: center;
+  }
   .mainrow {
     flex: 1;
     display: flex;

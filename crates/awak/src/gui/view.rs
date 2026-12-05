@@ -1206,7 +1206,7 @@ impl Gui {
             });
         let send = button(text("Send").font(BOLD)).padding([10, 18]).style(btn("primary")).on_press(Msg::Send);
         let composer = container(
-            container(container(column![self.attached_view(), self.suggestions(super::SuggFor::Composer), row![editor, send].spacing(8).align_y(Alignment::End)].spacing(6)).max_width(900))
+            container(container(column![self.attached_view(), self.suggestions(super::SuggFor::Composer), row![editor, send].spacing(8).align_y(Alignment::End), self.status_line(w)].spacing(6)).max_width(900))
                 .center_x(Length::Fill),
         )
         .padding([10, 16])
@@ -2763,6 +2763,36 @@ impl Gui {
         ]
         .spacing(12)
         .max_width(820);
+        // The same work in bare Claude CLI sessions: what awak used plus
+        // every turn it saved.
+        let cmp = &r["compare"];
+        let (cli, mine) = (cmp["cli_tokens"].as_u64().unwrap_or(0), cmp["awak_tokens"].as_u64().unwrap_or(0));
+        if cli > 0 {
+            let bar = |label: &'static str, tokens: u64, dollars: String, color: Color| {
+                let part = ((tokens as f64 / cli as f64) * 1000.0).round().max(1.0) as u16;
+                column![
+                    row![text(label).size(13.5), space().width(Length::Fill), muted(format!("{} tokens · {dollars}", crate::savings::k_tokens(tokens))).size(13)],
+                    row![
+                        container(space().height(12)).width(Length::FillPortion(part)).style(move |_| container::Style {
+                            background: Some(color.into()),
+                            border: Border { radius: 4.0.into(), ..Border::default() },
+                            ..container::Style::default()
+                        }),
+                        space().width(Length::FillPortion(1000u16.saturating_sub(part).max(1))),
+                    ],
+                ]
+                .spacing(4)
+            };
+            let less = 100.0 * (1.0 - mine as f64 / cli as f64);
+            col = col.push(rule::horizontal(1)).push(text("Compared with the bare Claude CLI").font(BOLD).size(16)).push(
+                column![
+                    bar("Bare Claude CLI (estimated)", cli, usd(&cmp["cli_usd"]), MUTED),
+                    bar("awak", mine, usd(&cmp["awak_usd"]), ORANGE),
+                    muted(format!("{less:.0}% fewer tokens for the same work: what awak used, plus a Claude turn for every check it did without AI.")).size(12.5),
+                ]
+                .spacing(10),
+            );
+        }
         col = col.push(rule::horizontal(1)).push(text("Saved by awak").font(BOLD).size(16)).push(
             muted("Each check awak did itself, without AI, instead of waking Claude. A bare Claude CLI session would spend a turn on each, reading the whole chat again. Counted at the chat's size, read from the cache, plus a short answer: an estimate on the low side.").size(12.5),
         );
@@ -2939,6 +2969,21 @@ pub(super) fn ktok(n: u64) -> String {
 }
 
 /// "45k tokens (+300k cached)": what a session used; cached input is cheap.
+impl Gui {
+    /// Under the message box: what this chat has used so far (from the
+    /// numbers kept on the chat; nothing is counted here).
+    fn status_line(&self, w: &Workspace) -> Element<'_, Msg> {
+        if w.tokens_in + w.tokens_out == 0 {
+            return Column::new().into();
+        }
+        let mut line = tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd);
+        if w.context_tokens > 0 {
+            line = format!("{} in context · {line}", ktok(w.context_tokens));
+        }
+        muted(line).size(11.5).into()
+    }
+}
+
 pub(super) fn tokens_line(tin: u64, tout: u64, tcached: u64, usd: f64) -> String {
     let main = format!("{} tokens", ktok(tin + tout));
     let line = if tcached > 0 { format!("{main} (+{} cached)", ktok(tcached)) } else { main };

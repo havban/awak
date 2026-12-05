@@ -4102,7 +4102,10 @@ mod tests {
         let _ = gui.update(Msg::CrewTab(CrewTab::Memory));
         shot(&gui, &out, "crew-memory");
         let _ = gui.update(Msg::ShowUsage);
-        shot_sized(&gui, &out, "usage", 900.0);
+        shot_sized(&gui, &out, "usage", 1000.0);
+        // A job's chat: what it used, under the message box.
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "status-line");
         let _ = gui.select("b2".into());
         let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
         let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));

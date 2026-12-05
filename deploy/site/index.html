@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>awak · a desktop app for running Claude Code agents</title>
-<meta name="description" content="awak is a native desktop app for macOS and Linux that runs Claude Code agents in workspaces, with status, notifications, permission prompts and a CLI so agents can work together.">
+<meta name="description" content="awak is a native desktop app for macOS and Linux that runs a crew of Claude Code agents: jobs, code reviews, Slack and Teams replies, with status, notifications, permission prompts, token usage and a CLI so agents can work together.">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta property="og:title" content="awak">
 <meta property="og:description" content="Run a crew of Claude Code agents from one native window.">
@@ -128,7 +128,7 @@
   <div class="hero wrap">
     <img class="logo" src="/icon.svg" alt="awak logo">
     <h1>Run a crew of <em>Claude Code</em> agents<br>from one native window.</h1>
-    <p class="lead">awak is a desktop app for macOS and Linux. Every agent gets its own workspace, and you see at a glance which one is working, which one is done, and which one needs you.</p>
+    <p class="lead">awak is a desktop app for macOS and Linux. Hire a crew of Claude Code agents, give them jobs, and see at a glance which one is working, which one is done, and which one needs you.</p>
     <div class="cta">
       <a class="btn primary" href="/v__VERSION__/awak-__VERSION__-macos" download>Download for macOS <small>Apple Silicon</small></a>
       <a class="btn" href="/v__VERSION__/awak-__VERSION__-linux-x86_64" download>Linux x86_64</a>
@@ -139,7 +139,7 @@
       <button class="copy" data-copy="oneliner">Copy</button>
     </div>
     <p class="version">Version __VERSION__ · one binary, no installer · <a href="/v__VERSION__/SHA256SUMS">SHA256SUMS</a></p>
-    <div class="shot"><img src="/img/chat.png" alt="awak window: workspaces in the sidebar, a chat with tool calls and a permission prompt" width="2560" height="1600"></div>
+    <div class="shot"><img src="/img/chat.png" alt="awak window: the crew in the sidebar, a chat with tool calls and a permission prompt" width="2560" height="1600"></div>
   </div>
 
   <section id="features">
@@ -148,17 +148,20 @@
       <p class="sub">awak runs the Claude Code you already have, with your own login and settings. It adds the window around it.</p>
       <div class="grid">
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Crew mode</h3><p>Hire crew members with a name and a personality: blunt or patient, formal or playful, quiet or chatty. Personality is only how they talk to you; every one of them works to the same standard. Each has a job board, a report and a memory of their own.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Workspaces at a glance</h3><p>A sidebar with every agent: idle, working or waiting for you, its folder and git branch, what it is doing right now, and its last reply. The one that needs you gets an orange ring.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Everything at a glance</h3><p>A sidebar with your crew and their jobs, reviews, replies and the inbox: idle, working or waiting for you, and what each is doing right now. The one that needs you gets an orange ring.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>The Concierge</h3><p>The inbox greets you with what waits for you and answers at once, written by awak itself, without AI tokens. Talk to it from the Claude app on your phone.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Slack and Teams</h3><p>Mentions are answered, or wait on Replies for your OK. Requests for work become jobs. Every post says Claude wrote it, and Posted lists them all.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Permission prompts as buttons</h3><p>Allow, Always allow or Deny right in the chat. Questions show their options; plans show up for approval.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chat workspaces render replies, diffs and tool output. Terminal workspaces run Claude Code's own interface in tmux and keep running when you quit awak.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Quick prompts</h3><p>Ask once, get the answer, done. Claude exits after replying and the result stays under Quick prompts, out of the way of your workspaces.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a workspace on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chats render replies, diffs and tool output. Remote Control chats run Claude Code's own interface in tmux and keep running when you quit awak.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Usage and savings</h3><p>Every chat and job shows its tokens and their API price. The Usage page counts the checks awak did without AI and compares the total with bare Claude CLI sessions.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Plugins</h3><p>Add pages, a sidebar section, settings and tools for agents with a small program, like the Jenkins plugin. The plugin library is MIT.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a chat on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--muted)"></span>Your Claude plan, not an API bill</h3><p>awak always uses your Claude account login and shows how much of your 5-hour and weekly limits you have used. An API key in your shell is never picked up by accident.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Notifications</h3><p>When an agent finishes or needs permission, awak tells you: in the window, or with a system notification while you are elsewhere.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Reviews that approve when fixed</h3><p>Paste a pull request link. Its review runs once; with nothing blocking it approves, otherwise awak watches the review comments and approves when the author has resolved them all.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Outputs and your prompts</h3><p>Tabs on a chat's right edge: the pull requests, tickets, builds and files it made, and every prompt you sent, to find one and jump back to it.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Queue, edit, send now</h3><p>Type while an agent works: messages queue, marked as waiting, with Claude or read. Edit one before it is read, or hand it over at once. Nothing queued is lost on a crash or restart.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Several Claude accounts</h3><p>Give each workspace or job an account. When one hits its usage limit, the chat can move to the account with the most plan left and carry on.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Several Claude accounts</h3><p>Give each chat or job an account. When one hits its usage limit, the chat can move to the account with the most plan left and carry on.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Jira, if you use it</h3><p>Name a Jira project and each crew job finds its ticket or makes one; the day's code reviews can go into a ticket of their own. awak holds no Jira credentials: Claude uses the access it has.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>On your phone</h3><p><code>awak serve</code> runs the same app as a web page for your phone, tablet or other computers, with notifications and an Android app.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
@@ -195,8 +198,8 @@
       <h2>Your agents, from your phone</h2>
       <p class="sub">Run <code>awak serve</code> on the machine your agents work on, and open it from your phone, tablet or another computer, privately over Tailscale or your own network. Same sidebar, same chats, permission prompts and questions as buttons, notifications when an agent needs you. Agents keep running on that machine. There is an Android app too.</p>
       <div class="phones">
-        <figure><img src="/img/phone-home.png" alt="awak on a phone: crew, reviews and workspaces" loading="lazy" width="1082" height="2202"><figcaption>Crew, reviews and workspaces.</figcaption></figure>
-        <figure><img src="/img/phone-chat.png" alt="awak on a phone: a chat with Claude's question as buttons" loading="lazy" width="1082" height="2202"><figcaption>Claude's questions as buttons.</figcaption></figure>
+        <figure><img src="/img/phone-home.png" alt="awak on a phone: crew, jobs, reviews and the Concierge" loading="lazy" width="780" height="1688"><figcaption>Crew, jobs, reviews and the Concierge.</figcaption></figure>
+        <figure><img src="/img/phone-replies.png" alt="awak on a phone: Replies, a Slack job request and a Teams reply waiting for your OK" loading="lazy" width="780" height="1688"><figcaption>Replies waiting for your OK.</figcaption></figure>
       </div>
     </div>
   </section>
@@ -207,7 +210,7 @@
       <p class="sub">Every Claude that awak starts can use the <code>awak</code> command, so one agent can hand work to another and wait for the answer.</p>
       <div class="pair">
         <figure>
-<pre><span class="c"># inside the "api" workspace, Claude runs:</span>
+<pre><span class="c"># inside the "api" chat, Claude runs:</span>
 <span class="p">$</span> awak list
 <span class="p">$</span> awak send reviewer --wait "review the diff in src/cart.rs"
 <span class="c">The diff looks good. Two small notes on
@@ -218,8 +221,8 @@ error handling: …</span>
           <figcaption>An agent asks another one and gets its reply back.</figcaption>
         </figure>
         <figure>
-          <img src="/img/quick.png" alt="awak quick prompt form: a folder, a prompt, Run" loading="lazy" width="2560" height="1600">
-          <figcaption>Quick prompt: a folder, a prompt, Run.</figcaption>
+          <img src="/img/usage.png" alt="awak Usage page: tokens used and saved, checks done without AI, compared with the bare Claude CLI" loading="lazy" width="2560" height="2000">
+          <figcaption>Usage: what agents used, and what awak saved by checking without AI.</figcaption>
         </figure>
       </div>
     </div>
@@ -271,7 +274,7 @@ xattr -d com.apple.quarantine awak-__VERSION__-macos
       <h3 style="margin:36px 0 6px">Requirements</h3>
       <ul class="req">
         <li><b>Claude Code</b> installed and logged in with your Claude account. awak finds it on your shell's PATH.</li>
-        <li><b>tmux</b> for terminal workspaces (macOS: <code>brew install tmux</code>). Chat workspaces work without it.</li>
+        <li><b>tmux</b> for Remote Control chats (macOS: <code>brew install tmux</code>). Other chats work without it.</li>
         <li>A Mac with Apple Silicon (macOS 11 or later), or Linux (x86_64 or ARM64) with Wayland or X11. Intel Macs can build awak from source with Rust: <code>cargo build --release</code>.</li>
       </ul>
     </div>

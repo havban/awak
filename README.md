@@ -28,7 +28,10 @@ from its tagged commit, in public, and carries a signed build provenance
 commit and the binary's hash. Check one with
 `gh attestation verify awak-<version>-<platform> --repo havban/awak`, or see
 them all on the [attestations page](https://github.com/havban/awak/attestations).
-More in [Checking a download](#checking-a-download).
+More in [Checking a download](#checking-a-download). Before a release is
+built, every check must pass: clippy (warnings fail), the Rust tests, the
+browser tests, cargo-deny, bun audit, Trivy, Gitleaks, Semgrep and CodeQL
+(`.github/workflows/security.yml`, also weekly).
 
 One binary: `awak` opens the window; `awak install` adds it to
 Applications or the app menu; `awak <command>` talks to the running
@@ -57,6 +60,37 @@ app through its control socket.
   - **Letting go**: unfinished jobs are handed over to another crew member or
     stopped; the crew member is archived with their past jobs, chats and
     memory, read-only.
+
+- **The Concierge** (the inbox chat): greets you with what waits (replies to
+  approve, reviews, running jobs, the next Slack and Teams check) and answers
+  at once, both written by awak itself, without AI tokens. It runs on Remote
+  Control by default, so you can talk to it from the Claude app on your phone.
+- **Slack and Teams**: every few minutes awak looks for messages that
+  mention you (Slack through its connector, Teams through awak's Chrome
+  extension, from the site or **Get the extension**). Direct messages are
+  answered; the rest wait on **Replies** for your OK, your own answer, or
+  Ignore. A request for work becomes a job for the crew member you pick,
+  pinned and with a Jira ticket. **Replies → Posted** lists everything
+  agents posted (`awak posts`).
+- **Code reviews** that approve once the author has fixed the findings,
+  re-review on request or when an approval is dismissed, and hold anything
+  complex, suspicious or security-related for your OK. See
+  [docs/reviews-and-jira.md](docs/reviews-and-jira.md).
+- **Usage and savings**: every chat and job shows its tokens and what they
+  would cost at API prices (under the message box, on job cards, in each
+  crew member's report). The **Usage** page (and `awak usage`) adds them up,
+  counts the checks awak did without AI as the Claude turns they replaced,
+  and compares the total with bare Claude CLI sessions. How it is counted:
+  [docs/usage-and-tokens.md](docs/usage-and-tokens.md).
+- **Search tool** (Knowledge): agents search their folder, crew memory and
+  your knowledge folders through a local index instead of reading whole
+  files.
+- **Plugins**: small programs that add pages, a sidebar section, settings,
+  timers and tools for agents, such as the Jenkins example. See
+  [docs/plugins.md](docs/plugins.md).
+- **Backup and restore**: chats, crew memory, settings and the Claude
+  sessions in one `.tar.gz` (`awak backup`, `awak restore`), by hand or on a
+  schedule, to move to another computer.
 
 - **The sidebar**: crew members and their jobs, reviews, replies and awak's
   inbox, each with a status dot (idle, working, needs you, error), unread
@@ -147,6 +181,8 @@ awak crew                          # the crew and their boards
 awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
 awak job list --crew Rina
 awak interrupt api
+awak usage                         # tokens used (at API prices) and what awak saved
+awak backup                        # chats, memory and sessions in one .tar.gz
 awak update [--check]              # install the latest release
 ```
 

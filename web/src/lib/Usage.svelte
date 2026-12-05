@@ -8,6 +8,7 @@
     used: Sum
     crew: (Sum & { name: string; active: boolean })[]
     jobs: (Sum & { title: string; crew: string; column: string })[]
+    compare: { cli_tokens: number; cli_usd: number; awak_tokens: number; awak_usd: number }
     saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[] }
   }
 
@@ -42,6 +43,15 @@
           <span class="small">Claude turns not needed{r.saved.since ? ` since ${ago(r.saved.since)}` : ''}</span>
         </section>
       </div>
+
+      {#if r.compare.cli_tokens > 0}
+        <section class="card">
+          <h3>Compared with the bare Claude CLI</h3>
+          <div class="bar"><div class="row"><span class="grow">Bare Claude CLI (estimated)</span><span class="muted small">{kTokens(r.compare.cli_tokens)} tokens · {usd(r.compare.cli_usd)}</span></div><i class="fill cli" style="width:100%"></i></div>
+          <div class="bar"><div class="row"><span class="grow">awak</span><span class="muted small">{kTokens(r.compare.awak_tokens)} tokens · {usd(r.compare.awak_usd)}</span></div><i class="fill" style="width:{Math.max(1, (100 * r.compare.awak_tokens) / r.compare.cli_tokens)}%"></i></div>
+          <p class="muted small">{Math.round(100 * (1 - r.compare.awak_tokens / r.compare.cli_tokens))}% fewer tokens for the same work: what awak used, plus a Claude turn for every check it did without AI.</p>
+        </section>
+      {/if}
 
       <section class="card">
         <div class="row"><h3 class="grow">Saved by awak</h3><button class="small ghost" onclick={refresh}>Refresh</button></div>
@@ -102,6 +112,20 @@
     padding-top: 6px;
     gap: 12px;
     align-items: baseline;
+  }
+  .bar {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .fill {
+    display: block;
+    height: 12px;
+    border-radius: 4px;
+    background: var(--orange);
+  }
+  .fill.cli {
+    background: var(--muted, #8d94a3);
   }
   .num {
     min-width: 56px;
