@@ -2056,14 +2056,17 @@ esac
         // Let go while the job just added is starting: hand everything
         // unfinished over to Kai.
         let kai = hire(&app, Hire { name: "Kai".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        let unfinished: Vec<String> = jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).map(|j| j.id.clone()).collect();
+        let before: Vec<String> = jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).map(|j| j.id.clone()).collect();
         let_go(&app, &c.id, Handover::To(kai.id.clone())).unwrap();
+        // What was handed over: the jobs not done when Rina left (one may
+        // finish between the look above and the handover).
+        let unfinished: Vec<String> = jobs_of(&app, &kai.id).iter().map(|j| j.id.clone()).collect();
+        assert!(unfinished.iter().all(|id| before.contains(id)), "only unfinished jobs move");
         let rina = get(&app, &c.id).unwrap();
         assert!(!rina.active(), "archived, not deleted");
         assert!(memory_path(&app, &c.id).exists(), "memory kept");
         assert!(app.get(&c.desk).is_some(), "desk chat kept");
         assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column != Column::Done).count(), 0, "nothing unfinished left with Rina");
-        // (The job just added may have finished before the handover.)
         assert_eq!(jobs_of(&app, &c.id).iter().filter(|j| j.column == Column::Done).count(), 4 - unfinished.len(), "finished jobs stay with Rina");
         for id in &unfinished {
             let j = app.jobs.lock().unwrap().iter().find(|j| &j.id == id).cloned().unwrap();

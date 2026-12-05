@@ -44,7 +44,7 @@ export interface Ws {
   problem?: string | null
   pending: any[]
   branch: string | null
-  cost_usd: number
+  api_usd: number
   oneshot: boolean
   persona: string
   crew: string | null
@@ -54,6 +54,8 @@ export interface Ws {
   tokens_in: number
   tokens_out: number
   tokens_cached: number
+  tokens_cache_write?: number
+  last_model?: string
   search_calls: number
   grep_calls: number
   created_at: string
@@ -279,6 +281,7 @@ export type View =
   | { k: 'crew'; id: string; tab: CrewTab }
   | { k: 'board' }
   | { k: 'knowledge' }
+  | { k: 'usage' }
   | { k: 'replies' }
 
 function savedView(): View {
@@ -394,7 +397,7 @@ export function pathView(path: string): View | null {
     const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
   }
-  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies'].includes(a) && !b) return { k: a } as View
+  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies', 'usage'].includes(a) && !b) return { k: a } as View
   return null
 }
 
@@ -760,8 +763,10 @@ setInterval(() => {
 }, 1000)
 
 /** "45k tokens (+300k cached)": what a session used; cached input is cheap. */
-export function tokensLine(w: { tokens_in: number; tokens_out: number; tokens_cached: number } | null | undefined): string {
+export function tokensLine(w: { tokens_in: number; tokens_out: number; tokens_cached: number; api_usd?: number } | null | undefined): string {
   if (!w || !(w.tokens_in + w.tokens_out)) return ''
   const main = `${kTokens(w.tokens_in + w.tokens_out)} tokens`
-  return w.tokens_cached ? `${main} (+${kTokens(w.tokens_cached)} cached)` : main
+  const line = w.tokens_cached ? `${main} (+${kTokens(w.tokens_cached)} cached)` : main
+  // What the same tokens would cost through the API, to compare.
+  return w.api_usd ? `${line} · ≈ $${w.api_usd.toFixed(2)} at API prices` : line
 }

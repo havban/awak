@@ -510,6 +510,10 @@ pub async fn check(app: &Shared) {
             continue;
         }
         if open > 0 {
+            // Checked with gh, still waiting: no Claude turn needed.
+            if let Some(ws) = r.workspace.as_deref() {
+                crate::savings::avoided(app, ws, "review");
+            }
             continue;
         }
         if let Err(e) = final_look(app, &r).await {

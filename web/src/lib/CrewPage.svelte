@@ -107,7 +107,7 @@
   const usage = $derived.by(() => {
     const mine = s.workspaces.filter((w) => w.id === crew.desk || (w.crew === crew.id && w.job))
     const sum = (k: 'tokens_in' | 'tokens_out' | 'tokens_cached') => mine.reduce((n, w) => n + (w[k] ?? 0), 0)
-    return { tin: sum('tokens_in'), tout: sum('tokens_out'), cached: sum('tokens_cached') }
+    return { tin: sum('tokens_in'), tout: sum('tokens_out'), cached: sum('tokens_cached'), usd: mine.reduce((n, w) => n + (w.api_usd ?? 0), 0) }
   })
 
   // About tab: where they work.
@@ -277,7 +277,7 @@
         </select>
         {#if !archived && desk}<button class="small" onclick={askReport}>Ask for a written report</button>{/if}
       </div>
-      <p class="muted small">Tokens used: {kTokens(usage.tin)} in, {kTokens(usage.tout)} out, {kTokens(usage.cached)} read from cache (chat and all jobs; cached input costs far less)</p>
+      <p class="muted small">Tokens used: {kTokens(usage.tin)} in, {kTokens(usage.tout)} out, {kTokens(usage.cached)} read from cache (chat and all jobs; cached input costs far less){usage.usd ? ` · ≈ $${usage.usd.toFixed(2)} at API prices` : ''}</p>
       {#snippet section(title: string, jobs: Job[], results: boolean)}
         <div class="sec">
           <h3>{title}</h3>

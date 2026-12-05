@@ -958,6 +958,12 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     crate::complete::learn(app, cwd, list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
                 }
                 let first = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| !std::mem::replace(&mut p.started, true));
+                if let Some(m) = v["model"].as_str().filter(|m| !m.is_empty()) {
+                    let m = m.to_string();
+                    if app.get(id).is_some_and(|w| w.last_model != m) {
+                        app.update(id, |w| w.last_model = m);
+                    }
+                }
                 if first {
                     app.record(id, json!({"type": "awak_init", "model": v["model"], "cwd": v["cwd"],
                     "permission_mode": v["permissionMode"]}));
@@ -1289,10 +1295,13 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
             let (tin, tout, tcached) = (n("input_tokens") + n("cache_creation_input_tokens"), n("output_tokens"), n("cache_read_input_tokens"));
             if tin + tout + tcached > 0 {
+                let write = n("cache_creation_input_tokens");
                 app.update(id, |w| {
                     w.tokens_in += tin;
                     w.tokens_out += tout;
                     w.tokens_cached += tcached;
+                    w.tokens_cache_write += write;
+                    w.api_usd += crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout);
                 });
             }
             // The end of a /compact (compact()), not of a reply: no "finished",
@@ -1363,7 +1372,6 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                        "total_cost_usd": v["total_cost_usd"], "duration_ms": v["duration_ms"],
                        "num_turns": v["num_turns"], "no_answer": lost}),
             );
-            let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
             // The usage limit, and another account will take over (handle ->
             // switch_after_limit): not an error and not done (a job is not
             // failed); this Claude stays until the move stops it.
@@ -1433,7 +1441,6 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 w.activity.clear();
                 w.pending.clear();
                 w.unread += 1;
-                w.cost_usd += cost;
                 if !text.trim().is_empty() {
                     w.preview = shorten(&text, 160);
                 }
@@ -1504,9 +1511,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let mut bus = app.tx.subscribe();
@@ -1536,9 +1543,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let say = |t: &str, err: Option<&str>| {
@@ -1597,9 +1604,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1698,9 +1705,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         // Before the crash: one read, two not.
@@ -1778,9 +1785,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         send(&app, &app.get("w1").unwrap(), "Clean up the npm cache job", None).unwrap();
@@ -2312,9 +2319,9 @@ mod tests {
         app.insert(Workspace {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
-            preview: String::new(), activity: String::new(), pending: vec![], branch: None, cost_usd: 0.0,
+            preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
-            tokens_in: 0, tokens_out: 0, tokens_cached: 0, search_calls: 0, grep_calls: 0,
+            tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -2361,6 +2368,9 @@ mod tests {
         assert!(!app.procs.lock().unwrap().contains_key("w1"), "now the one-time session closes");
         let w = app.get("w1").unwrap();
         assert_eq!((w.tokens_in, w.tokens_out, w.tokens_cached), (100, 40, 500), "tokens are summed from the report");
+        // Priced per turn at API rates (no model reported: Claude Code's usual).
+        assert_eq!(w.tokens_cache_write, 90);
+        assert!((w.api_usd - crate::cost::turn_usd("", 10, 90, 500, 40)).abs() < 1e-12, "{}", w.api_usd);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

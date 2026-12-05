@@ -856,7 +856,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             c = c.push(text(s).size(12).color(color));
         }
         if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
-            c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(11.5));
+            c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(11.5));
         }
         for n in &j.notes {
             c = c.push(muted(n).size(11.5));
@@ -1164,7 +1164,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 }
                 if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w))
                     && w.tokens_in + w.tokens_out > 0 {
-                        head = head.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached)).size(12));
+                        head = head.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(12));
                     }
                 if let Some(w) = j.worker.clone() {
                     head = head.push(small("Open", "ghost", Msg::OpenJob(w)));
@@ -1197,11 +1197,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let sum = |f: fn(&crate::app::Workspace) -> u64| mine.iter().map(|w| f(w)).sum::<u64>();
         let (tin, tout, tcached) = (sum(|w| w.tokens_in), sum(|w| w.tokens_out), sum(|w| w.tokens_cached));
         done.sort_by_key(|j| std::cmp::Reverse(j.finished_at));
+        let usd: f64 = mine.iter().map(|w| w.api_usd).sum();
         let usage = muted(format!(
-            "Tokens used: {} in, {} out, {} read from cache (chat and all jobs; cached input costs far less)",
+            "Tokens used: {} in, {} out, {} read from cache (chat and all jobs; cached input costs far less){}",
             super::view::ktok(tin),
             super::view::ktok(tout),
-            super::view::ktok(tcached)
+            super::view::ktok(tcached),
+            if usd > 0.0 { format!(" · ≈ ${usd:.2} at API prices") } else { String::new() }
         ))
         .size(12.5);
         let body = if c.active() {

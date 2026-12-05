@@ -232,6 +232,7 @@ impl Gui {
             Page::Schedules => self.schedules_view(),
             Page::Settings => self.settings_view(),
             Page::Knowledge => self.knowledge_view(),
+            Page::Usage => self.usage_page(),
             Page::Plugin => self.plugin_page_view(),
             Page::Hire => self.hire_view(),
             Page::Crew => self.crew_view(),
@@ -314,6 +315,7 @@ impl Gui {
         let hint = row![
             link("Schedules", self.page == Page::Schedules, Msg::ShowSchedules),
             link("Knowledge", self.page == Page::Knowledge, Msg::ShowKnowledge),
+            link("Usage", self.page == Page::Usage, Msg::ShowUsage),
             link("Settings", self.page == Page::Settings, Msg::ShowSettings),
             space().width(Length::Fill),
         ]
@@ -904,8 +906,8 @@ impl Gui {
         }
         // On a Claude plan the cost Claude reports is only what the API would
         // have charged, so it is shown only when an API key is in use.
-        if self.usage.is_none() && crate::app::use_api_key() && w.cost_usd > 0.0 {
-            sub = sub.push(muted(format!("· ${:.2} API", w.cost_usd)).size(12));
+        if self.usage.is_none() && crate::app::use_api_key() && w.api_usd > 0.0 {
+            sub = sub.push(muted(format!("· ${:.2} API", w.api_usd)).size(12));
         }
         let title = column![
             {
@@ -2725,6 +2727,68 @@ impl Gui {
         column![speed, rule::horizontal(1), chat_apps, rule::horizontal(1), jira, rule::horizontal(1), backup].spacing(14).into()
     }
 
+    fn usage_page(&self) -> Element<'_, Msg> {
+        let r = self.usage_report.clone().unwrap_or_default();
+        let k = |v: &serde_json::Value| crate::savings::k_tokens(v.as_u64().unwrap_or(0));
+        let usd = |v: &serde_json::Value| {
+            let n = v.as_f64().unwrap_or(0.0);
+            if n >= 100.0 { format!("${n:.0}") } else { format!("${n:.2}") }
+        };
+        let tile = |label: &'static str, big: String, sub: String, accent: bool| {
+            container(column![muted(label).size(12), text(big).font(BOLD).size(26).color(if accent { ORANGE } else { FG }), muted(sub).size(12.5)].spacing(2))
+                .padding(14)
+                .width(Length::Fill)
+                .style(panel(PANEL, BORDER))
+        };
+        let (used, saved) = (&r["used"], &r["saved"]);
+        let line = |name: String, extra: String, tokens: String, dollars: String| {
+            row![
+                text(name).size(13.5).width(Length::Fill),
+                muted(extra).size(12),
+                text(tokens).size(13.5).width(70).align_x(iced::alignment::Horizontal::Right),
+                text(dollars).size(13.5).width(70).align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        };
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("Usage").font(BOLD).size(20), space().width(Length::Fill), small("Refresh", "ghost", Msg::UsageRefresh)].spacing(8).align_y(Alignment::Center),
+            muted("awak runs Claude on your plan. The dollars show what the same tokens would cost through the API, to compare.").size(13),
+            row![
+                tile("Used", k(&used["tokens"]), format!("tokens · {} at API prices", usd(&used["usd"])), false),
+                tile("Saved by awak", k(&saved["tokens"]), format!("tokens · {} at API prices", usd(&saved["usd"])), true),
+                tile("Checks without AI", saved["checks"].as_u64().unwrap_or(0).to_string(), "Claude turns not needed".into(), false),
+            ]
+            .spacing(10),
+        ]
+        .spacing(12)
+        .max_width(820);
+        col = col.push(rule::horizontal(1)).push(text("Saved by awak").font(BOLD).size(16)).push(
+            muted("Each check awak did itself, without AI, instead of waking Claude. A bare Claude CLI session would spend a turn on each, reading the whole chat again. Counted at the chat's size, read from the cache, plus a short answer: an estimate on the low side.").size(12.5),
+        );
+        let kinds = saved["kinds"].as_array().cloned().unwrap_or_default();
+        if kinds.is_empty() {
+            col = col.push(muted("Nothing yet: watches, Teams activity and reviews waiting for fixes count here once they run.").size(13));
+        }
+        for x in &kinds {
+            col = col.push(line(x["label"].as_str().unwrap_or("").into(), format!("{} checks", x["checks"]), k(&x["tokens"]), usd(&x["usd"])));
+        }
+        col = col.push(rule::horizontal(1)).push(text("Used").font(BOLD).size(16)).push(
+            muted(format!("{} in · {} out · {} read from cache", k(&used["tokens_in"]), k(&used["tokens_out"]), k(&used["tokens_cached"]))).size(12.5),
+        );
+        for c in r["crew"].as_array().into_iter().flatten() {
+            let name = format!("{}{}", c["name"].as_str().unwrap_or(""), if c["active"] == true { "" } else { " (let go)" });
+            col = col.push(line(name, String::new(), k(&c["tokens"]), usd(&c["usd"])));
+        }
+        if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
+            col = col.push(rule::horizontal(1)).push(text("Recent jobs").font(BOLD).size(16));
+            for j in jobs {
+                col = col.push(line(j["title"].as_str().unwrap_or("").into(), j["crew"].as_str().unwrap_or("").into(), k(&j["tokens"]), usd(&j["usd"])));
+            }
+        }
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
     fn knowledge_view(&self) -> Element<'_, Msg> {
         let k = &self.knowledge;
         let folders = self.app.settings().knowledge;
@@ -2875,7 +2939,9 @@ pub(super) fn ktok(n: u64) -> String {
 }
 
 /// "45k tokens (+300k cached)": what a session used; cached input is cheap.
-pub(super) fn tokens_line(tin: u64, tout: u64, tcached: u64) -> String {
+pub(super) fn tokens_line(tin: u64, tout: u64, tcached: u64, usd: f64) -> String {
     let main = format!("{} tokens", ktok(tin + tout));
-    if tcached > 0 { format!("{main} (+{} cached)", ktok(tcached)) } else { main }
+    let line = if tcached > 0 { format!("{main} (+{} cached)", ktok(tcached)) } else { main };
+    // What the same tokens would cost through the API, to compare.
+    if usd > 0.0 { format!("{line} · ≈ ${usd:.2} at API prices") } else { line }
 }

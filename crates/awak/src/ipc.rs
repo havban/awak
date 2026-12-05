@@ -215,6 +215,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
             Ok(serde_json::to_value(j)?)
         }
+        "usage" => Ok(crate::savings::report(app)),
         "posts" => {
             let since = chrono::Utc::now() - chrono::Duration::hours(req["hours"].as_i64().unwrap_or(24));
             let kind = s(req, "app").unwrap_or("");

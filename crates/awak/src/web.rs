@@ -223,6 +223,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/again", post(review_again))
         .route("/api/reviews/ok", post(review_ok))
         .route("/api/reviews/skip", post(review_skip))
+        .route("/api/usage", post(usage))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/job", post(reply_job))
@@ -978,6 +979,11 @@ struct ReplyJob {
 async fn reply_job(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplyJob>) -> Res<Json<Value>> {
     let r = crate::replies::make_job(&web.app, &id, &b.crew, b.title, b.prompt).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+/// Tokens used (at API prices, to compare) and what awak saved.
+async fn usage(State(web): State<Web>) -> Json<Value> {
+    Json(crate::savings::report(&web.app))
 }
 
 async fn reply_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {

@@ -185,6 +185,8 @@ pub enum Msg {
     Keep,
     ShowSchedules,
     ShowKnowledge,
+    ShowUsage,
+    UsageRefresh,
     KnowledgeAdd(String),
     KnowledgeAddSave,
     KnowledgeRemove(usize),
@@ -392,6 +394,8 @@ pub enum Page {
     Hire,
     Crew,
     Knowledge,
+    /// Tokens used (at API prices) and what awak saved.
+    Usage,
     /// All crew members' jobs on one board.
     Team,
     /// A plugin's page (which: `Gui::plugin_page`).
@@ -677,6 +681,8 @@ pub struct Gui {
     /// Sign-in state per account; None while it is being checked.
     pub account_status: HashMap<String, Option<ops::AccountStatus>>,
     pub knowledge: KnowledgeForm,
+    /// The Usage page's numbers (savings::report), read when it opens.
+    pub usage_report: Option<serde_json::Value>,
     /// Reasons typed for denying permission requests, by request id.
     pub deny_reason: HashMap<String, String>,
     /// Keep the chat log scrolled to the newest message.
@@ -876,6 +882,7 @@ impl Gui {
             usages,
             account_status: HashMap::new(),
             knowledge: KnowledgeForm::default(),
+            usage_report: None,
             deny_reason: HashMap::new(),
             follow: true,
             search: None,
@@ -1508,6 +1515,12 @@ impl Gui {
                 self.page = Page::Settings;
                 return self.check_accounts();
             }
+            Msg::ShowUsage => {
+                self.menu = false;
+                self.page = Page::Usage;
+                self.usage_report = Some(crate::savings::report(&self.app));
+            }
+            Msg::UsageRefresh => self.usage_report = Some(crate::savings::report(&self.app)),
             Msg::ShowKnowledge => {
                 self.menu = false;
                 self.page = Page::Knowledge;
@@ -2881,7 +2894,7 @@ mod tests {
             activity: activity.into(),
             pending: vec![],
             branch: Some("main".into()),
-            cost_usd: 0.42,
+            api_usd: 0.42,
             oneshot: false,
             persona: String::new(),
             crew: None,
@@ -2891,6 +2904,8 @@ mod tests {
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
+            tokens_cache_write: 0,
+            last_model: String::new(),
             search_calls: 0,
             grep_calls: 0,
             created_at: now,
@@ -4060,12 +4075,34 @@ mod tests {
         let _ = gui.update(Msg::OpenCrew("c3".into()));
         let _ = gui.update(Msg::CrewTab(CrewTab::Report));
         shot(&gui, &out, "crew-archived");
+        // Tokens each chat and job used (and their API price), and checks
+        // awak did without AI: the report, the job cards and Usage show them.
+        let ids: Vec<String> = gui.app.list().iter().filter(|w| w.crew.is_some() || w.job.is_some()).map(|w| w.id.clone()).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let n = i as u64 + 1;
+            gui.app.update(id, |w| {
+                w.last_model = "claude-opus-5-5".into();
+                w.tokens_in = 18_000 * n;
+                w.tokens_out = 6_500 * n;
+                w.tokens_cached = 420_000 * n;
+                w.context_tokens = 40_000 + 8_000 * n;
+                w.api_usd = crate::cost::turn_usd(&w.last_model, 4_000 * n, 14_000 * n, w.tokens_cached, w.tokens_out);
+            });
+        }
+        for (kind, times) in [("pr", 96), ("teams", 140), ("review", 36), ("page", 22)] {
+            for i in 0..times {
+                crate::savings::avoided(&gui.app, &ids[i % ids.len()], kind);
+            }
+        }
+        gui.workspaces = gui.app.list();
         let _ = gui.update(Msg::OpenCrew("c1".into()));
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         let _ = gui.update(Msg::CrewTab(CrewTab::Report));
         shot(&gui, &out, "crew-report");
         let _ = gui.update(Msg::CrewTab(CrewTab::Memory));
         shot(&gui, &out, "crew-memory");
+        let _ = gui.update(Msg::ShowUsage);
+        shot_sized(&gui, &out, "usage", 900.0);
         let _ = gui.select("b2".into());
         let (q1, q2) = ("Which database should the cart use?", "Which checks should run before merging?");
         let _ = gui.update(Msg::Choose("r2".into(), q1.into(), "Postgres".into(), false));

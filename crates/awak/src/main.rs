@@ -17,6 +17,7 @@ mod chat;
 mod concierge;
 mod complete;
 mod control;
+mod cost;
 mod crew;
 mod ext;
 #[cfg(feature = "gui")]
@@ -34,6 +35,7 @@ mod privacy;
 mod publish;
 mod push;
 mod rag;
+mod savings;
 mod readonly;
 mod replies;
 mod review;
@@ -103,6 +105,9 @@ enum Cmd {
         #[arg(long, default_value_t = 24)]
         hours: u32,
     },
+    /// Tokens used (with what they would cost at API prices, to compare)
+    /// and what awak saved by checking things without AI.
+    Usage,
     /// Restore a backup made with `awak backup` (quit awak first).
     Restore { file: String },
     /// List workspaces.
@@ -749,6 +754,27 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Job { cmd: JobCmd::Add { title, prompt, crew } } => {
             let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" ")})).await?;
             println!("added job {} to the backlog", j["id"].as_str().unwrap_or(""));
+        }
+        Cmd::Usage => {
+            let r = call(json!({"op": "usage"})).await?;
+            let k = |v: &Value| crate::savings::k_tokens(v.as_u64().unwrap_or(0));
+            let usd = |v: &Value| format!("${:.2}", v.as_f64().unwrap_or(0.0));
+            let u = &r["used"];
+            println!("Used: {} tokens ({} in, {} out, {} read from cache), {} at API prices", k(&u["tokens"]), k(&u["tokens_in"]), k(&u["tokens_out"]), k(&u["tokens_cached"]), usd(&u["usd"]));
+            for c in r["crew"].as_array().into_iter().flatten() {
+                println!("  {:<16} {:>8} tokens  {:>9}", c["name"].as_str().unwrap_or(""), k(&c["tokens"]), usd(&c["usd"]));
+            }
+            let s = &r["saved"];
+            println!("Saved: {} checks done without AI, about {} tokens, {} at API prices", s["checks"], k(&s["tokens"]), usd(&s["usd"]));
+            for x in s["kinds"].as_array().into_iter().flatten() {
+                println!("  {:<28} {:>6} checks  {:>8} tokens  {:>9}", x["label"].as_str().unwrap_or(""), x["checks"], k(&x["tokens"]), usd(&x["usd"]));
+            }
+            if let Some(j) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
+                println!("Recent jobs:");
+                for x in j.iter().take(10) {
+                    println!("  {:>8} tokens  {:>9}  {} ({})", k(&x["tokens"]), usd(&x["usd"]), x["title"].as_str().unwrap_or(""), x["crew"].as_str().unwrap_or(""));
+                }
+            }
         }
         Cmd::Posts { app, hours } => {
             let list = call(json!({"op": "posts", "app": app, "hours": hours})).await?;

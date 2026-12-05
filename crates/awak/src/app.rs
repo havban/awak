@@ -62,8 +62,6 @@ pub struct Workspace {
     pub pending: Vec<Value>,
     #[serde(default)]
     pub branch: Option<String>,
-    #[serde(default)]
-    pub cost_usd: f64,
     /// A one-time prompt: Claude exits after replying, and the sidebar lists
     /// it under "Quick prompts" instead of with the workspaces.
     #[serde(default)]
@@ -159,6 +157,16 @@ pub struct Workspace {
     pub tokens_out: u64,
     #[serde(default)]
     pub tokens_cached: u64,
+    /// Of tokens_in, those newly written to the cache (priced higher).
+    #[serde(default)]
+    pub tokens_cache_write: u64,
+    /// What those tokens would cost at Anthropic's API prices (cost.rs),
+    /// summed over every turn: for comparison, the plan is not billed so.
+    #[serde(default)]
+    pub api_usd: f64,
+    /// The model Claude last reported for this chat (its init).
+    #[serde(default)]
+    pub last_model: String,
     /// How often this agent used the awak search tool, and grep-style
     /// searches (grep, rg, find, Grep, Glob): is the search tool used?
     #[serde(default)]

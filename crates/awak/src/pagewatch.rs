@@ -298,6 +298,11 @@ async fn look(app: &Shared, w: &PageWatch) {
     if tell && let Err(e) = crate::ops::deliver(app, &w.workspace, &message(w, &waiting), Some("awak watch")).await {
         tracing::warn!("page watch {}: {e:#}", w.name);
     }
+    // Looked, and nothing to tell: a Claude turn saved.
+    if problem.is_none() && w.started && !tell {
+        let kind = if w.kind.as_deref() == Some("pr") { "pr" } else if teams { "teams" } else { "page" };
+        crate::savings::avoided(app, &w.workspace, kind);
+    }
     change(app, |list| {
         if let Some(x) = list.iter_mut().find(|x| x.id == id) {
             x.next = Some(next);

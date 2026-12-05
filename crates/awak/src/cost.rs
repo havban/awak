@@ -1,0 +1,58 @@
+//! What tokens would cost at Anthropic's API prices, to compare: awak runs
+//! Claude on the user's plan, which is not billed per token. Prices are
+//! per million tokens, from Anthropic's published table (2026-10); a cache
+//! write is 1.25x the input price (5-minute cache).
+
+/// (input, output, cache read) in dollars per million tokens.
+fn prices(model: &str) -> (f64, f64, f64) {
+    let m = model.to_lowercase();
+    let has = |s: &str| m.contains(s);
+    if has("fable") || has("mythos") {
+        if has("5-1") { (10.0, 50.0, 0.25) } else { (10.0, 50.0, 1.0) }
+    } else if has("opus-5-5") {
+        (4.0, 20.0, 0.20)
+    } else if has("opus") {
+        (5.0, 25.0, 0.50)
+    } else if has("sonnet-5") {
+        (2.0, 10.0, 0.20)
+    } else if has("sonnet") {
+        (3.0, 15.0, 0.30)
+    } else if has("haiku-5") {
+        (0.10, 0.50, 0.01)
+    } else if has("haiku") {
+        (1.0, 5.0, 0.10)
+    } else {
+        // Unknown (or not reported yet): Claude Code's usual model.
+        (4.0, 20.0, 0.20)
+    }
+}
+
+/// A turn's cost: new input, input written to the cache, input read from
+/// it, and output tokens.
+pub fn turn_usd(model: &str, input: u64, cache_write: u64, cache_read: u64, output: u64) -> f64 {
+    let (i, o, r) = prices(model);
+    (input as f64 * i + cache_write as f64 * i * 1.25 + cache_read as f64 * r + output as f64 * o) / 1_000_000.0
+}
+
+/// What one Claude turn in a chat of `context` tokens costs at least: the
+/// whole context read from the cache, and a short answer.
+pub fn wake_usd(model: &str, context: u64) -> f64 {
+    turn_usd(model, 0, 0, context, 200)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prices_per_model() {
+        // 1M input + 1M output on Opus 5.5: $4 + $20.
+        assert!((turn_usd("claude-opus-5-5", 1_000_000, 0, 0, 1_000_000) - 24.0).abs() < 1e-9);
+        // A cache write is 1.25x input; a read is the model's read price.
+        assert!((turn_usd("claude-sonnet-5-5", 0, 1_000_000, 1_000_000, 0) - 2.7).abs() < 1e-9);
+        assert!((turn_usd("claude-haiku-4-5", 1_000_000, 0, 0, 0) - 1.0).abs() < 1e-9);
+        assert!((turn_usd("claude-fable-5-1", 0, 0, 1_000_000, 0) - 0.25).abs() < 1e-9);
+        // A wake in a 60k chat on Opus 5.5: 60k cached reads + 200 output.
+        assert!((wake_usd("claude-opus-5-5", 60_000) - (0.012 + 0.004)).abs() < 1e-9);
+    }
+}

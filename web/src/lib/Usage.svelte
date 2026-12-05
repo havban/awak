@@ -1,0 +1,111 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { api, ago, kTokens, run } from './store.svelte'
+  import TopBar from './TopBar.svelte'
+
+  type Sum = { tokens: number; tokens_in: number; tokens_out: number; tokens_cached: number; usd: number }
+  type Report = {
+    used: Sum
+    crew: (Sum & { name: string; active: boolean })[]
+    jobs: (Sum & { title: string; crew: string; column: string })[]
+    saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[] }
+  }
+
+  let r = $state<Report | null>(null)
+  async function refresh() {
+    r = (await run(api<Report>('POST', '/api/usage'))) ?? null
+  }
+  onMount(refresh)
+  const usd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
+</script>
+
+<TopBar title="Usage" sub="Tokens used, and what awak saved" />
+<div class="page">
+  <div class="page-body">
+    {#if !r}
+      <p class="muted">Counting…</p>
+    {:else}
+      <div class="totals">
+        <section class="card total">
+          <span class="muted small">Used</span>
+          <b class="big">{kTokens(r.used.tokens)}</b>
+          <span class="small">tokens · {usd(r.used.usd)} at API prices</span>
+        </section>
+        <section class="card total saved">
+          <span class="muted small">Saved by awak</span>
+          <b class="big">{kTokens(r.saved.tokens)}</b>
+          <span class="small">tokens · {usd(r.saved.usd)} at API prices</span>
+        </section>
+        <section class="card total">
+          <span class="muted small">Checks without AI</span>
+          <b class="big">{r.saved.checks}</b>
+          <span class="small">Claude turns not needed{r.saved.since ? ` since ${ago(r.saved.since)}` : ''}</span>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="row"><h3 class="grow">Saved by awak</h3><button class="small ghost" onclick={refresh}>Refresh</button></div>
+        <p class="muted small">Each check awak did itself, without AI, instead of waking Claude. A bare Claude CLI session would spend a turn on each, reading the whole chat again. Counted at the chat's size, read from the cache, plus a short answer: an estimate on the low side.</p>
+        {#if r.saved.kinds.length === 0}
+          <p class="muted small">Nothing yet: watches, Teams activity and reviews waiting for fixes count here once they run.</p>
+        {/if}
+        {#each r.saved.kinds as k}
+          <div class="line row"><span class="grow">{k.label}</span><span class="muted small">{k.checks} checks</span><span class="num">{kTokens(k.tokens)}</span><span class="num">{usd(k.usd)}</span></div>
+        {/each}
+      </section>
+
+      <section class="card">
+        <h3>Used</h3>
+        <p class="muted small">{kTokens(r.used.tokens_in)} in · {kTokens(r.used.tokens_out)} out · {kTokens(r.used.tokens_cached)} read from cache. awak runs Claude on your plan; the dollars show what the same tokens would cost through the API, to compare.</p>
+        {#each r.crew as c}
+          <div class="line row"><span class="grow">{c.name}{c.active ? '' : ' (let go)'}</span><span class="num">{kTokens(c.tokens)}</span><span class="num">{usd(c.usd)}</span></div>
+        {/each}
+      </section>
+
+      {#if r.jobs.length}
+        <section class="card">
+          <h3>Recent jobs</h3>
+          {#each r.jobs as j}
+            <div class="line row"><span class="grow">{j.title} <span class="muted small">· {j.crew}</span></span><span class="num">{kTokens(j.tokens)}</span><span class="num">{usd(j.usd)}</span></div>
+          {/each}
+        </section>
+      {/if}
+    {/if}
+  </div>
+</div>
+
+<style>
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .totals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .total {
+    gap: 2px;
+  }
+  .big {
+    font-size: 26px;
+  }
+  .saved .big {
+    color: var(--orange);
+  }
+  .small {
+    font-size: 12.5px;
+  }
+  .line {
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+    gap: 12px;
+    align-items: baseline;
+  }
+  .num {
+    min-width: 56px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
