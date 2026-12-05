@@ -16,7 +16,7 @@ use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, mode
 use crate::app::{Status, shorten};
 use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
 
-/// The crew member's anime-style portrait (see avatar.rs), round.
+/// The crew member's portrait (see avatar.rs), round.
 pub fn avatar<'a>(name: &str, gender: Gender, look: u32, size: f32) -> Element<'a, Msg> {
     let handle = iced::widget::svg::Handle::from_memory(crate::avatar::svg(name, gender, look).into_bytes());
     iced::widget::svg(handle).width(size).height(size).into()

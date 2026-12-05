@@ -176,7 +176,7 @@ pub struct Crew {
 }
 
 impl Crew {
-    /// Their anime-style portrait, as SVG.
+    /// Their portrait, as SVG.
     pub fn avatar(&self) -> String {
         crate::avatar::svg(&self.name, self.gender, self.look)
     }
