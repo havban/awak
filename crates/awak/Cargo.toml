@@ -1,6 +1,6 @@
 [package]
 name = "awak"
-version = "0.2.60"
+version = "0.2.61"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Native desktop app for running Claude Code agents in workspaces"
