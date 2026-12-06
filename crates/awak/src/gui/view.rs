@@ -328,6 +328,7 @@ impl Gui {
             rule::horizontal(1),
             scrollable(list).height(Length::Fill),
             self.update_view(),
+            self.web_strip(),
             self.usage_view(),
             container(hint).padding([6, 12])
         ])
@@ -656,6 +657,44 @@ impl Gui {
     }
 
     /// New version available / installing / ready to restart.
+    /// The web app served from this window: plainly on or off, with Start
+    /// and Stop right here (no trip to Settings).
+    fn web_strip(&self) -> Element<'_, Msg> {
+        let (serving, error) = crate::web::window_status();
+        let on = self.app.settings().serve_web;
+        let live = serving.is_some();
+        let row = match (serving, error) {
+            (Some(at), _) => row![
+                text("●").size(11).color(GREEN),
+                column![
+                    text("Web app on").size(12).font(BOLD).color(GREEN),
+                    muted(at.split(',').map(|a| a.trim().to_string()).collect::<Vec<_>>().join(", ")).size(11),
+                ]
+                .width(Length::Fill),
+                button(text("Copy token").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CopyWebToken),
+                button(text("Stop").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+            ],
+            (None, Some(e)) if on => row![
+                text("●").size(11).color(RED),
+                column![text("Web app not running").size(12).font(BOLD).color(RED), muted(e).size(11)].width(Length::Fill),
+                button(text("Retry").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::RetryWeb),
+                button(text("Off").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+            ],
+            _ => row![
+                text("●").size(11).color(MUTED),
+                muted("Web app off").size(12).width(Length::Fill),
+                button(text("Start").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+            ],
+        };
+        // On: a tinted, bordered strip, plain to see from anywhere.
+        let strip = container(row.spacing(6).align_y(Alignment::Center)).padding([5, 10]).width(Length::Fill).style(move |_| container::Style {
+            background: live.then(|| Color { a: 0.12, ..GREEN }.into()),
+            border: Border { color: if live { Color { a: 0.5, ..GREEN } } else { Color::TRANSPARENT }, width: 1.0, radius: Radius::new(8) },
+            ..container::Style::default()
+        });
+        container(strip).padding([2, 8]).into()
+    }
+
     fn update_view(&self) -> Element<'_, Msg> {
         use super::Update;
         let version = muted(format!("awak v{}", crate::update::CURRENT)).size(11.5);

@@ -139,11 +139,13 @@ awak serve --bind 127.0.0.1:3200,100.x.y.z:3200   # localhost and the Tailscale 
 awak token                                         # the access token to sign in with
 ```
 
-**From the desktop app.** Settings → General → *Also serve the web app from
-this window* does the same while the window runs, on the window's own data:
+**From the desktop app.** **Start** in the *Web app* strip at the foot of the
+sidebar (or Settings → General) does the same while the window runs, on the
+window's own data. The strip turns green and shows the address while it
+serves, with **Copy token** and **Stop**:
 the phone and the desktop show the same chats, crew and reviews. It listens on
-`127.0.0.1:3200` (this computer only) unless you add a private address; sign
-in with **Copy token**. It stops when you quit the window, and `awak serve`
+`127.0.0.1:3200` (this computer only) unless you add a private address in
+Settings → General. It stops when you quit the window, and `awak serve`
 cannot run beside it (one awak per data folder).
 
 Keep it private: it can run anything on that machine. Listen only on

@@ -193,6 +193,9 @@ pub enum Msg {
     /// The web app from this window started (where) or failed (why).
     Served(Result<String, String>),
     CopyWebToken,
+    /// The sidebar's web app strip: start or stop it (saved at once).
+    ToggleWeb,
+    RetryWeb,
     UsageRefresh,
     KnowledgeAdd(String),
     KnowledgeAddSave,
@@ -1502,6 +1505,27 @@ impl Gui {
         self.save_ui();
     }
 
+    /// The web app from this window: on or off (`flip`), or started again;
+    /// saved at once.
+    fn web_toggle(&mut self, flip: bool) -> Task<Msg> {
+        let mut s = self.app.settings();
+        if flip {
+            s.serve_web = !s.serve_web;
+        }
+        let (on, bind) = (s.serve_web, s.serve_bind.trim().to_string());
+        self.app.save_settings(s);
+        // The Settings page's draft and saved copy follow, so it shows no
+        // unsaved change.
+        self.settings.serve_web = on;
+        self.settings_base.serve_web = on;
+        if !on {
+            crate::web::stop_window();
+            return Task::done(Msg::Toast("The web app stopped".into()));
+        }
+        let app = self.app.clone();
+        Task::perform(async move { crate::web::serve_window(app, bind).await.map_err(|e| e.to_string()) }, Msg::Served)
+    }
+
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Bus(out) => return self.on_bus(out),
@@ -2522,6 +2546,8 @@ impl Gui {
                 };
                 return Task::done(Msg::Toast(msg));
             }
+            Msg::ToggleWeb => return self.web_toggle(true),
+            Msg::RetryWeb => return self.web_toggle(false),
             Msg::CopyWebToken => {
                 return match crate::web::token(&self.app.data) {
                     Ok(t) => iced::clipboard::write(t).chain(Task::done(Msg::Toast("Token copied: sign in with it in the browser.".into()))),
@@ -4166,6 +4192,20 @@ mod tests {
         shot(&gui, &out, "crew-report");
         let _ = gui.update(Msg::CrewTab(CrewTab::Memory));
         shot(&gui, &out, "crew-memory");
+        // The web app served from the window: the strip at the sidebar's foot.
+        {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+            rt.block_on(crate::web::serve_window(gui.app.clone(), addr)).unwrap();
+            let mut s = gui.app.settings();
+            s.serve_web = true;
+            gui.app.save_settings(s);
+            shot(&gui, &out, "web-on");
+            crate::web::stop_window();
+            let mut s = gui.app.settings();
+            s.serve_web = false;
+            gui.app.save_settings(s);
+        }
         let _ = gui.update(Msg::ShowUsage);
         shot_sized(&gui, &out, "usage", 1000.0);
         // A job's chat: what it used, under the message box.
