@@ -25,12 +25,22 @@ use crate::app::Shared;
 pub const PORT: u16 = 3209;
 
 /// The extension's files, written out by "Get the extension".
-const FILES: &[(&str, &str)] = &[
-    ("manifest.json", include_str!("../extension/manifest.json")),
-    ("background.js", include_str!("../extension/background.js")),
-    ("options.html", include_str!("../extension/options.html")),
-    ("options.js", include_str!("../extension/options.js")),
+const FILES: &[(&str, &[u8])] = &[
+    ("manifest.json", include_bytes!("../extension/manifest.json")),
+    ("background.js", include_bytes!("../extension/background.js")),
+    ("hook.js", include_bytes!("../extension/hook.js")),
+    ("options.html", include_bytes!("../extension/options.html")),
+    ("options.js", include_bytes!("../extension/options.js")),
+    ("icons/icon-16.png", include_bytes!("../extension/icons/icon-16.png")),
+    ("icons/icon-32.png", include_bytes!("../extension/icons/icon-32.png")),
+    ("icons/icon-48.png", include_bytes!("../extension/icons/icon-48.png")),
+    ("icons/icon-128.png", include_bytes!("../extension/icons/icon-128.png")),
 ];
+
+/// The manifest, as text.
+fn manifest() -> &'static str {
+    std::str::from_utf8(FILES[0].1).unwrap_or_default()
+}
 
 /// How long the extension holds a request for the next job.
 const POLL: Duration = Duration::from_secs(20);
@@ -125,7 +135,7 @@ pub fn release(owner: &str) {
 
 /// The extension's version that comes with this awak.
 pub fn bundled() -> String {
-    serde_json::from_str::<Value>(FILES[0].1).ok().and_then(|m| m["version"].as_str().map(str::to_string)).unwrap_or_default()
+    serde_json::from_str::<Value>(manifest()).ok().and_then(|m| m["version"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
 /// Older than this awak's: (the one in Chrome, this awak's). Before 1.0.5
@@ -316,7 +326,7 @@ pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
         Some(d) => d.join("awak-teams-extension"),
         None => app.data.join("chrome-extension"),
     };
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir.join("icons"))?;
     for (name, body) in FILES {
         std::fs::write(dir.join(name), body)?;
     }
@@ -384,11 +394,23 @@ mod tests {
 
     #[test]
     fn the_files_are_a_loadable_extension() {
-        let m: Value = serde_json::from_str(FILES[0].1).unwrap();
+        let m: Value = serde_json::from_str(manifest()).unwrap();
         assert_eq!(m["manifest_version"], 3);
+        let has = |f: &str| FILES.iter().any(|(n, _)| *n == f);
         for (name, _) in FILES {
-            assert!(FILES[0].1.contains(name) || *name == "manifest.json" || *name == "options.js", "{name} is used");
+            assert!(manifest().contains(name) || *name == "manifest.json" || *name == "options.js", "{name} is used");
         }
-        assert!(FILES[1].1.contains("/ext/next") && FILES[1].1.contains("X-Awak-Token"));
+        // Every file the manifest names is in the copy built into awak.
+        let mut named: Vec<String> = vec![m["background"]["service_worker"].as_str().unwrap().into(), m["options_page"].as_str().unwrap().into()];
+        named.extend(m["content_scripts"].as_array().unwrap().iter().flat_map(|c| c["js"].as_array().unwrap().iter().map(|j| j.as_str().unwrap().to_string())));
+        named.extend(m["icons"].as_object().unwrap().values().map(|v| v.as_str().unwrap().to_string()));
+        for f in named {
+            assert!(has(&f), "{f} is named by the manifest but not built in");
+        }
+        // The Chrome Web Store's limits.
+        assert!(m["description"].as_str().unwrap().chars().count() <= 132);
+        assert!(has("icons/icon-128.png"));
+        let bg = std::str::from_utf8(FILES[1].1).unwrap();
+        assert!(bg.contains("/ext/next") && bg.contains("X-Awak-Token"));
     }
 }

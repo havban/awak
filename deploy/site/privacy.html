@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>awak for Teams: Privacy</title>
+<meta name="description" content="What the awak for Teams Chrome extension reads, where it sends it, and what it keeps.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root { --bg: #16181d; --panel: #1c1f26; --border: #323744; --fg: #e3e6ec; --muted: #8d94a3; --accent: #e8a15c; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+  a { color: var(--accent); }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 28px 0 6px; }
+  p, li { color: #c9cdd6; }
+  .muted { color: var(--muted); font-size: 14px; }
+  code { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; font-size: 0.9em; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="/">awak</a></p>
+<h1>awak for Teams: Privacy</h1>
+<p class="muted">The Chrome extension “awak for Teams”. Last updated 6 December 2026.</p>
+
+<p>awak for Teams lets the <a href="/">awak</a> desktop app on your own computer read and answer in Microsoft Teams, in a pinned Teams tab of its own, signed in as you. It is not made by or affiliated with Microsoft.</p>
+
+<h2>What it reads</h2>
+<ul>
+  <li>The Teams pages it opens in its own tab, and Teams messages and activity awak asks for (for example, a thread you were mentioned in).</li>
+  <li>The sign-in token Teams uses in that tab, only to call Teams’ own message service from inside the tab, as Teams itself does, to read and post messages.</li>
+</ul>
+
+<h2>Where it sends it</h2>
+<p>Only to the awak app on the same computer, at <code>http://127.0.0.1</code>. Nothing is sent to the makers of awak or to anyone else. The extension posts in Teams only when awak asks it to, and those posts go to Teams, as if you posted them.</p>
+
+<h2>What it keeps</h2>
+<p>In Chrome’s local storage for the extension: the awak access token you paste in its options, the port awak listens on, and its last connection status. It keeps no messages, and it does not store the Teams sign-in token.</p>
+
+<h2>What it does not do</h2>
+<ul>
+  <li>No analytics, tracking, ads or third-party services.</li>
+  <li>No selling or sharing of data. Data is used only to let awak work in Teams for you.</li>
+  <li>No code loaded from the internet: everything it runs ships in the extension.</li>
+</ul>
+
+<h2>Permissions</h2>
+<ul>
+  <li><b>Teams sites:</b> to open and work in its Teams tab.</li>
+  <li><b>127.0.0.1:</b> to talk to awak on your computer.</li>
+  <li><b>tabs, scripting, debugger:</b> to keep its own Teams tab, read it, and click and type in it the way you would (Chrome shows a notice while it does).</li>
+  <li><b>storage, alarms:</b> to remember its settings and check in with awak regularly.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>awak is open source. Questions or problems: <a href="https://github.com/havban/awak/issues">github.com/havban/awak/issues</a>.</p>
+</main>
+</body>
+</html>

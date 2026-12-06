@@ -1,8 +1,14 @@
 {
   "manifest_version": 3,
   "name": "awak for Teams",
-  "version": "1.0.12",
-  "description": "Lets awak on this computer read and answer in Teams, in a pinned Teams tab of its own. It talks only to awak on 127.0.0.1.",
+  "version": "1.0.13",
+  "description": "Lets the awak app on this computer read and answer in Teams, in a pinned tab of its own. Talks only to awak on 127.0.0.1.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": [
     "tabs",
     "alarms",
@@ -21,7 +27,13 @@
   },
   "action": {
     "default_title": "awak for Teams",
-    "default_popup": "options.html"
+    "default_popup": "options.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "options_page": "options.html",
   "content_scripts": [
