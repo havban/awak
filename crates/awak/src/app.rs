@@ -308,6 +308,10 @@ pub struct Settings {
     pub idle_stop_minutes: u32,
     /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
     pub sidebar_order: Vec<String>,
+    /// The desktop app also serves the web app (as `awak serve` does), on
+    /// `serve_bind` (addresses, comma separated).
+    pub serve_web: bool,
+    pub serve_bind: String,
     /// Give agents the awak `search` tool over the indexed folders.
     pub rag: bool,
     /// Folders indexed for every agent, besides its own workspace folder.
@@ -441,6 +445,8 @@ impl Default for Settings {
             crew_worker_model: String::new(),
             idle_stop_minutes: 30,
             sidebar_order: vec![],
+            serve_web: false,
+            serve_bind: "127.0.0.1:3200".into(),
             rag: true,
             knowledge: vec![],
             compact_at_tokens: 150_000,

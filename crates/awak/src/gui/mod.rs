@@ -190,6 +190,9 @@ pub enum Msg {
     SidebarMove(usize, bool),
     /// Settings: which tab shows.
     SettingsTab(&'static str),
+    /// The web app from this window started (where) or failed (why).
+    Served(Result<String, String>),
+    CopyWebToken,
     UsageRefresh,
     KnowledgeAdd(String),
     KnowledgeAddSave,
@@ -600,6 +603,8 @@ pub enum SettingsField {
     SlackWithTeams(bool),
     BackupFolder(String),
     InboxRemoteControl(bool),
+    ServeWeb(bool),
+    ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
     IdleStop(u32),
@@ -1683,6 +1688,8 @@ impl Gui {
                     SettingsField::SlackWithTeams(on) => s.slack_with_teams = on,
                     SettingsField::BackupFolder(v) => s.backup_folder = v,
                     SettingsField::InboxRemoteControl(on) => s.inbox_remote_control = on,
+                    SettingsField::ServeWeb(on) => s.serve_web = on,
+                    SettingsField::ServeBind(b) => s.serve_bind = b,
                     SettingsField::BackupHours(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.backup_hours = n;
@@ -1734,6 +1741,19 @@ impl Gui {
                     return Task::none();
                 }
                 self.settings_error = None;
+                // The web app from this window: started, moved or stopped.
+                let before = self.app.settings();
+                let serve = if (before.serve_web, before.serve_bind.as_str()) != (s.serve_web, s.serve_bind.as_str()) {
+                    if s.serve_web {
+                        let (app, bind) = (self.app.clone(), s.serve_bind.trim().to_string());
+                        Task::perform(async move { crate::web::serve_window(app, bind).await.map_err(|e| e.to_string()) }, Msg::Served)
+                    } else {
+                        crate::web::stop_window();
+                        Task::none()
+                    }
+                } else {
+                    Task::none()
+                };
                 self.app.save_settings(s.clone());
                 self.settings_base = s.clone();
                 self.job_jira = s.jira_for_jobs;
@@ -1742,7 +1762,7 @@ impl Gui {
                 crate::crew::dispatch(&self.app);
                 // New accounts got ids and folders: check their sign-in.
                 let checks = self.check_accounts();
-                return Task::batch([checks, Task::done(Msg::Toast("Settings saved".into()))]);
+                return Task::batch([checks, serve, Task::done(Msg::Toast("Settings saved".into()))]);
             }
             Msg::LeaveSettings(save) => {
                 if save {
@@ -2494,6 +2514,19 @@ impl Gui {
                         Err(e) => format!("Could not get the extension: {e}"),
                     })
                 });
+            }
+            Msg::Served(r) => {
+                let msg = match r {
+                    Ok(at) => format!("The web app is served on {at}"),
+                    Err(e) => format!("Cannot serve the web app: {e}"),
+                };
+                return Task::done(Msg::Toast(msg));
+            }
+            Msg::CopyWebToken => {
+                return match crate::web::token(&self.app.data) {
+                    Ok(t) => iced::clipboard::write(t).chain(Task::done(Msg::Toast("Token copied: sign in with it in the browser.".into()))),
+                    Err(e) => Task::done(Msg::Toast(e.to_string())),
+                };
             }
             Msg::CopyExtToken => {
                 return match crate::web::token(&self.app.data) {

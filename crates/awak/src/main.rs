@@ -520,8 +520,19 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
+            // Settings → General: the web app from this window too.
+            let s = app.settings();
+            if s.serve_web {
+                let a = app.clone();
+                rt.spawn(async move {
+                    if let Err(e) = web::serve_window(a, s.serve_bind).await {
+                        tracing::warn!("web app from the window: {e:#}");
+                    }
+                });
+            }
             let socket = app.socket.clone();
             let res = gui::run(app);
+            web::stop_window();
             let _ = std::fs::remove_file(socket);
             res.map_err(|e| anyhow::anyhow!("{e}"))
         }

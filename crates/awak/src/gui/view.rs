@@ -2380,6 +2380,34 @@ impl Gui {
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }
 
+    /// Settings → General: the web app from this window, for the phone,
+    /// the tablet and other computers, on the same chats.
+    fn web_section(&self) -> Element<'_, Msg> {
+        use super::SettingsField as F;
+        let s = &self.settings;
+        let (serving, error) = crate::web::window_status();
+        let status = match (&serving, &error) {
+            (Some(at), _) => text(format!("Serving on {}", at.split(',').map(|a| format!("http://{}", a.trim())).collect::<Vec<_>>().join(", "))).size(12.5).color(GREEN),
+            (None, Some(e)) if s.serve_web => text(format!("Not serving: {e}")).size(12.5).color(RED),
+            _ => muted("Off").size(12.5),
+        };
+        column![
+            column![text("Web app").font(BOLD).size(16), muted("Use awak from your phone, tablet or another computer while this window runs: the same chats, crew and reviews.").size(12.5)].spacing(2),
+            iced::widget::checkbox(s.serve_web).label("Also serve the web app from this window").on_toggle(|v| Msg::SetField(F::ServeWeb(v))).text_size(14),
+            row![
+                muted("Listen on").size(13),
+                text_input("127.0.0.1:3200", &s.serve_bind).on_input(|v| Msg::SetField(F::ServeBind(v))).size(14).width(260).style(input_style),
+                small("Copy token", "ghost", Msg::CopyWebToken),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            muted("127.0.0.1 is this computer only. Add a private address (a VPN, your home network) to reach it from other devices; comma separated. Sign in with the token. Starts when you Save.").size(12),
+            status,
+        ]
+        .spacing(8)
+        .into()
+    }
+
     fn settings_view(&self) -> Element<'_, Msg> {
         use super::SettingsField as F;
         let s = &self.settings;
@@ -2444,7 +2472,7 @@ impl Gui {
             "accounts" => col.push(self.accounts_section()),
             "speed" | "chat" | "jira" | "backup" => col.push(self.speed_section(self.settings_tab)),
             "plugins" => col.push(self.plugins_settings()),
-            _ => col.push(sidebar).push(rule::horizontal(1)).push(crew),
+            _ => col.push(sidebar).push(rule::horizontal(1)).push(crew).push(rule::horizontal(1)).push(self.web_section()),
         };
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));

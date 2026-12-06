@@ -160,6 +160,63 @@ pub fn write_private(p: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, p)
 }
 
+/// The web app served from the desktop window (Settings → General → Also
+/// serve the web app): the same as `awak serve`, on the window's data, so
+/// the phone and the desktop show the same chats. (address, stop)
+static WINDOW: std::sync::Mutex<Option<(String, tokio::sync::watch::Sender<bool>)>> = std::sync::Mutex::new(None);
+static WINDOW_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Starts serving the web app from the window on `bind` (addresses, comma
+/// separated), in place of one that runs. Returns where it listens.
+pub async fn serve_window(app: Shared, bind: String) -> anyhow::Result<String> {
+    stop_window();
+    let res = async {
+        let mut listeners = vec![];
+        for addr in bind.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+            listeners.push(tokio::net::TcpListener::bind(addr).await.map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e}"))?);
+        }
+        anyhow::ensure!(!listeners.is_empty(), "say which address to listen on, e.g. 127.0.0.1:3200");
+        let push = Arc::new(Push::load(&app.data, None)?);
+        let token = token(&app.data)?;
+        let router = router(Web { app: app.clone(), token: Arc::new(token), push: push.clone(), failures: Default::default() });
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        for tcp in listeners {
+            let (router, mut rx) = (router.clone(), rx.clone());
+            tokio::spawn(async move {
+                let _ = axum::serve(tcp, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.changed().await;
+                    })
+                    .await;
+            });
+        }
+        let notify = tokio::spawn(crate::push::run(app.clone(), push));
+        let mut done = rx;
+        tokio::spawn(async move {
+            let _ = done.changed().await;
+            notify.abort();
+        });
+        tracing::info!("awak {} serving the web app from the window on {bind}", crate::update::CURRENT);
+        *WINDOW.lock().unwrap() = Some((bind.clone(), tx));
+        anyhow::Ok(bind.clone())
+    }
+    .await;
+    *WINDOW_ERROR.lock().unwrap() = res.as_ref().err().map(|e| e.to_string());
+    res
+}
+
+/// Stops the web app served from the window, if it runs.
+pub fn stop_window() {
+    if let Some((_, tx)) = WINDOW.lock().unwrap().take() {
+        let _ = tx.send(true);
+    }
+}
+
+/// Where the window serves the web app, or why it could not.
+pub fn window_status() -> (Option<String>, Option<String>) {
+    (WINDOW.lock().unwrap().as_ref().map(|(b, _)| b.clone()), WINDOW_ERROR.lock().unwrap().clone())
+}
+
 /// The access token for the web app, made on first use.
 pub fn token(data: &FsPath) -> anyhow::Result<String> {
     let p = data.join("web-token");
@@ -1240,6 +1297,34 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The desktop window serves the web app on its own data, moves it to
+    /// a new address, and stops it.
+    #[tokio::test]
+    async fn the_window_serves_the_web_app_and_stops() {
+        let dir = crate::test_dir().join(format!("awak-window-web-{}", std::process::id()));
+        let app = Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let (a, b) = (free(), free());
+        let get = |addr: String| async move { reqwest::get(format!("http://{addr}/")).await.map(|r| r.status().as_u16()) };
+        assert_eq!(serve_window(app.clone(), a.clone()).await.unwrap(), a);
+        assert_eq!(get(a.clone()).await.unwrap(), 200, "the web app's page");
+        assert_eq!(window_status().0.as_deref(), Some(a.as_str()));
+        // A new address: the old one stops listening.
+        serve_window(app.clone(), b.clone()).await.unwrap();
+        assert_eq!(get(b.clone()).await.unwrap(), 200);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(get(a.clone()).await.is_err(), "the old address is closed");
+        // A taken address: an error that says so, and nothing serving.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let e = serve_window(app.clone(), taken.local_addr().unwrap().to_string()).await.unwrap_err();
+        assert!(e.to_string().contains("cannot listen on"), "{e}");
+        assert!(window_status().0.is_none() && window_status().1.is_some());
+        stop_window();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(get(b).await.is_err(), "stopped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const HOST: Option<&str> = Some("awak-app.ployin.dev");
 
