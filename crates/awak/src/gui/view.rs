@@ -2876,6 +2876,13 @@ impl Gui {
                 .style(panel(PANEL, BORDER))
         };
         let (used, saved) = (&r["used"], &r["saved"]);
+        // Dollars and savings are counted from the same day (awak 0.2.59, or
+        // the first check); token totals from the first run.
+        let since = r["compare"]["since"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| format!(" since {}", t.with_timezone(&chrono::Local).format("%-d %b")))
+            .unwrap_or_default();
         let line = |name: String, extra: String, tokens: String, dollars: String| {
             row![
                 text(name).size(13.5).width(Length::Fill),
@@ -2890,8 +2897,8 @@ impl Gui {
             row![small("‹ Back", "ghost", Msg::Back), text("Usage").font(BOLD).size(20), space().width(Length::Fill), small("Refresh", "ghost", Msg::UsageRefresh)].spacing(8).align_y(Alignment::Center),
             muted("awak runs Claude on your plan. The dollars show what the same tokens would cost through the API, to compare.").size(13),
             row![
-                tile("Used", k(&used["tokens"]), format!("tokens · {} at API prices", usd(&used["usd"])), false),
-                tile("Saved by awak", k(&saved["tokens"]), format!("tokens · {} at API prices", usd(&saved["usd"])), true),
+                tile("Used", usd(&used["usd"]), format!("at API prices{since} · {} tokens all time", k(&used["tokens"])), false),
+                tile("Saved by awak", usd(&saved["usd"]), format!("at API prices{since} · {} tokens", k(&saved["tokens"])), true),
                 tile("Checks without AI", saved["checks"].as_u64().unwrap_or(0).to_string(), "Claude turns not needed".into(), false),
             ]
             .spacing(10),
@@ -2899,14 +2906,15 @@ impl Gui {
         .spacing(12)
         .max_width(820);
         // The same work in bare Claude CLI sessions: what awak used plus
-        // every turn it saved.
+        // every turn it saved, in dollars (counted over the same time).
         let cmp = &r["compare"];
-        let (cli, mine) = (cmp["cli_tokens"].as_u64().unwrap_or(0), cmp["awak_tokens"].as_u64().unwrap_or(0));
-        if cli > 0 {
-            let bar = |label: &'static str, tokens: u64, dollars: String, color: Color| {
-                let part = ((tokens as f64 / cli as f64) * 1000.0).round().max(1.0) as u16;
+        let money = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
+        let (cli, mine) = (money(&cmp["cli_usd"]), money(&cmp["awak_usd"]));
+        if cli > 0.0 {
+            let bar = |label: &'static str, dollars: f64, color: Color| {
+                let part = ((dollars / cli) * 1000.0).round().max(1.0) as u16;
                 column![
-                    row![text(label).size(13.5), space().width(Length::Fill), muted(format!("{} tokens · {dollars}", crate::savings::k_tokens(tokens))).size(13)],
+                    row![text(label).size(13.5), space().width(Length::Fill), muted(format!("{} at API prices", usd(&serde_json::json!(dollars)))).size(13)],
                     row![
                         container(space().height(12)).width(Length::FillPortion(part)).style(move |_| container::Style {
                             background: Some(color.into()),
@@ -2918,12 +2926,12 @@ impl Gui {
                 ]
                 .spacing(4)
             };
-            let less = 100.0 * (1.0 - mine as f64 / cli as f64);
-            col = col.push(rule::horizontal(1)).push(text("Compared with the bare Claude CLI").font(BOLD).size(16)).push(
+            let less = 100.0 * (1.0 - mine / cli);
+            col = col.push(rule::horizontal(1)).push(text(format!("Compared with the bare Claude CLI{}", since)).font(BOLD).size(16)).push(
                 column![
-                    bar("Bare Claude CLI (estimated)", cli, usd(&cmp["cli_usd"]), MUTED),
-                    bar("awak", mine, usd(&cmp["awak_usd"]), ORANGE),
-                    muted(format!("{less:.0}% fewer tokens for the same work: what awak used, plus a Claude turn for every check it did without AI.")).size(12.5),
+                    bar("Bare Claude CLI (estimated)", cli, MUTED),
+                    bar("awak", mine, ORANGE),
+                    muted(format!("{less:.0}% less for the same work, at API prices: what awak used, plus a Claude turn for every check it did without AI.")).size(12.5),
                 ]
                 .spacing(10),
             );

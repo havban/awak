@@ -217,10 +217,13 @@ pub fn report(app: &Shared) -> Value {
             "kinds": kinds,
             "estimates": estimates,
         },
+        // In dollars: they are counted over the same time as the savings
+        // (from awak 0.2.59, or the first check), while the token totals
+        // go back to the first run; and dollars weigh tokens fairly (a
+        // cache read is a fraction of new input, output several times it).
         "compare": {
-            "cli_tokens": used.tokens() + saved_tokens,
+            "since": s.since,
             "cli_usd": used.usd + saved_usd,
-            "awak_tokens": used.tokens(),
             "awak_usd": used.usd,
         },
     })
@@ -245,7 +248,8 @@ mod tests {
         assert!((usd - 3.0 * crate::cost::wake_usd("", FLOOR)).abs() < 1e-9, "{usd}");
         assert_eq!(r["saved"]["kinds"][0]["label"], "Pull requests watched");
         assert_eq!(r["used"]["tokens"], 0);
-        assert_eq!(r["compare"]["cli_tokens"], 3 * FLOOR, "bare CLI = used + saved");
+        let cli_usd = r["compare"]["cli_usd"].as_f64().unwrap();
+        assert!((cli_usd - r["saved"]["usd"].as_f64().unwrap()).abs() < 1e-12, "bare CLI = used + saved, in dollars");
         // A search whose hits come from a 40 KB file and a 400 KB one: each
         // counted whole, the big one only up to what Read takes at once.
         let (small, big) = (dir.join("small.rs"), dir.join("big.log"));
@@ -256,7 +260,7 @@ mod tests {
         let r = report(&app);
         let e = &r["saved"]["estimates"];
         assert_eq!(e[0]["tokens"], 10_000 + READ_MAX - 1_000, "{e}");
-        assert_eq!(r["compare"]["cli_tokens"], 3 * FLOOR, "estimates stay out of the comparison");
+        assert!((r["compare"]["cli_usd"].as_f64().unwrap() - cli_usd).abs() < 1e-12, "estimates stay out of the comparison");
         // Thousands of chats: one pass, well under a frame.
         for i in 0..3000 {
             let w: crate::app::Workspace = serde_json::from_value(json!({

@@ -62,8 +62,12 @@ chat's prompt and tools. This is an estimate on the low side: once the cache
 has expired (after about 5 minutes), a real turn pays more than a cache read.
 
 **Compared with the bare Claude CLI** on the Usage page is what awak used plus
-everything it saved: the same work, done by sessions that check by asking
-Claude.
+everything it saved, in dollars at API prices: the same work, done by sessions
+that check by asking Claude. It is in dollars, not tokens, for two reasons:
+dollars and savings are counted over the same time (from awak 0.2.59, or the
+first check, as the page says), while the token totals go back to the first
+run; and dollars weigh tokens fairly, since a cache read costs a fraction of
+new input and output several times it.
 
 ### Other savings (estimates)
 

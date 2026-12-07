@@ -771,7 +771,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let k = |v: &Value| crate::savings::k_tokens(v.as_u64().unwrap_or(0));
             let usd = |v: &Value| format!("${:.2}", v.as_f64().unwrap_or(0.0));
             let u = &r["used"];
-            println!("Used: {} tokens ({} in, {} out, {} read from cache), {} at API prices", k(&u["tokens"]), k(&u["tokens_in"]), k(&u["tokens_out"]), k(&u["tokens_cached"]), usd(&u["usd"]));
+            // Dollars and savings are counted from the same day; tokens from the first run.
+            let since = r["compare"]["since"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| format!(" since {}", t.with_timezone(&chrono::Local).format("%-d %b"))).unwrap_or_default();
+            println!("Used: {} at API prices{since}; {} tokens all time ({} in, {} out, {} read from cache)", usd(&u["usd"]), k(&u["tokens"]), k(&u["tokens_in"]), k(&u["tokens_out"]), k(&u["tokens_cached"]));
+            let (cli, mine) = (r["compare"]["cli_usd"].as_f64().unwrap_or(0.0), r["compare"]["awak_usd"].as_f64().unwrap_or(0.0));
+            if cli > 0.0 {
+                println!("Compared with the bare Claude CLI{since}: ${mine:.2} with awak, about ${cli:.2} without ({:.0}% less, at API prices)", 100.0 * (1.0 - mine / cli));
+            }
             for c in r["crew"].as_array().into_iter().flatten() {
                 println!("  {:<16} {:>8} tokens  {:>9}", c["name"].as_str().unwrap_or(""), k(&c["tokens"]), usd(&c["usd"]));
             }

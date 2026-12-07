@@ -8,7 +8,7 @@
     used: Sum
     crew: (Sum & { name: string; active: boolean })[]
     jobs: (Sum & { title: string; crew: string; column: string })[]
-    compare: { cli_tokens: number; cli_usd: number; awak_tokens: number; awak_usd: number }
+    compare: { since: string | null; cli_usd: number; awak_usd: number }
     saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
   }
 
@@ -17,6 +17,9 @@
     r = (await run(api<Report>('POST', '/api/usage'))) ?? null
   }
   onMount(refresh)
+  // Dollars and savings are counted from the same day (awak 0.2.59, or the
+  // first check); token totals from the first run.
+  const since = $derived(r?.compare.since ? ` since ${new Date(r.compare.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : '')
   const usd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
 </script>
 
@@ -29,13 +32,13 @@
       <div class="totals">
         <section class="card total">
           <span class="muted small">Used</span>
-          <b class="big">{kTokens(r.used.tokens)}</b>
-          <span class="small">tokens · {usd(r.used.usd)} at API prices</span>
+          <b class="big">{usd(r.used.usd)}</b>
+          <span class="small">at API prices{since} · {kTokens(r.used.tokens)} tokens all time</span>
         </section>
         <section class="card total saved">
           <span class="muted small">Saved by awak</span>
-          <b class="big">{kTokens(r.saved.tokens)}</b>
-          <span class="small">tokens · {usd(r.saved.usd)} at API prices</span>
+          <b class="big">{usd(r.saved.usd)}</b>
+          <span class="small">at API prices{since} · {kTokens(r.saved.tokens)} tokens</span>
         </section>
         <section class="card total">
           <span class="muted small">Checks without AI</span>
@@ -44,12 +47,12 @@
         </section>
       </div>
 
-      {#if r.compare.cli_tokens > 0}
+      {#if r.compare.cli_usd > 0}
         <section class="card">
-          <h3>Compared with the bare Claude CLI</h3>
-          <div class="bar"><div class="row"><span class="grow">Bare Claude CLI (estimated)</span><span class="muted small">{kTokens(r.compare.cli_tokens)} tokens · {usd(r.compare.cli_usd)}</span></div><i class="fill cli" style="width:100%"></i></div>
-          <div class="bar"><div class="row"><span class="grow">awak</span><span class="muted small">{kTokens(r.compare.awak_tokens)} tokens · {usd(r.compare.awak_usd)}</span></div><i class="fill" style="width:{Math.max(1, (100 * r.compare.awak_tokens) / r.compare.cli_tokens)}%"></i></div>
-          <p class="muted small">{Math.round(100 * (1 - r.compare.awak_tokens / r.compare.cli_tokens))}% fewer tokens for the same work: what awak used, plus a Claude turn for every check it did without AI.</p>
+          <h3>Compared with the bare Claude CLI{since}</h3>
+          <div class="bar"><div class="row"><span class="grow">Bare Claude CLI (estimated)</span><span class="muted small">{usd(r.compare.cli_usd)} at API prices</span></div><i class="fill cli" style="width:100%"></i></div>
+          <div class="bar"><div class="row"><span class="grow">awak</span><span class="muted small">{usd(r.compare.awak_usd)} at API prices</span></div><i class="fill" style="width:{Math.max(1, (100 * r.compare.awak_usd) / r.compare.cli_usd)}%"></i></div>
+          <p class="muted small">{Math.round(100 * (1 - r.compare.awak_usd / r.compare.cli_usd))}% less for the same work, at API prices: what awak used, plus a Claude turn for every check it did without AI.</p>
         </section>
       {/if}
 
