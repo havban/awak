@@ -30,6 +30,7 @@ mod leak;
 mod ops;
 mod pagewatch;
 mod outputs;
+mod ownpr;
 mod plugins;
 mod posts;
 mod privacy;

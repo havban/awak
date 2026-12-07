@@ -396,6 +396,7 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
         let kind = if w.kind.as_deref() == Some("pr") { "pr" } else if teams { "teams" } else { "page" };
         crate::savings::avoided(app, &w.workspace, kind);
     }
+    let told_all = tell || waiting.is_empty();
     change(app, |list| {
         if let Some(x) = list.iter_mut().find(|x| x.id == id) {
             x.checking = false;
@@ -421,6 +422,11 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
             x.waiting = if tell { vec![] } else { waiting };
         }
     });
+    // A followed PR merged or closed, and told: its watches end.
+    if crate::ownpr::done(w, &now_lines) && told_all {
+        let thread = crate::ownpr::thread_name(&w.url);
+        remove(app, &w.workspace, |n| n == w.name || n == thread);
+    }
     crate::ops::refresh_watching(app, &w.workspace);
 }
 

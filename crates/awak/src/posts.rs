@@ -98,7 +98,12 @@ pub fn note_result(app: &Shared, block: &Value) {
     let failed = block["is_error"] == true || text.contains("not posted") || text.starts_with("background browser:");
     p.state = if failed { "failed".into() } else { "posted".into() };
     p.error = failed.then(|| crate::app::shorten(text.trim(), 300));
+    // A review asked for the user's own PR: followed up.
+    let sent = (!failed).then(|| p.clone());
     save(app, &list);
+    if let Some(p) = sent {
+        crate::ownpr::posted(app, &p);
+    }
 }
 
 #[cfg(test)]

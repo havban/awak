@@ -47,6 +47,29 @@ done. **×** takes a review off the list (its rounds still go in the daily
 log). Every round is kept in `reviews.json` in awak's data folder:
 `awak review list` shows them.
 
+## Your own pull requests, followed up
+
+When a chat opens a pull request (`gh pr create`), or asks for a review of
+one of your pull requests in Slack or Teams, awak follows it up by itself.
+It doesn't need the agent to run any command.
+
+- awak checks the PR with `gh` every 5 minutes, without AI. When reviewers
+  answer, the chat that opened or posted it gets the change and acts on it:
+  - **Changes asked for or review comments:** makes them, pushes, and replies
+    to each comment.
+  - **Questions:** answers them.
+  - **CI failing because of the PR:** fixes it.
+  - **Approved with checks passing:** tells you it's ready to merge.
+- **Asked in Teams:** awak also reads that thread and wakes the chat with
+  replies about the PR.
+- **Asked in Slack:** the chat reads the thread with the Slack connector each
+  time the PR changes.
+- **Merged or closed:** the chat tells you in one line and the watches end.
+- **Needs you:** anything that needs your decision goes to you as a
+  notification.
+
+Only PRs you wrote (as `gh` is signed in) and that are open are followed.
+
 ## Connecting Slack, Teams and Chrome
 
 Review chats post their verdict with whatever Claude can use on the
