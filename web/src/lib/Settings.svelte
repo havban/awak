@@ -305,7 +305,7 @@
       <h3>Slack and Teams</h3>
       <p class="muted small">Teams through the Chrome extension, Slack through its connector.</p>
       <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Read Teams with the Chrome extension', 'The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks to the awak on the same computer as that Chrome.')}</label>
-      <div class="row sub"><a class="small" href="https://awak.ployin.dev/awak-teams-extension.zip" download>Download the extension</a><span class="small muted">Unzip, then in Chrome: chrome://extensions → Developer mode → Load unpacked. Paste awak's token in its options.</span></div>
+      <div class="row sub"><a class="small" href="https://awak.sh/awak-teams-extension.zip" download>Download the extension</a><span class="small muted">Unzip, then in Chrome: chrome://extensions → Developer mode → Load unpacked. Paste awak's token in its options.</span></div>
       <label class="field sub">Extension folder <input bind:value={f.teams_extension_dir} placeholder={extDir || '~/Downloads/awak-teams-extension'} /></label>
       <div class="row sub"><button type="button" class="small" disabled={syncing} onclick={syncExt}>{syncing ? 'Syncing…' : 'Sync now'}</button><span class="small muted">Point Chrome's Load unpacked at this folder; awak keeps it up to date.{extDir ? ` Now: ${extDir}` : ''}</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>

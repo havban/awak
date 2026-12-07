@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs the latest awak: curl -fsSL https://awak.ployin.dev/install.sh | sh
+# Installs the latest awak: curl -fsSL https://awak.sh/install.sh | sh
 # Downloads the binary for this machine, checks its SHA-256, then runs
 # `awak install` (binary in ~/.local/bin, plus the app on macOS / a menu
 # entry on Linux).
 set -eu
-SITE=https://awak.ployin.dev
+SITE=https://awak.sh
 
 case "$(uname -s)" in
   Darwin)

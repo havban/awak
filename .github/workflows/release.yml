@@ -9,7 +9,7 @@
 #                   security checks (security.yml).
 # A tag builds only when every check passes.
 #   by hand       → the tests and the builds, no release.
-# The site (awak.ployin.dev) is deployed by hand afterwards:
+# The site (awak.sh) is deployed by hand afterwards:
 # deploy/site/build.sh <tag>.
 name: release
 on:

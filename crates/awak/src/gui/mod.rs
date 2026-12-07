@@ -367,7 +367,7 @@ pub enum Msg {
     SchedToggle(String),
     SchedDelete(String),
     SchedReset,
-    /// Result of a check on awak.ployin.dev (None: up to date or offline).
+    /// Result of a check on awak.sh (None: up to date or offline).
     UpdateChecked(Option<crate::update::Latest>),
     CheckUpdate,
     /// The "Check for updates" button: like CheckUpdate, but says so when

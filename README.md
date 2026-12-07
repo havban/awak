@@ -120,7 +120,7 @@ app through its control socket.
   Jira, backup. Ctrl/Cmd+, opens the page.
 - **Copy and select**: right-click a message for Copy text, Select text and
   Copy link; double-click a message to select its text.
-- **Updates itself** from https://awak.ployin.dev: an Update button appears
+- **Updates itself** from https://awak.sh: an Update button appears
   when a new version is out (`awak update` from a terminal).
 - Conversations resume (`--resume`) after Claude or awak restarts.
 - Keyboard: Alt+↑/↓ switch chat, Alt+U jump to the one that needs you,
@@ -204,10 +204,10 @@ for the answer. The CLI needs the app to be running.
 
 ## Install
 
-Website and downloads: https://awak.ployin.dev
+Website and downloads: https://awak.sh
 
 ```
-curl -fsSL https://awak.ployin.dev/install.sh | sh
+curl -fsSL https://awak.sh/install.sh | sh
 ```
 
 Each platform gets one self-contained binary: `awak-<version>-macos`
@@ -270,7 +270,7 @@ update feed (needs the `ployin` CLI, logged in):
 deploy/site/build.sh v0.2.4
 ```
 
-It lays out https://awak.ployin.dev (page, `install.sh`, `latest.json`,
+It lays out https://awak.sh (page, `install.sh`, `latest.json`,
 `v<version>/` binaries and `SHA256SUMS`) and deploys it as the Ployin
 project `awak`. Running apps see the new version within 6 hours, or at
 their next start.

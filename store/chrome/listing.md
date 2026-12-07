@@ -6,7 +6,7 @@ The images are in this folder.
 ## Package
 
 Upload `awak-teams-extension.zip` from the latest awak release
-(https://awak.ployin.dev/awak-teams-extension.zip, or the GitHub release). It is
+(https://awak.sh/awak-teams-extension.zip, or the GitHub release). It is
 the `crates/awak/extension` folder, zipped by the release workflow.
 
 ## Store listing
@@ -39,7 +39,7 @@ Private by design:
 
 Setup: in awak, open Settings → Slack and Teams, copy the token, paste it in this extension's options, and Save.
 
-Requires the awak desktop app (macOS or Linux): https://awak.ployin.dev
+Requires the awak desktop app (macOS or Linux): https://awak.sh
 
 awak for Teams is not made by, endorsed by or affiliated with Microsoft. Microsoft Teams is a trademark of Microsoft.
 
@@ -48,7 +48,7 @@ awak for Teams is not made by, endorsed by or affiliated with Microsoft. Microso
 - Screenshots (1280×800): `screenshot-1-settings.png`, `screenshot-2-connect.png`, `screenshot-3-replies.png`
 - Small promo tile (440×280): `promo-tile-440x280.png`
 
-**Official URL / homepage:** https://awak.ployin.dev
+**Official URL / homepage:** https://awak.sh
 **Support URL:** https://github.com/havban/awak/issues
 
 ## Privacy practices
@@ -75,7 +75,7 @@ Certify all three:
 
 Data goes only to the awak app on the same computer (127.0.0.1), on the user's request.
 
-**Privacy policy URL:** https://awak.ployin.dev/privacy.html
+**Privacy policy URL:** https://awak.sh/privacy.html
 
 ## Distribution
 

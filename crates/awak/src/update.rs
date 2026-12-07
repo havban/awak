@@ -1,4 +1,4 @@
-//! Self-update from https://awak.ployin.dev.
+//! Self-update from https://awak.sh.
 //!
 //! The site holds `latest.json` (`{"version", "url"}`) and, per release,
 //! `v<version>/` with one binary per platform and `SHA256SUMS`. An update
@@ -17,7 +17,7 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// `AWAK_UPDATE_URL` points at another site (tests, a mirror).
 pub fn site() -> String {
-    std::env::var("AWAK_UPDATE_URL").unwrap_or_else(|_| "https://awak.ployin.dev".into()).trim_end_matches('/').into()
+    std::env::var("AWAK_UPDATE_URL").unwrap_or_else(|_| "https://awak.sh".into()).trim_end_matches('/').into()
 }
 
 #[derive(Deserialize, Clone, Debug)]

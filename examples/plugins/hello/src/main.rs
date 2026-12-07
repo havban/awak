@@ -78,7 +78,7 @@ impl Plugin for Hello {
                 host.refresh_sidebar();
                 ActionResult::refresh()
             }
-            "docs" => ActionResult::open("https://awak.ployin.dev/docs/plugins/"),
+            "docs" => ActionResult::open("https://awak.sh/docs/plugins/"),
             _ => ActionResult::default(),
         }
     }

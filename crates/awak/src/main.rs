@@ -235,7 +235,7 @@ enum Cmd {
         #[arg(long)]
         no_app: bool,
     },
-    /// Update awak to the latest release from awak.ployin.dev.
+    /// Update awak to the latest release from awak.sh.
     Update {
         /// Only report whether an update is available.
         #[arg(long)]

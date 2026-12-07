@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the awak.ployin.dev site for a release and deploys it:
+# Builds the awak.sh site for a release and deploys it:
 #   deploy/site/build.sh v0.2.4            (needs gh and the ployin CLI;
 #                                          run inside the repository)
 #   deploy/site/build.sh v0.2.4 --no-deploy
@@ -31,6 +31,6 @@ for f in img/*.png; do
   h=$(sha256sum "$f" | cut -c1-10)
   sed -i "s|/$f\"|/$f?h=$h\"|g" "$OUT/index.html"
 done
-printf '{"version":"%s","url":"https://awak.ployin.dev/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
+printf '{"version":"%s","url":"https://awak.sh/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
 echo "built $OUT for v$VERSION"
 [ "${2:-}" = "--no-deploy" ] || "$PLOYIN" deploy "$OUT" --project awak
