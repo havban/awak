@@ -21,6 +21,35 @@ pub struct Schedule {
     pub next_run: Option<DateTime<Utc>>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Due, but held back since then (its chat busy): tried again each
+    /// minute, and the user told once it has been long.
+    #[serde(default)]
+    pub held_since: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub held_told: bool,
+}
+
+/// Held back this long: the user is told.
+const HELD_TELL: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
+
+/// Why a check cannot go to its chat now (None: it can). A chat waiting
+/// for a message (`awak wait`) is free: the check may be that message.
+fn held(app: &Shared, s: &Schedule) -> Option<&'static str> {
+    if !(s.name == crate::review::INBOX_SCHEDULE || s.name == crate::review::SLACK_SCHEDULE || s.name.starts_with(crate::ops::WATCH)) {
+        return None;
+    }
+    let w = app.get(&s.workspace)?;
+    if w.status == crate::app::Status::Waiting {
+        Some("waiting for your answer")
+    } else if w.busy() {
+        Some("busy with a turn")
+    } else if !w.pending.is_empty() {
+        Some("busy with queued messages")
+    } else if app.is_limited(w.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT)) {
+        Some("at its usage limit")
+    } else {
+        None
+    }
 }
 
 pub fn parse(expr: &str) -> anyhow::Result<Cron> {
@@ -73,15 +102,28 @@ pub async fn run(app: Shared) {
             continue;
         }
         for s in due {
-            // Still checking from last time: this check is skipped, not queued.
-            // At its account's usage limit: skipped too, not piled up.
-            if (s.name == crate::review::INBOX_SCHEDULE || s.name == crate::review::SLACK_SCHEDULE || s.name.starts_with(crate::ops::WATCH))
-                && app.get(&s.workspace).is_some_and(|w| {
-                    matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting)
-                        || !w.pending.is_empty()
-                        || app.is_limited(w.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
-                })
-            {
+            // Its chat is busy (still checking from last time, a turn, waiting
+            // for the user, at its usage limit): not queued, but tried again
+            // in a minute rather than at the next due time, and said why.
+            if let Some(why) = held(&app, &s) {
+                let mut tell = None;
+                for x in app.schedules.lock().unwrap().iter_mut().filter(|x| x.id == s.id) {
+                    x.next_run = Some(now + chrono::TimeDelta::minutes(1));
+                    x.last_error = Some(format!("held: its chat is {why}"));
+                    let since = *x.held_since.get_or_insert(now);
+                    if !x.held_told && now - since > HELD_TELL && why != "at its usage limit" {
+                        x.held_told = true;
+                        tell = Some(since);
+                    }
+                }
+                if let Some(since) = tell {
+                    let chat = app.get(&s.workspace).map(|w| w.name).unwrap_or_default();
+                    app.notify_urgent(
+                        Some(&s.workspace),
+                        format!("{} is held back", s.name),
+                        format!("{chat} has been {why} since {}; the check runs as soon as it is free.", since.with_timezone(&Local).format("%H:%M")),
+                    );
+                }
                 continue;
             }
             // A timed watch wakes Claude every time (tokens): what can be
@@ -92,7 +134,11 @@ pub async fn run(app: Shared) {
             if let Some(e) = &err {
                 tracing::warn!("schedule {}: {e}", s.name);
             }
-            app.schedules.lock().unwrap().iter_mut().filter(|x| x.id == s.id).for_each(|x| x.last_error = err.clone());
+            app.schedules.lock().unwrap().iter_mut().filter(|x| x.id == s.id).for_each(|x| {
+                x.last_error = err.clone();
+                x.held_since = None;
+                x.held_told = false;
+            });
             crate::ops::refresh_watching(&app, &s.workspace);
         }
         app.save_schedules();
@@ -103,9 +149,39 @@ pub async fn run(app: Shared) {
 mod tests {
     use super::*;
 
+    /// The inbox ran `awak wait` and shows as working ("Waiting for …"):
+    /// its Slack check and watches still go to it (they are what it waits
+    /// for); in a turn, or waiting for the user, they are held.
+    #[test]
+    fn a_chat_waiting_for_a_message_still_gets_its_checks() {
+        let dir = crate::test_dir().join(format!("awak-sched-held-{}", std::process::id()));
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let w: crate::app::Workspace = serde_json::from_value(serde_json::json!({
+            "id": "in1", "name": "inbox", "cwd": "/tmp", "kind": "terminal", "permission_mode": "auto",
+            "status": "working", "created_at": Utc::now(), "updated_at": Utc::now(), "waiting_for": "the review watch"
+        }))
+        .unwrap();
+        app.workspaces.lock().unwrap().push(w);
+        let check = Schedule { id: "s".into(), name: crate::review::SLACK_SCHEDULE.into(), cron: "*/5 * * * *".into(), workspace: "in1".into(), prompt: "check".into(), enabled: true, last_run: None, next_run: None, last_error: None, held_since: None, held_told: false };
+        assert_eq!(held(&app, &check), None, "waiting for a message: free");
+        app.update("in1", |w| w.waiting_for = None);
+        assert_eq!(held(&app, &check), Some("busy with a turn"));
+        app.update("in1", |w| w.status = crate::app::Status::Waiting);
+        assert_eq!(held(&app, &check), Some("waiting for your answer"));
+        // A prompt (typed on the phone) ends the wait, so the turn's end
+        // is the end and the chat goes idle.
+        app.update("in1", |w| {
+            w.status = crate::app::Status::Idle;
+            w.waiting_for = Some("x".into());
+        });
+        crate::ops::hook(&app, "in1", "prompt", &serde_json::json!({"prompt": "check slack"})).unwrap();
+        assert_eq!(app.get("in1").unwrap().waiting_for, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_timed_watch_is_told_to_watch_without_ai() {
-        let s = |name: &str| Schedule { id: "a".into(), name: name.into(), cron: "*/10 * * * *".into(), workspace: "w".into(), prompt: "Check PR #7".into(), enabled: true, last_run: None, next_run: None, last_error: None };
+        let s = |name: &str| Schedule { id: "a".into(), name: name.into(), cron: "*/10 * * * *".into(), workspace: "w".into(), prompt: "Check PR #7".into(), enabled: true, last_run: None, next_run: None, last_error: None, held_since: None, held_told: false };
         let watch = prompt_of(&s("watch: Check PR #7"));
         assert!(watch.starts_with("Check PR #7") && watch.contains("awak watch --pr") && watch.contains("awak watch --page") && watch.contains("never tabs"));
         assert_eq!(prompt_of(&s("morning check")), "Check PR #7", "the user's own schedules as they are");

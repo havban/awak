@@ -249,7 +249,12 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
             let (a, w2, b) = (app.clone(), w.clone(), body.clone());
             tokio::task::spawn_blocking(move || term::send(&a, &w2, &b)).await??;
             app.record(&w.id, json!({"type": "awak_user", "text": body, "from": from}));
-            app.update(&w.id, |w| w.status = Status::Working);
+            // The message it waited for (`awak wait`) came: no longer waiting,
+            // so this turn's end is the end (as chat::send does for chats).
+            app.update(&w.id, |w| {
+                w.status = Status::Working;
+                w.waiting_for = None;
+            });
         }
     }
     // The user asked the Concierge (the inbox): a word at once, from awak
@@ -685,9 +690,12 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
                     app.record(&w.id, json!({"type": "awak_user", "text": t}));
                 }
             }
+            // A new prompt (typed on the phone, or sent): whatever it waited
+            // for (`awak wait`) is over.
             app.update(&w.id, |w| {
                 w.status = Status::Working;
                 w.activity.clear();
+                w.waiting_for = None;
             });
         }
         "tool" => {
@@ -884,6 +892,8 @@ pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> any
         enabled: true,
         last_run: None,
         last_error: None,
+        held_since: None,
+        held_told: false,
     };
     let next = sched.next_run;
     {

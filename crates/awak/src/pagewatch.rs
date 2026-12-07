@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::app::{Shared, Status};
+use crate::app::Shared;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PageWatch {
@@ -280,7 +280,7 @@ async fn look(app: &Shared, w: &PageWatch) {
     let mut waiting = w.waiting.clone();
     waiting.extend(fresh);
     let free = app.get(&w.workspace).is_some_and(|x| {
-        !matches!(x.status, Status::Working | Status::Waiting) && x.pending.is_empty() && x.moving_to.is_none() && !app.is_limited(x.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
+        !x.busy() && x.pending.is_empty() && x.moving_to.is_none() && !app.is_limited(x.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
     });
     let tell = free && !waiting.is_empty();
     let chat = app.get(&w.workspace).map(|x| x.name).unwrap_or_default();

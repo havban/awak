@@ -2388,6 +2388,8 @@ impl Gui {
                     last_run: None,
                     next_run: None,
                     last_error: None,
+                    held_since: None,
+                    held_told: false,
                 };
                 match ops::save_schedule(&self.app, s) {
                     Ok(_) => self.sched = SchedForm::blank(self.sched.ws.clone()),

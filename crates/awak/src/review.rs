@@ -487,7 +487,7 @@ pub async fn check(app: &Shared) {
         let new = replies(&pr, r.replies_seen.unwrap_or(r.updated_at));
         if let (Some(last), Some(ws)) = (new.iter().map(|x| x.0).max(), r.workspace.as_deref()) {
             let free = app.get(ws).is_some_and(|w| {
-                !matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting) && w.pending.is_empty() && w.moving_to.is_none()
+                !w.busy() && w.pending.is_empty() && w.moving_to.is_none()
             });
             if free {
                 update(app, &r.url, |x| x.replies_seen = Some(last));
@@ -1084,6 +1084,8 @@ fn set_schedule(app: &Shared, name: &str, ws: &str, cron: String, prompt: String
         enabled: true,
         last_run: existing.as_ref().and_then(|x| x.last_run),
         last_error: None,
+        held_since: None,
+        held_told: false,
     };
     {
         let mut list = app.schedules.lock().unwrap();

@@ -391,6 +391,15 @@ pub struct Settings {
     pub background_browser: bool,
 }
 
+impl Workspace {
+    /// In a turn now, or waiting for the user: a message for it has to
+    /// wait. One waiting for something that will message it (`awak wait`)
+    /// is not busy: that message is what it waits for.
+    pub fn busy(&self) -> bool {
+        (self.status == Status::Working && self.waiting_for.is_none()) || self.status == Status::Waiting
+    }
+}
+
 /// The sidebar's sections: key and name, in their default order.
 pub const SIDEBAR_SECTIONS: [(&str, &str); 4] = [("crew", "Crew"), ("reviews", "Reviews"), ("replies", "Replies"), ("chats", "Concierge and review log")];
 
