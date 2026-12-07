@@ -37,10 +37,12 @@
   let testing = $state(false)
   function conn(name: string, watch: string): { cls: string; tip: string } {
     if (!s.settings?.background_browser) return { cls: 'c-off', tip: 'The background browser is off (Settings): Slack and Teams are not read.' }
-    const w = s.watches.find((x) => x.name === watch && x.last)
-    const fromWatch = w ? { ok: !w.problem, why: w.problem ?? '', at: Date.parse(w.last!) } : null
+    // Only a look since awak started counts: until then it is connecting.
+    const w = s.watches.find((x) => x.name === watch)
+    const fromWatch = w && w.fresh && w.last && !w.retrying ? { ok: !w.problem, why: w.problem ?? '', at: Date.parse(w.last) } : null
     const t = tested[name]
     const k = t && fromWatch ? (t.at >= fromWatch.at ? t : fromWatch) : t ?? fromWatch
+    if (!k && w) return { cls: 'c-wait', tip: `${name}: connecting…` }
     if (!k) return { cls: 'c-off', tip: `${name}: not checked yet. Test checks it now.` }
     return k.ok ? { cls: 'c-ok', tip: `${name} is signed in.` } : { cls: 'c-bad', tip: `${name}: ${k.why}. Check the awak for Teams extension in Chrome (its pinned Teams tab is signed in, its token pasted).` }
   }
@@ -485,6 +487,7 @@
   .conns .conn i { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
   .conns .conn.c-ok i { background: var(--green); }
   .conns .conn.c-bad i { background: var(--red, #e06c6c); }
+  .conns .conn.c-wait i { background: var(--amber, #e8a15c); }
   .watchline { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px 30px; font-size: 11.5px; }
   .watchline.checking { color: var(--green); }
   .watchline.waiting { color: var(--blue, #7fb5ff); }

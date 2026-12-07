@@ -78,11 +78,28 @@
     backingUp = false
     if (f) toast({ ws: null, title: 'Backed up', body: f })
   }
+  // The extension's folder (where awak keeps it up to date).
+  let extDir = $state('')
+  let syncing = $state(false)
+  async function extFolder() {
+    const r = await api<{ dir: string }>('POST', '/api/extension/folder', {}).catch(() => null)
+    if (r) extDir = r.dir
+  }
+  async function syncExt() {
+    syncing = true
+    const r = await run(api<{ dir: string; version: string }>('POST', '/api/extension/sync', {}))
+    syncing = false
+    if (r) {
+      extDir = r.dir
+      toast({ ws: null, title: 'Teams extension', body: `Version ${r.version} written to ${r.dir}. In chrome://extensions, click reload on it if Chrome has it loaded.` })
+    }
+  }
   let pushOn = $state(false)
   let pushBusy = $state(false)
   const why = push.blocker()
 
   onMount(async () => {
+    extFolder()
     pushOn = !!(await push.current().catch(() => null))
   })
 
@@ -97,6 +114,7 @@
       s.settings = r
       f = { ...r }
       base = JSON.stringify(f)
+      extFolder()
       saved = true
       setTimeout(() => (saved = false), 2000)
     }
@@ -288,6 +306,8 @@
       <p class="muted small">Teams through the Chrome extension, Slack through its connector.</p>
       <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Read Teams with the Chrome extension', 'The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks to the awak on the same computer as that Chrome.')}</label>
       <div class="row sub"><a class="small" href="https://awak.ployin.dev/awak-teams-extension.zip" download>Download the extension</a><span class="small muted">Unzip, then in Chrome: chrome://extensions → Developer mode → Load unpacked. Paste awak's token in its options.</span></div>
+      <label class="field sub">Extension folder <input bind:value={f.teams_extension_dir} placeholder={extDir || '~/Downloads/awak-teams-extension'} /></label>
+      <div class="row sub"><button type="button" class="small" disabled={syncing} onclick={syncExt}>{syncing ? 'Syncing…' : 'Sync now'}</button><span class="small muted">Point Chrome's Load unpacked at this folder; awak keeps it up to date.{extDir ? ` Now: ${extDir}` : ''}</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
       <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
       <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>

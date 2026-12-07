@@ -8,10 +8,7 @@
 <div id="box" hidden><div contenteditable="true" role="textbox" id="ed"></div><input type="file" id="file" hidden onchange="for (const f of this.files) { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📎 ' + f.name + ' (' + f.size + ' bytes)'; document.getElementById('box').prepend(c) }"><button data-tid="newMessageCommands-send" onclick="if(document.getElementById('ed').innerText.includes('DROPME'))return;const p=document.createElement('p');p.textContent='Me: '+document.getElementById('ed').innerText;document.getElementById('msgs').append(p);document.getElementById('ed').innerHTML=''">Send</button></div>
 </div>
 <aside id="feed" hidden>Lee mentioned you in Release thread: please review PR #540</aside>
-<script>
-// Where Teams keeps its sign-in for its message service (a stand-in).
-localStorage.setItem('ts.cache.skype', JSON.stringify({ skypeToken: 'eyJfake.token.sig', chatService: location.origin + '/api/chatsvc/emea' }))
-</script>
+<script>/*AUTH*/</script>
 <script>
 // "keys-only": an editor that takes only real keystrokes (no page script,
 // no paste), as Teams' can be.

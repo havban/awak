@@ -34,6 +34,8 @@ async function noSideScroll(page: Page, what: string) {
   check(!over, `${what}: no sideways scroll on a phone`)
 }
 
+// Last run's Teams error, saved: at launch it must show as connecting, not as that error.
+writeFileSync(join(data, 'pagewatches.json'), JSON.stringify([{ id: 'w1', workspace: 'inbox', name: 'Teams Activity', url: 'https://teams.microsoft.com/v2/', prompt: 'Handle it.', every: 5, next: null, seen: [], started: true, waiting: [], problem: 'Teams does not finish loading (last run)', last: '2026-12-01T10:00:00Z', checking: false }]))
 const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
 try {
   for (let i = 0; i < 50; i++) {
@@ -61,6 +63,8 @@ try {
     if (name === 'desktop') {
       check(await page.locator('.conns .conn', { hasText: 'Slack' }).count() > 0, 'Reviews: the Slack chip')
       check(await page.locator('.conns .conn', { hasText: 'Teams' }).count() > 0, 'Reviews: the Teams chip')
+      const chip = page.locator('.conns .conn', { hasText: 'Teams' }).first()
+      check((await chip.getAttribute('class'))!.includes('c-wait') && (await chip.getAttribute('title')) === 'Teams: connecting…', `Teams chip: connecting at launch, not last run's error (${await chip.getAttribute('class')}, ${await chip.getAttribute('title')})`)
       check(await page.locator('button', { hasText: 'Auto' }).count() > 0, 'Reviews: the Auto switch')
     }
 

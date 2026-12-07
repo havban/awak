@@ -154,7 +154,7 @@ fn older(have: &str, want: &str) -> bool {
 /// What to tell the user about an old extension.
 pub fn outdated_note() -> Option<String> {
     outdated().map(|(have, want)| {
-        format!("The awak for Teams extension in Chrome is out of date ({have}; this awak comes with {want}). In chrome://extensions, click reload on it (awak keeps the folder ~/Downloads/awak-teams-extension up to date), or load that folder if yours is elsewhere.")
+        format!("The awak for Teams extension in Chrome is out of date ({have}; this awak comes with {want}). In chrome://extensions, click reload on it (awak keeps the folder {} up to date), or load that folder if yours is elsewhere (or set yours in Settings → Slack and Teams → Extension folder).", folder())
     })
 }
 
@@ -165,7 +165,7 @@ pub fn connected() -> bool {
 
 /// Not heard from yet, but awak started only just: it is on its way.
 pub fn connecting() -> bool {
-    !connected() && EXT.seen.lock().unwrap().is_none() && STARTED.elapsed() < Duration::from_secs(90)
+    !connected() && EXT.seen.lock().unwrap().is_none() && STARTED.elapsed() < Duration::from_secs(180)
 }
 
 /// Gives the extension a job and waits for its answer: {ok, error?, title,
@@ -197,7 +197,7 @@ async fn ask_in(ext: &Ext, job: &mut Value, wait: Duration) -> anyhow::Result<Va
         let err = r["error"].as_str().unwrap_or("the extension could not do it");
         // A job an old extension does not know: say what to do.
         if err.starts_with("unknown job") {
-            bail!("{}", outdated_note().unwrap_or_else(|| "The awak for Teams extension in Chrome is out of date: reload it in chrome://extensions (awak keeps ~/Downloads/awak-teams-extension up to date).".into()));
+            bail!("{}", outdated_note().unwrap_or_else(|| format!("The awak for Teams extension in Chrome is out of date: reload it in chrome://extensions (awak keeps {} up to date).", folder())));
         }
         bail!("{err}");
     }
@@ -245,6 +245,13 @@ async fn next(State(web): State<Web>, h: HeaderMap) -> Response {
     // Older, and able to reload itself (1.0.5 on): once, it picks up the
     // newer files awak wrote to its folder.
     if first && !version.is_empty() && older(&version, &bundled()) {
+        // Its folder current first, so the reload picks up these files.
+        let dir = SYNCED.lock().unwrap().clone();
+        if let Some(d) = dir
+            && let Err(e) = sync(&d)
+        {
+            tracing::warn!("Teams extension folder {}: {e:#}", d.display());
+        }
         EXT.jobs.lock().unwrap().push_front(json!({"id": 0, "kind": "reload"}));
     }
     Json(next_in(&EXT).await).into_response()
@@ -265,14 +272,16 @@ fn router(token: String) -> Router {
 /// Listens for the extension on 127.0.0.1 (AWAK_EXT_PORT overrides the port).
 pub async fn serve(app: Shared) {
     std::sync::LazyLock::force(&STARTED);
-    // The folder Get the extension writes, kept current: an old extension
-    // loaded from it only needs a reload (newer ones reload themselves).
-    if let Some(home) = std::env::var_os("HOME") {
-        let dir = std::path::PathBuf::from(home).join("Downloads/awak-teams-extension");
-        let have = std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|m| m["version"].as_str().map(str::to_string));
-        if have.is_some_and(|v| v != bundled()) {
-            let _ = write_files(&app);
+    // The extension's folder, kept current: an old extension loaded from
+    // it only needs a reload (newer ones reload themselves).
+    match dir(&app) {
+        Ok(d) => {
+            if let Err(e) = sync(&d) {
+                tracing::warn!("Teams extension folder {}: {e:#}", d.display());
+            }
+            *SYNCED.lock().unwrap() = Some(d);
         }
+        Err(e) => tracing::warn!("Teams extension folder: {e:#}"),
     }
     let port = std::env::var("AWAK_EXT_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let token = match crate::web::token(&app.data) {
@@ -289,48 +298,116 @@ pub async fn serve(app: Shared) {
     }
 }
 
-/// Get the extension: the newest from awak's site (awak.ployin.dev), unzipped
-/// to ~/Downloads/awak-teams-extension; the copy built into awak if the
-/// site cannot be reached. Returns the folder and where it came from.
-pub async fn fetch_files(app: &Shared) -> anyhow::Result<(std::path::PathBuf, &'static str)> {
-    let site = crate::update::site();
-    let got = async {
-        let bytes = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?.get(format!("{site}/awak-teams-extension.zip")).send().await?.error_for_status()?.bytes().await?;
-        let dir = write_files(app)?;
-        // In awak's own data folder, not the shared temp folder: another
-        // user could plant a link or swap the zip there before unzip.
-        let zip = app.data.join("awak-teams-extension.zip.part");
-        crate::web::write_private(&zip, &bytes)?;
-        let out = tokio::process::Command::new("unzip").args(["-o", "-q"]).arg(&zip).arg("-d").arg(&dir).output().await?;
-        let _ = std::fs::remove_file(&zip);
-        if !out.status.success() || !dir.join("manifest.json").is_file() {
-            anyhow::bail!("unzip: {}", String::from_utf8_lossy(&out.stderr).trim());
+/// The folder awak keeps the extension in (for the notes and the reload).
+static SYNCED: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// That folder, for the user.
+fn folder() -> String {
+    SYNCED.lock().unwrap().as_ref().map_or_else(|| "~/Downloads/awak-teams-extension".into(), |d| d.display().to_string())
+}
+
+/// The folder awak writes the extension to and keeps up to date: the one
+/// set in Settings, else ~/Downloads/awak-teams-extension (Chrome's "Load
+/// unpacked" cannot easily reach ~/Library), else awak's data folder.
+pub fn dir(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    dir_from(app.settings().teams_extension_dir.as_deref(), home.as_deref(), &app.data)
+}
+
+/// dir(), from the setting, the home folder and awak's data folder.
+pub fn dir_from(set: Option<&str>, home: Option<&std::path::Path>, data: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    match set.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let p = std::path::PathBuf::from(match (s.strip_prefix('~'), home) {
+                (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", h.display()),
+                _ => crate::ops::expand(s),
+            });
+            if !p.is_absolute() {
+                bail!("the extension folder must be a full path (like ~/apps/awak-teams-extension), not {s}");
+            }
+            Ok(p)
         }
-        anyhow::Ok(dir)
-    }
-    .await;
-    match got {
-        Ok(dir) => Ok((dir, "awak.ployin.dev")),
-        Err(e) => {
-            tracing::warn!("extension from the site: {e:#}; the built-in copy instead");
-            Ok((write_files(app)?, "the copy built into awak"))
-        }
+        None => Ok(match home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()) {
+            Some(d) => d.join("awak-teams-extension"),
+            None => data.join("chrome-extension"),
+        }),
     }
 }
 
-/// Writes the extension's files to ~/Downloads/awak-teams-extension (Chrome's
-/// "Load unpacked" cannot easily reach ~/Library) and returns the folder.
-pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let dir = match home.map(|h| h.join("Downloads")).filter(|d| d.is_dir()) {
-        Some(d) => d.join("awak-teams-extension"),
-        None => app.data.join("chrome-extension"),
-    };
+/// The version of the extension in `dir`, if there is one.
+fn version_in(dir: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|m| m["version"].as_str().map(str::to_string))
+}
+
+/// Whether awak may write into `dir`: missing, empty, or awak's extension
+/// already. Someone else's files are never written over.
+pub fn ours(dir: &std::path::Path) -> anyhow::Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if !dir.is_dir() {
+        bail!("{} is a file, not a folder", dir.display());
+    }
+    let empty = std::fs::read_dir(dir)?.next().is_none();
+    let name = std::fs::read_to_string(dir.join("manifest.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|m| m["name"].as_str().map(str::to_string));
+    if !empty && name.as_deref() != Some("awak for Teams") {
+        bail!("{} has other files in it (not the awak for Teams extension): choose an empty folder, or the one Chrome loads the extension from", dir.display());
+    }
+    Ok(())
+}
+
+/// Writes the extension that comes with this awak into `dir`, each file
+/// whole (written aside, then renamed), so Chrome never reads half a file.
+fn write_into(dir: &std::path::Path) -> anyhow::Result<()> {
+    ours(dir)?;
     std::fs::create_dir_all(dir.join("icons"))?;
     for (name, body) in FILES {
-        std::fs::write(dir.join(name), body)?;
+        let to = dir.join(name);
+        let tmp = to.with_extension("awak-part");
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, &to)?;
     }
-    Ok(dir)
+    Ok(())
+}
+
+/// Rewrites `dir` when the extension there is older than this awak's;
+/// Some(version) when it did. A folder with none, or a newer one, is left
+/// alone.
+pub fn sync(dir: &std::path::Path) -> anyhow::Result<Option<String>> {
+    match version_in(dir) {
+        Some(v) if older(&v, &bundled()) => {
+            write_into(dir)?;
+            Ok(Some(bundled()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Sync now (and a newly chosen folder): this awak's extension written to
+/// its folder; the folder and the version written.
+pub fn sync_now(app: &Shared) -> anyhow::Result<(std::path::PathBuf, String)> {
+    let d = write_files(app)?;
+    Ok((d, bundled()))
+}
+
+/// After Settings were saved: a new extension folder is written at once.
+pub fn settings_saved(app: &Shared, before: &crate::app::Settings) -> Option<anyhow::Result<(std::path::PathBuf, String)>> {
+    (before.teams_extension_dir != app.settings().teams_extension_dir).then(|| sync_now(app))
+}
+
+/// Get the extension: the copy that comes with this awak (the version it
+/// talks to), written to its folder. Returns the folder and where it came
+/// from.
+pub async fn fetch_files(app: &Shared) -> anyhow::Result<(std::path::PathBuf, &'static str)> {
+    Ok((write_files(app)?, "the copy built into awak"))
+}
+
+/// Writes the extension's files to its folder (dir) and returns it.
+pub fn write_files(app: &Shared) -> anyhow::Result<std::path::PathBuf> {
+    let d = dir(app)?;
+    write_into(&d)?;
+    *SYNCED.lock().unwrap() = Some(d.clone());
+    Ok(d)
 }
 
 #[cfg(test)]
@@ -390,6 +467,50 @@ mod tests {
         assert!(older("1.0.4", "1.0.5") && older("1.0.9", "1.1.0"));
         assert!(!older("1.0.5", "1.0.5") && !older("1.1.0", "1.0.9"));
         assert!(!bundled().is_empty());
+    }
+
+    #[test]
+    fn the_extension_folder_is_chosen_and_kept_safe() {
+        let base = crate::test_dir().join(format!("awak-extdir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, data) = (base.join("home"), base.join("data"));
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        // Default, ~ and a full path; a relative one is refused.
+        assert_eq!(dir_from(None, Some(&home), &data).unwrap(), home.join("Downloads/awak-teams-extension"));
+        assert_eq!(dir_from(None, None, &data).unwrap(), data.join("chrome-extension"));
+        assert_eq!(dir_from(Some("~/apps/awak/ext"), Some(&home), &data).unwrap(), home.join("apps/awak/ext"));
+        assert_eq!(dir_from(Some("  "), Some(&home), &data).unwrap(), home.join("Downloads/awak-teams-extension"));
+        assert_eq!(dir_from(Some("/opt/ext"), Some(&home), &data).unwrap(), std::path::PathBuf::from("/opt/ext"));
+        assert!(dir_from(Some("apps/ext"), Some(&home), &data).is_err());
+        // Someone else's files: refused, and left as they were.
+        let foreign = base.join("foreign");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("notes.txt"), "mine").unwrap();
+        assert!(write_into(&foreign).unwrap_err().to_string().contains("other files"));
+        assert!(!foreign.join("manifest.json").exists());
+        // Another extension's manifest is not awak's either.
+        std::fs::write(foreign.join("manifest.json"), r#"{"name":"Other","version":"1.0"}"#).unwrap();
+        assert!(ours(&foreign).is_err());
+        // Empty or missing: written; then a matching folder is left alone,
+        // an older one rewritten.
+        let ext = base.join("ext");
+        assert_eq!(sync(&ext).unwrap(), None, "no extension there: nothing to sync");
+        write_into(&ext).unwrap();
+        assert_eq!(version_in(&ext).unwrap(), bundled());
+        assert!(std::fs::read_dir(&ext).unwrap().all(|e| !e.unwrap().path().to_string_lossy().ends_with("awak-part")));
+        assert_eq!(sync(&ext).unwrap(), None, "same version: left alone");
+        std::fs::write(ext.join("manifest.json"), r#"{"name":"awak for Teams","version":"1.0.1"}"#).unwrap();
+        assert_eq!(sync(&ext).unwrap(), Some(bundled()));
+        assert_eq!(version_in(&ext).unwrap(), bundled());
+        std::fs::write(ext.join("manifest.json"), r#"{"name":"awak for Teams","version":"99.0.0"}"#).unwrap();
+        assert_eq!(sync(&ext).unwrap(), None, "a newer one: not downgraded");
+        // The notes name the folder in use.
+        *SYNCED.lock().unwrap() = Some(home.join("apps/awak/ext"));
+        assert!(folder().ends_with("apps/awak/ext"));
+        *EXT.version.lock().unwrap() = Some("1.0.1".into());
+        assert!(outdated_note().unwrap().contains(&home.join("apps/awak/ext").display().to_string()));
+        *EXT.version.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! new lines to a chat, with what to do about them. Looking costs no
 //! tokens; Claude works only on what is new.
 
-use std::collections::HashSet;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -52,6 +52,35 @@ pub struct PageWatch {
     /// Being read right now.
     #[serde(default)]
     pub checking: bool,
+    /// Looked at since this launch: a result from before does not count
+    /// (in memory, never read back from the file).
+    #[serde(default, skip_deserializing)]
+    pub fresh: bool,
+    /// A Teams look failed while Teams was still connecting: tried again
+    /// shortly, no problem told yet (in memory).
+    #[serde(default, skip_deserializing)]
+    pub retrying: bool,
+}
+
+/// Since this launch, in memory: the watches looked at, those retrying, and
+/// each Teams watch's failed looks in a row past the grace.
+static LOOKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+static RETRYING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+static FAILS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+/// The header of what the extension read through Teams' message service.
+const SERVICE: &str = "(from Teams' message service";
+
+/// Failed Teams looks in a row (past the grace) before it is a problem.
+const FAILS_TO_TELL: u32 = 2;
+/// A Teams look that failed while connecting: tried again this soon.
+const RETRY_SECS: i64 = 60;
+
+/// Whether a failed Teams look is still within the grace: the first look
+/// since launch, or the extension not connected yet just after launch.
+fn grace(first: bool) -> bool {
+    // (Tests run no extension: its launch window would cover them all.)
+    first || (!cfg!(test) && crate::ext::connecting())
 }
 
 /// Where a chat's page watching stands (its dot: green, blue, red).
@@ -73,16 +102,24 @@ pub fn status_of(list: &[PageWatch], workspace: &str) -> Option<(String, Looking
         return None;
     }
     let hm = |t: DateTime<Utc>| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    let teams = |w: &PageWatch| w.kind.is_none() && crate::browser::is_teams(&w.url);
+    // Trying now wins over what went wrong before: it may be fine already.
+    if let Some(w) = mine.iter().find(|w| w.checking) {
+        if teams(w) && !w.fresh {
+            return Some(("Connecting to Teams…".into(), Looking::Checking));
+        }
+        return Some((format!("Checking {} now…", w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)), Looking::Checking));
+    }
     if let Some(p) = mine.iter().find_map(|w| w.problem.clone()) {
         return Some((crate::app::shorten(&p, 120), Looking::Problem));
+    }
+    if mine.iter().any(|w| w.retrying) {
+        return Some(("Connecting to Teams… (retrying)".into(), Looking::Waiting));
     }
     let names: Vec<&str> = mine.iter().map(|w| w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)).collect();
     let last = mine.iter().filter_map(|w| w.last).max();
     let next = mine.iter().filter_map(|w| w.next).min();
     let what = crate::app::shorten(&names.join(", "), 60);
-    if let Some(w) = mine.iter().find(|w| w.checking) {
-        return Some((format!("Checking {} now…", w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)), Looking::Checking));
-    }
     Some((
         match (last, next) {
             (Some(l), Some(n)) => format!("Watching {what} · next check {} (last {})", hm(n), hm(l)),
@@ -111,7 +148,13 @@ fn path(app: &Shared) -> std::path::PathBuf {
 }
 
 pub fn load(app: &Shared) -> Vec<PageWatch> {
-    std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut list: Vec<PageWatch> = std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let (looked, retrying) = (LOOKED.lock().unwrap(), RETRYING.lock().unwrap());
+    for w in &mut list {
+        w.fresh = looked.contains(&w.id);
+        w.retrying = retrying.contains(&w.id);
+    }
+    list
 }
 
 fn save(app: &Shared, list: &[PageWatch]) {
@@ -215,9 +258,23 @@ fn message(w: &PageWatch, new: &[String]) -> String {
 /// The Teams tab's holder while a watch reads it.
 const WATCHER: &str = "awak watch";
 
+/// At launch: a look cut short (awak quit during it) is not still going on;
+/// what went wrong last time is not known to be true now; Teams is looked
+/// at straight away.
+fn startup(app: &Shared) {
+    change(app, |list| {
+        for w in list.iter_mut() {
+            w.checking = false;
+            w.problem = None;
+            if w.kind.is_none() && crate::browser::is_teams(&w.url) {
+                w.next = None;
+            }
+        }
+    });
+}
+
 pub async fn run(app: Shared) {
-    // A look cut short (awak quit during it) is not still going on.
-    change(&app, |list| list.iter_mut().for_each(|w| w.checking = false));
+    startup(&app);
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
@@ -233,7 +290,6 @@ pub async fn run(app: Shared) {
 
 /// One look at a watched page.
 async fn look(app: &Shared, w: &PageWatch) {
-    let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
     let id = w.id.clone();
     change(app, |list| {
         if let Some(x) = list.iter_mut().find(|x| x.id == id) {
@@ -256,7 +312,16 @@ async fn look(app: &Shared, w: &PageWatch) {
     if teams {
         crate::ext::release(WATCHER);
     }
-    let problem = match &read {
+    judge(app, w, read, teams).await;
+}
+
+/// What a look found: what is new told (or kept), a problem told once, and
+/// when to look next.
+async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams: bool) {
+    let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
+    let id = w.id.clone();
+    let first = LOOKED.lock().unwrap().insert(id.clone());
+    let mut problem = match &read {
         Err(e) => Some(e.to_string()),
         Ok(t) if crate::browser::signed_out(t) => {
             // Where it ended up says why (a login page, an unsupported browser).
@@ -270,12 +335,39 @@ async fn look(app: &Shared, w: &PageWatch) {
         }
         Ok(_) => None,
     };
+    let failed = problem.is_some();
+    // Teams just after launch (the extension waking, its tab loading cold),
+    // or one failure on its own: tried again shortly, nothing told. A link
+    // Teams never gave is a problem straight away.
+    let mut retry = false;
+    if teams && crate::browser::made_up_teams_link(&w.url).is_none() {
+        let mut fails = FAILS.lock().unwrap();
+        if failed {
+            let n = if grace(first) { 0 } else { *fails.entry(id.clone()).and_modify(|n| *n += 1).or_insert(1) };
+            if n < FAILS_TO_TELL {
+                retry = true;
+                problem = None;
+            }
+        } else {
+            fails.remove(&id);
+        }
+    }
+    if retry {
+        RETRYING.lock().unwrap().insert(id.clone());
+    } else {
+        RETRYING.lock().unwrap().remove(&id);
+    }
     if problem.is_some() && problem != w.problem {
         app.notify_urgent(Some(&w.workspace), format!("Cannot watch {}", w.name), problem.clone().unwrap_or_default());
     }
-    let now_lines = read.ok().filter(|_| problem.is_none()).map(|t| lines(&t)).unwrap_or_default();
+    let now_lines = read.ok().filter(|_| !failed).map(|t| lines(&t)).unwrap_or_default();
     crate::browser::step(app, "Comparing with the last check…");
-    let fresh = if w.started { new_lines(&w.seen, &now_lines) } else { vec![] };
+    // Teams lines seen before its message service was read (page text, in
+    // another shape): this look learns them again rather than telling every
+    // item as new.
+    let relearn = teams && w.started && !now_lines.is_empty() && !w.seen.iter().any(|l| l.contains(SERVICE));
+    let started = w.started && !relearn;
+    let fresh = if started { new_lines(&w.seen, &now_lines) } else { vec![] };
     // Told when the chat is free; meanwhile what is new waits.
     let mut waiting = w.waiting.clone();
     waiting.extend(fresh);
@@ -287,7 +379,8 @@ async fn look(app: &Shared, w: &PageWatch) {
     let name = w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name);
     crate::browser::step(
         app,
-        match (&problem, waiting.len(), w.started) {
+        match (&problem, waiting.len(), started) {
+            _ if retry => "Connecting to Teams… (retrying)".to_string(),
             (Some(p), _, _) => crate::app::shorten(p, 120),
             (None, _, false) => format!("{name}: first look, {} lines learned", now_lines.len()),
             (None, 0, _) => format!("{name}: nothing new"),
@@ -299,16 +392,23 @@ async fn look(app: &Shared, w: &PageWatch) {
         tracing::warn!("page watch {}: {e:#}", w.name);
     }
     // Looked, and nothing to tell: a Claude turn saved.
-    if problem.is_none() && w.started && !tell {
+    if !failed && started && !tell {
         let kind = if w.kind.as_deref() == Some("pr") { "pr" } else if teams { "teams" } else { "page" };
         crate::savings::avoided(app, &w.workspace, kind);
     }
     change(app, |list| {
         if let Some(x) = list.iter_mut().find(|x| x.id == id) {
-            x.next = Some(next);
-            x.last = Some(Utc::now());
             x.checking = false;
-            x.problem = problem;
+            if retry {
+                x.next = Some(Utc::now() + chrono::Duration::seconds(RETRY_SECS));
+            } else {
+                x.next = Some(next);
+                x.last = Some(Utc::now());
+                x.problem = problem;
+            }
+            if relearn {
+                x.seen.clear();
+            }
             if !now_lines.is_empty() {
                 let mut seen = std::mem::take(&mut x.seen);
                 let new = new_lines(&seen, &now_lines);
@@ -428,7 +528,7 @@ mod tests {
         let w = |name: &str, checking: bool, problem: Option<&str>, last: bool| PageWatch {
             id: name.into(), workspace: "inbox".into(), name: name.into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
             prompt: String::new(), every: 5, next: Some(Utc::now() + chrono::Duration::minutes(5)), seen: vec![], started: true,
-            waiting: vec![], problem: problem.map(str::to_string), kind: None, last: last.then(Utc::now), checking,
+            waiting: vec![], problem: problem.map(str::to_string), kind: None, last: last.then(Utc::now), checking, fresh: true, retrying: false,
         };
         assert_eq!(status_of(&[], "inbox"), None);
         let (line, s) = status_of(&[w("Teams Activity", false, None, true), w("Slack Activity", false, None, true)], "inbox").unwrap();
@@ -436,14 +536,120 @@ mod tests {
         assert!(line.starts_with("Watching Teams Activity, Slack Activity · next check ") && line.contains("(last "), "{line}");
         let (line, s) = status_of(&[w("Teams Activity", true, None, true)], "inbox").unwrap();
         assert_eq!((line.as_str(), s), ("Checking Teams Activity now…", Looking::Checking));
+        // Checking wins over an old problem; the first look of a launch is "connecting".
+        let (line, s) = status_of(&[w("Teams Activity", true, Some("Teams does not finish loading"), true)], "inbox").unwrap();
+        assert_eq!((line.as_str(), s), ("Checking Teams Activity now…", Looking::Checking));
+        let mut cold = w("Teams Activity", true, Some("Teams does not finish loading"), false);
+        cold.fresh = false;
+        assert_eq!(status_of(&[cold], "inbox").unwrap(), ("Connecting to Teams…".to_string(), Looking::Checking));
         let (line, s) = status_of(&[w("Slack Activity", false, Some("Slack Activity is not signed in in the background browser"), true)], "inbox").unwrap();
         assert_eq!(s, Looking::Problem);
         assert!(line.contains("not signed in"));
     }
 
+    /// Just after launch Teams says "connecting", never last run's error;
+    /// a failed look is tried again quietly, and only failures in a row
+    /// past the grace are a problem, told once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn teams_is_connecting_until_it_really_failed() {
+        let dir = crate::test_dir().join(format!("awak-teamsgrace-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "true".into(), std::env::var("PATH").unwrap()).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("inbox".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        let id = format!("grace-{}", std::process::id());
+        set(&app, PageWatch {
+            id: id.clone(), workspace: w.id.clone(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
+            prompt: "Handle it.".into(), every: 5, next: Some(Utc::now() + chrono::Duration::minutes(5)), seen: vec!["Lee: hi".into()], started: true,
+            waiting: vec![], problem: Some("Teams does not finish loading (last run)".into()), kind: None, last: Some(Utc::now()), checking: false, fresh: false, retrying: false,
+        });
+        // Last run's error, saved: cleared at launch, and Teams is due now.
+        startup(&app);
+        let mine = || load(&app).into_iter().find(|x| x.id == id).unwrap();
+        assert!(mine().problem.is_none() && mine().next.is_none() && !mine().fresh, "{:?}", mine());
+        let mut bus = app.tx.subscribe();
+        let urgent = |bus: &mut tokio::sync::broadcast::Receiver<crate::app::Out>| {
+            let mut n = 0;
+            while let Ok(o) = bus.try_recv() {
+                if let crate::app::Out::Notify { urgent: true, .. } = o {
+                    n += 1;
+                }
+            }
+            n
+        };
+        let fail = || anyhow::anyhow!("the Teams tab did not answer");
+        // The first look of this launch fails: retried soon, nothing told.
+        judge(&app, &mine(), Err(fail()), true).await;
+        let x = mine();
+        assert!(x.problem.is_none() && x.retrying && x.fresh && x.next.is_some_and(|n| n < Utc::now() + chrono::Duration::seconds(90)), "{x:?}");
+        assert_eq!(status_of(&[x.clone()], &w.id).unwrap(), ("Connecting to Teams… (retrying)".to_string(), Looking::Waiting));
+        assert_eq!(urgent(&mut bus), 0, "no notification for a first failure");
+        // Past the grace: one failure alone is still retried.
+        judge(&app, &mine(), Err(fail()), true).await;
+        assert!(mine().problem.is_none() && mine().retrying && urgent(&mut bus) == 0, "{:?}", mine());
+        // Two in a row: a problem, told once.
+        judge(&app, &mine(), Err(fail()), true).await;
+        let x = mine();
+        assert!(x.problem.as_deref() == Some("the Teams tab did not answer") && !x.retrying, "{x:?}");
+        assert_eq!(status_of(&[x.clone()], &w.id).unwrap().1, Looking::Problem);
+        assert_eq!(urgent(&mut bus), 1);
+        // Trying again wins over the problem.
+        let mut c = x.clone();
+        c.checking = true;
+        assert_eq!(status_of(&[c], &w.id).unwrap(), ("Checking Teams Activity now…".to_string(), Looking::Checking));
+        // A good look clears it all.
+        judge(&app, &mine(), Ok("Activity | Microsoft Teams\nhttps://teams.microsoft.com/v2/\nLee: hi\nKim: done".into()), true).await;
+        let x = mine();
+        assert!(x.problem.is_none() && !x.retrying && x.fresh, "{x:?}");
+        assert!(!FAILS.lock().unwrap().contains_key(&id));
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Teams watch that saw only page text before: its first look through
+    /// the message service learns, and tells nothing as new.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn teams_lines_from_the_page_are_learned_again() {
+        let dir = crate::test_dir().join(format!("awak-relearn-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let got = dir.join("got.txt");
+        let claude = dir.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("inbox".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        let id = format!("relearn-{}", std::process::id());
+        set(&app, PageWatch {
+            id: id.clone(), workspace: w.id.clone(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
+            prompt: "Handle it.".into(), every: 5, next: None, seen: vec!["Lee mentioned you in Release thread".into(), "Almost there…".into()], started: true,
+            waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false,
+        });
+        let mine = || load(&app).into_iter().find(|x| x.id == id).unwrap();
+        let api = "Activity\nhttps://teams.microsoft.com/v2/\nActivity (from Teams' message service)\n2026-12-04T11:19:00Z Lee (mention) in ci-builds: review PR 241? — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/1?parentMessageId=1";
+        judge(&app, &mine(), Ok(api.into()), true).await;
+        let x = mine();
+        assert!(x.waiting.is_empty() && !x.seen.iter().any(|l| l.contains("Almost there")) && x.seen.iter().any(|l| l.contains("— link:")), "{x:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!got.exists(), "nothing told as new");
+        // From then on, a new item is new.
+        judge(&app, &mine(), Ok(format!("{api}\n2026-12-04T11:30:00Z Kim (reply) in ci-builds: done — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/2?parentMessageId=1")), true).await;
+        for _ in 0..50 {
+            if got.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let sent = std::fs::read_to_string(&got).unwrap_or_default();
+        assert!(sent.contains("Kim (reply)") && !sent.contains("Lee (mention)"), "{sent}");
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_message_has_the_lines_and_the_task() {
-        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false };
+        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false };
         let m = message(&w, &["Lee replied: PR 617 merged".into()]);
         assert!(m.contains("> Lee replied: PR 617 merged") && m.ends_with("Handle it.") && m.contains("without AI"));
     }

@@ -917,6 +917,9 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("a page is a web link (https://…)");
     }
+    if let Some(e) = crate::browser::made_up_teams_link(url) {
+        bail!(e);
+    }
     let every = every.max(2);
     crate::pagewatch::set(app, crate::pagewatch::PageWatch {
         id: crate::pagewatch::new_id(),
@@ -934,6 +937,8 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
         kind: None,
                 last: None,
                 checking: false,
+                fresh: false,
+                retrying: false,
     });
     Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
 }
@@ -962,6 +967,8 @@ pub fn watch_pr(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> a
         kind: Some("pr".into()),
         last: None,
                 checking: false,
+                fresh: false,
+                retrying: false,
     });
     Ok(format!("awak checks {canonical} every {every} minutes with gh, without AI, and wakes this chat only when something changed (state, commits, reviews, comments). End your turn now; `awak watch --stop` ends it."))
 }
@@ -1146,6 +1153,11 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
     }
     for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
         *f = f.trim().to_string();
+    }
+    // The extension's folder: absolute (after ~), and awak's or empty.
+    s.teams_extension_dir = s.teams_extension_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string);
+    if let Some(d) = &s.teams_extension_dir {
+        crate::ext::ours(&crate::ext::dir_from(Some(d), None, &app.data)?)?;
     }
     let mut seen = std::collections::HashSet::new();
     for a in s.accounts.iter_mut() {
