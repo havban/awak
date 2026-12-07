@@ -433,9 +433,12 @@ function target(link) {
 // the older skypetoken. A 401 moves on to the next one; when all are
 // refused they are read again once (Teams may have renewed them). Results
 // say {refused} or {transient} (busy, unreachable) on failure, and the
-// address that worked as {base}. Tokens never leave the page, and are
+// address that worked as {base}. A post carries `cmid` (one per job): after
+// an answer that does not say whether it was stored (5xx, no answer) the
+// conversation is read for it; {ambiguous} if that cannot tell. 403 is
+// {forbidden}: not allowed there, whatever the sign-in. Tokens never leave the page, and are
 // never returned or logged.
-async function chatsvc(op, conversation, text, prefer) {
+async function chatsvc(op, conversation, text, prefer, cmid) {
   const fetch = window.__awakFetch || window.fetch
   const now = Date.now() / 1000
   const look = () => {
@@ -496,16 +499,30 @@ async function chatsvc(op, conversation, text, prefer) {
           } else {
             const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
-            const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
-            r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body })
+            const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: cmid, imdisplayname: '' })
+            r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body }).catch(() => null)
+            // No answer, or a server error: it may have been stored all the
+            // same. Looked for in the conversation; posted again only when
+            // it is surely not there.
+            if (!r || r.status >= 500) {
+              last = r ? `HTTP ${r.status}` : `${base}: no answer`
+              const g = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages?view=msnp24Equivalent&pageSize=50`, { credentials: 'include', headers }).catch(() => null)
+              const j = g && g.ok ? await g.json().catch(() => null) : null
+              if (!j) return { ok: false, ambiguous: true, error: `${last}, and whether it was posted cannot be told` }
+              const m = (j.messages || []).find((x) => String(x.clientmessageid || '') === cmid)
+              if (m) return { ok: true, base, id: m.id || '' }
+              transient = true
+              continue
+            }
           }
           if (!r.ok) {
             last = `HTTP ${r.status}`
             // Not this credential: the next one, not the next address.
-            if (r.status === 401 || r.status === 403) {
+            if (r.status === 401) {
               refused = true
               break
             }
+            if (r.status === 403) return { ok: false, forbidden: true, error: 'not allowed in that conversation (HTTP 403)' }
             if (r.status === 429 || r.status >= 500) transient = true
             continue
           }
@@ -569,6 +586,8 @@ async function chatsvc(op, conversation, text, prefer) {
 // 60 s for a fresh one. Busy or unreachable: tried again after 2, 5 and
 // 15 s. All within `secs`.
 async function api(tab, op, conversation, text, secs = 150) {
+  // One id for this post, whatever is retried: Teams stores it once.
+  const cmid = String(Date.now()) + String(Math.floor(Math.random() * 1000))
   const until = Date.now() + secs * 1000
   const left = () => (until - Date.now()) / 1000
   let fresh = false
@@ -586,11 +605,15 @@ async function api(tab, op, conversation, text, secs = 150) {
       return { ok: false, error: "no current Teams sign-in in awak's Teams tab: sign in to Teams there" }
     }
     const { chatBase } = await chrome.storage.session.get('chatBase')
-    const r = (await inTab(tab.id, chatsvc, [op, conversation || '', text || '', chatBase || ''], 'MAIN').catch((e) => ({ ok: false, transient: true, error: String(e && e.message ? e.message : e) }))) || { ok: false, transient: true, error: 'the Teams tab did not answer' }
+    // The tab not answering: for a post, whether it went is not known.
+    const lost = (error) => (op === 'post' ? { ok: false, ambiguous: true, error } : { ok: false, transient: true, error })
+    const r = (await inTab(tab.id, chatsvc, [op, conversation || '', text || '', chatBase || '', cmid], 'MAIN').catch((e) => lost(String(e && e.message ? e.message : e)))) || lost('the Teams tab did not answer')
     if (r.ok) {
       if (r.base && r.base !== chatBase) await chrome.storage.session.set({ chatBase: r.base })
       return r
     }
+    if (r.forbidden) return { ok: false, final: true, error: `Teams says ${r.error}: awak's sign-in may not read or post there` }
+    if (r.ambiguous) return { ok: false, final: true, error: `Teams' message service ${r.error}. Do not post it again: read the conversation (browser_open) to see whether it arrived, and tell the user if it did not.` }
     if (r.refused) {
       if (!fresh && left() > 10) {
         await renew()
@@ -767,6 +790,8 @@ async function run(job) {
       }
       const r = await api(tab, 'post', where.conversation, job.text || '', 120)
       if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).` }
+      // Not allowed there, or perhaps posted already: never typed as well.
+      if (r && r.final) return { ok: false, error: r.error }
       await say(`Direct post did not work (${(r && r.error) || 'no answer'}); typing it instead.`)
     }
     await run({ kind: 'read', url: job.link })

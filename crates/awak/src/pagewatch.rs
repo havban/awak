@@ -68,6 +68,9 @@ static LOOKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default
 static RETRYING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 static FAILS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
 
+/// The header of what the extension read through Teams' message service.
+const SERVICE: &str = "(from Teams' message service";
+
 /// Failed Teams looks in a row (past the grace) before it is a problem.
 const FAILS_TO_TELL: u32 = 2;
 /// A Teams look that failed while connecting: tried again this soon.
@@ -359,7 +362,12 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
     }
     let now_lines = read.ok().filter(|_| !failed).map(|t| lines(&t)).unwrap_or_default();
     crate::browser::step(app, "Comparing with the last check…");
-    let fresh = if w.started { new_lines(&w.seen, &now_lines) } else { vec![] };
+    // Teams lines seen before its message service was read (page text, in
+    // another shape): this look learns them again rather than telling every
+    // item as new.
+    let relearn = teams && w.started && !now_lines.is_empty() && !w.seen.iter().any(|l| l.contains(SERVICE));
+    let started = w.started && !relearn;
+    let fresh = if started { new_lines(&w.seen, &now_lines) } else { vec![] };
     // Told when the chat is free; meanwhile what is new waits.
     let mut waiting = w.waiting.clone();
     waiting.extend(fresh);
@@ -371,7 +379,7 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
     let name = w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name);
     crate::browser::step(
         app,
-        match (&problem, waiting.len(), w.started) {
+        match (&problem, waiting.len(), started) {
             _ if retry => "Connecting to Teams… (retrying)".to_string(),
             (Some(p), _, _) => crate::app::shorten(p, 120),
             (None, _, false) => format!("{name}: first look, {} lines learned", now_lines.len()),
@@ -384,7 +392,7 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
         tracing::warn!("page watch {}: {e:#}", w.name);
     }
     // Looked, and nothing to tell: a Claude turn saved.
-    if !failed && w.started && !tell {
+    if !failed && started && !tell {
         let kind = if w.kind.as_deref() == Some("pr") { "pr" } else if teams { "teams" } else { "page" };
         crate::savings::avoided(app, &w.workspace, kind);
     }
@@ -397,6 +405,9 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
                 x.next = Some(next);
                 x.last = Some(Utc::now());
                 x.problem = problem;
+            }
+            if relearn {
+                x.seen.clear();
             }
             if !now_lines.is_empty() {
                 let mut seen = std::mem::take(&mut x.seen);
@@ -591,6 +602,47 @@ mod tests {
         let x = mine();
         assert!(x.problem.is_none() && !x.retrying && x.fresh, "{x:?}");
         assert!(!FAILS.lock().unwrap().contains_key(&id));
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Teams watch that saw only page text before: its first look through
+    /// the message service learns, and tells nothing as new.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn teams_lines_from_the_page_are_learned_again() {
+        let dir = crate::test_dir().join(format!("awak-relearn-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let got = dir.join("got.txt");
+        let claude = dir.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("inbox".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        let id = format!("relearn-{}", std::process::id());
+        set(&app, PageWatch {
+            id: id.clone(), workspace: w.id.clone(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
+            prompt: "Handle it.".into(), every: 5, next: None, seen: vec!["Lee mentioned you in Release thread".into(), "Almost there…".into()], started: true,
+            waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false,
+        });
+        let mine = || load(&app).into_iter().find(|x| x.id == id).unwrap();
+        let api = "Activity\nhttps://teams.microsoft.com/v2/\nActivity (from Teams' message service)\n2026-12-04T11:19:00Z Lee (mention) in ci-builds: review PR 241? — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/1?parentMessageId=1";
+        judge(&app, &mine(), Ok(api.into()), true).await;
+        let x = mine();
+        assert!(x.waiting.is_empty() && !x.seen.iter().any(|l| l.contains("Almost there")) && x.seen.iter().any(|l| l.contains("— link:")), "{x:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!got.exists(), "nothing told as new");
+        // From then on, a new item is new.
+        judge(&app, &mine(), Ok(format!("{api}\n2026-12-04T11:30:00Z Kim (reply) in ci-builds: done — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/2?parentMessageId=1")), true).await;
+        for _ in 0..50 {
+            if got.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let sent = std::fs::read_to_string(&got).unwrap_or_default();
+        assert!(sent.contains("Kim (reply)") && !sent.contains("Lee (mention)"), "{sent}");
         crate::chat::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -421,8 +421,9 @@ pub fn is_teams(url: &str) -> bool {
 }
 
 /// Why a Teams address is not one to open or watch: only Teams' home and
-/// the links Teams itself gives (a message's, a chat's, a channel's) say
-/// where to go; one put together from a name or a time leads nowhere.
+/// the links Teams itself gives (/l/…: a message's, chat's, channel's,
+/// meeting's, file's) say where to go; one put together from a name or a
+/// time leads nowhere. (Posting takes only message, chat and channel links.)
 pub fn made_up_teams_link(url: &str) -> Option<String> {
     if !is_teams(url) {
         return None;
@@ -431,7 +432,7 @@ pub fn made_up_teams_link(url: &str) -> Option<String> {
     let tail = rest.find('/').map_or("", |i| &rest[i..]);
     let path = tail.split(['?', '#']).next().unwrap_or("");
     let home = matches!(path, "" | "/" | "/v2" | "/v2/") && !tail.contains('#');
-    let link = ["/l/message/", "/l/chat/", "/l/channel/"].iter().any(|p| path.starts_with(p));
+    let link = path.starts_with("/l/") && path.len() > 3;
     (!home && !link).then(|| format!("not a Teams message, chat or channel link ({url}): use the link on the item's Activity line (awak lists each with its link), or ask the user for the message's \"Copy link\". Never build a link yourself."))
 }
 
@@ -684,6 +685,8 @@ mod tests {
             "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1796293294966?parentMessageId=1796293294966",
             "https://teams.microsoft.com/l/chat/19:lee_kim@unq.gbl.spaces/0",
             "https://teams.live.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g",
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%7d",
+            "https://teams.microsoft.com/l/team/19%3aabc%40thread.tacv2/conversations?groupId=g",
             "https://example.com/v2/#chat=anything",
         ] {
             assert!(made_up_teams_link(ok).is_none(), "{ok}");

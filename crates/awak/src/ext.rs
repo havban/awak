@@ -370,11 +370,12 @@ fn write_into(dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Rewrites `dir` when the extension there is another version than this
-/// awak's; Some(version) when it did. A folder with none is left alone.
+/// Rewrites `dir` when the extension there is older than this awak's;
+/// Some(version) when it did. A folder with none, or a newer one, is left
+/// alone.
 pub fn sync(dir: &std::path::Path) -> anyhow::Result<Option<String>> {
     match version_in(dir) {
-        Some(v) if v != bundled() => {
+        Some(v) if older(&v, &bundled()) => {
             write_into(dir)?;
             Ok(Some(bundled()))
         }
@@ -501,6 +502,8 @@ mod tests {
         std::fs::write(ext.join("manifest.json"), r#"{"name":"awak for Teams","version":"1.0.1"}"#).unwrap();
         assert_eq!(sync(&ext).unwrap(), Some(bundled()));
         assert_eq!(version_in(&ext).unwrap(), bundled());
+        std::fs::write(ext.join("manifest.json"), r#"{"name":"awak for Teams","version":"99.0.0"}"#).unwrap();
+        assert_eq!(sync(&ext).unwrap(), None, "a newer one: not downgraded");
         // The notes name the folder in use.
         *SYNCED.lock().unwrap() = Some(home.join("apps/awak/ext"));
         assert!(folder().ends_with("apps/awak/ext"));

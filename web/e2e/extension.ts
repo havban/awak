@@ -56,14 +56,19 @@ const teams = Bun.serve({
       }
       if (req.method === 'GET') {
         reads.push({ path, auth: bearer || skype })
+        // Where a post that got a 502 was stored all the same.
+        if (path.includes('flaky')) return Response.json({ messages: posts.filter((p) => p.path === path).map((p) => ({ id: '1796300000099', clientmessageid: p.body.clientmessageid, messagetype: 'RichText/Html', content: p.body.content })) })
         const m = (id: string, who: string, text: string) => ({ id, messagetype: 'RichText/Html', content: `<p>${text}</p>`, imdisplayname: who, originalarrivaltime: `2026-12-04T11:${id.slice(-2)}:00Z`, rootMessageId: '1796300000000' })
         // A thread: its replies (newest first, as the service sends them); its root on its own.
         if (path.endsWith('/conversations/19:ci@thread.tacv2;messageid=1796300000000/messages')) return Response.json({ messages: [m('1796300000012', 'Kim', 'Second reply'), m('1796300000011', 'Budi', 'First reply')] })
         if (path.endsWith('/conversations/19:ci@thread.tacv2/messages/1796300000000')) return Response.json(m('1796300000000', 'Lee', 'Root post: please review PR 241'))
         return new Response('not found', { status: 404 })
       }
-      if (u.pathname.includes('nodirect')) return new Response('no', { status: 403 })
+      if (u.pathname.includes('nodirect')) return new Response('no', { status: 400 })
+      if (u.pathname.includes('forbidden')) return new Response('no', { status: 403 })
       posts.push({ path, auth: bearer || skype, body: await req.json() })
+      // Stored, but the answer is a 502 (once).
+      if (path.includes('flaky') && posts.filter((p) => p.path === path).length === 1) return new Response('bad gateway', { status: 502 })
       return Response.json({ OriginalArrivalTime: '1796300000000' }, { status: 201 })
     }
     if (almost) return page("<html><body><p>Almost there…</p><p>Thanks for hanging in there!</p><script>/*AUTH*/</script></body></html>")
@@ -141,6 +146,13 @@ check(newPost.includes('new post in the channel') && posts.at(-1)!.path.endsWith
 // The service says no: typed in the page instead, and still sent.
 const typedPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:nodirect@thread.skype/5?parentMessageId=5', text: 'Fallback reply' })
 check(typedPost.startsWith('Posted (typed and sent in the page)'), 'browser_post: typed when the direct call fails: ' + typedPost.slice(0, 100))
+// Stored, but answered 502: found in the conversation, posted once, never typed.
+const flaky = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:flaky@thread.skype/7?parentMessageId=7', text: 'Once only' })
+const flakyPosts = posts.filter((p) => p.path.includes('flaky'))
+check(flaky.startsWith('Posted (posted directly)') && flakyPosts.length === 1, `a 502 for a stored post: exactly one message (${flakyPosts.length}): ` + flaky.slice(0, 90))
+// 403: not allowed there; an error, not typed in the page.
+const forbidden = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:forbidden@thread.skype/8?parentMessageId=8', text: 'Should not go' })
+check(forbidden.startsWith('ERROR') && forbidden.includes('not allowed') && !forbidden.includes('typed'), 'a 403 on a post: an error, never typed: ' + forbidden.slice(0, 120))
 // An editor that takes only real keystrokes, opened by a "link" the page's
 // code does not list: both done for real (Chrome's DevTools protocol).
 await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/keys-only', wait_seconds: 5 })
