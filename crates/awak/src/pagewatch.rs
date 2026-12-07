@@ -582,7 +582,7 @@ mod tests {
         judge(&app, &mine(), Err(fail()), true).await;
         let x = mine();
         assert!(x.problem.is_none() && x.retrying && x.fresh && x.next.is_some_and(|n| n < Utc::now() + chrono::Duration::seconds(90)), "{x:?}");
-        assert_eq!(status_of(&[x.clone()], &w.id).unwrap(), ("Connecting to Teams… (retrying)".to_string(), Looking::Waiting));
+        assert_eq!(status_of(std::slice::from_ref(&x), &w.id).unwrap(), ("Connecting to Teams… (retrying)".to_string(), Looking::Waiting));
         assert_eq!(urgent(&mut bus), 0, "no notification for a first failure");
         // Past the grace: one failure alone is still retried.
         judge(&app, &mine(), Err(fail()), true).await;
@@ -591,7 +591,7 @@ mod tests {
         judge(&app, &mine(), Err(fail()), true).await;
         let x = mine();
         assert!(x.problem.as_deref() == Some("the Teams tab did not answer") && !x.retrying, "{x:?}");
-        assert_eq!(status_of(&[x.clone()], &w.id).unwrap().1, Looking::Problem);
+        assert_eq!(status_of(std::slice::from_ref(&x), &w.id).unwrap().1, Looking::Problem);
         assert_eq!(urgent(&mut bus), 1);
         // Trying again wins over the problem.
         let mut c = x.clone();
