@@ -72,6 +72,11 @@ check(ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com'
 splash = 1
 const stuck = await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/123', wait_seconds: 5 })
 check(stuck.includes('nine review findings'), 'stuck loading: reloaded, then read: ' + stuck.slice(0, 160))
+// Still stuck after the reload: its cache cleared and reloaded, then read.
+splash = 2
+const stuck2 = await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/124', wait_seconds: 5 })
+check(stuck2.includes('nine review findings'), 'stuck through a reload: cache cleared, then read: ' + stuck2.slice(0, 160))
+check(ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'still one Teams tab after recovering')
 // A send that does not arrive: said so, not "sent".
 await tool('browser_click', { target: 'Reply' })
 const lost = await tool('browser_type', { text: 'DROPME please', send: true })

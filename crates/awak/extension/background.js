@@ -173,25 +173,72 @@ async function waitLoaded(tabId, secs) {
   }
 }
 
-// Teams stuck on its loading screen: reload it, and if it is still stuck,
-// a new tab on the same page. Throws if even that one is stuck.
+// Teams' origins: where it starts, and where it moves to.
+const TEAMS_ORIGINS = ['https://teams.microsoft.com', 'https://teams.cloud.microsoft', 'https://teams.live.com']
+
+// The Teams page kept active and focused as far as Chrome knows, so it is
+// not slowed down or frozen like a hidden window (which can stall Teams on
+// its loading screen).
+async function wake(tabId) {
+  await withDebugger(tabId, async (send) => {
+    await send('Page.enable').catch(() => {})
+    await send('Page.setWebLifecycleState', { state: 'active' }).catch(() => {})
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {})
+  }).catch(() => {})
+}
+
+// Teams' own cache and service worker cleared: the known cure for a
+// loading screen that never ends. Its sign-in (cookies, local storage)
+// stays, so it does not ask to sign in again.
+async function clearTeamsCache(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  const here = tab && tab.url ? [new URL(tab.url).origin] : []
+  await withDebugger(tabId, async (send) => {
+    for (const origin of new Set([...here, ...TEAMS_ORIGINS])) {
+      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'service_workers,cache_storage' }).catch(() => {})
+    }
+  }).catch(() => {})
+}
+
+async function reloaded(tabId) {
+  await chrome.tabs.reload(tabId, { bypassCache: true })
+  await navigated(tabId)
+  await wake(tabId)
+}
+
+// Teams stuck on its loading screen, step by step: kept active in a window
+// of its own and reloaded; its cache and service worker cleared; a new
+// window; that window shown if it was minimized. Throws if Teams is still
+// stuck after all of them.
 async function healthy(tab, url) {
   if (await waitLoaded(tab.id, 15)) return tab
-  // A background tab: into a window of its own (not slowed down), reloaded.
+  // A background tab: into a window of its own (not slowed down).
   if (!(await inOwnWindow(tab))) {
     await say('Teams was stuck loading in a background tab: moving it to a window of its own.')
     await chrome.windows.create({ tabId: tab.id, focused: false, width: 520, height: 640, type: 'normal' }).catch(() => {})
   } else {
     await say('Teams was stuck loading: reloading it.')
   }
-  await chrome.tabs.reload(tab.id, { bypassCache: true })
-  await navigated(tab.id)
+  await wake(tab.id)
+  await reloaded(tab.id)
   if (await waitLoaded(tab.id, 45)) return tab
+  await say('Teams was still stuck: clearing its cache (you stay signed in) and reloading.')
+  await clearTeamsCache(tab.id)
+  await reloaded(tab.id)
+  if (await waitLoaded(tab.id, 60)) return tab
   await say('Teams was still stuck: a new Teams window.')
   const t = await freshTab(url, true)
+  await wake(t.id)
   if (await waitLoaded(t.id, 60)) return t
+  // Minimized: Chrome barely runs it. Shown again (not brought to front).
+  const w = await chrome.windows.get(t.windowId).catch(() => null)
+  if (w && w.state === 'minimized') {
+    await say('Teams\'s window was minimized: showing it again.')
+    await chrome.windows.update(t.windowId, { state: 'normal' }).catch(() => {})
+    if (await waitLoaded(t.id, 45)) return t
+  }
   const s = await status()
-  throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}). Check that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
+  throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}), even after reloading it, clearing its cache and opening a new window. Look at that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
 }
 
 // As Claude in Chrome works: Chrome's DevTools protocol on awak's Teams
