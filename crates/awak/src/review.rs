@@ -111,6 +111,16 @@ fn save(app: &Shared, list: &[Review]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// On hold for the user's OK with nothing left for the author: every
+/// blocking comment resolved, or not waiting for fixes at all.
+pub fn needs_ok(r: &Review) -> bool {
+    r.hold.is_some() && !r.dismissed && match r.state {
+        State::WaitingFix => matches!(r.blockers, Some((0, total)) if total > 0),
+        State::Approved | State::Closed => false,
+        State::Reviewing | State::Commented => true,
+    }
+}
+
 /// owner/repo and number of a GitHub pull request link.
 pub fn parse_pr(url: &str) -> Option<(String, u64)> {
     let after = url.split("://").nth(1)?;
@@ -481,6 +491,11 @@ pub async fn check(app: &Shared) {
         let (open, total) = blockers(&pr);
         if r.blockers != Some((open, total)) {
             update(app, &r.url, |x| x.blockers = Some((open, total)));
+            // On hold and the author just resolved the last finding: the
+            // user's turn now, said at once (not at the final look).
+            if r.hold.is_some() && open == 0 && total > 0 {
+                app.notify_urgent(r.workspace.as_deref(), "Review needs your OK".into(), format!("{}: the author resolved every finding; it waits for your OK", r.url));
+            }
         }
         // Someone answered on GitHub: the chat answers and acts (once per
         // reply; its own answers are ours, so they do not come back).
@@ -1138,6 +1153,24 @@ then go into the next day's log."
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_review_needs_the_user_once_nothing_is_left_for_the_author() {
+        let now = Utc::now();
+        let mut r: Review = serde_json::from_value(serde_json::json!({
+            "url": "https://github.com/acme/api/pull/7", "repo": "acme/api", "number": 7, "state": "waiting_fix",
+            "blockers": [2, 4], "hold": "security-sensitive", "started_at": now, "updated_at": now
+        }))
+        .unwrap();
+        assert!(!needs_ok(&r), "findings still open: the author first");
+        r.blockers = Some((0, 4));
+        assert!(needs_ok(&r), "every finding resolved: the user's OK, before the final look");
+        r.state = State::Reviewing;
+        r.blockers = None;
+        assert!(needs_ok(&r));
+        r.hold = None;
+        assert!(!needs_ok(&r), "not on hold: awak approves by itself");
+    }
 
     #[test]
     fn a_review_chat_name_gives_its_pr() {

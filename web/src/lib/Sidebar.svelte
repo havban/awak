@@ -61,10 +61,14 @@
   const reviewChats = $derived(s.workspaces.filter((w) => w.review && !w.archived && !s.reviews.some((r) => r.workspace === w.id && !r.dismissed)))
   let reviewUrl = $state<string | null>(null)
   let reviewReply = $state('')
+  /** On hold with nothing left for the author (every blocking comment
+   * resolved, or not waiting for fixes): it waits for the user's OK. */
+  const needsOk = (r: Review) => !!r.hold && !r.dismissed && (r.state === 'reviewing' || r.state === 'commented' || (r.state === 'waiting_fix' && !!r.blockers && r.blockers[0] === 0 && r.blockers[1] > 0))
   const reviewLabel = (r: Review) => {
     const base = r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open` : REVIEW_STATE[r.state][1]
     // Blocking comments still open: the author first, the user after.
-    if (r.hold) return r.state === 'waiting_fix' ? `${base} · then your OK` : 'needs your OK'
+    if (needsOk(r)) return 'needs your OK'
+    if (r.hold) return `${base} · then your OK`
     return base
   }
   const REVIEW_STATE: Record<Review['state'], [string, string]> = {
@@ -247,13 +251,13 @@
       {@const w = wsById(r.workspace)}
       {@const asks = w?.status === 'waiting'}
       <div class="reviewrow">
-        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} class:ring={asks} onclick={() => openReview(r)}>
+        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} class:ring={asks || needsOk(r)} onclick={() => openReview(r)}>
           <div class="line">
             <span class="rmark {asks ? 'asks' : r.state}">{REVIEW_STATE[r.state][0]}</span>
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
             <span class="grow"></span>
             {#if w && w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-            <span class="rstate {asks || (r.hold && r.state !== 'waiting_fix') ? 'asks' : r.state}">{asks && w ? statusLabel(w) : reviewLabel(r)}</span>
+            <span class="rstate {asks || needsOk(r) ? 'asks' : r.state}">{asks && w ? statusLabel(w) : reviewLabel(r)}</span>
           </div>
           {#if r.title || r.author}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
           {#if r.hold}<div class="sub waiting">{r.hold}</div>{/if}
@@ -263,7 +267,7 @@
             <div class="sub error">{problemOf(w)}</div>
           {/if}
         </button>
-        {#if r.hold && r.state !== 'waiting_fix'}
+        {#if needsOk(r)}
           <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
           <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }))}>Don't approve</button>
         {/if}

@@ -481,7 +481,12 @@ impl Gui {
                 R::Closed => ("×", "closed", MUTED),
             };
             let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
+            // On hold and nothing left for the author (every blocking comment
+            // resolved, or not watching fixes): it waits for the user's OK,
+            // ringed, with the buttons, also before awak's final look runs.
+            let needs_ok = crate::review::needs_ok(r);
             let (label, color) = match (r.state, r.blockers, &r.hold) {
+                _ if needs_ok => ("needs your OK".to_string(), ORANGE),
                 // Blocking comments still open: the author first, the user after.
                 (R::WaitingFix, Some((open, total)), Some(_)) if total > 0 => (format!("monitoring · {open}/{total} open · then your OK"), color),
                 (R::WaitingFix, _, Some(_)) => ("monitoring · then your OK".to_string(), color),
@@ -492,8 +497,9 @@ impl Gui {
             // The review's chat: waiting on you (a permission, a question)
             // shows as on a workspace card, ringed; at work, what it does.
             let chat = r.workspace.as_deref().and_then(|id| self.workspaces.iter().find(|w| w.id == id));
-            let ring = chat.is_some_and(|w| w.status == Status::Waiting);
-            let (label, color) = if ring { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
+            let asks = chat.is_some_and(|w| w.status == Status::Waiting);
+            let (label, color) = if asks { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
+            let ring = asks || needs_ok;
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
             let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 60) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
@@ -548,7 +554,7 @@ impl Gui {
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
             };
             let mut actions = row![card].align_y(Alignment::Center);
-            if r.hold.is_some() && r.state != R::WaitingFix {
+            if needs_ok {
                 actions = actions.push(column![
                     small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
                     small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),
