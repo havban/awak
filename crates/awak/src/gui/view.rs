@@ -1288,6 +1288,7 @@ impl Gui {
             let panel: Element<Msg> = match log {
                 Some(l) if self.outputs_open => self.outputs_panel(l),
                 Some(l) if self.prompts_open => self.prompts_panel(l),
+                Some(l) if self.routine_open => self.routine_panel(w, l),
                 _ => Column::new().into(),
             };
             column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
@@ -1451,9 +1452,88 @@ impl Gui {
         .style(btn(if on { "" } else { "ghost" }))
         .on_press(Msg::TogglePrompts);
         let prompts = iced::widget::tooltip(prompts, container(text("Your prompts in this chat: find one and jump to it").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
-        container(column![tab, prompts].spacing(4).padding([8, 3]))
+        // Routine checks (a schedule, a watch) on this chat: a dot says how
+        // they run; quiet runs are listed there, not in the chat.
+        let id = self.selected.clone().unwrap_or_default();
+        let checks = self.app.schedules.lock().unwrap().iter().filter(|s| s.workspace == id && s.enabled).count() + self.watches.iter().filter(|w| w.workspace == id).count();
+        let trouble = self.app.schedules.lock().unwrap().iter().any(|s| s.workspace == id && s.enabled && s.last_error.is_some()) || self.watches.iter().any(|w| w.workspace == id && w.problem.is_some());
+        let ron = self.routine_open;
+        let routine = button(
+            column![text("⏱").size(16), text(if checks > 0 { checks.to_string() } else { String::new() }).size(10.5).color(if trouble { ORANGE } else if ron { FG } else { MUTED })]
+                .spacing(2)
+                .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 2])
+        .style(btn(if ron { "" } else { "ghost" }))
+        .on_press(Msg::ToggleRoutine);
+        let routine = iced::widget::tooltip(routine, container(text("Routine checks: schedules and watches, and how their runs went").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+        container(column![tab, prompts, routine].spacing(4).padding([8, 3]))
             .width(40)
             .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PANEL.into()),
+                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// Routine checks on this chat: its schedules and watches (when, how the
+    /// last went, what is next) and their recent runs. Quiet runs ("Nothing
+    /// new") are listed here instead of in the chat.
+    fn routine_panel<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog) -> Element<'a, Msg> {
+        let head = row![text("ROUTINE CHECKS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleRoutine)].align_y(Alignment::Center);
+        let hm = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
+        let mut list = Column::new().spacing(10);
+        let schedules: Vec<crate::sched::Schedule> = self.app.schedules.lock().unwrap().iter().filter(|s| s.workspace == w.id && s.enabled).cloned().collect();
+        let watches: Vec<&crate::pagewatch::PageWatch> = self.watches.iter().filter(|x| x.workspace == w.id).collect();
+        let entry = |name: String, every: String, when: String, problem: Option<String>| {
+            let (dot, c) = if problem.is_some() { ("●", ORANGE) } else { ("●", GREEN) };
+            let mut col = column![
+                row![text(dot).size(11).color(c), text(name).size(13).font(BOLD), space().width(Length::Fill), muted(every).size(11.5)].spacing(6).align_y(Alignment::Center),
+                muted(when).size(11.5),
+            ]
+            .spacing(2);
+            if let Some(p) = problem {
+                col = col.push(text(crate::app::shorten(&p, 140)).size(11.5).color(ORANGE));
+            }
+            col
+        };
+        for s in &schedules {
+            let last = s.last_run.map(|t| format!("last {}", hm(t))).unwrap_or_else(|| "not run yet".into());
+            let next = s.next_run.map(|t| format!(" · next {}", hm(t))).unwrap_or_default();
+            list = list.push(entry(s.name.clone(), crate::sched::every(&s.cron), format!("{last}{next}"), s.last_error.clone()));
+        }
+        for x in &watches {
+            let name = x.name.strip_prefix(crate::ops::WATCH).unwrap_or(&x.name).to_string();
+            let last = x.last.map(|t| format!("last {}", hm(t))).unwrap_or_else(|| "not looked yet".into());
+            let next = x.next.map(|t| format!(" · next {}", hm(t))).unwrap_or_default();
+            let waiting = if x.waiting.is_empty() { String::new() } else { format!(" · {} new, waiting", x.waiting.len()) };
+            list = list.push(entry(crate::app::shorten(&name, 40), format!("every {} min · no AI", x.every), format!("{last}{next}{waiting}"), x.problem.clone()));
+        }
+        if schedules.is_empty() && watches.is_empty() {
+            list = list.push(muted("No routine checks on this chat.").size(12.5));
+        }
+        list = list.push(rule::horizontal(1)).push(text("RECENT RUNS").size(11.5).color(MUTED));
+        if log.routines.is_empty() {
+            list = list.push(muted("None yet.").size(12));
+        }
+        for r in log.routines.iter().rev().take(30) {
+            let from = r.from.strip_prefix("schedule ").unwrap_or(&r.from).to_string();
+            let found = !r.quiet;
+            list = list.push(
+                column![
+                    row![muted(r.at.clone()).size(11), muted(from).size(11), space().width(Length::Fill), if found { text("in the chat").size(11).color(BLUE) } else { muted("quiet").size(11) }].spacing(6),
+                    text(crate::app::shorten(&r.text.split_whitespace().collect::<Vec<_>>().join(" "), 140)).size(12).color(if found { FG } else { MUTED }),
+                ]
+                .spacing(1),
+            );
+        }
+        container(column![head, scrollable(list).height(Length::Fill)].spacing(8))
+            .width(320)
+            .height(Length::Fill)
+            .padding([10, 10])
             .style(|_| container::Style {
                 background: Some(PANEL.into()),
                 border: Border { color: BORDER, width: 1.0, radius: Radius::default() },

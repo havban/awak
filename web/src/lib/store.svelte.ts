@@ -181,6 +181,67 @@ export interface Watch {
   last: string | null
   problem: string | null
   checking?: boolean
+  every?: number
+  waiting?: string[]
+}
+
+/** A routine check's turn (a schedule, a watch), for the Routine panel. */
+export interface RoutineRun {
+  from: string
+  at: string
+  text: string
+  quiet: boolean
+}
+
+/** A message from a routine check (a schedule, a watch), not a person. */
+export const routineFrom = (from?: string | null) => !!from && (from.startsWith('schedule ') || from === 'awak watch')
+/** A routine check's reply that says it found nothing. */
+export function quietReply(reply: string): boolean {
+  const t = reply.trim().toLowerCase()
+  return t.length <= 120 && ['nothing new', 'nothing to do', 'no update', 'no new '].some((p) => t.startsWith(p))
+}
+
+/** A chat's events without the routine checks' quiet turns (they go to the
+ * Routine panel), as gui/log.rs does: a check's turn is held until its
+ * reply; one that found something shows as usual; one still running stays
+ * out of sight. */
+export function splitRoutine(evs: any[]): { shown: any[]; runs: RoutineRun[]; running: string | null } {
+  const shown: any[] = []
+  const runs: RoutineRun[] = []
+  let held: any[] | null = null
+  for (const ev of evs) {
+    if (ev.type === 'awak_user' && routineFrom(ev.from)) {
+      if (held) shown.push(...held)
+      held = [ev]
+      continue
+    }
+    if (held) {
+      if (ev.type === 'awak_user') {
+        shown.push(...held)
+        held = null
+      } else {
+        held.push(ev)
+        if (ev.type === 'result' && !ev.parent_tool_use_id && ev.subtype !== 'interim') {
+          const text = String(ev.result ?? '').trim()
+          const quiet = quietReply(text)
+          runs.push({ from: held[0].from, at: ev.ts ?? '', text, quiet })
+          if (!quiet) shown.push(...held)
+          held = null
+        }
+        continue
+      }
+    }
+    shown.push(ev)
+  }
+  return { shown, runs, running: held ? held[0].from : null }
+}
+
+/** A cron expression in words where it is a plain interval. */
+export function cronWords(expr: string): string {
+  const f = expr.trim().split(/\s+/)
+  if (f.length === 5 && f.slice(1).every((x) => x === '*') && f[0].startsWith('*/')) return `every ${f[0].slice(2)} min`
+  if (f.length === 5 && f[0] === '0' && f.slice(2).every((x) => x === '*') && f[1].startsWith('*/')) return `every ${f[1].slice(2)} h`
+  return expr
 }
 
 /** What a chat's watched pages are doing: a line, and checking (green),

@@ -163,6 +163,35 @@ pub struct ChatLog {
     /// Highest event sequence number seen. An event can reach the view twice:
     /// once in the log read from disk, once live from the event bus.
     last_seq: u64,
+    /// A routine check's turn (a schedule, a watch) while it runs: held back
+    /// until its reply says whether it found anything.
+    routine: Option<Vec<Value>>,
+    /// Routine checks' turns, newest last: the Routine panel. Quiet ones
+    /// ("Nothing new") stay out of the chat.
+    pub routines: Vec<Routine>,
+}
+
+/// One routine check's turn, for the Routine panel.
+#[derive(Clone, Debug)]
+pub struct Routine {
+    /// What started it ("schedule Slack check", "awak watch").
+    pub from: String,
+    pub at: String,
+    /// Its reply.
+    pub text: String,
+    /// It found nothing: kept out of the chat.
+    pub quiet: bool,
+}
+
+/// A message from a routine check (a schedule, a watch), not from a person.
+pub fn routine_from(from: Option<&str>) -> bool {
+    from.is_some_and(|f| f.starts_with("schedule ") || f == "awak watch")
+}
+
+/// A routine check's reply that says it found nothing.
+pub fn quiet(reply: &str) -> bool {
+    let t = reply.trim().to_lowercase();
+    t.chars().count() <= 120 && ["nothing new", "nothing to do", "no update", "no new "].iter().any(|p| t.starts_with(p))
 }
 
 /// Longest tool output shown, to keep layout fast.
@@ -363,6 +392,10 @@ impl ChatLog {
     }
 
     pub fn delta(&mut self, text: &str) {
+        // A routine check's reply streams out of sight.
+        if self.routine.is_some() {
+            return;
+        }
         self.draft.get_or_insert_with(markdown::Content::new).push_str(text);
     }
 
@@ -373,6 +406,48 @@ impl ChatLog {
             }
             self.last_seq = seq;
         }
+        let kind = ev["type"].as_str().unwrap_or("");
+        // A routine check's turn: held back until its reply.
+        if kind == "awak_user" && routine_from(ev["from"].as_str()) {
+            self.flush_routine();
+            self.routine = Some(vec![ev.clone()]);
+            return;
+        }
+        if let Some(held) = self.routine.as_mut() {
+            if kind == "awak_user" {
+                // Someone wrote meanwhile: the check's turn shows after all.
+                self.flush_routine();
+            } else {
+                held.push(ev.clone());
+                if kind == "result" && ev["parent_tool_use_id"].is_null() && ev["subtype"] != "interim" {
+                    let held = self.routine.take().unwrap_or_default();
+                    let text = ev["result"].as_str().unwrap_or("").trim().to_string();
+                    let quiet = quiet(&text);
+                    let from = held.first().and_then(|e| e["from"].as_str()).unwrap_or("").to_string();
+                    self.routines.push(Routine { from, at: when(ev), text: text.clone(), quiet });
+                    if self.routines.len() > 50 {
+                        self.routines.remove(0);
+                    }
+                    if !quiet {
+                        for e in held {
+                            self.apply(&e);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        self.apply(ev);
+    }
+
+    /// A held routine turn shown after all (someone wrote during it).
+    fn flush_routine(&mut self) {
+        for e in self.routine.take().unwrap_or_default() {
+            self.apply(&e);
+        }
+    }
+
+    fn apply(&mut self, ev: &Value) {
         match ev["type"].as_str().unwrap_or("") {
             "awak_user" => {
                 let (from, text) = user_text(ev["from"].as_str(), ev["text"].as_str().unwrap_or(""));
@@ -634,6 +709,35 @@ impl ChatLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A routine check's quiet turn stays out of the chat and goes to the
+    /// Routine panel; one that found something shows as usual; one that
+    /// someone writes into shows too.
+    #[test]
+    fn quiet_routine_turns_leave_the_chat() {
+        let ev = |v: serde_json::Value| v;
+        let mut log = ChatLog::default();
+        let check = |seq: u64, from: &str| ev(serde_json::json!({"seq": seq, "type": "awak_user", "text": "Check Slack", "from": from}));
+        let reply = |seq: u64, text: &str| ev(serde_json::json!({"seq": seq, "type": "result", "subtype": "success", "result": text}));
+        let tool = |seq: u64| ev(serde_json::json!({"seq": seq, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": format!("t{seq}"), "name": "slack_search", "input": {}}]}}));
+        for e in [check(1, "schedule Slack check"), tool(2), reply(3, "Nothing new in Slack.")] {
+            log.push(&e);
+        }
+        assert!(log.items.is_empty(), "a quiet check: nothing in the chat");
+        assert!(log.routines.len() == 1 && log.routines[0].quiet && log.routines[0].from == "schedule Slack check");
+        for e in [check(4, "awak watch"), tool(5), reply(6, "Lee asked for a review of #256; I started it.")] {
+            log.push(&e);
+        }
+        assert!(!log.items.is_empty(), "a check that found something shows");
+        assert!(!log.routines[1].quiet);
+        // The user writes while a check runs: the check's turn shows after all.
+        let before = log.items.len();
+        log.push(&check(7, "schedule Slack check"));
+        log.push(&tool(8));
+        log.push(&ev(serde_json::json!({"seq": 9, "type": "awak_user", "text": "any update?"})));
+        assert!(log.items.len() > before);
+        assert!(quiet("Nothing to do.") && quiet("No update.") && !quiet("Nothing new in Slack, but Teams has 2 mentions I answered and one I left for you to approve: see Replies for the drafts waiting."));
+    }
 
     #[test]
     fn a_pasted_message_from_awak_reads_as_such() {

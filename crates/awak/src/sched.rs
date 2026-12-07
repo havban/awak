@@ -52,6 +52,17 @@ fn held(app: &Shared, s: &Schedule) -> Option<&'static str> {
     }
 }
 
+/// A cron expression in words where it is a plain interval ("every 5 min").
+pub fn every(expr: &str) -> String {
+    let f: Vec<&str> = expr.split_whitespace().collect();
+    match f.as_slice() {
+        [m, "*", "*", "*", "*"] if m.starts_with("*/") => format!("every {} min", &m[2..]),
+        ["0", h, "*", "*", "*"] if h.starts_with("*/") => format!("every {} h", &h[2..]),
+        ["0", "*", "*", "*", "*"] => "every hour".into(),
+        _ => expr.to_string(),
+    }
+}
+
 pub fn parse(expr: &str) -> anyhow::Result<Cron> {
     Cron::new(expr).parse().map_err(|e| anyhow::anyhow!("bad cron expression: {e}"))
 }

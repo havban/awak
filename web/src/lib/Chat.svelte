@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, go, isConcierge, kTokens, run, s, shortPath, toast, tokensLine, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, cronWords, go, isConcierge, kTokens, run, s, shortPath, splitRoutine, toast, tokensLine, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -139,6 +139,7 @@
   function toggleOutputs() {
     outputsOpen = !outputsOpen
     promptsOpen = false
+    routineOpen = false
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
@@ -252,6 +253,7 @@
     promptsOpen = !promptsOpen
     if (promptsOpen) {
       outputsOpen = false
+      routineOpen = false
       try { localStorage.setItem('awak.outputs', '0') } catch { /* private mode */ }
       setTimeout(() => promptsBox?.focus(), 0)
     }
@@ -283,9 +285,24 @@
     try { await navigator.clipboard.writeText(t) } catch { /* not allowed */ }
   }
 
+  /** Routine checks' quiet turns go to the Routine panel, not the chat. */
+  const routine = $derived(splitRoutine(s.events[ws.id] ?? []))
+  const mySchedules = $derived(s.schedules.filter((x) => x.workspace === ws.id && x.enabled))
+  const myWatches = $derived(s.watches.filter((x) => x.workspace === ws.id))
+  const routineTrouble = $derived(mySchedules.some((x) => x.last_error) || myWatches.some((x) => x.problem))
+  let routineOpen = $state(false)
+  function toggleRoutine() {
+    routineOpen = !routineOpen
+    if (routineOpen) {
+      outputsOpen = false
+      promptsOpen = false
+    }
+  }
+  const hhmm = (t: string | null | undefined) => (t ? new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')
+
   /** The chat, and the messages Claude has not read yet (shown after it). */
   const built = $derived.by(() => {
-    const evs = s.events[ws.id] ?? []
+    const evs = routine.shown
     const out: Item[] = []
     const tools = new Map<string, { k: string; result?: any }>()
     const perms = new Map<string, Item & { k: 'perm' }>()
@@ -858,6 +875,31 @@
     {/each}
   </div>
 {/if}
+{#if routineOpen}
+  <!-- Routine checks on this chat (schedules, watches) and their recent runs; quiet ones are listed here, not in the chat. -->
+  <div class="outputs" role="complementary" aria-label="Routine checks">
+    <div class="ohead"><span>ROUTINE CHECKS</span><button class="small ghost" onclick={toggleRoutine} aria-label="Close">✕</button></div>
+    {#each mySchedules as x (x.id)}
+      <div class="rcheck"><div class="rline"><span class="rdot" class:bad={!!x.last_error}>●</span><b>{x.name}</b><span class="grow"></span><span class="muted small">{cronWords(x.cron)}</span></div>
+        <div class="muted small">{x.last_run ? `last ${hhmm(x.last_run)}` : 'not run yet'}{x.next_run ? ` · next ${hhmm(x.next_run)}` : ''}</div>
+        {#if x.last_error}<div class="small rbad">{x.last_error}</div>{/if}</div>
+    {/each}
+    {#each myWatches as x (x.name)}
+      <div class="rcheck"><div class="rline"><span class="rdot" class:bad={!!x.problem}>●</span><b>{x.name.replace(/^watch: /, '')}</b><span class="grow"></span><span class="muted small">{x.every ? `every ${x.every} min · ` : ''}no AI</span></div>
+        <div class="muted small">{x.checking ? 'checking now…' : x.last ? `last ${hhmm(x.last)}` : 'not looked yet'}{x.next ? ` · next ${hhmm(x.next)}` : ''}</div>
+        {#if x.problem}<div class="small rbad">{x.problem}</div>{/if}</div>
+    {/each}
+    {#if !mySchedules.length && !myWatches.length}<p class="muted small">No routine checks on this chat.</p>{/if}
+    <div class="ogroup">RECENT RUNS</div>
+    {#if routine.running}<div class="rrun"><span class="muted small">now · {routine.running.replace(/^schedule /, '')}</span><span class="muted small">running…</span></div>{/if}
+    {#each routine.runs.slice(-30).reverse() as r, i (i)}
+      <div class="rrun"><div class="rline"><span class="muted small">{hhmm(r.at)} · {r.from.replace(/^schedule /, '')}</span><span class="grow"></span><span class="small" class:found={!r.quiet} class:muted={r.quiet}>{r.quiet ? 'quiet' : 'in the chat'}</span></div>
+        <div class="small" class:muted={r.quiet}>{r.text}</div></div>
+    {:else}
+      {#if !routine.running}<p class="muted small">None yet.</p>{/if}
+    {/each}
+  </div>
+{/if}
 <!-- Tabs on the right edge, each opening a panel beside them. -->
 <div class="sidetabs" role="tablist" aria-label="Panels">
   <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
@@ -866,6 +908,9 @@
   <button class="vtab" class:on={searchOpen} role="tab" aria-selected={searchOpen} onclick={() => (searchOpen ? (searchOpen = false) : openSearch())} title="Search this chat (Ctrl/Cmd+F)">Search</button>
   <button class="vtab" class:on={promptsOpen} role="tab" aria-selected={promptsOpen} onclick={togglePrompts} title="Your prompts in this chat: find one and jump to it">
     Prompts{myPrompts.length ? ` · ${myPrompts.length}` : ''}
+  </button>
+  <button class="vtab" class:on={routineOpen} class:trouble={routineTrouble} role="tab" aria-selected={routineOpen} onclick={toggleRoutine} title="Routine checks: schedules and watches, and how their runs went">
+    Routine{mySchedules.length + myWatches.length ? ` · ${mySchedules.length + myWatches.length}` : ''}
   </button>
 </div>
 </div>
@@ -988,6 +1033,12 @@
 {/if}
 
 <style>
+  .rcheck, .rrun { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px solid var(--border); }
+  .rline { display: flex; align-items: center; gap: 6px; }
+  .rdot { color: var(--green); font-size: 10px; }
+  .rdot.bad, .rbad { color: var(--orange); }
+  .found { color: var(--blue, #7fb5ff); }
+  .vtab.trouble { color: var(--orange); }
   .statusline {
     font-size: 11.5px;
     padding: 0 14px 6px;

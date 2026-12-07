@@ -186,6 +186,7 @@ pub enum Msg {
     ShowSchedules,
     ShowKnowledge,
     ShowUsage,
+    ToggleRoutine,
     /// Settings → Sidebar: move section i up (true) or down.
     SidebarMove(usize, bool),
     /// Settings: which tab shows.
@@ -670,6 +671,8 @@ pub struct Gui {
     pub outputs_open: bool,
     /// The chat's Your prompts panel is open, and what it is filtered by.
     pub prompts_open: bool,
+    /// The Routine panel: the chat's scheduled checks and watches.
+    pub routine_open: bool,
     pub prompts_filter: String,
     /// The open chat's prompts, yours only (text, seq), from their own file
     /// (App::prompts): a chat view loads only its last events.
@@ -866,6 +869,7 @@ impl Gui {
             rename: String::new(),
             outputs_open: false,
             prompts_open: false,
+            routine_open: false,
             prompts_filter: String::new(),
             prompts: vec![],
             show_terminal: Default::default(),
@@ -1888,10 +1892,17 @@ impl Gui {
             Msg::ToggleOutputs => {
                 self.outputs_open = !self.outputs_open;
                 self.prompts_open = false;
+                self.routine_open = false;
+            }
+            Msg::ToggleRoutine => {
+                self.routine_open = !self.routine_open;
+                self.outputs_open = false;
+                self.prompts_open = false;
             }
             Msg::TogglePrompts => {
                 self.prompts_open = !self.prompts_open;
                 self.outputs_open = false;
+                self.routine_open = false;
                 if self.prompts_open {
                     return iced::widget::operation::focus(view::PROMPTS_FILTER_ID);
                 }
@@ -4213,6 +4224,25 @@ mod tests {
         // A job's chat: what it used, under the message box.
         let _ = gui.update(Msg::OpenJob("g7".into()));
         shot(&gui, &out, "status-line");
+        // Routine checks on a chat: a Slack schedule and a page watch, two
+        // quiet runs (in the panel only) and one that found something.
+        {
+            let now = chrono::Utc::now();
+            gui.app.schedules.lock().unwrap().push(crate::sched::Schedule {
+                id: "rs1".into(), name: crate::review::SLACK_SCHEDULE.into(), cron: "*/5 * * * *".into(), workspace: "d4".into(), prompt: "Check Slack".into(), enabled: true,
+                last_run: Some(now - chrono::TimeDelta::minutes(2)), next_run: Some(now + chrono::TimeDelta::minutes(3)), last_error: None, held_since: None, held_told: false,
+            });
+            gui.watches.push(serde_json::from_value(serde_json::json!({"id": "pw1", "workspace": "d4", "name": "Teams Activity", "url": "https://teams.microsoft.com/v2/", "prompt": "", "every": 5,
+                "last": now - chrono::TimeDelta::minutes(1), "next": now + chrono::TimeDelta::minutes(4)})).unwrap());
+            for (from, reply) in [("schedule Slack check", "Nothing new in Slack."), ("awak watch", "Nothing to do."), ("schedule Slack check", "Lee asked you to review #256 in #ci-builds: I started the review.")] {
+                gui.app.record("d4", serde_json::json!({"type": "awak_user", "text": "Check Slack with the Slack tool for what is new since your last check.", "from": from}));
+                gui.app.record("d4", serde_json::json!({"type": "result", "subtype": "success", "result": reply}));
+            }
+            let _ = gui.update(Msg::Select("d4".into()));
+            let _ = gui.update(Msg::ToggleRoutine);
+            shot(&gui, &out, "routine");
+            let _ = gui.update(Msg::ToggleRoutine);
+        }
         // The Concierge and Replies moved above Reviews (Settings → Sidebar).
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SidebarMove(3, true));
