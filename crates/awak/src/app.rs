@@ -1121,7 +1121,7 @@ posted in Slack and Teams). Answer them briefly, as on a phone.\n\n"
         } else {
             crew
         };
-        crew + &format!(
+        crew + crate::leak::RULE + "\n\n" + &format!(
             "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
 this app at their Photos, Documents, Desktop and Downloads. Search the workspace folder, or the exact folder you need.\n\n\
 When you mention something you created or found that has a web page (a ticket, pull request, build, \

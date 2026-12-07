@@ -70,12 +70,13 @@ fn hook_settings(app: &Shared) -> String {
     .to_string()
 }
 
-/// The PreToolUse hook (`awak hook guard`): keeps agents out of the folders
-/// macOS asks about (privacy::guard), and, while the background browser is
+/// The PreToolUse hook (`awak hook guard`): keeps memory, awak's insides and
+/// secrets out of posts and pull requests (leak::guard), agents out of the
+/// folders macOS asks about (privacy::guard), and, while the background browser is
 /// on, Teams and Slack out of the user's Chrome (browser::guard).
 pub fn guard_hook(app: &Shared) -> Option<serde_json::Value> {
     let event = if app.settings().background_browser { "guard-chat" } else { "guard" };
-    Some(json!({"matcher": "Bash|Read|Glob|Grep|LS|mcp__claude-in-chrome__.*|mcp__claude_in_chrome__.*",
+    Some(json!({"matcher": "Bash|Read|Glob|Grep|LS|mcp__claude-in-chrome__.*|mcp__claude_in_chrome__.*|mcp__awak__browser_post|mcp__awak__browser_type|mcp__.*[Ss]lack.*",
                 "hooks": [{"type": "command", "command": format!("'{}' hook {event}", app.bin.display()), "timeout": 10}]}))
 }
 

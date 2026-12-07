@@ -26,6 +26,7 @@ mod icon;
 mod install;
 mod follow;
 mod ipc;
+mod leak;
 mod ops;
 mod pagewatch;
 mod outputs;
@@ -945,7 +946,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             if event == "guard" || event == "guard-chat" {
                 let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
                 let (tool, input) = (payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"]);
-                let why = privacy::guard(tool, input, payload["cwd"].as_str().unwrap_or(""), &privacy::home()).or_else(|| (event == "guard-chat").then(|| browser::guard(tool, input)).flatten());
+                let why = leak::guard(tool, input, payload["cwd"].as_str().unwrap_or(""))
+                    .or_else(|| privacy::guard(tool, input, payload["cwd"].as_str().unwrap_or(""), &privacy::home()))
+                    .or_else(|| (event == "guard-chat").then(|| browser::guard(tool, input)).flatten());
                 if let Some(why) = why {
                     eprintln!("{why}");
                     std::process::exit(2);
