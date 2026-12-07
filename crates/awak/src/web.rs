@@ -261,6 +261,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/browser/connections", post(browser_connections))
         .route("/api/backup", post(backup_now))
         .route("/api/browser/reset", post(browser_reset))
+        .route("/api/extension/folder", post(extension_folder))
+        .route("/api/extension/sync", post(extension_sync))
         .route("/api/dirs", post(dirs))
         .route("/api/crew", post(hire))
         .route("/api/crew/suggest", post(suggest))
@@ -773,6 +775,18 @@ async fn browser_reset(State(web): State<Web>) -> Res<Json<Value>> {
     Ok(Json(Value::Null))
 }
 
+/// Settings → Extension folder: where awak keeps the extension.
+async fn extension_folder(State(web): State<Web>) -> Res<Json<Value>> {
+    let d = crate::ext::dir(&web.app).map_err(bad)?;
+    Ok(Json(json!({"dir": d.display().to_string(), "version": crate::ext::bundled()})))
+}
+
+/// Settings → Sync now: this awak's extension written to its folder.
+async fn extension_sync(State(web): State<Web>) -> Res<Json<Value>> {
+    let (d, v) = crate::ext::sync_now(&web.app).map_err(bad)?;
+    Ok(Json(json!({"dir": d.display().to_string(), "version": v})))
+}
+
 /// Settings → Back up now: a backup on the machine awak runs on.
 async fn backup_now(State(web): State<Web>) -> Res<Json<Value>> {
     let app = web.app.clone();
@@ -791,7 +805,12 @@ async fn browser_connections(State(web): State<Web>) -> Json<Value> {
 
 async fn settings(State(web): State<Web>, Json(mut s): Json<Settings>) -> Res<Json<Settings>> {
     ops::normalize_settings(&web.app, &mut s).map_err(bad)?;
+    let before = web.app.settings();
     web.app.save_settings(s.clone());
+    // A new extension folder: written at once.
+    if let Some(Err(e)) = crate::ext::settings_saved(&web.app, &before) {
+        return Err(bad(e));
+    }
     // More room may let queued jobs start.
     crew::dispatch(&web.app);
     Ok(Json(s))

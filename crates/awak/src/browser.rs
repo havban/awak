@@ -300,6 +300,9 @@ pub async fn open(app: &Shared, url: &str, wait_secs: u64) -> anyhow::Result<Str
     if is_slack(url) {
         bail!("Slack goes through the Slack connector (its MCP tools, e.g. slack_read_thread), not the browser: read and post there");
     }
+    if let Some(e) = made_up_teams_link(url) {
+        bail!(e);
+    }
     let ext = via_ext(url);
     EXT_PAGE.store(ext, std::sync::atomic::Ordering::Relaxed);
     if ext {
@@ -359,9 +362,12 @@ pub async fn type_text(app: &Shared, text: &str, send: bool) -> anyhow::Result<S
 /// left alone. `prepare` runs first (e.g. a click on Teams' Activity).
 /// Read by awak itself: no AI.
 pub async fn snapshot(app: &Shared, url: &str, prepare: Option<&str>, wait_secs: u64) -> anyhow::Result<String> {
+    if let Some(e) = made_up_teams_link(url) {
+        bail!(e);
+    }
     if via_ext(url) {
         step(app, format!("Asking the Teams tab in Chrome to read {}…", host(url)));
-        let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some()}), Duration::from_secs(240)).await?;
+        let r = crate::ext::ask(json!({"kind": "read", "url": url, "activity": prepare.is_some(), "check": true}), Duration::from_secs(240)).await?;
         return Ok(ext_page(&r));
     }
     let port = port(app).await?;
@@ -412,6 +418,21 @@ pub fn in_teams() -> bool {
 
 pub fn is_teams(url: &str) -> bool {
     url.contains("teams.microsoft.com") || url.contains("teams.cloud.microsoft") || url.contains("teams.live.com")
+}
+
+/// Why a Teams address is not one to open or watch: only Teams' home and
+/// the links Teams itself gives (a message's, a chat's, a channel's) say
+/// where to go; one put together from a name or a time leads nowhere.
+pub fn made_up_teams_link(url: &str) -> Option<String> {
+    if !is_teams(url) {
+        return None;
+    }
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let tail = rest.find('/').map_or("", |i| &rest[i..]);
+    let path = tail.split(['?', '#']).next().unwrap_or("");
+    let home = matches!(path, "" | "/" | "/v2" | "/v2/") && !tail.contains('#');
+    let link = ["/l/message/", "/l/chat/", "/l/channel/"].iter().any(|p| path.starts_with(p));
+    (!home && !link).then(|| format!("not a Teams message, chat or channel link ({url}): use the link on the item's Activity line (awak lists each with its link), or ask the user for the message's \"Copy link\". Never build a link yourself."))
 }
 
 /// Teams and Slack web addresses (the user's Chrome must not be used for them).
@@ -469,7 +490,8 @@ pub async fn connections(app: &Shared) -> Vec<(String, bool, String)> {
         return vec![("Teams".into(), false, "the awak for Teams extension is not connected: open Chrome, and check the extension has awak's token (Settings → Slack and Teams → Get the extension)".into())];
     }
     for (name, url) in [("Teams", "https://teams.microsoft.com/v2/")] {
-        out.push(match snapshot(app, url, None, 20).await {
+        // Its activity feed: through Teams' message service, as the checks read it.
+        out.push(match snapshot(app, url, Some("activity"), 20).await {
             Ok(t) if signed_out(&t) => (name.to_string(), false, "not signed in: sign in to Teams in awak's Teams tab in Chrome".to_string()),
             Ok(_) => (name.to_string(), true, String::new()),
             Err(e) => (name.to_string(), false, e.to_string()),
@@ -494,7 +516,7 @@ pub async fn post(app: &Shared, link: &str, text: &str, file: Option<&str>) -> a
     }
     // Only Teams' own links say where to post; a link put together from a
     // channel name or a time does not.
-    if !["/l/message/", "/l/chat/", "/l/channel/"].iter().any(|p| link.contains(p)) {
+    if !["/l/message/", "/l/chat/", "/l/channel/"].iter().any(|p| link.contains(p)) || made_up_teams_link(link).is_some() {
         bail!("not a Teams message, chat or channel link ({link}): use the link on the item's Activity line (awak lists each with its link), or ask the user for the message's \"Copy link\". Never build a link yourself.");
     }
     EXT_PAGE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -649,6 +671,31 @@ mod tests {
         assert!(guard("mcp__awak__browser_open", &json!({"url": "https://teams.microsoft.com/v2/"})).is_none());
         assert!(bash("open https://teams.microsoft.com/v2/").unwrap().contains("mcp__awak__browser_open"));
         assert!(is_slack("https://acme.slack.com/archives/C1/p2") && !is_slack("https://teams.microsoft.com/l/message/1"));
+    }
+
+    #[test]
+    fn made_up_teams_links_are_refused() {
+        for ok in [
+            "https://teams.microsoft.com/v2/",
+            "https://teams.microsoft.com/v2",
+            "https://teams.microsoft.com/",
+            "https://teams.cloud.microsoft",
+            "https://teams.cloud.microsoft/?tenantId=t",
+            "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1796293294966?parentMessageId=1796293294966",
+            "https://teams.microsoft.com/l/chat/19:lee_kim@unq.gbl.spaces/0",
+            "https://teams.live.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g",
+            "https://example.com/v2/#chat=anything",
+        ] {
+            assert!(made_up_teams_link(ok).is_none(), "{ok}");
+        }
+        for bad in [
+            "https://teams.microsoft.com/v2/#chat=release-team/msg=lee-1201",
+            "https://teams.microsoft.com/_#/conversations/ci-builds?ctx=channel",
+            "https://teams.cloud.microsoft/v2/chat/lee",
+        ] {
+            let e = made_up_teams_link(bad).unwrap_or_default();
+            assert!(e.contains("Never build a link yourself") && e.contains(bad), "{bad}: {e}");
+        }
     }
 
     #[test]

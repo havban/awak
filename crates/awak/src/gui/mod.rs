@@ -132,6 +132,7 @@ pub enum Msg {
     WatchNow(String),
     /// Open the background browser's window to sign in to Teams and Slack.
     GetExtension,
+    SyncExtension,
     CopyExtToken,
     /// Hand a job to another crew member (its menu).
     MoveJob(String, String),
@@ -606,6 +607,7 @@ pub enum SettingsField {
     BackgroundBrowser(bool),
     SlackWithTeams(bool),
     BackupFolder(String),
+    TeamsExtensionDir(String),
     InboxRemoteControl(bool),
     ServeWeb(bool),
     ServeBind(String),
@@ -1715,6 +1717,7 @@ impl Gui {
                     SettingsField::ReviewInbox(on) => s.review_inbox = on,
                     SettingsField::SlackWithTeams(on) => s.slack_with_teams = on,
                     SettingsField::BackupFolder(v) => s.backup_folder = v,
+                    SettingsField::TeamsExtensionDir(v) => s.teams_extension_dir = Some(v),
                     SettingsField::InboxRemoteControl(on) => s.inbox_remote_control = on,
                     SettingsField::ServeWeb(on) => s.serve_web = on,
                     SettingsField::ServeBind(b) => s.serve_bind = b,
@@ -1783,6 +1786,12 @@ impl Gui {
                     Task::none()
                 };
                 self.app.save_settings(s.clone());
+                // A new extension folder: written at once.
+                let saved_note = match crate::ext::settings_saved(&self.app, &before) {
+                    Some(Ok((dir, v))) => format!("Settings saved. The Teams extension {v} is in {}: point Chrome's Load unpacked at it.", dir.display()),
+                    Some(Err(e)) => format!("Settings saved, but the Teams extension folder was not written: {e}"),
+                    None => "Settings saved".into(),
+                };
                 self.settings_base = s.clone();
                 self.job_jira = s.jira_for_jobs;
                 self.job_jira_project = s.jira_project.clone();
@@ -1790,7 +1799,7 @@ impl Gui {
                 crate::crew::dispatch(&self.app);
                 // New accounts got ids and folders: check their sign-in.
                 let checks = self.check_accounts();
-                return Task::batch([checks, serve, Task::done(Msg::Toast("Settings saved".into()))]);
+                return Task::batch([checks, serve, Task::done(Msg::Toast(saved_note))]);
             }
             Msg::LeaveSettings(save) => {
                 if save {
@@ -2536,6 +2545,12 @@ impl Gui {
             Msg::WatchNow(id) => {
                 crate::pagewatch::check_now(&self.app, &id);
                 return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
+            }
+            Msg::SyncExtension => {
+                return Task::done(Msg::Toast(match crate::ext::sync_now(&self.app) {
+                    Ok((dir, v)) => format!("The Teams extension {v} is in {}. In chrome://extensions, click reload on it if Chrome has it loaded.", dir.display()),
+                    Err(e) => format!("Could not write the Teams extension: {e}"),
+                }));
             }
             Msg::GetExtension => {
                 let app = self.app.clone();

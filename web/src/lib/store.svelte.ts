@@ -169,6 +169,7 @@ export interface Settings {
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]
+  teams_extension_dir?: string | null
 }
 
 /** A pull request under review (Reviews section). */
@@ -183,6 +184,10 @@ export interface Watch {
   checking?: boolean
   every?: number
   waiting?: string[]
+  /** Looked at since awak started (a result from before does not count). */
+  fresh?: boolean
+  /** A Teams look failed while connecting: tried again shortly. */
+  retrying?: boolean
 }
 
 /** A routine check's turn (a schedule, a watch), for the Routine panel. */
@@ -249,10 +254,13 @@ export function cronWords(expr: string): string {
 export function watchStatus(id: string): [string, 'checking' | 'waiting' | 'problem'] | null {
   const mine = s.watches.filter((w) => w.workspace === id)
   if (!mine.length) return null
+  // Trying now wins over what went wrong before: it may be fine already.
+  const now = mine.find((w) => w.checking)
+  const teams = (w: Watch) => /teams\.(microsoft\.com|cloud\.microsoft|live\.com)/.test(w.url)
+  if (now) return [s.browserStep || (teams(now) && !now.fresh ? 'Connecting to Teams…' : `Checking ${now.name.replace(/^watch: /, '')} now…`), 'checking']
   const bad = mine.find((w) => w.problem)
   if (bad) return [bad.problem!, 'problem']
-  const now = mine.find((w) => w.checking)
-  if (now) return [s.browserStep || `Checking ${now.name.replace(/^watch: /, '')} now…`, 'checking']
+  if (mine.some((w) => w.retrying)) return ['Connecting to Teams… (retrying)', 'waiting']
   const hm = (t: string) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   const names = mine.map((w) => w.name.replace(/^watch: /, '')).join(', ')
   const last = mine.map((w) => w.last).filter(Boolean).sort().pop()

@@ -11,29 +11,67 @@ const token = readFileSync(`${data}/web-token`, 'utf8').trim()
 spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=teams.microsoft.com', '-keyout', `${data}/key.pem`, '-out', `${data}/cert.pem`], { stdio: 'ignore' })
 // Teams stuck on its loading screen for this many page loads.
 let splash = 0
+// Stuck on "Almost there…" for good (its sign-in in storage, as Teams').
+let almost = false
+// "bearer": current Teams (ic3 Bearer alone; a skypetoken is refused).
+// "skype": the older scheme.
+let scheme: 'bearer' | 'skype' = 'bearer'
+// Bearer calls refused once (as if the token were renewed meanwhile).
+let reject = 0
+let loads = 0
 const posts: { path: string; auth: string; body: any }[] = []
+const reads: { path: string; auth: string }[] = []
+// Where Teams keeps its sign-in (stand-ins): MSAL's ic3 access token, the
+// skypetoken and where its message service is.
+const auth = () => {
+  loads++
+  const skype = `localStorage.setItem('tmp.auth.v1.u1.Discover.SKYPE-TOKEN', JSON.stringify({ item: { skypeToken: 'eyJfake.token.sig', regionGtms: { chatService: location.origin + '/api/chatsvc/emea' } } }));`
+  const key = 'msal.2|u1.t1|login.microsoftonline.com|accesstoken|app1|t1|https://ic3.teams.office.com//teams.accessasuser.all'
+  const msal = scheme === 'bearer' ? `localStorage.setItem(${JSON.stringify(key)}, JSON.stringify({ secret: 'ic3-${loads}', expiresOn: String(Math.floor(Date.now() / 1000) + 3600) }));` : `localStorage.removeItem(${JSON.stringify(key)});`
+  return skype + msal
+}
+const page = (body: string) => new Response(body.replace('/*AUTH*/', auth()), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
 const teams = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
   tls: { cert: readFileSync(`${data}/cert.pem`, 'utf8'), key: readFileSync(`${data}/key.pem`, 'utf8') },
   async fetch(req) {
     const u = new URL(req.url)
-    // Teams' message service: what awak posts directly.
-    // The activity feed, as Teams' message service returns it.
-    if (u.pathname.includes('/api/chatsvc/') && u.pathname.includes('notifications') && req.method === 'GET') {
-      const activity = { activityType: 'mention', sourceThreadId: '19:ci@thread.tacv2', sourceMessageId: '1796300000001', sourceReplyChainId: '1796300000000', sourceUserImDisplayName: 'Lee', sourceThreadTopic: 'ci-builds', messagePreview: 'can you review PR 241?', activityTimestamp: '2026-12-04T11:19:00Z' }
-      return Response.json({ messages: [{ properties: { activity: JSON.stringify(activity) } }] })
-    }
-    if (u.pathname.includes('/api/chatsvc/') && req.method === 'POST') {
+    if (u.pathname === '/favicon.ico') return new Response('', { status: 404 })
+    // Teams' message service: Bearer alone for current Teams, a skypetoken
+    // for the older one; anything else 401.
+    if (u.pathname.includes('/api/chatsvc/')) {
+      const bearer = req.headers.get('authorization') ?? ''
+      const skype = req.headers.get('authentication') ?? ''
+      const ok = scheme === 'bearer' ? /^Bearer ic3-\d+$/.test(bearer) && !skype : skype === 'skypetoken=eyJfake.token.sig' && !bearer
+      if (!ok) return new Response('no', { status: 401 })
+      if (scheme === 'bearer' && reject > 0) {
+        reject--
+        return new Response('no', { status: 401 })
+      }
+      const path = decodeURIComponent(u.pathname)
+      if (req.method === 'GET' && path.includes('notifications')) {
+        const activity = { activityType: 'mention', sourceThreadId: '19:ci@thread.tacv2', sourceMessageId: '1796300000001', sourceReplyChainId: '1796300000000', sourceUserImDisplayName: 'Lee', sourceThreadTopic: 'ci-builds', messagePreview: 'can you review PR 241?', activityTimestamp: '2026-12-04T11:19:00Z' }
+        return Response.json({ messages: [{ properties: { activity: JSON.stringify(activity) } }] })
+      }
+      if (req.method === 'GET') {
+        reads.push({ path, auth: bearer || skype })
+        const m = (id: string, who: string, text: string) => ({ id, messagetype: 'RichText/Html', content: `<p>${text}</p>`, imdisplayname: who, originalarrivaltime: `2026-12-04T11:${id.slice(-2)}:00Z`, rootMessageId: '1796300000000' })
+        // A thread: its replies (newest first, as the service sends them); its root on its own.
+        if (path.endsWith('/conversations/19:ci@thread.tacv2;messageid=1796300000000/messages')) return Response.json({ messages: [m('1796300000012', 'Kim', 'Second reply'), m('1796300000011', 'Budi', 'First reply')] })
+        if (path.endsWith('/conversations/19:ci@thread.tacv2/messages/1796300000000')) return Response.json(m('1796300000000', 'Lee', 'Root post: please review PR 241'))
+        return new Response('not found', { status: 404 })
+      }
       if (u.pathname.includes('nodirect')) return new Response('no', { status: 403 })
-      posts.push({ path: decodeURIComponent(u.pathname), auth: req.headers.get('authentication') ?? '', body: await req.json() })
+      posts.push({ path, auth: bearer || skype, body: await req.json() })
       return Response.json({ OriginalArrivalTime: '1796300000000' }, { status: 201 })
     }
+    if (almost) return page("<html><body><p>Almost there…</p><p>Thanks for hanging in there!</p><script>/*AUTH*/</script></body></html>")
     if (splash > 0) {
       splash--
-      return new Response("<html><body>We're setting things up for you…</body></html>", { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+      return page("<html><body>We're setting things up for you…<script>/*AUTH*/</script></body></html>")
     }
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+    return page(html)
   },
 })
 const ctx = await chromium.launchPersistentContext(`${data}/chrome`, {
@@ -96,7 +134,7 @@ check(pasted.startsWith('Typed and sent') && pasted.includes('Me: Pasted reply')
 const thread = 'https://teams.microsoft.com/l/message/19:abc@thread.skype/1796293294966?tenantId=t&parentMessageId=1796293294966&channelName=ci'
 const posted = await tool('browser_post', { url: thread, text: 'Review: changes requested.\n🤖 Posted by Claude on my behalf' })
 const p0 = posts.at(-1)
-check(posted.startsWith('Posted (posted directly)') && !!p0 && p0.path.endsWith('/v1/users/ME/conversations/19:abc@thread.skype;messageid=1796293294966/messages') && p0.auth === 'skypetoken=eyJfake.token.sig' && p0.body.content.includes('<p>Review: changes requested.</p>'), 'browser_post: posted directly into the thread: ' + posted.slice(0, 80) + ' ' + JSON.stringify(p0 ?? {}).slice(0, 160))
+check(posted.startsWith('Posted (posted directly)') && !!p0 && p0.path.endsWith('/v1/users/ME/conversations/19:abc@thread.skype;messageid=1796293294966/messages') && /^Bearer ic3-\d+$/.test(p0.auth) && p0.body.content.includes('<p>Review: changes requested.</p>'), 'browser_post: posted directly into the thread: ' + posted.slice(0, 80) + ' ' + JSON.stringify(p0 ?? {}).slice(0, 160))
 // A channel's link: a new post in that channel.
 const newPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g&tenantId=t', text: 'Review request: PR 241' })
 check(newPost.includes('new post in the channel') && posts.at(-1)!.path.endsWith('/conversations/19:abc@thread.tacv2/messages'), 'browser_post: a new post from a channel link: ' + newPost.slice(0, 90))
@@ -122,6 +160,39 @@ check(reopened.includes('nine review findings'), 'a closed Teams tab: a fresh on
 // Reconnect: a new tab, loaded; still one.
 const re = await tool('browser_reset', {})
 check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
+const teamsTab = () => ctx.pages().find((p) => p.url().startsWith('https://teams.microsoft.com'))!
+// A thread through Teams' message service: its root post, then the replies, oldest first.
+const threadLink = 'https://teams.microsoft.com/l/message/19:ci@thread.tacv2/1796300000001?parentMessageId=1796300000000'
+const th = await tool('browser_open', { url: threadLink, wait_seconds: 5 })
+check(/Root post[\s\S]*First reply[\s\S]*Second reply/.test(th) && th.includes("from Teams' message service"), 'a thread read through the message service, root first: ' + th.slice(0, 200))
+// A Bearer refused once: read again and tried again, no reload.
+let before = loads
+reject = 1
+const re401 = await tool('browser_open', { url: threadLink, wait_seconds: 5 })
+check(re401.includes('Second reply') && reject === 0 && loads === before, `401, then 200 after reading the sign-in again (loads ${loads - before}): ` + re401.slice(0, 100))
+// The token expired: the tab reloaded once for a fresh one, then read.
+await teamsTab().evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('accesstoken')) { const v = JSON.parse(localStorage.getItem(k)!); v.expiresOn = '1000'; localStorage.setItem(k, JSON.stringify(v)) } })
+before = loads
+const expired = await tool('browser_open', { url: threadLink, wait_seconds: 5 })
+check(expired.includes('Second reply') && loads === before + 1, `an expired token: one reload, then read (loads ${loads - before}): ` + expired.slice(0, 100))
+// Older Teams (only a skypetoken): still posts directly.
+scheme = 'skype'
+await teamsTab().reload()
+const old = await tool('browser_post', { url: thread, text: 'Old scheme reply' })
+check(old.startsWith('Posted (posted directly)') && posts.at(-1)!.auth === 'skypetoken=eyJfake.token.sig', 'the skypetoken scheme as a fallback: ' + old.slice(0, 80) + ' ' + posts.at(-1)!.auth)
+scheme = 'bearer'
+// Teams stuck on "Almost there…": posting and reading through the message
+// service still work (the page is not needed), with no new window.
+almost = true
+await teamsTab().reload()
+const windows = ctx.pages().length
+const stuckPost = await tool('browser_post', { url: thread, text: 'Posted while the page loads' })
+check(stuckPost.startsWith('Posted (posted directly)') && posts.at(-1)!.body.content.includes('Posted while the page loads'), 'a post while the page is stuck on its splash: ' + stuckPost.slice(0, 80))
+const stuckRead = await tool('browser_open', { url: threadLink, wait_seconds: 5 })
+check(stuckRead.includes('Second reply') && ctx.pages().length === windows, 'a thread read while the page is stuck on its splash, no new window: ' + stuckRead.slice(0, 80))
+// A link Teams never gave: refused, the tab left alone.
+const madeUp = await tool('browser_open', { url: 'https://teams.microsoft.com/v2/#chat=release-team/msg=lee-1201', wait_seconds: 5 })
+check(madeUp.startsWith('ERROR') && madeUp.includes('Never build a link yourself'), 'a made-up Teams link is refused: ' + madeUp.slice(0, 100))
 const api = (path: string) => fetch(`http://127.0.0.1:3399${path}`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json())
 const conns = await api('/api/browser/connections')
 check(conns[0]?.name === 'Teams' && conns[0]?.ok === true, 'Test (no AI): Teams connected ' + JSON.stringify(conns))

@@ -2868,6 +2868,15 @@ impl Gui {
             .spacing(8)
             .align_y(Alignment::Center)
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            row![
+                muted("Extension folder").size(13),
+                iced::widget::text_input(&crate::ext::dir(&self.app).map(|d| d.display().to_string()).unwrap_or_default(), s.teams_extension_dir.as_deref().unwrap_or("")).on_input(|v| Msg::SetField(SettingsField::TeamsExtensionDir(v))).size(14).padding([4, 8]).width(Length::Fill),
+                small("Sync now", "", Msg::SyncExtension),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 26.0 }),
+            note("Point Chrome's Load unpacked at this folder; awak keeps it up to date."),
             check(s.review_inbox, "Auto review", SettingsField::ReviewInbox),
             note("PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread."),
             row![muted("Check Slack and Teams every").size(13), num(s.review_inbox_minutes, SettingsField::ReviewInboxMinutes), muted("minutes").size(13)]

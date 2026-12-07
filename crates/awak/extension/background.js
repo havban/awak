@@ -133,22 +133,33 @@ async function status() {
   const tab = tabId ? await chrome.tabs.get(tabId).catch(() => null) : null
   if (!tab) return { ok: true, tab: 'none' }
   const own = await inOwnWindow(tab)
-  const page = await inTab(tab.id, () => {
+  const page = await inTab(tab.id, (splash) => {
     const t = document.body ? document.body.innerText : ''
     let auth = false
+    let bearer = false
     for (const st of [localStorage, sessionStorage]) {
-      for (let i = 0; i < st.length && !auth; i++) auth = /skype/i.test((st.key(i) || '') + (st.getItem(st.key(i)) || '').slice(0, 300))
+      for (let i = 0; i < st.length; i++) {
+        const k = st.key(i) || ''
+        if (/^msal\.2\|.*\|accesstoken\|.*https:\/\/ic3\.teams\.office\.com\//i.test(k)) bearer = true
+        if (!auth) auth = /skype/i.test(k + (st.getItem(k) || '').slice(0, 300))
+      }
     }
-    return { url: location.href, title: document.title, visibility: document.visibilityState, splash: /setting things up|loading microsoft teams|getting things ready/i.test(t), textLength: t.length, hook: !!window.__awakChat, hookAuth: !!(window.__awakChat && window.__awakChat.auth), storedAuth: auth }
-  }, [], 'MAIN').catch((e) => ({ error: String(e && e.message ? e.message : e) }))
+    return { url: location.href, title: document.title, visibility: document.visibilityState, splash: splash.test(t), textLength: t.length, hook: !!window.__awakChat, hookAuth: !!(window.__awakChat && (window.__awakChat.auth || window.__awakChat.authz)), storedAuth: auth, bearer }
+  }, [SPLASH], 'MAIN').catch((e) => ({ error: String(e && e.message ? e.message : e) }))
   return { ok: true, tab: own ? 'own window' : 'tab', discarded: !!tab.discarded, status: tab.status, ...page }
 }
 
-// Teams' loading screen ("We're setting things up for you…"): not Teams yet.
-const SPLASH = /setting things up|loading microsoft teams|getting things ready|we're getting you signed in/i
+// Teams' loading screen ("We're setting things up for you…", "Almost
+// there…"): not Teams yet.
+const SPLASH = /setting things up|loading microsoft teams|getting things ready|we're getting you signed in|almost there|hanging in there/i
 async function loaded(tabId) {
-  const p = (await inTab(tabId, pageText, [true]).catch(() => null)) || { text: '' }
-  return !SPLASH.test(p.text) && p.text.trim().length > 300
+  const p = (await inTab(tabId, () => ({
+    text: document.body ? document.body.innerText : '',
+    // Teams' own frame (a reply box, its main area or app bar): drawn, even
+    // when a quiet chat has little text.
+    app: !!document.querySelector('[role="main"], [contenteditable="true"], [data-tid="app-bar"], nav[role="navigation"]'),
+  })).catch(() => null)) || { text: '' }
+  return !SPLASH.test(p.text) && (p.text.trim().length > 300 || (p.app && p.text.trim().length > 40))
 }
 
 // After a navigation or reload: until the new page is in (a check right
@@ -206,12 +217,36 @@ async function reloaded(tabId) {
   await wake(tabId)
 }
 
-// Teams stuck on its loading screen, step by step: kept active in a window
-// of its own and reloaded; its cache and service worker cleared; a new
-// window; that window shown if it was minimized. Throws if Teams is still
-// stuck after all of them.
+// Whether Teams' message service answers this tab's sign-in: then Teams
+// is signed in, and only its page may be slow.
+async function signedIn(tabId) {
+  const r = await inTab(tabId, chatsvc, ['activity', '', ''], 'MAIN').catch(() => null)
+  return !!(r && r.ok)
+}
+
+// The tab at a Teams address with a sign-in in its storage, up to `secs`:
+// all Teams' message service needs (not its page drawn).
+async function apiReady(tabId, secs) {
+  const until = Date.now() + secs * 1000
+  for (;;) {
+    const t = await chrome.tabs.get(tabId).catch(() => null)
+    if (t && TEAMS_ORIGINS.some((o) => (t.url || '').startsWith(o + '/'))) {
+      const p = await inTab(tabId, chatsvc, ['probe', '', ''], 'MAIN').catch(() => null)
+      if (p && p.ok) return true
+    }
+    if (Date.now() > until) return false
+    await sleep(1000)
+  }
+}
+
+// Teams stuck on its loading screen, step by step, each only if it is still
+// stuck right then: kept active in a window of its own and reloaded; its
+// cache and service worker cleared; a new window (only when Teams is not
+// signed in: a signed-in Teams is only slow, and a new window would not
+// help). About 150 s at most, so awak gets this error, not a time-out.
 async function healthy(tab, url) {
   if (await waitLoaded(tab.id, 15)) return tab
+  if (await loaded(tab.id)) return tab
   // A background tab: into a window of its own (not slowed down).
   if (!(await inOwnWindow(tab))) {
     await say('Teams was stuck loading in a background tab: moving it to a window of its own.')
@@ -220,25 +255,27 @@ async function healthy(tab, url) {
     await say('Teams was stuck loading: reloading it.')
   }
   await wake(tab.id)
+  if (await loaded(tab.id)) return tab
   await reloaded(tab.id)
-  if (await waitLoaded(tab.id, 45)) return tab
+  if (await waitLoaded(tab.id, 40)) return tab
+  if (await loaded(tab.id)) return tab
   await say('Teams was still stuck: clearing its cache (you stay signed in) and reloading.')
   await clearTeamsCache(tab.id)
   await reloaded(tab.id)
-  if (await waitLoaded(tab.id, 60)) return tab
+  if (await waitLoaded(tab.id, 40)) return tab
+  if (await loaded(tab.id)) return tab
+  if (await signedIn(tab.id)) {
+    throw new Error('Teams is signed in, but its page is still loading in awak\'s Teams window. Reading and posting through Teams\' message service work; this step needs the page. Try again in a minute, or look at that window in Chrome (keep it open, not minimized).')
+  }
   await say('Teams was still stuck: a new Teams window.')
   const t = await freshTab(url, true)
-  await wake(t.id)
-  if (await waitLoaded(t.id, 60)) return t
   // Minimized: Chrome barely runs it. Shown again (not brought to front).
   const w = await chrome.windows.get(t.windowId).catch(() => null)
-  if (w && w.state === 'minimized') {
-    await say('Teams\'s window was minimized: showing it again.')
-    await chrome.windows.update(t.windowId, { state: 'normal' }).catch(() => {})
-    if (await waitLoaded(t.id, 45)) return t
-  }
+  if (w && w.state === 'minimized') await chrome.windows.update(t.windowId, { state: 'normal' }).catch(() => {})
+  await wake(t.id)
+  if (await waitLoaded(t.id, 35)) return t
   const s = await status()
-  throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on "We\'re setting things up for you"' : `at ${s.url || 'nothing'}`}), even after reloading it, clearing its cache and opening a new window. Look at that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
+  throw new Error(`Teams does not finish loading in awak's Teams window (${s.splash ? 'still on its loading screen' : `at ${s.url || 'nothing'}`}), even after reloading it, clearing its cache and opening a new window. Look at that window in Chrome: sign in to Teams there if it asks, and keep it open (not minimized); then press Reconnect Teams in awak.`)
 }
 
 // As Claude in Chrome works: Chrome's DevTools protocol on awak's Teams
@@ -385,76 +422,188 @@ function target(link) {
 }
 
 // In the Teams page: Teams' own message service, signed in the way Teams
-// is (seen by hook.js, else found in the page's storage). One function (it
-// runs in the page, on its own): op "post" posts `text` to `conversation`,
-// returning {ok, id}; op "activity" reads the activity feed, returning
-// {ok, text}: one line per item, ending with the message's real link.
-async function chatsvc(op, conversation, text) {
-  const seen = window.__awakChat || {}
-  let auth = seen.auth || ''
-  let bases = seen.base ? [seen.base] : []
-  for (const st of [localStorage, sessionStorage]) {
-    for (let i = 0; i < st.length; i++) {
-      const k = st.key(i) || ''
-      const v = st.getItem(k) || ''
-      if (!auth && /skype/i.test(k + v.slice(0, 200))) {
-        const t = v.match(/"skypeToken"\s*:\s*"([^"]+)"/i) || v.match(/"skypetoken"\s*:\s*"([^"]+)"/i) || v.match(/^(eyJ[\w-]+\.[\w-]+\.[\w-]+)$/)
-        if (t) auth = `skypetoken=${t[1]}`
+// is. One function (it runs in the page, on its own). op "probe" says
+// whether a current sign-in is there ({ok}); "activity" reads the activity
+// feed ({ok, text}: one line per item, oldest first, built only from the
+// service's fields and ending with its real link, so the same item always
+// gives the same line); "read" reads `conversation`'s messages ({ok, text}:
+// oldest first; a channel thread with its root post); "post" posts `text`
+// to `conversation` ({ok, id}). Credentials, in order: the ic3 access token
+// current Teams keeps in its MSAL cache (Bearer, alone); one hook.js saw;
+// the older skypetoken. A 401 moves on to the next one; when all are
+// refused they are read again once (Teams may have renewed them). Results
+// say {refused} or {transient} (busy, unreachable) on failure, and the
+// address that worked as {base}. Tokens never leave the page, and are
+// never returned or logged.
+async function chatsvc(op, conversation, text, prefer) {
+  const fetch = window.__awakFetch || window.fetch
+  const now = Date.now() / 1000
+  const look = () => {
+    const seen = window.__awakChat || {}
+    const creds = []
+    const bases = []
+    let msal = 0
+    let skype = seen.auth || ''
+    for (const st of [localStorage, sessionStorage]) {
+      for (let i = 0; i < st.length; i++) {
+        const k = st.key(i) || ''
+        const v = st.getItem(k) || ''
+        // Current Teams: MSAL's access token for ic3 (its message service).
+        if (/^msal\.2\|.*\|accesstoken\|.*https:\/\/ic3\.teams\.office\.com\//i.test(k)) {
+          msal++
+          try {
+            const t = JSON.parse(v)
+            if (t && t.secret && !(Number(t.expiresOn) && Number(t.expiresOn) < now + 60)) creds.push({ authorization: `Bearer ${t.secret}` })
+          } catch {}
+        }
+        if (!skype && /skype/i.test(k + v.slice(0, 200))) {
+          const t = v.match(/"skypeToken"\s*:\s*"([^"]+)"/i) || v.match(/"skypetoken"\s*:\s*"([^"]+)"/i) || v.match(/^(eyJ[\w-]+\.[\w-]+\.[\w-]+)$/)
+          if (t) skype = t[1]
+        }
+        // Where its message service is (e.g. the Discover item's regionGtms).
+        for (const b of v.match(/https:\/\/[^"\s\\]+\/api\/chatsvc\/[a-z0-9-]+|https:\/\/[a-z0-9-]+\.ng\.msg\.teams\.microsoft\.com/gi) || []) if (!bases.includes(b)) bases.push(b)
       }
-      for (const b of v.match(/https:\/\/[^"\s]+\/api\/chatsvc\/[a-z0-9-]+|https:\/\/[a-z0-9-]+\.ng\.msg\.teams\.microsoft\.com/gi) || []) if (!bases.includes(b)) bases.push(b)
     }
+    if (seen.authz) creds.push({ authorization: seen.authz })
+    if (skype) creds.push({ authentication: skype.startsWith('skypetoken=') ? skype : `skypetoken=${skype}` })
+    // MSAL entries, all expired: no current sign-in (the old one would be refused).
+    const current = creds.some((c) => c.authorization) || (msal === 0 && creds.length > 0)
+    return { creds, bases, current }
   }
-  if (!auth) return { ok: false, error: 'no Teams sign-in found in the page' }
-  if (!bases.length) bases = ['amer', 'emea', 'apac'].map((r) => `${location.origin}/api/chatsvc/${r}`)
-  const headers = { 'content-type': 'application/json', authentication: auth.startsWith('skypetoken=') ? auth : `skypetoken=${auth}` }
+  let found = look()
+  if (op === 'probe') return { ok: found.current }
+  if (!found.current) return { ok: false, refused: true, error: 'no current Teams sign-in in the page' }
+  const bases = []
+  for (const b of [prefer, window.__awakChat && window.__awakChat.base, ...found.bases, ...['apac', 'emea', 'amer'].map((r) => `${location.origin}/api/chatsvc/${r}`)]) if (b && !bases.includes(b)) bases.push(b)
+  const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
+  const byId = (x, y) => {
+    const a = String(x.id || ''), b = String(y.id || '')
+    return a.length - b.length || a.localeCompare(b)
+  }
+  const line = (m) => `${m.originalarrivaltime || m.composetime || ''} ${m.imdisplayname || ''}: ${strip(m.content).slice(0, 2000)}`
   let last = ''
-  for (const base of bases) {
-    try {
-      if (op === 'activity') {
-        const r = await fetch(`${base}/v1/users/ME/conversations/48%3Anotifications/messages?view=msnp24Equivalent&pageSize=40`, { credentials: 'include', headers })
-        if (!r.ok) {
-          last = `${base}: HTTP ${r.status}`
-          if (r.status === 401 || r.status === 403) break
-          continue
-        }
-        const j = await r.json()
-        const strip = (h) => String(h || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim()
-        const lines = []
-        for (const m of j.messages || []) {
-          let a = (m.properties && m.properties.activity) || null
-          if (typeof a === 'string') {
-            try {
-              a = JSON.parse(a)
-            } catch {
-              a = null
-            }
+  let transient = false
+  for (let pass = 0; pass < 2; pass++) {
+    for (const cred of found.creds) {
+      const headers = { 'content-type': 'application/json', ...cred }
+      let refused = false
+      for (const base of bases) {
+        try {
+          let r
+          if (op === 'activity' || op === 'read') {
+            const conv = op === 'activity' ? '48%3Anotifications' : encodeURIComponent(conversation)
+            r = await fetch(`${base}/v1/users/ME/conversations/${conv}/messages?view=msnp24Equivalent&pageSize=${op === 'activity' ? 40 : 50}`, { credentials: 'include', headers })
+          } else {
+            const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
+            const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
+            r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body })
           }
-          if (!a || !a.sourceThreadId) continue
-          const msg = a.sourceMessageId || a.sourceReplyChainId || ''
-          const root = a.sourceReplyChainId || msg
-          const link = msg ? `https://teams.microsoft.com/l/message/${encodeURIComponent(a.sourceThreadId)}/${msg}?parentMessageId=${root}` : `https://teams.microsoft.com/l/chat/${encodeURIComponent(a.sourceThreadId)}/0`
-          const who = a.sourceUserImDisplayName || ''
-          const where = a.sourceThreadTopic || a.sourceThreadRosterNonBotMemberCount ? (a.sourceThreadTopic || '') : ''
-          const kind = [a.activityType, a.activitySubtype].filter(Boolean).join('/')
-          lines.push(`${a.activityTimestamp || m.originalarrivaltime || ''} ${who} (${kind})${where ? ` in ${where}` : ''}: ${strip(a.messagePreview || m.content).slice(0, 300)} — link: ${link}`)
+          if (!r.ok) {
+            last = `HTTP ${r.status}`
+            // Not this credential: the next one, not the next address.
+            if (r.status === 401 || r.status === 403) {
+              refused = true
+              break
+            }
+            if (r.status === 429 || r.status >= 500) transient = true
+            continue
+          }
+          if (op === 'post') {
+            const j = await r.json().catch(() => ({}))
+            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '' }
+          }
+          const j = await r.json()
+          if (op === 'read') {
+            const msgs = (j.messages || []).filter((m) => /^(RichText|Text)/i.test(m.messagetype || '') && m.content)
+            // A channel thread: its replies; the root post comes on its own.
+            const [conv, root] = conversation.split(';messageid=')
+            if (root && !msgs.some((m) => String(m.id) === root)) {
+              const rr = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conv)}/messages/${root}`, { credentials: 'include', headers }).catch(() => null)
+              const m = rr && rr.ok ? await rr.json().catch(() => null) : null
+              if (m && m.content) msgs.push(m)
+            }
+            msgs.sort(byId)
+            return { ok: true, base, text: msgs.map(line).join('\n') }
+          }
+          const items = []
+          for (const m of j.messages || []) {
+            let a = (m.properties && m.properties.activity) || null
+            if (typeof a === 'string') {
+              try {
+                a = JSON.parse(a)
+              } catch {
+                a = null
+              }
+            }
+            if (!a || !a.sourceThreadId) continue
+            const msg = a.sourceMessageId || a.sourceReplyChainId || ''
+            const root = a.sourceReplyChainId || msg
+            const link = msg ? `https://teams.microsoft.com/l/message/${encodeURIComponent(a.sourceThreadId)}/${msg}?parentMessageId=${root}` : `https://teams.microsoft.com/l/chat/${encodeURIComponent(a.sourceThreadId)}/0`
+            const when = a.activityTimestamp || m.originalarrivaltime || ''
+            const kind = [a.activityType, a.activitySubtype].filter(Boolean).join('/')
+            const where = a.sourceThreadTopic || ''
+            items.push({ when, text: `${when} ${a.sourceUserImDisplayName || ''} (${kind})${where ? ` in ${where}` : ''}: ${strip(a.messagePreview).slice(0, 300)} — link: ${link}` })
+          }
+          items.sort((x, y) => x.when.localeCompare(y.when) || x.text.localeCompare(y.text))
+          return { ok: true, base, text: items.map((i) => i.text).join('\n') }
+        } catch (e) {
+          last = `${base}: ${e && e.message ? e.message : e}`
+          transient = true
         }
-        return { ok: true, text: lines.join('\n') }
       }
-      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
-      const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: String(Date.now()) + String(Math.floor(Math.random() * 1000)), imdisplayname: '' })
-      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body })
-      if (r.ok) {
-        const j = await r.json().catch(() => ({}))
-        return { ok: true, id: j.OriginalArrivalTime || j.id || '' }
-      }
-      last = `${base}: HTTP ${r.status}`
-      if (r.status === 401 || r.status === 403) break
-    } catch (e) {
-      last = `${base}: ${e && e.message ? e.message : e}`
+      if (!refused) return { ok: false, transient, error: last || 'Teams did not take it' }
     }
+    // All refused: read again and tried once more, in case Teams renewed
+    // its sign-in (or the service was briefly wrong).
+    const again = look()
+    if (!again.current) break
+    found = again
   }
-  return { ok: false, error: last || 'Teams did not take it' }
+  return { ok: false, refused: true, error: last || 'refused' }
+}
+
+// Teams' message service from awak's Teams tab, which only lends its
+// sign-in: never waits for Teams' page. No current sign-in, or refused:
+// the tab reloaded once, then its storage (not its page) watched up to
+// 60 s for a fresh one. Busy or unreachable: tried again after 2, 5 and
+// 15 s. All within `secs`.
+async function api(tab, op, conversation, text, secs = 150) {
+  const until = Date.now() + secs * 1000
+  const left = () => (until - Date.now()) / 1000
+  let fresh = false
+  const renew = async () => {
+    fresh = true
+    await say('Teams has no current sign-in in its tab: reloading it once for a fresh one.')
+    await chrome.tabs.reload(tab.id).catch(() => {})
+    await navigated(tab.id)
+    return apiReady(tab.id, Math.min(60, left()))
+  }
+  const waits = [2, 5, 15]
+  for (;;) {
+    if (!(await apiReady(tab.id, Math.max(1, Math.min(30, left()))))) {
+      if (!fresh && left() > 10 && (await renew())) continue
+      return { ok: false, error: "no current Teams sign-in in awak's Teams tab: sign in to Teams there" }
+    }
+    const { chatBase } = await chrome.storage.session.get('chatBase')
+    const r = (await inTab(tab.id, chatsvc, [op, conversation || '', text || '', chatBase || ''], 'MAIN').catch((e) => ({ ok: false, transient: true, error: String(e && e.message ? e.message : e) }))) || { ok: false, transient: true, error: 'the Teams tab did not answer' }
+    if (r.ok) {
+      if (r.base && r.base !== chatBase) await chrome.storage.session.set({ chatBase: r.base })
+      return r
+    }
+    if (r.refused) {
+      if (!fresh && left() > 10) {
+        await renew()
+        continue
+      }
+      return { ok: false, error: `Teams' message service refused the sign-in in awak's Teams tab (${r.error}): sign in to Teams there` }
+    }
+    if (r.transient && waits.length && left() > waits[0] + 5) {
+      await sleep(waits.shift() * 1000)
+      continue
+    }
+    return { ok: false, error: `Teams' message service: ${r.error}` }
+  }
 }
 
 async function run(job) {
@@ -472,19 +621,30 @@ async function run(job) {
     // home, any Teams page will do; reloading it each look would be slow.
     const home = (u) => /^https:\/\/[^/]+\/(v2\/?)?(\?.*)?$/.test(u)
     const teams = (u) => /^https:\/\/(teams\.microsoft\.com|teams\.cloud\.microsoft|teams\.live\.com)\//.test(u || '')
-    const there = (tab.url || '').startsWith(job.url) || (home(job.url) && teams(tab.url) && !/login|oauth/i.test(tab.url))
+    const signin = (u) => /login|oauth/i.test(u || '')
+    // Teams' message service first, as soon as the tab is at Teams with a
+    // sign-in (not when its page is drawn): the activity feed, each item
+    // with its real link (the page shows none), or a thread or chat.
+    const where = job.activity ? null : target(job.url || '')
+    if (job.activity || where) {
+      if (!teams(tab.url) || signin(tab.url)) {
+        await chrome.tabs.update(tab.id, { url: job.activity && job.url ? job.url : 'https://teams.microsoft.com/v2/' })
+        await navigated(tab.id)
+      }
+      const name = job.activity ? 'Activity' : where.kind === 'thread' ? 'Thread' : where.kind === 'channel' ? 'Channel' : 'Chat'
+      const r = await api(tab, job.activity ? 'activity' : 'read', where ? where.conversation : '')
+      if (r.ok) return { ok: true, title: name, url: job.url || tab.url, text: `${name} (from Teams' message service${job.activity ? '' : ', oldest first'})\n${r.text || '(nothing there)'}` }
+      // awak's checks: the message service or a failure, never the page
+      // (its text has no links, and its loading screen is not news).
+      if (job.activity || job.check) return { ok: false, error: r.error }
+      tab = await chrome.tabs.get(tab.id).catch(() => tab)
+    }
+    const there = (tab.url || '').startsWith(job.url) || (home(job.url) && teams(tab.url) && !signin(tab.url))
     if (job.url && !there) {
       await chrome.tabs.update(tab.id, { url: job.url })
       await navigated(tab.id)
     }
-    await waitLoaded(tab.id, 30)
     tab = await healthy(tab, job.url || tab.url)
-    // The activity feed from Teams' message service: each item with its
-    // real link (the page shows none). The page only if that fails.
-    if (job.activity) {
-      const a = await inTab(tab.id, chatsvc, ['activity', '', ''], 'MAIN').catch(() => null)
-      if (a && a.ok && a.text) return { ok: true, title: 'Activity', url: job.url || tab.url, text: `Activity (from Teams' message service)\n${a.text}` }
-    }
     await settled(tab.id, false, 45)
     if (job.activity) {
       await inTab(tab.id, () => {
@@ -600,8 +760,12 @@ async function run(job) {
     // Teams posts; if that does not work, the page as a person would.
     const where = target(job.link || '')
     if (where && !job.ui) {
-      tab = await healthy(tab, tab.url)
-      const r = await inTab(tab.id, chatsvc, ['post', where.conversation, job.text || ''], 'MAIN')
+      // Needs Teams' sign-in, not its page: no waiting for the page.
+      if (!TEAMS_ORIGINS.some((o) => (tab.url || '').startsWith(o + '/')) || /login|oauth/i.test(tab.url || '')) {
+        await chrome.tabs.update(tab.id, { url: 'https://teams.microsoft.com/v2/' })
+        await navigated(tab.id)
+      }
+      const r = await api(tab, 'post', where.conversation, job.text || '', 120)
       if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).` }
       await say(`Direct post did not work (${(r && r.error) || 'no answer'}); typing it instead.`)
     }
