@@ -56,6 +56,41 @@ export function md(text: string): string {
   return DOMPurify.sanitize(marked.parse(findings(text), { async: false }) as string)
 }
 
+/** A question's text as HTML: links, [text](url), and pull requests named
+ * repo#123 / owner/repo#123 linked (from `known`, the chat's links, else
+ * built on github.com when the owner is given). As gui/rich.rs does. */
+export function questionHtml(text: string, known: string[]): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const a = (href: string, label: string) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`
+  const re = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)|(?<![\w\/.-])((?:[\w.-]+\/)?[\w.-]*[A-Za-z][\w.-]*)#(\d+)/g
+  let out = ''
+  let at = 0
+  for (const m of text.matchAll(re)) {
+    out += esc(text.slice(at, m.index))
+    at = m.index! + m[0].length
+    if (m[1]) out += a(m[2], m[1])
+    else if (m[3]) {
+      const tail = (m[3].match(/[.,;:!?)\]'"]+$/) || [''])[0]
+      const u = tail ? m[3].slice(0, -tail.length) : m[3]
+      out += a(u, u) + esc(tail)
+    } else {
+      const [owner, repo] = m[4].includes('/') ? [m[4].slice(0, m[4].lastIndexOf('/')), m[4].slice(m[4].lastIndexOf('/') + 1)] : [null, m[4]]
+      const tail = `/${repo}/pull/${m[5]}`
+      const hit = known
+        .filter((u) => !owner || u.includes(`/${owner}/${repo}/`))
+        .map((u) => {
+          const i = u.indexOf(tail)
+          const after = i < 0 ? '' : u.slice(i + tail.length)
+          return i >= 0 && (after === '' || /^[/?#]/.test(after)) ? u.slice(0, i + tail.length) : null
+        })
+        .find((u) => u)
+      const url = hit ?? (owner ? `https://github.com/${owner}/${repo}/pull/${m[5]}` : null)
+      out += url ? a(url, m[0]) : esc(m[0])
+    }
+  }
+  return out + esc(text.slice(at))
+}
+
 /** One-line description of a tool call. */
 export function toolSummary(b: any): string {
   const i = b.input ?? {}

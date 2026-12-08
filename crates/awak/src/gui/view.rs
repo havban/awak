@@ -2118,8 +2118,17 @@ impl Gui {
                         iced::widget::tooltip(b, container(text(desc).size(12.5)).padding(8).max_width(360).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
                     });
                 }
+                // Pull requests and links in the question open in the browser.
+                let known: Vec<String> = log.outputs.links.iter().chain(log.outputs.asked.iter()).map(|l| l.url.clone()).collect();
+                let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::question_spans(qt, &known)
+                    .into_iter()
+                    .map(|(t, url)| match url {
+                        Some(u) => iced::widget::span(t).color(BLUE).underline(true).link(u),
+                        None => iced::widget::span(t),
+                    })
+                    .collect();
                 let mut block = column![
-                    row![text(qt).size(14), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
+                    row![iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14).width(Length::Fill), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
                     opts.wrap()
                 ]
                 .spacing(6);

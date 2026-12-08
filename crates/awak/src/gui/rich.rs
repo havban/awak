@@ -425,6 +425,85 @@ impl Out {
     }
 }
 
+/// A question's text in pieces, each with the link it opens (if any): a
+/// URL, a [text](url) link, or a pull request named `repo#123` /
+/// `owner/repo#123` (its link among `known`, the chat's links, else built
+/// on github.com when the owner is given).
+pub fn question_spans(text: &str, known: &[String]) -> Vec<(String, Option<String>)> {
+    let mut out: Vec<(String, Option<String>)> = vec![];
+    let mut plain = String::new();
+    let flush = |plain: &mut String, out: &mut Vec<(String, Option<String>)>| {
+        if !plain.is_empty() {
+            out.push((std::mem::take(plain), None));
+        }
+    };
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let at_word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'/' | b'-' | b'_' | b'.'));
+        // [text](https://…)
+        if rest.starts_with('[')
+            && let Some(close) = rest.find("](")
+            && let Some(end) = rest[close + 2..].find(')')
+        {
+            let url = &rest[close + 2..close + 2 + end];
+            if url.starts_with("http") && !rest[1..close].contains('\n') {
+                flush(&mut plain, &mut out);
+                out.push((rest[1..close].to_string(), Some(url.to_string())));
+                i += close + 3 + end;
+                continue;
+            }
+        }
+        if at_word && (rest.starts_with("https://") || rest.starts_with("http://")) {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let link = rest[..end].trim_end_matches(['.', ',', ';', ':', ')', ']', '>', '!', '?', '"', '\'']);
+            flush(&mut plain, &mut out);
+            out.push((link.to_string(), Some(link.to_string())));
+            i += link.len();
+            continue;
+        }
+        // repo#123 or owner/repo#123
+        if at_word {
+            let word_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '#'))).unwrap_or(rest.len());
+            let w = &rest[..word_end];
+            if let Some((name, num)) = w.split_once('#')
+                && !name.is_empty()
+                && !num.is_empty()
+                && num.chars().all(|c| c.is_ascii_digit())
+                && name.chars().any(|c| c.is_ascii_alphabetic())
+            {
+                let (owner, repo) = match name.rsplit_once('/') {
+                    Some((o, r)) => (Some(o), r),
+                    None => (None, name),
+                };
+                let tail = format!("/{repo}/pull/{num}");
+                // A known link to that PR (any of its pages): the PR's own page.
+                let url = known
+                    .iter()
+                    .filter(|u| owner.is_none_or(|o| u.contains(&format!("/{o}/{repo}/"))))
+                    .find_map(|u| {
+                        let at = u.find(&tail)?;
+                        let after = &u[at + tail.len()..];
+                        (after.is_empty() || after.starts_with(['/', '?', '#'])).then(|| u[..at + tail.len()].to_string())
+                    })
+                    .or_else(|| owner.map(|o| format!("https://github.com/{o}/{repo}/pull/{num}")));
+                if let Some(url) = url {
+                    flush(&mut plain, &mut out);
+                    out.push((w.to_string(), Some(url)));
+                    i += word_end;
+                    continue;
+                }
+            }
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        plain.push(ch);
+        i += ch.len_utf8();
+    }
+    flush(&mut plain, &mut out);
+    out
+}
+
 /// A piece of a message you sent, for its colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
@@ -502,6 +581,22 @@ pub fn message_parts_with(text: &str, known: &[String]) -> Vec<(String, Part)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pull_requests_in_a_question_open() {
+        let known = vec!["https://github.com/acme/ci-automation/pull/660".to_string(), "https://github.com/acme/ci-jobs/pull/276/files".to_string()];
+        let s = question_spans("My ci-automation#660 (tests green), my ci-jobs#276, Lee's acme/lib#173 and other#9. See [the build](https://ci.example.com/7) or https://x.dev/a.", &known);
+        let links: Vec<(&str, &str)> = s.iter().filter_map(|(t, u)| u.as_deref().map(|u| (t.as_str(), u))).collect();
+        assert_eq!(links, [
+            ("ci-automation#660", "https://github.com/acme/ci-automation/pull/660"),
+            ("ci-jobs#276", "https://github.com/acme/ci-jobs/pull/276"),
+            ("acme/lib#173", "https://github.com/acme/lib/pull/173"),
+            ("the build", "https://ci.example.com/7"),
+            ("https://x.dev/a", "https://x.dev/a"),
+        ]);
+        assert!(s.iter().any(|(t, u)| t.contains("other#9") && u.is_none()), "unknown and no owner: plain");
+        assert_eq!(s.iter().map(|(t, _)| t.as_str()).collect::<String>(), "My ci-automation#660 (tests green), my ci-jobs#276, Lee's acme/lib#173 and other#9. See the build or https://x.dev/a.");
+    }
 
     #[test]
     fn parts_of_a_message() {

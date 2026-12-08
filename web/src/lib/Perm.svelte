@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { api, toast, type Ws } from './store.svelte'
-  import { md, toolSummary } from './format'
+  import { api, s, toast, type Ws } from './store.svelte'
+  import { md, questionHtml, toolSummary } from './format'
 
   let { ws, req, open, decision }: { ws: Ws; req: any; open: boolean; decision?: string } = $props()
   let busy = $state(false)
@@ -11,6 +11,13 @@
   let typed: Record<string, string> = $state({})
 
   const questions: any[] = $derived(req.tool_name === 'AskUserQuestion' ? (req.input?.questions ?? []) : [])
+  // The chat's pull request links, so "repo#123" in a question opens its PR.
+  const known: string[] = $derived.by(() => {
+    if (!questions.length) return []
+    const seen = new Set<string>()
+    for (const e of s.events[ws.id] ?? []) for (const u of JSON.stringify(e).match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? []) seen.add(u)
+    return [...seen]
+  })
   /** What awak would remember for good here (its own rules; some accounts
    * ignore Claude's saved ones). */
   const rules: string[] = $derived(Array.isArray(req.awak_rules) ? req.awak_rules : [])
@@ -73,7 +80,7 @@
     {#each questions as q}
       <div class="q">
         {#if q.header}<span class="chip">{q.header}</span>{/if}
-        <div class="qt">{q.question}</div>
+        <div class="qt">{@html questionHtml(q.question ?? '', known)}</div>
         {#if q.multiSelect}<div class="hint">Pick any that apply.</div>{/if}
         <div class="opts">
           {#each q.options ?? [] as o}
