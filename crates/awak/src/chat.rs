@@ -222,7 +222,11 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         a.update(&id, |w| {
             w.pending.clear();
             w.activity.clear();
-            w.status = if ok { Status::Stopped } else { Status::Error };
+            // A turn cut off by a passing problem (no connection) stays cut
+            // off when its Claude then stops: back_online carries it on once
+            // the connection is back (as Stopped it was never resumed).
+            let cut_off = w.status == Status::Error && w.problem.as_deref().is_some_and(passing);
+            w.status = if ok && !cut_off { Status::Stopped } else { Status::Error };
             if !ok && w.problem.is_none() {
                 w.problem = Some(match &detail {
                     Some(d) => format!("Claude exited with an error ({d})"),
@@ -2045,6 +2049,36 @@ mod tests {
         assert_eq!(app.get("w3").unwrap().account.as_deref(), Some("work"));
         assert_eq!(log.matches("no other account can take this chat").count(), 1, "{log}");
         assert!(log.contains("JOBS is at its cap") && log.contains("nearly used up"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A turn cut off by a lost connection stays cut off when its Claude
+    /// then exits, so it is carried on once the connection is back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cut_off_turn_stays_cut_off_when_claude_exits() {
+        let dir = crate::test_dir().join(format!("awak-cutoff-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nread -r line\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\"}]}}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\",\"is_error\":false}'\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "chat", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "carry on", None).unwrap();
+        for _ in 0..100 {
+            if !running(&app, "w1") && app.get("w1").unwrap().status != Status::Working {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let w = app.get("w1").unwrap();
+        assert_eq!(w.status, Status::Error, "{:?}", w.problem);
+        assert!(w.problem.as_deref().is_some_and(passing), "{:?}", w.problem);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
