@@ -230,6 +230,34 @@ enum Cmd {
         /// What to check.
         what: Vec<String>,
     },
+    /// Keep working until a check says it is done: `awak goal --check "gh run
+    /// list --branch fix --limit 1 --json conclusion" --done success --failed
+    /// failure "CI on branch fix is green"`. awak runs the check without AI
+    /// while you are not working, wakes you with each new failing result (up
+    /// to --rounds), and once with the success.
+    Goal {
+        /// A read-only command showing where it stands.
+        #[arg(long, default_value = "")]
+        check: String,
+        /// Text its output shows when the goal is met.
+        #[arg(long, default_value = "")]
+        done: String,
+        /// Text its output shows when it is not (default: any new output
+        /// without --done).
+        #[arg(long, default_value = "")]
+        failed: String,
+        /// Wake-ups to work on it, then the user is told.
+        #[arg(long, default_value_t = 5)]
+        rounds: u32,
+        /// Minutes between checks.
+        #[arg(long, default_value_t = 3)]
+        every: u32,
+        /// End the goal.
+        #[arg(long)]
+        stop: bool,
+        /// What done looks like.
+        what: Vec<String>,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -946,6 +974,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Watch { every, stop, page, pr, cmd, until, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
             let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page, "pr": pr, "cmd": cmd, "until": until})).await?;
+            println!("{}", r.as_str().unwrap_or(""));
+        }
+        Cmd::Goal { check, done, failed, rounds, every, stop, what } => {
+            let ws = me().ok_or_else(|| anyhow::anyhow!("awak goal is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+            let r = call(json!({"op": "goal", "workspace": ws, "what": what.join(" "), "check": check, "done": done, "failed": failed, "rounds": rounds, "every": every, "stop": stop})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {

@@ -703,7 +703,7 @@ async fn watch_threads(app: &Shared) {
                 last: None,
                 checking: false,
                 fresh: false,
-                retrying: false,
+                retrying: false, goal: None,
                 }),
                 _ => {
                     crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
@@ -998,7 +998,7 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
                 last: None,
                 checking: false,
                 fresh: false,
-                retrying: false,
+                retrying: false, goal: None,
             });
         }
         return Ok(());

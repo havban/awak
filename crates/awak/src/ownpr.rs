@@ -135,7 +135,7 @@ pub fn watch(app: &Shared, workspace: &str, url: &str, place: Option<Place>) {
         last: None,
         checking: false,
         fresh: false,
-        retrying: false,
+        retrying: false, goal: None,
     };
     crate::pagewatch::set(app, base(format!("{WATCH}{url}"), url.to_string(), Some("pr".into()), 5, pr_prompt(url, place.as_ref())));
     if let Some(Place::Teams(link)) = &place
@@ -190,7 +190,7 @@ https://github.com/acme/web/pull/12, not https://github.com/acme/api/issues/3.";
         assert!(p.starts_with(HEAD) && p.contains("push") && p.contains("C1 (thread 17.2)") && p.contains("awak notify"));
         let w = |state: &str| (PageWatch {
             id: "a".into(), workspace: "w".into(), name: "watch: x".into(), url: "https://github.com/acme/api/pull/7".into(), prepare: None, prompt: p.clone(),
-            every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: Some("pr".into()), last: None, checking: false, fresh: true, retrying: false,
+            every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: Some("pr".into()), last: None, checking: false, fresh: true, retrying: false, goal: None,
         }, vec![format!("State: {state}")]);
         let (open, l) = w("OPEN");
         assert!(!done(&open, &l));

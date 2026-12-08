@@ -60,6 +60,29 @@ pub struct PageWatch {
     /// shortly, no problem told yet (in memory).
     #[serde(default, skip_deserializing)]
     pub retrying: bool,
+    /// A goal the chat works on until a check says it is met (`awak goal`):
+    /// `url` is its read-only check command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+}
+
+/// What a goal's check looks for, and how far it got.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Goal {
+    /// Text in the check's output when the goal is met ("success").
+    pub done: String,
+    /// Text when it is not, this time ("failure"); empty: any output without
+    /// `done` that changed since the last wake counts as not met.
+    #[serde(default)]
+    pub failed: String,
+    /// Rounds allowed (wake-ups to fix), then the user is told.
+    pub rounds: u32,
+    /// Rounds used.
+    #[serde(default)]
+    pub round: u32,
+    /// The output that woke the chat last time (not a new result).
+    #[serde(default)]
+    pub last: String,
 }
 
 /// Since this launch, in memory: the watches looked at, those retrying, and
@@ -309,6 +332,11 @@ async fn look(app: &Shared, w: &PageWatch) {
         crate::browser::step(app, format!("{}: Teams is busy with a chat; looking again shortly", w.name));
         return;
     }
+    // A goal: checked only while its chat is not at work on it.
+    if w.kind.as_deref() == Some("goal") {
+        goal_look(app, w).await;
+        return;
+    }
     let read = match w.kind.as_deref() {
         Some("pr") => pr_text(app, &w.url).await,
         Some("cmd") => cmd_text(app, w).await,
@@ -477,6 +505,78 @@ async fn cmd_text(app: &Shared, w: &PageWatch) -> anyhow::Result<String> {
     Ok(crate::app::shorten(text.trim(), 20_000))
 }
 
+/// One check of a goal (`awak goal`), without AI, while its chat is free:
+/// met → the chat wraps up once, the user hears, the goal ends; not met,
+/// with a result not seen before → the chat works on it (a round), up to
+/// its rounds, then the user is told and the goal ends; else (still
+/// running) nothing.
+async fn goal_look(app: &Shared, w: &PageWatch) {
+    let id = w.id.clone();
+    let Some(mut g) = w.goal.clone() else { return };
+    let busy = app.get(&w.workspace).is_none_or(|x| x.busy() || !x.pending.is_empty() || x.moving_to.is_some());
+    let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
+    let set_next = |problem: Option<String>, g: Option<Goal>| {
+        change(app, |list| {
+            if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+                x.checking = false;
+                x.next = Some(next);
+                x.last = Some(Utc::now());
+                x.problem = problem;
+                if let Some(g) = g {
+                    x.goal = Some(g);
+                }
+            }
+        });
+    };
+    if busy {
+        set_next(None, None);
+        return;
+    }
+    let out = match cmd_text(app, w).await {
+        Ok(o) => o,
+        Err(e) => return set_next(Some(e.to_string()), None),
+    };
+    let goal = w.prompt.clone();
+    let tail = |o: &str| o.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+    let name = app.get(&w.workspace).map(|x| x.name).unwrap_or_default();
+    if out.contains(&g.done) {
+        let msg = format!("Goal met: {goal}. awak's check (`{}`) now shows \"{}\":\n{}\n\nWrap up: tell the user in a few lines what it took.", w.url, g.done, tail(&out));
+        if let Err(e) = crate::ops::deliver(app, &w.workspace, &msg, Some("awak goal")).await {
+            tracing::warn!("goal {}: {e:#}", w.name);
+        }
+        app.notify(Some(&w.workspace), format!("{name}: goal met"), goal.clone());
+        remove(app, &w.workspace, |n| n == w.name);
+        crate::ops::refresh_watching(app, &w.workspace);
+        return;
+    }
+    let failed = if g.failed.is_empty() { true } else { out.contains(&g.failed) };
+    if !failed || out == g.last {
+        // Still running, or the result it already worked on.
+        crate::savings::avoided(app, &w.workspace, "cmd");
+        return set_next(None, None);
+    }
+    if g.round >= g.rounds {
+        app.notify_urgent(Some(&w.workspace), format!("{name}: goal not met after {} rounds", g.rounds), goal.clone());
+        app.record(&w.workspace, serde_json::json!({"type": "awak_note", "text": format!("Goal not met after {} rounds, so awak stopped: {goal}. The last check:\n{}", g.rounds, tail(&out))}));
+        remove(app, &w.workspace, |n| n == w.name);
+        crate::ops::refresh_watching(app, &w.workspace);
+        return;
+    }
+    g.round += 1;
+    g.last = out.clone();
+    let msg = format!(
+        "Goal not met yet (round {} of {}): {goal}. awak's check (`{}`) shows:\n{}\n\nFind why, fix it and push (or whatever it takes), then end your turn: awak checks again by itself, without AI, and wakes you only with a new result. If it cannot be done, say why and run `awak goal --stop`.",
+        g.round,
+        g.rounds,
+        w.url,
+        tail(&out)
+    );
+    set_next(None, Some(g));
+    if let Err(e) = crate::ops::deliver(app, &w.workspace, &msg, Some("awak goal")).await {
+        tracing::warn!("goal {}: {e:#}", w.name);
+    }
+}
+
 /// A command watched until its output contains `until`: not there yet, the
 /// next look is set; there, the chat hears it once and the watch ends.
 async fn until_seen(app: &Shared, w: &PageWatch, until: &str, out: &str) {
@@ -614,7 +714,7 @@ mod tests {
         let w = |name: &str, checking: bool, problem: Option<&str>, last: bool| PageWatch {
             id: name.into(), workspace: "inbox".into(), name: name.into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
             prompt: String::new(), every: 5, next: Some(Utc::now() + chrono::Duration::minutes(5)), seen: vec![], started: true,
-            waiting: vec![], problem: problem.map(str::to_string), kind: None, last: last.then(Utc::now), checking, fresh: true, retrying: false,
+            waiting: vec![], problem: problem.map(str::to_string), kind: None, last: last.then(Utc::now), checking, fresh: true, retrying: false, goal: None,
         };
         assert_eq!(status_of(&[], "inbox"), None);
         let (line, s) = status_of(&[w("Teams Activity", false, None, true), w("Slack Activity", false, None, true)], "inbox").unwrap();
@@ -647,7 +747,7 @@ mod tests {
         set(&app, PageWatch {
             id: id.clone(), workspace: w.id.clone(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
             prompt: "Handle it.".into(), every: 5, next: Some(Utc::now() + chrono::Duration::minutes(5)), seen: vec!["Lee: hi".into()], started: true,
-            waiting: vec![], problem: Some("Teams does not finish loading (last run)".into()), kind: None, last: Some(Utc::now()), checking: false, fresh: false, retrying: false,
+            waiting: vec![], problem: Some("Teams does not finish loading (last run)".into()), kind: None, last: Some(Utc::now()), checking: false, fresh: false, retrying: false, goal: None,
         });
         // Last run's error, saved: cleared at launch, and Teams is due now.
         startup(&app);
@@ -710,7 +810,7 @@ mod tests {
         set(&app, PageWatch {
             id: id.clone(), workspace: w.id.clone(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None,
             prompt: "Handle it.".into(), every: 5, next: None, seen: vec!["Lee mentioned you in Release thread".into(), "Almost there…".into()], started: true,
-            waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false,
+            waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false, goal: None,
         });
         let mine = || load(&app).into_iter().find(|x| x.id == id).unwrap();
         let api = "Activity\nhttps://teams.microsoft.com/v2/\nActivity (from Teams' message service)\n2026-12-04T11:19:00Z Lee (mention) in ci-builds: review PR 241? — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/1?parentMessageId=1";
@@ -771,9 +871,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A goal: still running → nothing; a new failing result → a round;
+    /// the same result again → nothing; past its rounds → the user is told
+    /// and it ends; met → the chat wraps up once and it ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_goal_is_worked_on_until_it_holds() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir().join(format!("awak-goal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let got = dir.join("got.txt");
+        let claude = dir.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("fix".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        let status = dir.join("ci.txt");
+        let ask = |rounds| crate::ops::GoalAsk { what: "CI on fix is green".into(), check: format!("cat {}", status.display()), done: "success".into(), failed: "failure".into(), rounds: Some(rounds), every: Some(3), stop: false };
+        assert!(crate::ops::goal(&app, "fix", crate::ops::GoalAsk { check: "git push".into(), ..ask(2) }).is_err(), "a check that writes");
+        crate::ops::goal(&app, "fix", ask(2)).unwrap();
+        let goal = || load(&app).into_iter().find(|x| x.kind.as_deref() == Some("goal"));
+        let sent = || std::fs::read_to_string(&got).unwrap_or_default();
+        let settle = || async {
+            for _ in 0..100 {
+                if app.get(&w.id).is_some_and(|x| !x.busy()) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        };
+        std::fs::write(&status, "run 1: in_progress").unwrap();
+        look(&app, &goal().unwrap()).await;
+        assert!(sent().is_empty(), "still running");
+        std::fs::write(&status, "run 1: failure (tests)").unwrap();
+        look(&app, &goal().unwrap()).await;
+        settle().await;
+        assert!(sent().contains("Goal not met yet (round 1 of 2)") && sent().contains("run 1: failure"), "{}", sent());
+        look(&app, &goal().unwrap()).await;
+        settle().await;
+        assert_eq!(sent().matches("Goal not met yet").count(), 1, "the same result: not again");
+        std::fs::write(&status, "run 2: failure (lint)").unwrap();
+        look(&app, &goal().unwrap()).await;
+        settle().await;
+        assert!(sent().contains("round 2 of 2"));
+        std::fs::write(&status, "run 3: failure (lint)").unwrap();
+        look(&app, &goal().unwrap()).await;
+        settle().await;
+        assert!(goal().is_none() && sent().matches("Goal not met yet").count() == 2, "past its rounds: ended, not woken");
+        let log = std::fs::read_to_string(app.log_path(&w.id)).unwrap_or_default();
+        assert!(log.contains("Goal not met after 2 rounds"));
+        // Met: the chat hears once, and it ends.
+        crate::ops::goal(&app, "fix", ask(5)).unwrap();
+        std::fs::write(&status, "run 4: success").unwrap();
+        look(&app, &goal().unwrap()).await;
+        settle().await;
+        assert!(sent().contains("Goal met: CI on fix is green") && goal().is_none(), "{}", sent());
+        assert_eq!(crate::ops::goal(&app, "fix", crate::ops::GoalAsk { stop: true, ..Default::default() }).unwrap(), "No goal to end.");
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_message_has_the_lines_and_the_task() {
-        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false };
+        let w = PageWatch { id: "a".into(), workspace: "w".into(), name: "Teams Activity".into(), url: "https://teams.microsoft.com/v2/".into(), prepare: None, prompt: "Handle it.".into(), every: 5, next: None, seen: vec![], started: true, waiting: vec![], problem: None, kind: None, last: None, checking: false, fresh: false, retrying: false, goal: None };
         let m = message(&w, &["Lee replied: PR 617 merged".into()]);
         assert!(m.contains("> Lee replied: PR 617 merged") && m.ends_with("Handle it.") && m.contains("without AI"));
     }

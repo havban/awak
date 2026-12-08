@@ -779,7 +779,7 @@ impl App {
             .and_then(|s| serde_json::from_str::<Vec<crate::pagewatch::PageWatch>>(&s).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| p.workspace == id && p.name.starts_with(crate::ops::WATCH))
+            .filter(|p| p.workspace == id && (p.name.starts_with(crate::ops::WATCH) || p.name.starts_with(crate::ops::GOAL)))
             .map(|p| p.next.unwrap_or_else(Utc::now))
             .min();
         if let Some(t) = [next, pages].into_iter().flatten().min() {
@@ -1205,6 +1205,10 @@ Not waiting any more (it came another way, or is not needed): `awak wait --done`
 - `awak publish <file.html> --title \"<title>\"`: publishes an HTML page you made (a deck, a report) as a private \
 claude.ai Artifact, through Claude on the web (you have no Artifact tool here). Make it one self-contained file; the user \
 approves the publish on claude.ai and finds the link there. Say so when you run it.\n\
+- `awak goal --check \"<read-only status command>\" --done \"<text when met>\" --failed \"<text when not>\" \"<what done looks like>\"`: \
+when the user asks you to keep at something until it holds (CI green, a deploy healthy, tests passing on main), set a goal \
+and end your turn after each step. awak runs the check without AI while you are free and wakes you with each new failing \
+result (up to --rounds, default 5), and once when it is met. `awak goal --stop` ends it.\n\
 - `awak watch --every <minutes> \"<what to check>\"`: ALWAYS use this to check something again later or periodically (a PR, a build, a \
 thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
 awak restarts, and the user sees it as watching, not done. Never use your own timers instead (CronCreate, \

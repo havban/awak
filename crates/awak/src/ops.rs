@@ -986,9 +986,78 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
                 last: None,
                 checking: false,
                 fresh: false,
-                retrying: false,
+                retrying: false, goal: None,
     });
     Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
+}
+
+/// The name a chat's goal goes by (one at a time).
+pub const GOAL: &str = "goal: ";
+
+/// `awak goal`: the chat works until a read-only check says the goal is
+/// met (`done` in its output), checked by awak without AI while the chat is
+/// free; a not-met result (`failed`, or any changed output without `done`)
+/// wakes it to work on it, up to `rounds` times. `stop` ends it.
+#[derive(Deserialize, Default)]
+pub struct GoalAsk {
+    #[serde(default)]
+    pub what: String,
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub done: String,
+    #[serde(default)]
+    pub failed: String,
+    #[serde(default)]
+    pub rounds: Option<u32>,
+    #[serde(default)]
+    pub every: Option<u32>,
+    #[serde(default)]
+    pub stop: bool,
+}
+
+pub fn goal(app: &Shared, key: &str, ask: GoalAsk) -> anyhow::Result<String> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    let GoalAsk { what, check, done, failed, rounds, every, stop } = ask;
+    let (what, rounds, every) = (what.as_str(), rounds.unwrap_or(5), every.unwrap_or(3));
+    if stop {
+        let n = crate::pagewatch::remove(app, &w.id, |n| n.starts_with(GOAL));
+        return Ok(if n > 0 { "Goal ended.".into() } else { "No goal to end.".into() });
+    }
+    let (check, done) = (check.trim(), done.trim());
+    if what.trim().is_empty() || check.is_empty() || done.is_empty() {
+        bail!("a goal needs what done looks like, --check \"<read-only status command>\" and --done \"<text its output shows when met>\"");
+    }
+    if !crate::readonly::watchable(check) {
+        bail!("awak runs only checks that read (gh … view/list, git log/status, curl GETs, grep, jq …), not {check}");
+    }
+    let rounds = rounds.clamp(1, 20);
+    crate::pagewatch::remove(app, &w.id, |n| n.starts_with(GOAL));
+    crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+        id: crate::pagewatch::new_id(),
+        workspace: w.id.clone(),
+        name: format!("{GOAL}{}", shorten(what.trim(), 80)),
+        url: check.to_string(),
+        prepare: None,
+        prompt: what.trim().to_string(),
+        every: every.max(1),
+        next: None,
+        seen: vec![],
+        started: true,
+        waiting: vec![],
+        problem: None,
+        kind: Some("goal".into()),
+        last: None,
+        checking: false,
+        fresh: false,
+        retrying: false,
+        goal: Some(crate::pagewatch::Goal { done: done.to_string(), failed: failed.trim().to_string(), rounds, round: 0, last: String::new() }),
+    });
+    Ok(format!(
+        "Goal set: {}. awak runs `{check}` every {} minutes without AI while you are not working, and wakes you with the result when it is not met yet (up to {rounds} rounds), or once it shows \"{done}\". Do the first step now if there is one, then end your turn; `awak goal --stop` ends it.",
+        what.trim(),
+        every.max(1)
+    ))
 }
 
 /// `awak watch --cmd`: awak runs a read-only command (a CI's status: `gh
@@ -1020,7 +1089,7 @@ pub fn watch_cmd(app: &Shared, key: &str, cmd: &str, until: &str, every: u32, wh
         last: None,
         checking: false,
         fresh: false,
-        retrying: false,
+        retrying: false, goal: None,
     });
     Ok(if until.is_empty() {
         format!("awak runs `{cmd}` every {every} minutes without AI and wakes this chat when its output has new lines (the first run only learns it). End your turn now; `awak watch --stop` ends it.")
@@ -1054,7 +1123,7 @@ pub fn watch_pr(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> a
         last: None,
                 checking: false,
                 fresh: false,
-                retrying: false,
+                retrying: false, goal: None,
     });
     Ok(format!("awak checks {canonical} every {every} minutes with gh, without AI, and wakes this chat only when something changed (state, commits, reviews, comments). End your turn now; `awak watch --stop` ends it."))
 }
