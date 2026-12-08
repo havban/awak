@@ -253,7 +253,22 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         // Its conversation was not found: fetched from another account, or a
         // new one; then what waits goes (once: the session is fixed either way).
         let recovered = keep && lost && recover_session(&a, &id);
-        if keep && (ok || recovered || born.elapsed() > std::time::Duration::from_secs(10)) && !undelivered(&a, &id).is_empty() {
+        // It failed for a network or server reason (managed settings that do
+        // not load, no connection): tried again later, longer each time, not
+        // at once (which only repeats the failure in a loop).
+        let why = format!("{} {said}", a.get(&id).and_then(|w| w.problem).unwrap_or_default());
+        if keep && !ok && !recovered && passing(&why) && !undelivered(&a, &id).is_empty() {
+            let wait = retry_wait(&id);
+            let reason = said.lines().map(str::trim).rfind(|l| passing(l)).map(|l| shorten(l, 160)).unwrap_or_else(|| shorten(why.trim(), 160));
+            a.record(&id, json!({"type": "awak_note", "text": format!("Claude could not start ({reason}). awak tries again in {}.", if wait < 60 { format!("{wait} s") } else { format!("{} min", wait / 60) })}));
+            let (a, id) = (a.clone(), id.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                if !running(&a, &id) {
+                    redeliver(&a, &id);
+                }
+            });
+        } else if keep && (ok || recovered || born.elapsed() > std::time::Duration::from_secs(10)) && !undelivered(&a, &id).is_empty() {
             let (a, id) = (a.clone(), id.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -262,6 +277,19 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Failed starts in a row per chat (a network or server problem), for the
+/// wait before the next try; cleared when Claude starts a turn.
+static START_FAILS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
+
+/// Seconds before trying again after the nth failed start in a row: 30 s,
+/// 1, 2, 5, then 10 minutes.
+fn retry_wait(id: &str) -> u64 {
+    let mut f = START_FAILS.lock().unwrap();
+    let n = f.entry(id.to_string()).or_insert(0);
+    *n += 1;
+    [30, 60, 120, 300, 600][(*n as usize - 1).min(4)]
 }
 
 /// What Claude says when the conversation it is to resume is not there.
@@ -966,6 +994,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
     match ty {
         "system" => match v["subtype"].as_str().unwrap_or("") {
             "init" => {
+                START_FAILS.lock().unwrap().remove(id);
                 let sid = v["session_id"].as_str().map(str::to_string);
                 app.update(id, |w| {
                     if sid.is_some() {
@@ -2488,6 +2517,9 @@ mod tests {
         assert!(passing("Can't reach the API server — check your internet or DNS (ENOTFOUND)"));
         assert!(passing("API Error: 529 Overloaded"));
         assert!(passing("Connection error."));
+        assert!(passing("Your organization requires remote managed settings to load, but they could not be loaded. This is a network or server problem"));
+        let id = format!("retry-{}", std::process::id());
+        assert_eq!((retry_wait(&id), retry_wait(&id), retry_wait(&id), retry_wait(&id), retry_wait(&id), retry_wait(&id)), (30, 60, 120, 300, 600, 600));
         // After a sleep: an error line with no error kind is still a passing problem.
         let slept = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "API Error: Connection lost while your computer was asleep"}]}});
         let p = problem_of(&slept).unwrap();
