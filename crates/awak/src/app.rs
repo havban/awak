@@ -1011,6 +1011,34 @@ impl App {
             .map(|x| x.3)
     }
 
+    /// Why no other account can take work off `from` (fresh_account_for
+    /// found none), account by account, for the chat to say.
+    pub fn why_none_fresh(&self, from: &str) -> String {
+        let now = Utc::now().timestamp();
+        let limited = self.limited.lock().unwrap().clone();
+        let why: Vec<String> = self
+            .accounts()
+            .into_iter()
+            .filter(|a| a.id != from)
+            .map(|a| {
+                let (five, week) = self.used(&a.id);
+                let pct = |x: f64| format!("{:.0}%", x * 100.0);
+                if limited.get(&a.id).is_some_and(|until| *until > now) {
+                    format!("{} hit its usage limit", a.name)
+                } else if self.room(&a.id) <= 0.0 {
+                    format!("{} is at its cap ({} of {})", a.name, pct(five), pct(self.cap(&a.id)))
+                } else if five >= 0.97 {
+                    format!("{} is nearly used up ({})", a.name, pct(five))
+                } else if week >= 0.99 {
+                    format!("{} has used its week", a.name)
+                } else {
+                    format!("{} has room", a.name)
+                }
+            })
+            .collect();
+        if why.is_empty() { "there is no other account (add one in Settings → Accounts)".into() } else { why.join("; ") }
+    }
+
     /// Notes the connectors an account had when a chat started on it (the
     /// init message's mcp_servers).
     pub fn note_connectors(&self, account: Option<&str>, servers: &Value) {

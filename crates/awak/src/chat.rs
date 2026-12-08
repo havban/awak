@@ -366,6 +366,48 @@ pub fn is_limit(v: &Value) -> bool {
     v["error"] == "rate_limit" || (low.contains("hit your") && low.contains("limit")) || low.contains("usage limit reached")
 }
 
+/// Chats told that they could not leave an account at its cap (once, until
+/// they move or it has room again).
+static CAP_TOLD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// A chat (not mid-turn) on an account at its cap: off to the account with
+/// the most room, compacting first is not needed (the cap leaves room). If
+/// none can take it, it says why, once.
+pub fn cap_move(app: &Shared, id: &str, from: &str) {
+    let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
+    match app.fresh_account_for(from, &app.needs(id)) {
+        Some(to) => {
+            CAP_TOLD.lock().unwrap().remove(id);
+            app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(from), app.cap(from) * 100.0, name(&to))}));
+            if let Err(e) = crate::ops::set_account(app, id, &to) {
+                app.record(id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+            }
+        }
+        None => {
+            if CAP_TOLD.lock().unwrap().insert(id.to_string()) {
+                app.record(id, json!({"type": "awak_note", "text": format!(
+                    "{} is past the {:.0}% of its 5-hour window set for it, but no other account can take this chat: {}. It stays on {}; raise a cap in Settings → Accounts, or wait for a reset.",
+                    name(from), app.cap(from) * 100.0, app.why_none_fresh(from), name(from))}));
+            }
+        }
+    }
+}
+
+/// An account's usage changed: if it is past its cap, its chats that are
+/// not mid-turn move now (one mid-turn moves when its turn ends).
+pub fn cap_check(app: &Shared, account: &str) {
+    let at = app.settings().auto_switch_account && app.at_cap(account);
+    let on = |w: &Workspace| w.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT) == account;
+    if !at {
+        let list = app.list();
+        CAP_TOLD.lock().unwrap().retain(|id| list.iter().find(|w| &w.id == id).is_some_and(|w| !on(w)));
+        return;
+    }
+    for w in app.list().into_iter().filter(|w| on(w) && w.kind == Kind::Chat && !w.oneshot && w.moving_to.is_none() && !matches!(w.status, Status::Working | Status::Waiting)) {
+        cap_move(app, &w.id, account);
+    }
+}
+
 /// The account hit its usage limit: the chat moves to the account with the
 /// most plan left and carries on (Settings: auto_switch_account). Its
 /// conversation goes with it. If every account is at its limit, it says so.
@@ -1190,6 +1232,9 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // Claude; a report from the old one is the old account's).
                 let account = app.procs.lock().unwrap().get(id).map(|p| p.account.clone()).unwrap_or_else(|| app.get(id).and_then(|w| w.account));
                 app.set_usage(account.as_deref(), usage);
+                let acct = account.unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                let a = app.clone();
+                tokio::spawn(async move { cap_check(&a, &acct) });
             }
         }
         "control_request" => {
@@ -1482,17 +1527,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // most room, compacting here first (the cap leaves room for it).
             if let Some(w) = app.get(id).filter(|w| !w.oneshot && w.moving_to.is_none()) {
                 let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-                if app.settings().auto_switch_account && app.at_cap(&from)
-                    && let Some(to) = app.fresh_account_for(&from, &app.needs(id)) {
-                        let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
-                        app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(&from), app.cap(&from) * 100.0, name(&to))}));
-                        let (a, id) = (app.clone(), id.to_string());
-                        tokio::spawn(async move {
-                            if let Err(e) = crate::ops::set_account(&a, &id, &to) {
-                                a.record(&id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
-                            }
-                        });
-                    }
+                if app.settings().auto_switch_account && app.at_cap(&from) {
+                    let (a, id, from) = (app.clone(), id.to_string(), from.clone());
+                    tokio::spawn(async move { cap_move(&a, &id, &from) });
+                }
             }
             if app.get(id).is_some_and(|w| w.oneshot) {
                 // Dropping the stdin sender closes Claude's input; it exits.
@@ -1934,6 +1972,7 @@ mod tests {
         app.set_usage(Some("jobs"), usage(0.71));
         app.set_usage(Some("default"), usage(0.98));
         assert_eq!(app.fresh_account_for("work", &[]), None, "every other one is past its cap or nearly used up");
+        assert!(app.why_none_fresh("work").contains("JOBS is at its cap (71% of 70%)") && app.why_none_fresh("work").contains("is nearly used up (98%)"), "{}", app.why_none_fresh("work"));
         app.set_usage(Some("default"), usage(0.5));
 
         let now = chrono::Utc::now();
@@ -1954,6 +1993,24 @@ mod tests {
         assert!(log.contains("WORK reached the 90% of its 5-hour window set for it: switching this chat to Default"), "{log}");
         assert_eq!(w.moving_to, None);
         stop(&app, "w1");
+        // An idle chat on an account that just went past its cap moves at
+        // once, not at its next message.
+        let w2: Workspace = serde_json::from_value(json!({"id": "w2", "name": "idle", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "account": "work", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w2);
+        cap_check(&app, "work");
+        assert_eq!(app.get("w2").unwrap().account, None, "moved off WORK while idle");
+        // Nowhere to go: it says why, once.
+        let w3: Workspace = serde_json::from_value(json!({"id": "w3", "name": "stuck", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "account": "work", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w3);
+        app.set_usage(Some("default"), usage(0.98));
+        cap_check(&app, "work");
+        cap_check(&app, "work");
+        let log = std::fs::read_to_string(app.log_path("w3")).unwrap_or_default();
+        assert_eq!(app.get("w3").unwrap().account.as_deref(), Some("work"));
+        assert_eq!(log.matches("no other account can take this chat").count(), 1, "{log}");
+        assert!(log.contains("JOBS is at its cap") && log.contains("nearly used up"), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

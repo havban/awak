@@ -221,13 +221,9 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
         && !matches!(w.status, Status::Working | Status::Waiting)
         && app.settings().auto_switch_account
         && app.at_cap(&from_acct)
-        && let Some(to) = app.fresh_account_for(&from_acct, &app.needs(&w.id))
     {
-        let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
-        app.record(&w.id, json!({"type": "awak_note", "text": format!("{} is past the {:.0}% of its 5-hour window set for it: this chat moves to {} first.", name(&from_acct), app.cap(&from_acct) * 100.0, name(&to))}));
-        if let Err(e) = set_account(app, &w.id, &to) {
-            tracing::warn!("cap move {}: {e:#}", w.name);
-        }
+        // Moves first (the move then takes this message along), or says why not.
+        crate::chat::cap_move(app, &w.id, &from_acct);
     }
     let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
