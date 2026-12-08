@@ -20,6 +20,29 @@ pub const MODES: [(&str, &str); 5] = [
     ("bypassPermissions", "Bypass all checks"),
 ];
 
+/// A folder chosen in the system's own picker (Finder's on macOS, zenity's
+/// or kdialog's on Linux), starting at `start`; None when cancelled or there
+/// is no picker.
+#[cfg(feature = "gui")]
+pub async fn pick_folder(prompt: String, start: String) -> Option<String> {
+    let start = std::path::Path::new(&start).ancestors().find(|p| p.is_dir()).map(|p| p.display().to_string()).unwrap_or_default();
+    let out = if cfg!(target_os = "macos") {
+        // Shown by the app in front (awak), not behind it.
+        let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let at = if start.is_empty() { String::new() } else { format!(" default location POSIX file \"{}\"", q(&start)) };
+        let script = format!("tell application (path to frontmost application as text) to POSIX path of (choose folder with prompt \"{}\"{at})", q(&prompt));
+        tokio::process::Command::new("osascript").args(["-e", &script]).output().await.ok()?
+    } else {
+        let zenity = tokio::process::Command::new("zenity").args(["--file-selection", "--directory", "--title", &prompt, "--filename", &format!("{start}/")]).output().await;
+        match zenity {
+            Ok(o) => o,
+            Err(_) => tokio::process::Command::new("kdialog").args(["--getexistingdirectory", &start, "--title", &prompt]).output().await.ok()?,
+        }
+    };
+    let dir = String::from_utf8_lossy(&out.stdout).trim().trim_end_matches('/').to_string();
+    (out.status.success() && !dir.is_empty()).then_some(dir)
+}
+
 pub fn expand(p: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     if p == "~" {

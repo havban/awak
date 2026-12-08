@@ -133,6 +133,9 @@ pub enum Msg {
     /// Open the background browser's window to sign in to Teams and Slack.
     GetExtension,
     SyncExtension,
+    /// Choose… beside the extension folder: the system's folder picker.
+    ChooseExtensionDir,
+    ExtensionDirChosen(Option<String>),
     CopyExtToken,
     /// Hand a job to another crew member (its menu).
     MoveJob(String, String),
@@ -2546,6 +2549,15 @@ impl Gui {
                 crate::pagewatch::check_now(&self.app, &id);
                 return Task::done(Msg::Toast("Checking now: within half a minute.".into()));
             }
+            Msg::ChooseExtensionDir => {
+                let start = crate::ext::dir(&self.app).ok().map(|d| d.display().to_string()).unwrap_or_default();
+                return Task::perform(crate::ops::pick_folder("Choose the folder Chrome loads awak for Teams from".into(), start), Msg::ExtensionDirChosen);
+            }
+            Msg::ExtensionDirChosen(Some(dir)) => {
+                self.settings.teams_extension_dir = Some(dir);
+                return Task::done(Msg::Toast("Folder chosen: press Save, and awak writes the extension there.".into()));
+            }
+            Msg::ExtensionDirChosen(None) => {}
             Msg::SyncExtension => {
                 return Task::done(Msg::Toast(match crate::ext::sync_now(&self.app) {
                     Ok((dir, v)) => format!("The Teams extension {v} is in {}. In chrome://extensions, click reload on it if Chrome has it loaded.", dir.display()),

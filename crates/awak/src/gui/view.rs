@@ -2872,6 +2872,7 @@ impl Gui {
             row![
                 muted("Extension folder").size(13),
                 iced::widget::text_input(&crate::ext::dir(&self.app).map(|d| d.display().to_string()).unwrap_or_default(), s.teams_extension_dir.as_deref().unwrap_or("")).on_input(|v| Msg::SetField(SettingsField::TeamsExtensionDir(v))).size(14).padding([4, 8]).width(Length::Fill),
+                small("Choose…", "", Msg::ChooseExtensionDir),
                 small("Sync now", "", Msg::SyncExtension),
             ]
             .spacing(8)
