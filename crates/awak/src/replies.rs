@@ -55,6 +55,10 @@ pub struct Reply {
     pub at: DateTime<Utc>,
     #[serde(default)]
     pub sent_at: Option<DateTime<Utc>>,
+    /// When the user discarded it (it stays, under Discarded, to look back
+    /// at or restore).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded_at: Option<DateTime<Utc>>,
     /// A job request whose acknowledgement is posted already; the job
     /// itself still waits for the user.
     #[serde(default)]
@@ -151,6 +155,7 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         error: None,
         at: Utc::now(),
         sent_at: None,
+        discarded_at: None,
         acked: false,
         job,
     };
@@ -288,7 +293,22 @@ Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak
 }
 
 pub fn discard(app: &Shared, id: &str) -> anyhow::Result<Reply> {
-    update(app, id, |r| r.state = State::Discarded)
+    update(app, id, |r| {
+        r.state = State::Discarded;
+        r.discarded_at = Some(Utc::now());
+    })
+}
+
+/// A discarded reply back under Waiting for you, as it was.
+pub fn restore(app: &Shared, id: &str) -> anyhow::Result<Reply> {
+    if load(app).iter().find(|r| r.id == id).is_some_and(|r| r.state != State::Discarded) {
+        bail!("only a discarded reply can be restored");
+    }
+    update(app, id, |r| {
+        r.state = State::Pending;
+        r.discarded_at = None;
+        r.error = None;
+    })
 }
 
 /// What the inbox chat is asked when the user approved a reply.
@@ -397,10 +417,26 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_reply_is_kept_and_can_come_back() {
+        let dir = crate::test_dir().join(format!("awak-discard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let (r, now) = draft(&app, Draft { link: "https://acme.slack.com/archives/C1/p1".into(), app: "slack".into(), from: "Lee".into(), text: "Looking.".into(), ..Default::default() }).unwrap();
+        assert!(!now);
+        let gone = discard(&app, &r.id).unwrap();
+        assert!(gone.state == State::Discarded && gone.discarded_at.is_some());
+        assert_eq!(load(&app).len(), 1, "kept");
+        let back = restore(&app, &r.id).unwrap();
+        assert!(back.state == State::Pending && back.discarded_at.is_none() && back.text == "Looking.");
+        assert!(restore(&app, &r.id).is_err(), "only a discarded one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, acked: false, job: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, acked: false, job: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();

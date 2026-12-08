@@ -120,6 +120,9 @@ pub enum Msg {
     ReplyAlt(String, String),
     ReplyAnswer(String),
     ReplyDiscard(String),
+    ReplyRestore(String),
+    /// Discarded replies shown (Replies page).
+    ToggleDiscarded,
     AutoSendAnswers(bool),
     AutoJobCrew(String),
     /// A job request: who does it, then make the job.
@@ -765,6 +768,7 @@ pub struct Gui {
     pub posts: Vec<crate::posts::Post>,
     /// Replies → Posted: "", "slack" or "teams".
     pub posts_filter: String,
+    pub show_discarded: bool,
     /// Watched pages (awak looks at them without AI).
     pub watches: Vec<crate::pagewatch::PageWatch>,
     /// What the background browser is doing (or last did), and when.
@@ -954,6 +958,7 @@ impl Gui {
             reply_alts: HashMap::new(),
             posts: crate::posts::load(&app),
             posts_filter: String::new(),
+            show_discarded: false,
             watches: crate::pagewatch::load(&app),
             browser_step: String::new(),
             browser_step_at: Instant::now(),
@@ -2711,6 +2716,12 @@ impl Gui {
                     })
                 });
             }
+            Msg::ReplyRestore(id) => {
+                if let Err(e) = crate::replies::restore(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::ToggleDiscarded => self.show_discarded = !self.show_discarded,
             Msg::ReplyDiscard(id) => {
                 self.reply_edits.remove(&id);
                 if let Err(e) = crate::replies::discard(&self.app, &id) {

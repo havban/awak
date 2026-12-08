@@ -2379,6 +2379,33 @@ impl Gui {
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
         }
+        // Discarded: kept to look back at, and restorable (folded away).
+        let gone: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| r.state == S::Discarded).collect();
+        if !gone.is_empty() {
+            col = col.push(
+                row![
+                    text(format!("Discarded ({})", gone.len())).font(BOLD).size(16),
+                    small(if self.show_discarded { "Hide" } else { "Show" }, "ghost", Msg::ToggleDiscarded),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if self.show_discarded {
+            for r in gone.into_iter().take(200) {
+                let mut card = column![head(r)].spacing(6);
+                if !r.message.is_empty() {
+                    card = card.push(muted(format!("“{}”", r.message)).size(13));
+                }
+                if let Some(j) = &r.job {
+                    card = card.push(text(format!("Job request: {}", j.title)).size(12.5).color(ACCENT)).push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5));
+                }
+                card = card.push(text(&r.text).size(14));
+                let when_gone = r.discarded_at.map(|t| format!("discarded {}", when(t))).unwrap_or_else(|| "discarded".into());
+                card = card.push(row![muted(when_gone).size(12), space().width(Length::Fill), small("Restore", "", Msg::ReplyRestore(r.id.clone()))].spacing(8).align_y(Alignment::Center));
+                col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
+            }
+        }
         // Everything agents posted, whatever the task (posts.rs).
         let posts: Vec<&crate::posts::Post> = self.posts.iter().rev().filter(|p| self.posts_filter.is_empty() || p.app == self.posts_filter).collect();
         col = col.push(rule::horizontal(1)).push(
@@ -2422,7 +2449,7 @@ impl Gui {
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
         }
-        let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending | S::Discarded)).collect();
+        let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending)).collect();
         col = col.push(rule::horizontal(1)).push(text(format!("Auto replies sent ({})", done.len())).font(BOLD).size(16));
         if done.is_empty() {
             col = col.push(muted("Nothing sent yet.").size(13));

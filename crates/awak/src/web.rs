@@ -285,6 +285,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/usage", post(usage))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
+        .route("/api/replies/{id}/restore", post(reply_restore))
         .route("/api/replies/{id}/job", post(reply_job))
         .route("/api/replies/{id}/answer", post(reply_answer))
         .route("/api/crew/{id}/let-go", post(let_go))
@@ -1064,6 +1065,11 @@ async fn usage(State(web): State<Web>) -> Json<Value> {
 
 async fn reply_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let r = crate::replies::discard(&web.app, &id).map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+async fn reply_restore(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let r = crate::replies::restore(&web.app, &id).map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 

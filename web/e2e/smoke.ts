@@ -102,6 +102,15 @@ try {
       await Bun.sleep(800)
       const r = await api(token, 'POST', '/api/state', {})
       check(r.replies?.filter((x: any) => x.state === 'discarded').length === 1, 'Replies: Discard')
+      // Discarded ones are kept: shown on request, and can come back.
+      await page.locator('button', { hasText: 'Show' }).first().click()
+      check(await page.locator('h3', { hasText: 'Discarded (1)' }).count() === 1 && await page.locator('.card', { hasText: 'discarded' }).count() >= 1, 'Replies: the discarded reply is kept and shown')
+      await page.locator('.card button', { hasText: 'Restore' }).first().click()
+      await Bun.sleep(800)
+      const back = await api(token, 'POST', '/api/state', {})
+      check(back.replies?.filter((x: any) => x.state === 'pending').length === 2, 'Replies: Restore puts it back under Waiting for you')
+      await page.locator('.card.asks button', { hasText: 'Discard' }).first().click()
+      await Bun.sleep(800)
       // Search in a chat: Ctrl+F, the matches counted, Enter for the one before.
       const w = await api(token, 'POST', '/api/workspaces', { name: 'shop', cwd: data, kind: 'chat' })
       mkdirSync(join(data, 'logs'), { recursive: true })

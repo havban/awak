@@ -297,6 +297,7 @@ export interface Reply {
   error: string | null
   at: string
   sent_at: string | null
+  discarded_at?: string | null
   acked?: boolean
   /** A request for work: the job proposed (made once id is set). */
   job?: { title: string; prompt: string; id?: string | null; crew?: string | null }

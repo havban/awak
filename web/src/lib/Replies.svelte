@@ -5,7 +5,11 @@
   // Auto replies to mentions in Slack and Teams: the switch, the ones
   // waiting for approval (editable), and what was sent.
   const waiting = $derived(s.replies.filter((r) => r.state === 'pending' || r.state === 'failed').slice().reverse())
-  const done = $derived(s.replies.filter((r) => r.state === 'sent' || r.state === 'sending' || r.state === 'discarded').slice().reverse().slice(0, 200))
+  const done = $derived(s.replies.filter((r) => r.state === 'sent' || r.state === 'sending').slice().reverse().slice(0, 200))
+  // Discarded: kept to look back at, and restorable (folded away).
+  const gone = $derived(s.replies.filter((r) => r.state === 'discarded').slice().reverse().slice(0, 200))
+  let showGone = $state(false)
+  const restore = (r: Reply) => run(api('POST', `/api/replies/${r.id}/restore`, {}))
   const on = $derived(!!s.settings?.auto_reply)
   // Everything agents posted in Slack and Teams (posts.rs), newest first.
   let postsOf = $state('')
@@ -91,6 +95,21 @@
     <p class="muted">Nothing to approve.</p>
   {/each}
 
+  {#if gone.length}
+    <div class="row"><h3>Discarded ({gone.length})</h3><button class="small ghost" onclick={() => (showGone = !showGone)}>{showGone ? 'Hide' : 'Show'}</button></div>
+    {#if showGone}
+      {#each gone as r (r.id)}
+        <div class="card">
+          <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+          {#if r.message}<div class="msg">“{r.message}”</div>{/if}
+          {#if r.job}<div class="jobtag">Job request: {r.job.title}</div><div class="msg">{r.job.prompt}</div>{/if}
+          <div class="text">{r.text}</div>
+          <div class="row"><span class="muted">{r.discarded_at ? `discarded ${when(r.discarded_at)}` : 'discarded'}</span><span class="grow"></span><button class="small" onclick={() => restore(r)}>Restore</button></div>
+        </div>
+      {/each}
+    {/if}
+  {/if}
+
   <div class="row"><h3>Posted in Slack and Teams ({posts.length})</h3><span class="grow"></span>
     {#each [['', 'All'], ['slack', 'Slack'], ['teams', 'Teams']] as [k, label] (k)}<button class="small ghost" class:on={postsOf === k} onclick={() => (postsOf = k)}>{label}</button>{/each}
   </div>
@@ -114,7 +133,7 @@
       <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       <div class="text">{r.text}</div>
-      <div class="state" class:ok={r.state === 'sent'}>{r.job?.crew && r.state !== 'discarded' ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.state === 'discarded' ? 'discarded' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
+      <div class="state" class:ok={r.state === 'sent'}>{r.job?.crew ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
     </div>
   {:else}
     <p class="muted">Nothing sent yet.</p>
