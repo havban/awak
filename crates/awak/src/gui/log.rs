@@ -188,11 +188,18 @@ pub fn routine_from(from: Option<&str>) -> bool {
     from.is_some_and(|f| f.starts_with("schedule ") || f == "awak watch")
 }
 
-/// A routine check's reply that says it found nothing.
-pub fn quiet(reply: &str) -> bool {
-    let t = reply.trim().to_lowercase();
-    t.chars().count() <= 120 && ["nothing new", "nothing to do", "no update", "no new "].iter().any(|p| t.starts_with(p))
+/// What a routine check did that the user should see: a post in Slack or
+/// Teams, a reply drafted, a job, a review, a message to another chat, a
+/// notification. A check that did none of these only looked, whatever its
+/// reply says: it stays in the Routine panel.
+pub fn acted(events: &[Value]) -> bool {
+    const DOES: &[&str] = &["awak reply draft", "awak reply sent", "awak job add", "awak notify", "awak review request", "awak send ", "awak new "];
+    events.iter().filter(|e| e["type"] == "assistant").flat_map(|e| e["message"]["content"].as_array().cloned().unwrap_or_default()).filter(|b| b["type"] == "tool_use").any(|b| {
+        let name = b["name"].as_str().unwrap_or("");
+        crate::posts::posting(name, &b["input"]).is_some() || (name == "Bash" && b["input"]["command"].as_str().is_some_and(|c| DOES.iter().any(|d| c.contains(d))))
+    })
 }
+
 
 /// Longest tool output shown, to keep layout fast.
 const MAX_SHOWN: usize = 4000;
@@ -422,7 +429,7 @@ impl ChatLog {
                 if kind == "result" && ev["parent_tool_use_id"].is_null() && ev["subtype"] != "interim" {
                     let held = self.routine.take().unwrap_or_default();
                     let text = ev["result"].as_str().unwrap_or("").trim().to_string();
-                    let quiet = quiet(&text);
+                    let quiet = !acted(&held);
                     let from = held.first().and_then(|e| e["from"].as_str()).unwrap_or("").to_string();
                     self.routines.push(Routine { from, at: when(ev), text: text.clone(), quiet });
                     if self.routines.len() > 50 {
@@ -715,28 +722,35 @@ mod tests {
     /// someone writes into shows too.
     #[test]
     fn quiet_routine_turns_leave_the_chat() {
-        let ev = |v: serde_json::Value| v;
         let mut log = ChatLog::default();
-        let check = |seq: u64, from: &str| ev(serde_json::json!({"seq": seq, "type": "awak_user", "text": "Check Slack", "from": from}));
-        let reply = |seq: u64, text: &str| ev(serde_json::json!({"seq": seq, "type": "result", "subtype": "success", "result": text}));
-        let tool = |seq: u64| ev(serde_json::json!({"seq": seq, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": format!("t{seq}"), "name": "slack_search", "input": {}}]}}));
+        let check = |seq: u64, from: &str| serde_json::json!({"seq": seq, "type": "awak_user", "text": "Check Slack", "from": from});
+        let reply = |seq: u64, text: &str| serde_json::json!({"seq": seq, "type": "result", "subtype": "success", "result": text});
+        let tool = |seq: u64| serde_json::json!({"seq": seq, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": format!("t{seq}"), "name": "slack_search", "input": {}}]}});
         for e in [check(1, "schedule Slack check"), tool(2), reply(3, "Nothing new in Slack.")] {
             log.push(&e);
         }
         assert!(log.items.is_empty(), "a quiet check: nothing in the chat");
         assert!(log.routines.len() == 1 && log.routines[0].quiet && log.routines[0].from == "schedule Slack check");
-        for e in [check(4, "awak watch"), tool(5), reply(6, "Lee asked for a review of #256; I started it.")] {
+        // Only looked, but said more than "Nothing new": still the panel's.
+        for e in [check(4, "schedule Slack check"), tool(5), reply(6, "Nothing new in Slack. The review request for #272 went out at 14:23, and no one has replied yet.")] {
             log.push(&e);
         }
-        assert!(!log.items.is_empty(), "a check that found something shows");
-        assert!(!log.routines[1].quiet);
+        assert!(log.items.is_empty() && log.routines.len() == 2 && log.routines[1].quiet, "a check that only looked stays out of the chat, however long its reply");
+        // It did something (a review started): it shows.
+        let review = serde_json::json!({"seq": 8, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t8", "name": "Bash", "input": {"command": "/Users/me/.local/bin/awak review request https://github.com/acme/api/pull/256 --reply-to https://acme.slack.com/archives/C1/p2"}}]}});
+        for e in [check(7, "awak watch"), review, reply(9, "Lee asked for a review of #256; I started it.")] {
+            log.push(&e);
+        }
+        assert!(!log.items.is_empty() && !log.routines[2].quiet, "a check that did something shows");
+        // So does one that posted.
+        let post = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "p1", "name": "mcp__claude_ai_Slack__slack_send_message", "input": {"channel_id": "C1", "message": "On it."}}]}});
+        assert!(acted(&[post]));
         // The user writes while a check runs: the check's turn shows after all.
         let before = log.items.len();
-        log.push(&check(7, "schedule Slack check"));
-        log.push(&tool(8));
-        log.push(&ev(serde_json::json!({"seq": 9, "type": "awak_user", "text": "any update?"})));
+        log.push(&check(10, "schedule Slack check"));
+        log.push(&tool(11));
+        log.push(&serde_json::json!({"seq": 12, "type": "awak_user", "text": "any update?"}));
         assert!(log.items.len() > before);
-        assert!(quiet("Nothing to do.") && quiet("No update.") && !quiet("Nothing new in Slack, but Teams has 2 mentions I answered and one I left for you to approve: see Replies for the drafts waiting."));
     }
 
     #[test]

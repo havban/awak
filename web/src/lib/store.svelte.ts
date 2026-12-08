@@ -201,10 +201,25 @@ export interface RoutineRun {
 /** A message from a routine check (a schedule, a watch), not a person. */
 export const routineFrom = (from?: string | null) => !!from && (from.startsWith('schedule ') || from === 'awak watch')
 /** A routine check's reply that says it found nothing. */
-export function quietReply(reply: string): boolean {
-  const t = reply.trim().toLowerCase()
-  return t.length <= 120 && ['nothing new', 'nothing to do', 'no update', 'no new '].some((p) => t.startsWith(p))
+/** What a routine check did that the user should see (gui/log.rs acted): a
+ * post in Slack or Teams, a reply drafted, a job, a review, a message to
+ * another chat, a notification. One that only looked stays in the panel. */
+export function acted(evs: any[]): boolean {
+  const does = ['awak reply draft', 'awak reply sent', 'awak job add', 'awak notify', 'awak review request', 'awak send ', 'awak new ']
+  for (const ev of evs) {
+    if (ev.type !== 'assistant') continue
+    for (const b of ev.message?.content ?? []) {
+      if (b.type !== 'tool_use') continue
+      const n = String(b.name ?? '').toLowerCase()
+      const last = n.split('__').pop() ?? ''
+      if (n === 'mcp__awak__browser_post' || (n === 'mcp__awak__browser_type' && b.input?.send === true)) return true
+      if (n.includes('slack') && ['send', 'post', 'reply', 'message'].some((w) => last.includes(w)) && !['search', 'read', 'list'].some((w) => n.includes(w))) return true
+      if (b.name === 'Bash' && does.some((d) => String(b.input?.command ?? '').includes(d))) return true
+    }
+  }
+  return false
 }
+
 
 /** A chat's events without the routine checks' quiet turns (they go to the
  * Routine panel), as gui/log.rs does: a check's turn is held until its
@@ -228,7 +243,7 @@ export function splitRoutine(evs: any[]): { shown: any[]; runs: RoutineRun[]; ru
         held.push(ev)
         if (ev.type === 'result' && !ev.parent_tool_use_id && ev.subtype !== 'interim') {
           const text = String(ev.result ?? '').trim()
-          const quiet = quietReply(text)
+          const quiet = !acted(held)
           runs.push({ from: held[0].from, at: ev.ts ?? '', text, quiet })
           if (!quiet) shown.push(...held)
           held = null
