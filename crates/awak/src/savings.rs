@@ -128,6 +128,7 @@ pub fn label(kind: &str) -> &str {
         "pr" => "Pull requests watched",
         "teams" => "Teams activity read",
         "page" => "Threads and pages watched",
+        "cmd" => "Commands watched (builds, CI)",
         "review" => "Reviews waiting for fixes",
         "search" => "Search tool: files not read whole",
         "compact" => "Compaction: smaller chats re-read",

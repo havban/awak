@@ -75,7 +75,7 @@ pub fn next_after(expr: &str, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
 /// Added to a timed watch's check: how to watch without AI instead.
 const WATCH_NOTE: &str = "(From awak: this watch wakes you on a timer, a Claude turn each time. If what it checks is a GitHub \
 pull request, a Slack or Teams thread or a web page, switch it now: run `awak watch --stop`, then set one watch per thing \
-with `awak watch --pr <pull request link>` or `awak watch --page <thread or page link>` and what to do when it changes. \
+with `awak watch --pr <pull request link>`, `awak watch --page <thread or page link>` or, for a build or CI run, `awak watch --cmd \"<read-only status command>\" --until \"<text when done>\"`, and what to do when it changes. \
 awak then checks them itself, without AI, and wakes you only when something changed. For Teams and Slack use awak's \
 background browser tools, never tabs or scripts in the user's own Chrome. Keep a timed watch only for what neither covers.)";
 

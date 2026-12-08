@@ -218,6 +218,15 @@ enum Cmd {
         /// comments).
         #[arg(long)]
         pr: Option<String>,
+        /// Run this read-only command without AI (a CI's status: `gh run
+        /// view …`, a curl GET of Jenkins' API) and wake you when its output
+        /// has new lines, or once it contains --until.
+        #[arg(long)]
+        cmd: Option<String>,
+        /// With --cmd: wake once its output contains this (e.g. "SUCCESS"
+        /// or "\"result\""), then the watch ends.
+        #[arg(long)]
+        until: Option<String>,
         /// What to check.
         what: Vec<String>,
     },
@@ -934,9 +943,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let url = r.as_str().unwrap_or("");
             println!("Sent. Claude on the web publishes it as a private Artifact once the user approves it at {url}; the link shows there and in their artifacts at claude.ai. Tell the user to approve it there.");
         }
-        Cmd::Watch { every, stop, page, pr, what } => {
+        Cmd::Watch { every, stop, page, pr, cmd, until, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak watch is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
-            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page, "pr": pr})).await?;
+            let r = call(json!({"op": "watch", "workspace": ws, "every": every, "what": what.join(" "), "stop": stop, "page": page, "pr": pr, "cmd": cmd, "until": until})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {

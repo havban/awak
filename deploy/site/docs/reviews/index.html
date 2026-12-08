@@ -49,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-review-log">The daily review log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -145,14 +145,21 @@ should be the account where Slack or Teams is signed in.</p>
   same Claude account, and Chrome open. Claude reaches the extension only
   when it uses it; if the extension is missing, the chat says so.</li>
 </ul>
-<h2 id="the-daily-review-log">The daily review log</h2>
-<p>In Settings, set the <strong>Jira project</strong> (its key) and turn on <strong>Daily review
-log</strong> (weekdays, at the time you choose). At that time a <code>review-log</code>
-chat runs <code>awak review report</code>. It then creates a ticket in that project
-with the rounds no ticket has logged yet, assigns it to you and marks it
-Done. Finally it runs <code>awak review logged &lt;KEY&gt; &lt;ids&gt;</code>. If a day is skipped
-or the ticket could not be created, those rounds go into the next log.
-No round is logged twice.</p>
+<h2 id="the-daily-work-log">The daily work log</h2>
+<p>In Settings → Jira, set the <strong>Jira project</strong> (its key) and turn on <strong>Daily
+work log</strong> (weekdays, at the time you choose). At that time a <code>review-log</code>
+chat gathers the day's work:</p>
+<ul>
+<li>your pull requests opened or merged today (with <code>gh</code>);</li>
+<li>crew jobs finished, and the ones still under way (<code>awak review work</code>);</li>
+<li>code review rounds not logged yet (<code>awak review report</code>);</li>
+<li>replies sent in Slack and Teams, and the chats you worked in.</li>
+</ul>
+<p>It creates a ticket in that project ("Work log <date>"): a short summary,
+then a section for each kind of work. It assigns the ticket to you and
+marks it Done, then runs <code>awak review logged &lt;KEY&gt; &lt;ids&gt;</code> for the review
+rounds. If a day is skipped or the ticket could not be created, those
+rounds go into the next log. No round is logged twice.</p>
 <p>The chat uses whatever Jira access its Claude has: a Jira skill, an MCP
 tool, a command line, or the REST API with credentials from its
 environment. awak itself holds no Jira credentials.</p>

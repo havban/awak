@@ -991,6 +991,44 @@ pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) ->
     Ok(format!("awak reads {url} every {every} minutes without AI and wakes this chat only when it has new lines (the first look only learns the page). End your turn now; `awak watch --stop` ends it."))
 }
 
+/// `awak watch --cmd`: awak runs a read-only command (a CI's status: `gh
+/// run view`, a curl GET of Jenkins' API) every `every` minutes without AI,
+/// and wakes the chat when its output has new lines, or, with `until`, once
+/// when the output contains that text (then the watch ends).
+pub fn watch_cmd(app: &Shared, key: &str, cmd: &str, until: &str, every: u32, what: &str) -> anyhow::Result<String> {
+    let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
+    let cmd = cmd.trim();
+    if !crate::readonly::watchable(cmd) {
+        bail!("awak runs only commands that read (gh … view/list/api GET, git log/status, curl GETs, grep, jq, cat …): nothing that writes, sends data or deploys. {cmd} is not one; check it another way.");
+    }
+    let every = every.max(1);
+    let until = until.trim();
+    crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+        id: crate::pagewatch::new_id(),
+        workspace: w.id.clone(),
+        name: format!("{WATCH}{}", shorten(cmd, 80)),
+        url: cmd.to_string(),
+        prepare: (!until.is_empty()).then(|| until.to_string()),
+        prompt: if what.trim().is_empty() { "Act on it, as the task needs.".into() } else { what.trim().to_string() },
+        every,
+        next: None,
+        seen: vec![],
+        started: false,
+        waiting: vec![],
+        problem: None,
+        kind: Some("cmd".into()),
+        last: None,
+        checking: false,
+        fresh: false,
+        retrying: false,
+    });
+    Ok(if until.is_empty() {
+        format!("awak runs `{cmd}` every {every} minutes without AI and wakes this chat when its output has new lines (the first run only learns it). End your turn now; `awak watch --stop` ends it.")
+    } else {
+        format!("awak runs `{cmd}` every {every} minutes without AI and wakes this chat once its output contains \"{until}\"; then the watch ends. End your turn now (`awak wait` first, to show what you wait for).")
+    })
+}
+
 /// `awak watch --pr`: awak reads the pull request with gh every `every`
 /// minutes (no AI) and wakes the chat when something changed: its state,
 /// a new commit, a review or a comment.

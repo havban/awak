@@ -326,6 +326,14 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             req["every"].as_u64().unwrap_or(5) as u32,
             s(req, "what").unwrap_or("")
         )?)),
+        "watch" if s(req, "cmd").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_cmd(
+            app,
+            need("workspace")?,
+            need("cmd")?,
+            s(req, "until").unwrap_or(""),
+            req["every"].as_u64().unwrap_or(2) as u32,
+            s(req, "what").unwrap_or("")
+        )?)),
         "watch" if s(req, "page").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_page(
             app,
             need("workspace")?,

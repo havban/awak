@@ -50,6 +50,7 @@ something changed:
 | Check | How awak looks |
 |---|---|
 | Pull requests watched (`awak watch --pr`) | `gh`: state, commits, reviews, comments |
+| Builds and CI runs watched (`awak watch --cmd "…" --until "…"`) | A read-only status command (`gh run view`, a curl GET of Jenkins' API), run by awak; the chat wakes once the output says it is done |
 | Threads and pages watched (`awak watch --page`) | reads the page in the browser |
 | Teams activity (the inbox) | reads Teams' Activity through the extension |
 | Reviews waiting for fixes | `gh`: are the blocking comments resolved |

@@ -1212,7 +1212,9 @@ ScheduleWakeup, a background shell that sleeps), which end with this process. \
 `awak watch --stop` ends your watches: when the thing is done, or the user says stop. Checking costs no tokens when \
 awak does it: for a GitHub pull request use `--pr <link>` (awak checks it with gh and wakes you when its state, commits, \
 reviews or comments change), for a Slack or Teams thread or a web page `--page <link>` (awak reads it and wakes you with \
-its new lines), e.g. `awak watch --pr https://github.com/o/r/pull/7 --every 5 \"re-review when the author pushes\"`. A \
+its new lines), for a build or CI run `--cmd \"<read-only status command>\" --until \"<text it shows when done>\" --every 2` (awak runs \
+it, e.g. `gh run view 123 --json status` or a curl GET of Jenkins' lastBuild/api/json, and wakes you once; never a shell loop \
+that sleeps, nor an `until … sleep` on a task's output), e.g. `awak watch --pr https://github.com/o/r/pull/7 --every 5 \"re-review when the author pushes\"`. A \
 plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers.\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,

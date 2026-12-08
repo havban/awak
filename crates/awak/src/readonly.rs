@@ -21,6 +21,17 @@ pub fn safe(tool: &str, input: &Value) -> bool {
 /// `;`, `|` and new lines) must be a known read-only program with harmless
 /// arguments.
 pub fn command(cmd: &str) -> bool {
+    command_with(cmd, false)
+}
+
+/// Whether awak may run a command by itself, again and again, for a watch
+/// (`awak watch --cmd`): read-only as `command`, and also a curl that only
+/// fetches (a CI's API: no data sent, no files written, GET only).
+pub fn watchable(cmd: &str) -> bool {
+    command_with(cmd, true)
+}
+
+fn command_with(cmd: &str, curl_ok: bool) -> bool {
     let cmd = cmd.trim();
     if cmd.is_empty() || cmd.len() > 4000 {
         return false;
@@ -31,7 +42,7 @@ pub fn command(cmd: &str) -> bool {
         return false;
     }
     let Some(parts) = split(&cmd) else { return false };
-    !parts.is_empty() && parts.iter().all(|p| part(p))
+    !parts.is_empty() && parts.iter().all(|p| part(p, curl_ok))
 }
 
 /// Splits on the shell's separators, outside quotes; None if the quotes do
@@ -87,7 +98,7 @@ fn words(part: &str) -> Vec<String> {
     part.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string()).collect()
 }
 
-fn part(p: &str) -> bool {
+fn part(p: &str, curl_ok: bool) -> bool {
     let w = words(p);
     // Redirects: only away from files (stderr into stdout, or to /dev/null).
     for x in &w {
@@ -119,8 +130,50 @@ fn part(p: &str) -> bool {
         "find" => !has(&["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"]),
         "git" => git(args),
         "gh" => gh(args),
+        "curl" if curl_ok => curl_get(args),
         _ => false,
     }
+}
+
+/// A curl that only fetches: GET, nothing sent, nothing written but to
+/// stdout (or /dev/null), no config file.
+fn curl_get(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        let takes = |f: &str| a == f;
+        if a.starts_with("http://") || a.starts_with("https://") || a.starts_with("'http") || a.starts_with("\"http") {
+            i += 1;
+            continue;
+        }
+        // Flags with a value: the value is skipped.
+        if ["-u", "--user", "-H", "--header", "-w", "--write-out", "-m", "--max-time", "--connect-timeout", "--retry", "-A", "--user-agent"].iter().any(|f| takes(f)) {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--user=") || a.starts_with("--header=") || a.starts_with("--max-time=") || a.starts_with("--write-out=") {
+            i += 1;
+            continue;
+        }
+        match a {
+            "-X" | "--request" => {
+                if !args.get(i + 1).is_some_and(|m| m.trim_matches(['"', '\'']).eq_ignore_ascii_case("GET")) {
+                    return false;
+                }
+                i += 2;
+            }
+            "-o" | "--output" => {
+                if args.get(i + 1) != Some(&"/dev/null") {
+                    return false;
+                }
+                i += 2;
+            }
+            "--silent" | "--show-error" | "--fail" | "--location" | "--compressed" | "--insecure" | "--globoff" | "--no-progress-meter" => i += 1,
+            _ if a.starts_with('-') && !a.starts_with("--") && a.len() > 1 && a[1..].chars().all(|c| "sSfLkg".contains(c)) => i += 1,
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn git(args: &[&str]) -> bool {
@@ -193,7 +246,7 @@ pub fn review_ok(cmd: &str) -> bool {
     let Some(parts) = split(&cmd) else { return false };
     !parts.is_empty()
         && parts.iter().all(|p| {
-            part(p) || {
+            part(p, false) || {
                 let w = words(p);
                 let w: Vec<&str> = w.iter().map(String::as_str).filter(|x| !matches!(*x, "2>&1" | ">/dev/null" | "2>/dev/null") && !x.starts_with("<<")).collect();
                 !w.iter().any(|x| x.contains('>') || x.starts_with('<')) && match w.as_slice() {
@@ -282,7 +335,7 @@ pub fn allowed_by(rules: &[String], tool: &str, input: &Value) -> bool {
     let Some(parts) = input["command"].as_str().and_then(|c| split(&strip_heredocs(c))) else { return false };
     !parts.is_empty()
         && parts.iter().all(|p| {
-            part(p) || {
+            part(p, false) || {
                 let w = words(p);
                 prefixes.iter().any(|pre| !pre.is_empty() && w.len() >= pre.len() && w.iter().zip(pre).all(|(a, b)| a == b))
             }
@@ -298,7 +351,7 @@ pub fn rules_for(tool: &str, input: &Value) -> Vec<String> {
     }
     let Some(parts) = input["command"].as_str().and_then(|c| split(&strip_heredocs(c))) else { return vec![] };
     let mut rules: Vec<String> = vec![];
-    for p in parts.iter().filter(|p| !part(p)) {
+    for p in parts.iter().filter(|p| !part(p, false)) {
         let w = words(p);
         // `for x in …` runs nothing.
         if w.iter().find(|x| !x.contains('=')).is_some_and(|x| x == "for") {
@@ -360,6 +413,20 @@ fn strip_heredocs(cmd: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_watch_may_only_fetch() {
+        assert!(watchable("gh run view 123 --json status,conclusion"));
+        assert!(watchable("curl -sSf -u \"$JENKINS_USER:$JENKINS_TOKEN\" https://ci.example.com/job/app/lastBuild/api/json | jq -r .result"));
+        assert!(watchable("curl -s -o /dev/null -w '%{http_code}' https://example.com/health"));
+        assert!(!watchable("curl -X POST https://ci.example.com/job/app/build"), "a POST");
+        assert!(!watchable("curl -d x=1 https://example.com"), "sends data");
+        assert!(!watchable("curl -o out.json https://example.com"), "writes a file");
+        assert!(!watchable("curl -K cfg https://example.com"), "a config file");
+        assert!(!watchable("rm -rf build"));
+        assert!(!command("curl -s https://example.com"), "not read-only for the permission rules");
+    }
+
     #[test]
     fn a_review_runs_its_own_steps() {
         use super::review_ok;

@@ -309,7 +309,20 @@ async fn look(app: &Shared, w: &PageWatch) {
         crate::browser::step(app, format!("{}: Teams is busy with a chat; looking again shortly", w.name));
         return;
     }
-    let read = if w.kind.as_deref() == Some("pr") { pr_text(app, &w.url).await } else { crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await };
+    let read = match w.kind.as_deref() {
+        Some("pr") => pr_text(app, &w.url).await,
+        Some("cmd") => cmd_text(app, w).await,
+        _ => crate::browser::snapshot(app, &w.url, w.prepare.as_deref(), 20).await,
+    };
+    // A command watched until its output says something: nothing to tell
+    // before; then once, and the watch ends.
+    if w.kind.as_deref() == Some("cmd")
+        && let Some(until) = w.prepare.as_deref().filter(|u| !u.is_empty())
+        && let Ok(out) = &read
+    {
+        until_seen(app, w, until, out).await;
+        return;
+    }
     if teams {
         crate::ext::release(WATCHER);
     }
@@ -394,7 +407,12 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
     }
     // Looked, and nothing to tell: a Claude turn saved.
     if !failed && started && !tell {
-        let kind = if w.kind.as_deref() == Some("pr") { "pr" } else if teams { "teams" } else { "page" };
+        let kind = match w.kind.as_deref() {
+            Some("pr") => "pr",
+            Some("cmd") => "cmd",
+            _ if teams => "teams",
+            _ => "page",
+        };
         crate::savings::avoided(app, &w.workspace, kind);
     }
     let told_all = tell || waiting.is_empty();
@@ -428,6 +446,67 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
         let thread = crate::ownpr::thread_name(&w.url);
         remove(app, &w.workspace, |n| n == w.name || n == thread);
     }
+    crate::ops::refresh_watching(app, &w.workspace);
+}
+
+/// A watched command's output (`awak watch --cmd`), run by awak in the
+/// user's shell (its environment: CI tokens), in the chat's folder; only
+/// commands that read (readonly::watchable), checked again here.
+async fn cmd_text(app: &Shared, w: &PageWatch) -> anyhow::Result<String> {
+    if !crate::readonly::watchable(&w.url) {
+        anyhow::bail!("not a read-only command, so awak does not run it: {}", w.url);
+    }
+    let cwd = app.get(&w.workspace).map(|x| x.cwd).unwrap_or_else(|| ".".into());
+    let shell = std::env::var("SHELL").ok().filter(|s| s.ends_with("zsh") || s.ends_with("bash"));
+    let mut c = match &shell {
+        Some(sh) => {
+            let mut c = tokio::process::Command::new(sh);
+            c.args(["-ic", &w.url]);
+            c
+        }
+        None => {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", &w.url]);
+            c
+        }
+    };
+    c.current_dir(crate::ops::expand(&cwd)).env("PATH", &app.path).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(90), c.output()).await.map_err(|_| anyhow::anyhow!("the command took over 90 s"))??;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(crate::app::shorten(text.trim(), 20_000))
+}
+
+/// A command watched until its output contains `until`: not there yet, the
+/// next look is set; there, the chat hears it once and the watch ends.
+async fn until_seen(app: &Shared, w: &PageWatch, until: &str, out: &str) {
+    let id = w.id.clone();
+    if !out.contains(until) {
+        let next = Utc::now() + chrono::Duration::minutes(w.every.max(1).into());
+        crate::savings::avoided(app, &w.workspace, "cmd");
+        change(app, |list| {
+            if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+                x.checking = false;
+                x.next = Some(next);
+                x.last = Some(Utc::now());
+                x.problem = None;
+                x.started = true;
+            }
+        });
+        crate::browser::step(app, format!("{}: not yet", w.name.strip_prefix(crate::ops::WATCH).unwrap_or(&w.name)));
+        return;
+    }
+    let tail: Vec<&str> = out.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
+    let msg = format!(
+        "awak ran `{}` without AI, and its output now contains \"{until}\":\n{}\n\n{}",
+        w.url,
+        tail.iter().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n"),
+        w.prompt
+    );
+    if let Err(e) = crate::ops::deliver(app, &w.workspace, &msg, Some("awak watch")).await {
+        tracing::warn!("watch {}: {e:#}", w.name);
+    }
+    remove(app, &w.workspace, |n| n == w.name);
     crate::ops::refresh_watching(app, &w.workspace);
 }
 
@@ -650,6 +729,44 @@ mod tests {
         }
         let sent = std::fs::read_to_string(&got).unwrap_or_default();
         assert!(sent.contains("Kim (reply)") && !sent.contains("Lee (mention)"), "{sent}");
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A build watched with a command until it says so: silent before,
+    /// then the chat hears it once and the watch ends. A command that writes
+    /// is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_is_watched_until_it_says_done() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir().join(format!("awak-cmdwatch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let got = dir.join("got.txt");
+        let claude = dir.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("ci".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();
+        assert!(crate::ops::watch_cmd(&app, "ci", "rm -rf build", "", 2, "").is_err(), "writes: refused");
+        let status = dir.join("status.json");
+        std::fs::write(&status, "{\"building\":true,\"result\":null}").unwrap();
+        crate::ops::watch_cmd(&app, "ci", &format!("cat {}", status.display()), "SUCCESS", 2, "Summarize build #4.").unwrap();
+        let mine = || load(&app).into_iter().find(|x| x.kind.as_deref() == Some("cmd"));
+        look(&app, &mine().unwrap()).await;
+        assert!(mine().is_some_and(|x| x.next.is_some()) && !got.exists(), "still building: nothing told");
+        std::fs::write(&status, "{\"building\":false,\"result\":\"SUCCESS\"}").unwrap();
+        look(&app, &mine().unwrap()).await;
+        for _ in 0..50 {
+            if got.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let sent = std::fs::read_to_string(&got).unwrap();
+        assert!(sent.contains("now contains \\\"SUCCESS\\\"") || sent.contains("now contains"), "{sent}");
+        assert!(sent.contains("Summarize build #4.") && sent.contains("SUCCESS"), "{sent}");
+        assert!(mine().is_none(), "the watch ends once told");
         crate::chat::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
