@@ -162,6 +162,10 @@ pub struct Installed {
 /// Downloads `latest`, checks it, and installs it. A version that is gone
 /// by now (a newer one came out meanwhile) gives way to the newest one.
 pub async fn install(latest: &Latest) -> anyhow::Result<Installed> {
+    // The newest now, not the one seen at the last check (a release may
+    // have come out since).
+    let newest = self::latest().await.ok().filter(|n| newer(&n.version, &latest.version) && asset_name(&n.version).is_ok());
+    let latest = newest.as_ref().unwrap_or(latest);
     match install_one(latest).await {
         Err(e) if e.downcast_ref::<Gone>().is_some() => {
             let now = self::latest().await.context("awak's site did not answer: check your internet connection, then try again")?;

@@ -2458,7 +2458,8 @@ impl Gui {
             Msg::SchedDelete(id) => ops::delete_schedule(&self.app, &id),
             Msg::SchedReset => self.sched = SchedForm::blank(self.sched.ws.clone()),
             Msg::CheckUpdate => {
-                if matches!(self.update, Update::None | Update::UpToDate | Update::Failed(_)) {
+                // Also while one waits or is installed: a newer release takes its place.
+                if matches!(self.update, Update::None | Update::UpToDate | Update::Failed(_) | Update::Available(_) | Update::Ready(_)) {
                     self.last_check = Instant::now();
                     return Task::perform(async { crate::update::check().await.ok().flatten() }, Msg::UpdateChecked);
                 }
@@ -2480,7 +2481,15 @@ impl Gui {
             Msg::RestartLater => self.restart_when_idle = false,
             Msg::UpdateChecked(l) => {
                 if let Some(l) = l {
-                    self.update = Update::Available(l);
+                    // Not an older or the same version over one waiting or installed.
+                    let have = match &self.update {
+                        Update::Available(a) => Some(a.version.clone()),
+                        Update::Ready(v) => Some(v.clone()),
+                        _ => None,
+                    };
+                    if have.is_none_or(|h| crate::update::newer(&l.version, &h)) {
+                        self.update = Update::Available(l);
+                    }
                 }
             }
             Msg::DoUpdate => {
@@ -3547,6 +3556,15 @@ mod tests {
         assert!(gui.busy_chats() > 0, "the sample has chats at work");
         let _ = gui.update(Msg::Updated(Ok("9.9.9".into())));
         assert!(matches!(gui.update, Update::Ready(_)) && gui.restart_when_idle);
+        // The same version seen again: still installed; a newer one: offered instead.
+        let l = |v: &str| crate::update::Latest { version: v.into(), url: format!("https://awak.sh/v{v}") };
+        let _ = gui.update(Msg::UpdateChecked(Some(l("9.9.9"))));
+        assert!(matches!(gui.update, Update::Ready(_)));
+        let _ = gui.update(Msg::UpdateChecked(Some(l("9.9.10"))));
+        assert!(matches!(&gui.update, Update::Available(a) if a.version == "9.9.10"));
+        let _ = gui.update(Msg::UpdateChecked(Some(l("9.9.9"))));
+        assert!(matches!(&gui.update, Update::Available(a) if a.version == "9.9.10"), "not back to an older one");
+        let _ = gui.update(Msg::Updated(Ok("9.9.10".into())));
         // Busy: no restart yet; "Not by itself" turns the automatic restart off.
         let _ = gui.update(Msg::RestartLater);
         assert!(!gui.restart_when_idle);
