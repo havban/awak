@@ -17,6 +17,26 @@
   let edits = $state<Record<string, string>>({})
   let crewOf = $state<Record<string, string>>({})
   let alts = $state<Record<string, string>>({})
+  // Existing jobs and chats a job request can go to (related first).
+  let targets = $state<Record<string, { workspace: string; label: string; related: boolean }[]>>({})
+  let targetOf = $state<Record<string, string>>({})
+  $effect(() => {
+    for (const r of waiting) {
+      if (r.job && !r.job.id && !targets[r.id]) {
+        targets[r.id] = []
+        api<any[]>('POST', `/api/replies/${r.id}/targets`, {}).then((t) => {
+          targets[r.id] = t ?? []
+          const rel = (t ?? []).find((x) => x.related)
+          if (rel && !targetOf[r.id]) targetOf[r.id] = rel.workspace
+        }).catch(() => {})
+      }
+    }
+  })
+  async function sendTo(r: Reply) {
+    const workspace = targetOf[r.id]
+    if (!workspace) return
+    await run(api('POST', `/api/replies/${r.id}/send-to`, { workspace }))
+  }
   async function answer(r: Reply) {
     const text = (alts[r.id] ?? '').trim()
     if (!text) return
@@ -80,6 +100,15 @@
         <div class="msg">{r.acked ? "Posted in the thread already" : "Then posted in the thread"}: {r.text}</div>
         <!-- Or no job: the user's own answer, posted instead. -->
         <div class="row"><input class="grow" value={alts[r.id] ?? ''} oninput={(e) => (alts[r.id] = (e.target as HTMLInputElement).value)} placeholder="Or answer it yourself instead (no job)…" /><button class="small" disabled={!(alts[r.id] ?? '').trim()} onclick={() => answer(r)}>Send my answer</button></div>
+        {#if targets[r.id]?.length}
+          <div class="row"><span class="muted">Or send to existing work</span>
+            <select value={targetOf[r.id] ?? ''} onchange={(e) => (targetOf[r.id] = (e.target as HTMLSelectElement).value)}>
+              <option value="" disabled>a job or chat</option>
+              {#each targets[r.id] as t (t.workspace)}<option value={t.workspace}>{t.related ? `★ ${t.label} (same PR, ticket or thread)` : t.label}</option>{/each}
+            </select>
+            <button class="small" disabled={!targetOf[r.id]} onclick={() => sendTo(r)}>Send to it</button>
+          </div>
+        {/if}
         <div class="row">
           <select value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
             {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
@@ -133,7 +162,7 @@
       <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       <div class="text">{r.text}</div>
-      <div class="state" class:ok={r.state === 'sent'}>{r.job?.crew ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
+      <div class="state" class:ok={r.state === 'sent'}>{r.sent_to ? `sent to ${r.sent_to}` : r.job?.crew ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
     </div>
   {:else}
     <p class="muted">Nothing sent yet.</p>

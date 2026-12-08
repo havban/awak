@@ -315,6 +315,8 @@ export interface Reply {
   at: string
   sent_at: string | null
   discarded_at?: string | null
+  /** A job request handed to an existing job's chat (its name). */
+  sent_to?: string | null
   acked?: boolean
   /** A request for work: the job proposed (made once id is set). */
   job?: { title: string; prompt: string; id?: string | null; crew?: string | null }

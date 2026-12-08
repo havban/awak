@@ -287,6 +287,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/restore", post(reply_restore))
         .route("/api/replies/{id}/job", post(reply_job))
+        .route("/api/replies/{id}/targets", post(reply_targets))
+        .route("/api/replies/{id}/send-to", post(reply_send_to))
         .route("/api/replies/{id}/answer", post(reply_answer))
         .route("/api/crew/{id}/let-go", post(let_go))
         .route("/api/jobs/{id}/send-back", post(job_send_back))
@@ -1055,6 +1057,23 @@ struct ReplyJob {
 /// A job request approved: the job is made for that crew member.
 async fn reply_job(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<ReplyJob>) -> Res<Json<Value>> {
     let r = crate::replies::make_job(&web.app, &id, &b.crew, b.title, b.prompt).await.map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+/// Existing jobs and chats a job request can go to (related ones first).
+async fn reply_targets(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let r = crate::replies::load(&web.app).into_iter().find(|r| r.id == id).ok_or_else(|| bad("no such reply"))?;
+    Ok(Json(serde_json::to_value(crate::replies::targets(&web.app, &r)).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct SendTo {
+    workspace: String,
+}
+
+/// A job request handed to an existing job's chat.
+async fn reply_send_to(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<SendTo>) -> Res<Json<Value>> {
+    let r = crate::replies::send_to(&web.app, &id, &b.workspace).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 

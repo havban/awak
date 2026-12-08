@@ -2362,6 +2362,22 @@ impl Gui {
                     .spacing(8)
                     .align_y(Alignment::Center),
                 );
+                // Or to a job (or chat) already on it: related ones first, marked.
+                let targets = crate::replies::targets(&self.app, r);
+                if !targets.is_empty() {
+                    let choices: Vec<Choice> = targets.iter().map(|t| Choice(t.workspace.clone(), if t.related { format!("★ {} (same PR, ticket or thread)", t.label) } else { t.label.clone() })).collect();
+                    let chosen = self.reply_target.get(&r.id).cloned().or_else(|| targets.iter().find(|t| t.related).map(|t| t.workspace.clone()));
+                    let tid = r.id.clone();
+                    card = card.push(
+                        row![
+                            text("Or send to existing work").size(12.5),
+                            pick_list(choices.clone(), choices.iter().find(|c| Some(&c.0) == chosen.as_ref()).cloned(), move |c: Choice| Msg::ReplyTarget(tid.clone(), c.0)).placeholder("a job or chat").text_size(13),
+                            small("Send to it", "", Msg::ReplySendTo(r.id.clone())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+                }
                 card = card.push(
                     row![
                         pick_list(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))
@@ -2455,7 +2471,7 @@ impl Gui {
             col = col.push(muted("Nothing sent yet.").size(13));
         }
         for r in done.into_iter().take(200) {
-            let made = r.job.as_ref().and_then(|j| j.crew.as_ref().map(|c| format!("job for {c}: {}", j.title)));
+            let made = r.sent_to.as_ref().map(|to| format!("sent to {to}")).or_else(|| r.job.as_ref().and_then(|j| j.crew.as_ref().map(|c| format!("job for {c}: {}", j.title))));
             let (label, color): (String, Color) = match r.state {
                 _ if made.is_some() && r.state != S::Discarded => (made.clone().unwrap_or_default(), ACCENT),
                 S::Sending => ("sending…".into(), ORANGE),

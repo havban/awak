@@ -59,6 +59,10 @@ pub struct Reply {
     /// at or restore).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_at: Option<DateTime<Utc>>,
+    /// A job request handed to an existing job's chat (its name), not made
+    /// a new job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_to: Option<String>,
     /// A job request whose acknowledgement is posted already; the job
     /// itself still waits for the user.
     #[serde(default)]
@@ -156,6 +160,7 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         at: Utc::now(),
         sent_at: None,
         discarded_at: None,
+        sent_to: None,
         acked: false,
         job,
     };
@@ -292,6 +297,86 @@ Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak
     Ok(r)
 }
 
+/// A chat a job request can go to instead of a new job: an open job's
+/// chat, or a chat; `related` when it shares the request's pull request,
+/// ticket or thread.
+#[derive(Serialize, Clone, Debug)]
+pub struct Target {
+    pub workspace: String,
+    pub label: String,
+    pub related: bool,
+}
+
+/// What ties a request to earlier work: its pull request links, ticket
+/// keys (PROJ-123) and Slack thread.
+fn keys(text: &str) -> Vec<String> {
+    let mut out = crate::ownpr::pr_links(text);
+    for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        if let Some((p, n)) = w.split_once('-')
+            && p.len() >= 2
+            && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && p.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+            && !out.contains(&w.to_string())
+        {
+            out.push(w.to_string());
+        }
+    }
+    if let Some(ts) = text.split("thread_ts=").nth(1).map(|t| t.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<String>()).filter(|t| t.len() > 6) {
+        out.push(ts);
+    }
+    out
+}
+
+/// Where a job request can go besides a new job: open jobs' chats (those
+/// sharing its PR, ticket or thread first), then other chats.
+pub fn targets(app: &Shared, r: &Reply) -> Vec<Target> {
+    let idea = r.job.as_ref();
+    let want = keys(&format!("{} {} {} {}", r.link, r.message, idea.map(|j| j.prompt.as_str()).unwrap_or(""), idea.map(|j| j.title.as_str()).unwrap_or("")));
+    let hits = |t: &str| !want.is_empty() && want.iter().any(|k| t.contains(k.as_str()));
+    let list = app.list();
+    let mut out: Vec<Target> = vec![];
+    for j in app.jobs.lock().unwrap().iter().filter(|j| j.column != crate::crew::Column::Done) {
+        let Some(ws) = j.worker.as_ref().filter(|w| list.iter().any(|x| &x.id == *w && !x.archived)) else { continue };
+        out.push(Target { workspace: ws.clone(), label: format!("{}'s job: {}", j.crew, crate::app::shorten(&j.title, 60)), related: hits(&format!("{} {} {}", j.title, j.prompt, j.notes.join(" "))) });
+    }
+    let taken: Vec<String> = out.iter().map(|t| t.workspace.clone()).collect();
+    for w in list.iter().filter(|w| !w.archived && w.kind == crate::app::Kind::Chat && w.job.is_none() && !taken.contains(&w.id)) {
+        out.push(Target { workspace: w.id.clone(), label: format!("chat: {}", w.name), related: hits(&format!("{} {}", w.name, w.preview)) });
+    }
+    out.sort_by_key(|t| !t.related);
+    out
+}
+
+/// A job request handed to an existing chat instead of a new job: it gets
+/// the request, where it came from, and to answer in that thread.
+pub async fn send_to(app: &Shared, id: &str, workspace: &str) -> anyhow::Result<Reply> {
+    let r = load(app).into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
+    let idea = r.job.clone().ok_or_else(|| anyhow!("this is not a job request"))?;
+    let w = app.get(workspace).ok_or_else(|| anyhow!("no such chat"))?;
+    let place = if r.place.is_empty() { String::new() } else { format!(" in {}", r.place) };
+    let ack = if r.acked {
+        "An acknowledgement is posted in that thread already.".to_string()
+    } else {
+        format!("First post this acknowledgement in that thread (that conversation only, once):\n{}\n", r.text)
+    };
+    let msg = format!(
+        "A follow-up request for this work, from {from}{place} ({app}): {link}\nTheir message: \"{msg}\"\n\nWhat to do: {what}\n\n{ack}\nWhen it is done, or if you need something from them, post a short update in that thread (that conversation only, once; it ends with a line \"🤖 Posted by Claude on my behalf\").",
+        from = if r.from.is_empty() { "someone" } else { &r.from },
+        app = if r.app.is_empty() { "chat" } else { &r.app },
+        link = r.link,
+        msg = r.message,
+        what = idea.prompt,
+    );
+    crate::ops::deliver(app, &w.id, &msg, Some("awak")).await?;
+    update(app, id, |x| {
+        x.state = State::Sent;
+        x.sent_to = Some(w.name.clone());
+        x.error = None;
+    })
+}
+
 pub fn discard(app: &Shared, id: &str) -> anyhow::Result<Reply> {
     update(app, id, |r| {
         r.state = State::Discarded;
@@ -417,6 +502,47 @@ mod tests {
     }
 
     #[test]
+    fn a_request_finds_the_work_it_follows_up() {
+        let k = keys("on PR https://github.com/acme/api/pull/272 (PROJ-5454), thread https://acme.slack.com/archives/C1/p2?thread_ts=1795681963.723279 a-b");
+        assert!(k.contains(&"https://github.com/acme/api/pull/272".to_string()) && k.contains(&"PROJ-5454".to_string()) && k.contains(&"1795681963.723279".to_string()), "{k:?}");
+        assert!(!k.iter().any(|x| x == "a-b"));
+    }
+
+    /// A job request about a PR an open job works on: that job comes first,
+    /// and sending it there hands the request to its chat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_goes_to_the_job_already_on_it() {
+        let dir = crate::test_dir().join(format!("awak-sendto-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"On it.\",\"is_error\":false}'; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = Utc::now();
+        for (id, name) in [("w1", "haruka-figma"), ("w2", "notes")] {
+            let w: crate::app::Workspace = serde_json::from_value(json!({"id": id, "name": name, "cwd": dir.display().to_string(), "kind": "chat",
+                "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+            app.insert(w);
+        }
+        let job: crate::crew::Job = serde_json::from_value(json!({"id": "j1", "crew": "Haruka", "title": "Figma support", "prompt": "Implement it; PR https://github.com/acme/ci/pull/272",
+            "column": "doing", "worker": "w1", "created_at": now})).unwrap();
+        app.jobs.lock().unwrap().push(job);
+        let (r, _) = draft(&app, Draft { link: "https://acme.slack.com/archives/C1/p3".into(), app: "slack".into(), from: "Lee".into(), message: "a 401 should stop the run".into(),
+            text: "Picked up.".into(), job: Some("Stop on a Jira 401".into()), job_prompt: Some("Update https://github.com/acme/ci/pull/272 to stop on a 401".into()), ..Default::default() }).unwrap();
+        let t = targets(&app, &r);
+        assert!(t[0].workspace == "w1" && t[0].related && t[0].label.contains("Haruka's job"), "{t:?}");
+        assert!(t.iter().any(|x| x.workspace == "w2" && !x.related));
+        let sent = send_to(&app, &r.id, "w1").await.unwrap();
+        assert!(sent.state == State::Sent && sent.sent_to.as_deref() == Some("haruka-figma"));
+        let log = std::fs::read_to_string(app.log_path("w1")).unwrap_or_default();
+        assert!(log.contains("A follow-up request for this work, from Lee") && log.contains("Picked up."), "{log}");
+        crate::chat::stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_discarded_reply_is_kept_and_can_come_back() {
         let dir = crate::test_dir().join(format!("awak-discard-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -436,7 +562,7 @@ mod tests {
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, acked: false, job: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();

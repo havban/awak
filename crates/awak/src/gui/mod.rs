@@ -128,6 +128,9 @@ pub enum Msg {
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
     ReplyMakeJob(String),
+    /// A job request's existing chat to go to (reply id, workspace id).
+    ReplyTarget(String, String),
+    ReplySendTo(String),
     /// Test whether Slack and Teams are signed in (background browser).
     TestConnections,
     ConnectionsTested(Vec<(String, bool, String)>),
@@ -776,6 +779,7 @@ pub struct Gui {
     pub browser_step_at: Instant,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    pub reply_target: HashMap<String, String>,
     /// Slack and Teams signed in in the background browser, as last tested
     /// (Test): name → (signed in, what was wrong, when).
     pub connections: HashMap<String, (bool, String, chrono::DateTime<chrono::Utc>)>,
@@ -956,6 +960,7 @@ impl Gui {
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
             reply_alts: HashMap::new(),
+            reply_target: HashMap::new(),
             posts: crate::posts::load(&app),
             posts_filter: String::new(),
             show_discarded: false,
@@ -2712,6 +2717,23 @@ impl Gui {
                 return Task::perform(async move { crate::replies::make_job(&app, &id, &crew, title, None).await.map(|_| crew).map_err(|e| e.to_string()) }, |r| {
                     Msg::Toast(match r {
                         Ok(crew) => format!("Job added to {crew}'s board; the thread hears it is picked up."),
+                        Err(e) => e,
+                    })
+                });
+            }
+            Msg::ReplyTarget(id, ws) => {
+                self.reply_target.insert(id, ws);
+            }
+            Msg::ReplySendTo(id) => {
+                let Some(r) = self.replies.iter().find(|r| r.id == id).cloned() else { return Task::none() };
+                let picked = self.reply_target.get(&id).cloned().or_else(|| crate::replies::targets(&self.app, &r).into_iter().find(|t| t.related).map(|t| t.workspace));
+                let Some(ws) = picked else {
+                    return Task::done(Msg::Toast("Pick the job or chat to send it to.".into()));
+                };
+                let app = self.app.clone();
+                return Task::perform(async move { crate::replies::send_to(&app, &id, &ws).await.map(|r| r.sent_to.unwrap_or_default()).map_err(|e| e.to_string()) }, |r| {
+                    Msg::Toast(match r {
+                        Ok(to) => format!("Sent to {to}: it takes it from here and answers in the thread."),
                         Err(e) => e,
                     })
                 });
