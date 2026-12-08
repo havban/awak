@@ -273,6 +273,57 @@ pub fn answer_question(id: &str, input: &Value, answers: &serde_json::Map<String
     Ok(())
 }
 
+/// What Claude asks permission for in a terminal workspace, read off its
+/// screen when it asked (Remote Control chats), so awak can show it and
+/// answer it.
+static ASKING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+
+/// Claude Code's permission dialog on a screen: what it asks to do (the
+/// lines above "Do you want to …", box lines stripped), when one is open.
+pub fn permission_on(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let ask = lines.iter().rposition(|l| l.contains("Do you want to"))?;
+    if !lines[ask..].iter().any(|l| l.contains("1. Yes")) {
+        return None;
+    }
+    let top = lines[..ask].iter().rposition(|l| l.contains('╭')).map(|i| i + 1).unwrap_or(ask.saturating_sub(10));
+    let clean = |l: &str| l.trim().trim_matches(|c: char| "│╭╮╰╯─ ".contains(c)).trim().to_string();
+    let what: Vec<String> = lines[top..=ask].iter().map(|l| clean(l)).filter(|l| !l.is_empty()).collect();
+    Some(crate::app::shorten(&what.join("\n"), 800))
+}
+
+/// Notes what Claude asks permission for (its terminal, now).
+pub fn note_asking(id: &str) {
+    if let Some(t) = permission_on(&capture(id, 60)) {
+        ASKING.lock().unwrap().insert(id.to_string(), t);
+    }
+}
+
+pub fn asking(id: &str) -> Option<String> {
+    ASKING.lock().unwrap().get(id).cloned()
+}
+
+pub fn clear_asking(id: &str) {
+    ASKING.lock().unwrap().remove(id);
+}
+
+/// Answers Claude's permission dialog in the terminal: Yes (its option 1)
+/// or No (Escape), only if the dialog is on screen right now.
+pub fn answer_permission(id: &str, allow: bool) -> anyhow::Result<()> {
+    if permission_on(&capture(id, 60)).is_none() {
+        clear_asking(id);
+        anyhow::bail!("Claude is not asking for a permission in the terminal now (it may have been answered on the phone)");
+    }
+    let s = session(id);
+    if allow {
+        tmux().args(["send-keys", "-t", &s, "-l", "1"]).status()?;
+    } else {
+        tmux().args(["send-keys", "-t", &s, "Escape"]).status()?;
+    }
+    clear_asking(id);
+    Ok(())
+}
+
 pub fn interrupt(id: &str) {
     let _ = tmux().args(["send-keys", "-t", &session(id), "Escape"]).status();
 }
@@ -351,4 +402,17 @@ mod rc_tests {
         assert!(!screen_words("│ Something else entirely │").contains(&screen_key(q)));
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_dialog_is_read_off_the_screen() {
+        let screen = "Some output\n╭──────────────────────────────╮\n│ Bash command                 │\n│                              │\n│   gh pr merge 272 --merge    │\n│   Merge the PR               │\n│                              │\n│ Do you want to proceed?      │\n│ ❯ 1. Yes                     │\n│   2. Yes, and don't ask again│\n│   3. No (esc)                │\n╰──────────────────────────────╯";
+        let what = permission_on(screen).unwrap();
+        assert_eq!(what, "Bash command\ngh pr merge 272 --merge\nMerge the PR\nDo you want to proceed?");
+        assert!(permission_on("❯ working on it\nDo you want to know more? I can explain.").is_none(), "not a dialog without its options");
+    }
 }

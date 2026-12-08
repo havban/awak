@@ -128,6 +128,8 @@ pub enum Msg {
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
     ReplyMakeJob(String),
+    /// A Remote Control chat's permission, answered in its terminal.
+    AnswerPermission(String, bool),
     /// A job request's existing chat to go to (reply id, workspace id).
     ReplyTarget(String, String),
     ReplySendTo(String),
@@ -2720,6 +2722,14 @@ impl Gui {
                 return Task::perform(async move { crate::replies::make_job(&app, &id, &crew, title, None).await.map(|_| crew).map_err(|e| e.to_string()) }, |r| {
                     Msg::Toast(match r {
                         Ok(crew) => format!("Job added to {crew}'s board; the thread hears it is picked up."),
+                        Err(e) => e,
+                    })
+                });
+            }
+            Msg::AnswerPermission(id, allow) => {
+                return Task::perform(async move { tokio::task::spawn_blocking(move || crate::term::answer_permission(&id, allow)).await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) }, move |r| {
+                    Msg::Toast(match r {
+                        Ok(()) => if allow { "Allowed: Claude carries on." } else { "Denied: Claude is told no." }.into(),
                         Err(e) => e,
                     })
                 });

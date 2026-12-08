@@ -245,6 +245,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/ask", post(ask))
         .route("/api/workspaces/{id}", axum::routing::patch(patch).delete(remove))
         .route("/api/workspaces/{id}/send", post(send))
+        .route("/api/workspaces/{id}/asking", post(ws_asking))
+        .route("/api/workspaces/{id}/permission", post(ws_permission))
         .route("/api/workspaces/{id}/complete", post(complete))
         .route("/api/workspaces/{id}/commands", post(commands))
         .route("/api/uploads", post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)))
@@ -1075,6 +1077,22 @@ struct SendTo {
 async fn reply_send_to(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<SendTo>) -> Res<Json<Value>> {
     let r = crate::replies::send_to(&web.app, &id, &b.workspace).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+/// What a Remote Control chat's Claude asks permission for in its terminal.
+async fn ws_asking(Path(id): Path<String>) -> Json<Value> {
+    Json(json!({"text": crate::term::asking(&id)}))
+}
+
+#[derive(Deserialize)]
+struct Permission {
+    allow: bool,
+}
+
+/// Allow or Deny that permission (keys in its terminal).
+async fn ws_permission(Path(id): Path<String>, Json(b): Json<Permission>) -> Res<Json<Value>> {
+    tokio::task::spawn_blocking(move || crate::term::answer_permission(&id, b.allow)).await.map_err(bad)?.map_err(bad)?;
+    Ok(Json(Value::Null))
 }
 
 /// Tokens used (at API prices, to compare) and what awak saved.

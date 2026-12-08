@@ -1306,19 +1306,19 @@ impl Gui {
             return Column::new().into();
         }
         let what = if w.activity.is_empty() { "Claude is waiting for you".to_string() } else { w.activity.clone() };
-        container(
-            row![
-                column![
-                    text(what).size(13).font(BOLD).color(ORANGE),
-                    text("Answer it in the Claude app on your phone, or in this chat's terminal.").size(12.5),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                small("Show terminal", "primary", Msg::ToggleTermView(w.id.clone())),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
+        // A permission read off its terminal: answered here too.
+        let asking = crate::term::asking(&w.id);
+        let mut info = column![text(what).size(13).font(BOLD).color(ORANGE)].spacing(2).width(Length::Fill);
+        let mut buttons = row![].spacing(8).align_y(Alignment::Center);
+        match &asking {
+            Some(t) => {
+                info = info.push(text(t.clone()).size(12.5).font(iced::Font::MONOSPACE));
+                buttons = buttons.push(small("Allow", "primary", Msg::AnswerPermission(w.id.clone(), true))).push(small("Deny", "", Msg::AnswerPermission(w.id.clone(), false)));
+            }
+            None => info = info.push(text("Answer it in the Claude app on your phone, or in this chat's terminal.").size(12.5)),
+        }
+        buttons = buttons.push(small("Show terminal", if asking.is_some() { "ghost" } else { "primary" }, Msg::ToggleTermView(w.id.clone())));
+        container(row![info, buttons].spacing(8).align_y(Alignment::Center))
         .padding([8, 16])
         .width(Length::Fill)
         .style(|_| container::Style {

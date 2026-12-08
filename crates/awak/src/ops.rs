@@ -709,6 +709,7 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
                     app.record(&w.id, json!({"type": "awak_user", "text": t}));
                 }
             }
+            crate::term::clear_asking(&w.id);
             // A new prompt (typed on the phone, or sent): whatever it waited
             // for (`awak wait`) is over.
             app.update(&w.id, |w| {
@@ -718,6 +719,7 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
             });
         }
         "tool" => {
+            crate::term::clear_asking(&w.id);
             let tool = p["tool_name"].as_str().unwrap_or("a tool").to_string();
             app.update(&w.id, |w| {
                 w.status = Status::Working;
@@ -734,6 +736,17 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
                         w.activity = msg.clone();
                     }
                 });
+                // A permission in the terminal (Remote Control): what it asks,
+                // read off the screen once the dialog is drawn, to answer here.
+                if w.chat_view && msg.contains("permission") {
+                    let (a, id) = (app.clone(), w.id.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        let id2 = id.clone();
+                        let _ = tokio::task::spawn_blocking(move || crate::term::note_asking(&id2)).await;
+                        a.update(&id, |_| {});
+                    });
+                }
             }
             app.notify(Some(&w.id), w.name.clone(), msg);
         }

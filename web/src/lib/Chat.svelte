@@ -663,6 +663,23 @@
     const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} ${hm}`
   }
+  // A Remote Control chat's permission, read off its terminal: answered here.
+  let asking = $state<string | null>(null)
+  $effect(() => {
+    const waiting = ws.chat_view && ws.status === 'waiting'
+    const id = ws.id
+    void ws.activity
+    if (!waiting) { asking = null; return }
+    const t = setTimeout(async () => {
+      const r = await api<{ text: string | null }>('POST', `/api/workspaces/${id}/asking`, {}).catch(() => null)
+      if (ws.id === id) asking = r?.text ?? null
+    }, 800)
+    return () => clearTimeout(t)
+  })
+  async function answerPermission(allow: boolean) {
+    const ok = await run(api('POST', `/api/workspaces/${ws.id}/permission`, { allow }))
+    if (ok !== undefined) asking = null
+  }
 </script>
 
 {#if header}<Header {ws} />{/if}
@@ -919,8 +936,13 @@
   <!-- Remote Control: its question or permission is in the terminal and on the phone. -->
   <div class="switchbar">
     <b>{ws.activity || 'Claude is waiting for you'}</b>
-    <div class="muted small">Answer it in the Claude app on your phone, or in this chat's terminal.</div>
-    <button class="primary small" onclick={() => (s.showTerminal[ws.id] = true)}>Show terminal</button>
+    {#if asking}
+      <pre class="asking">{asking}</pre>
+      <div class="row"><button class="primary small" onclick={() => answerPermission(true)}>Allow</button><button class="small" onclick={() => answerPermission(false)}>Deny</button><button class="small ghost" onclick={() => (s.showTerminal[ws.id] = true)}>Show terminal</button></div>
+    {:else}
+      <div class="muted small">Answer it in the Claude app on your phone, or in this chat's terminal.</div>
+      <button class="primary small" onclick={() => (s.showTerminal[ws.id] = true)}>Show terminal</button>
+    {/if}
   </div>
 {/if}
 {#if ws.moving_to}
@@ -1635,4 +1657,5 @@
     stroke-linejoin: round;
   }
   .pwhen { display: block; font-size: 11px; color: var(--muted); }
+  .asking { white-space: pre-wrap; font-size: 12.5px; margin: 4px 0; }
 </style>
