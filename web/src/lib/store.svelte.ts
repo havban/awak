@@ -280,6 +280,8 @@ export interface Post {
   chat: string
   state: 'posting' | 'posted' | 'failed'
   error: string | null
+  /** Where to see it (the message, its thread or channel). */
+  link?: string | null
 }
 
 /** An auto reply to a mention in Slack or Teams (replies.rs). */

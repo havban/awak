@@ -2436,8 +2436,8 @@ impl Gui {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            if p.place.starts_with("https://") {
-                h = h.push(small("Open", "ghost", Msg::OpenUrl(p.place.clone())));
+            if let Some(l) = &p.link {
+                h = h.push(small("Open", "ghost", Msg::OpenUrl(l.clone())));
             }
             if self.workspaces.iter().any(|w| w.id == p.workspace) {
                 let label = if p.chat.is_empty() { "Chat".to_string() } else { format!("Chat: {}", crate::app::shorten(&p.chat, 24)) };

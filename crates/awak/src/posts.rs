@@ -30,6 +30,10 @@ pub struct Post {
     pub state: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// Where to see it: the message's own link when the post's answer gave
+    /// one, else its thread or channel (Slack), or the Teams link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -37,7 +41,50 @@ fn path(app: &Shared) -> std::path::PathBuf {
 }
 
 pub fn load(app: &Shared) -> Vec<Post> {
-    std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut list: Vec<Post> = std::fs::read_to_string(path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // Posts kept before links were: their thread or channel.
+    if list.iter().any(|p| p.link.is_none()) {
+        let home = slack_home(app, &list);
+        for p in list.iter_mut().filter(|p| p.link.is_none()) {
+            p.link = link_for(&p.app, &p.place, home.as_deref());
+        }
+    }
+    list
+}
+
+/// The user's Slack workspace address (https://acme.slack.com), from a
+/// Slack link awak has seen (a reply's, a post's).
+fn slack_home(app: &Shared, posts: &[Post]) -> Option<String> {
+    let links = crate::replies::load(app).into_iter().map(|r| r.link).chain(posts.iter().filter_map(|p| p.link.clone()));
+    links.filter_map(|l| l.find(".slack.com/archives/").map(|i| l[..i + ".slack.com".len()].to_string())).find(|h| h.starts_with("https://"))
+}
+
+/// Where a post can be seen: a Teams link as it is; a Slack thread's or
+/// channel's link (in the workspace, else Slack's own redirect to it).
+fn link_for(app: &str, place: &str, home: Option<&str>) -> Option<String> {
+    if place.starts_with("https://") {
+        return Some(place.to_string());
+    }
+    if app != "slack" {
+        return None;
+    }
+    let (channel, thread) = match place.split_once(" (thread ") {
+        Some((c, t)) => (c.trim(), Some(t.trim_end_matches(')').trim())),
+        None => (place.trim(), None),
+    };
+    if channel.is_empty() || !channel.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(match (home, thread) {
+        (Some(h), Some(ts)) => format!("{h}/archives/{channel}/p{}", ts.replace('.', "")),
+        (Some(h), None) => format!("{h}/archives/{channel}"),
+        (None, _) => format!("https://slack.com/app_redirect?channel={channel}"),
+    })
+}
+
+/// A Slack message link in a tool's answer (the post's own permalink).
+fn permalink(text: &str) -> Option<String> {
+    text.match_indices("https://").map(|(i, _)| text[i..].chars().take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ')' | ']' | '>' | ',')).collect::<String>()).find(|l| l.contains(".slack.com/archives/"))
 }
 
 fn save(app: &Shared, list: &[Post]) {
@@ -73,6 +120,7 @@ pub fn posting(name: &str, input: &Value) -> Option<(String, String, String)> {
 pub fn note_call(app: &Shared, workspace: &str, block: &Value) {
     let Some((kind, place, text)) = posting(block["name"].as_str().unwrap_or(""), &block["input"]) else { return };
     let mut list = load(app);
+    let link = link_for(&kind, &place, slack_home(app, &list).as_deref());
     list.push(Post {
         id: block["id"].as_str().unwrap_or("").to_string(),
         at: Utc::now(),
@@ -83,6 +131,7 @@ pub fn note_call(app: &Shared, workspace: &str, block: &Value) {
         chat: app.get(workspace).map(|w| w.name).unwrap_or_default(),
         state: "posting".into(),
         error: None,
+        link,
     });
     let over = list.len().saturating_sub(MAX);
     list.drain(..over);
@@ -98,6 +147,9 @@ pub fn note_result(app: &Shared, block: &Value) {
     let failed = block["is_error"] == true || text.contains("not posted") || text.starts_with("background browser:");
     p.state = if failed { "failed".into() } else { "posted".into() };
     p.error = failed.then(|| crate::app::shorten(text.trim(), 300));
+    if let Some(l) = permalink(&text).filter(|_| !failed) {
+        p.link = Some(l);
+    }
     // A review asked for the user's own PR: followed up.
     let sent = (!failed).then(|| p.clone());
     save(app, &list);
@@ -123,6 +175,14 @@ mod tests {
     }
 
     #[test]
+    fn a_slack_post_links_to_its_thread() {
+        assert_eq!(link_for("slack", "C0AB12 (thread 1796705287.018999)", Some("https://acme.slack.com")).as_deref(), Some("https://acme.slack.com/archives/C0AB12/p1796705287018999"));
+        assert_eq!(link_for("slack", "C0AB12", Some("https://acme.slack.com")).as_deref(), Some("https://acme.slack.com/archives/C0AB12"));
+        assert_eq!(link_for("teams", "the open Teams conversation", None), None);
+        assert_eq!(permalink("{\"ok\":true,\"permalink\":\"https://acme.slack.com/archives/C0AB12/p1796705300000100?thread_ts=1796705287.018999\"}").as_deref(), Some("https://acme.slack.com/archives/C0AB12/p1796705300000100?thread_ts=1796705287.018999"));
+    }
+
+    #[test]
     fn a_post_is_kept_with_how_it_went() {
         let dir = crate::test_dir().join(format!("awak-posts-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -135,6 +195,9 @@ mod tests {
         let list = load(&app);
         assert_eq!(list.iter().map(|p| (p.app.as_str(), p.state.as_str())).collect::<Vec<_>>(), [("teams", "posted"), ("slack", "failed")]);
         assert_eq!(list[1].error.as_deref(), Some("channel_not_found"));
+        assert_eq!(list[0].link.as_deref(), Some("https://teams.microsoft.com/l/message/1"));
+        // No workspace known yet: Slack's own redirect to the channel.
+        assert_eq!(list[1].link.as_deref(), Some("https://slack.com/app_redirect?channel=C1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -116,7 +116,7 @@
   {#each posts as p (p.id + p.at)}
     <div class="card post">
       <div class="head"><b>{p.app === 'slack' ? 'Slack' : 'Teams'}</b><span class="muted">{p.place}</span><span class="grow"></span><span class="muted">{when(p.at)}</span>
-        {#if p.place.startsWith('https://')}<a href={p.place} target="_blank" rel="noreferrer">Open</a>{/if}
+        {#if p.link}<a href={p.link} target="_blank" rel="noreferrer">Open</a>{/if}
         {#if wsById(p.workspace)}<button class="small ghost" onclick={() => go({ k: 'ws', id: p.workspace })}>Chat{p.chat ? `: ${p.chat}` : ''}</button>{/if}
       </div>
       <div class="text">{p.text}</div>
