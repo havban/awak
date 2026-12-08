@@ -193,7 +193,7 @@ pub fn routine_from(from: Option<&str>) -> bool {
 /// notification. A check that did none of these only looked, whatever its
 /// reply says: it stays in the Routine panel.
 pub fn acted(events: &[Value]) -> bool {
-    const DOES: &[&str] = &["awak reply draft", "awak reply sent", "awak job add", "awak notify", "awak review request", "awak send ", "awak new "];
+    const DOES: &[&str] = &["awak reply draft", "awak reply sent", "awak job add", "awak notify", "awak review request", "awak send ", "awak new ", "awak review logged"];
     events.iter().filter(|e| e["type"] == "assistant").flat_map(|e| e["message"]["content"].as_array().cloned().unwrap_or_default()).filter(|b| b["type"] == "tool_use").any(|b| {
         let name = b["name"].as_str().unwrap_or("");
         crate::posts::posting(name, &b["input"]).is_some() || (name == "Bash" && b["input"]["command"].as_str().is_some_and(|c| DOES.iter().any(|d| c.contains(d))))

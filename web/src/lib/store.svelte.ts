@@ -205,7 +205,7 @@ export const routineFrom = (from?: string | null) => !!from && (from.startsWith(
  * post in Slack or Teams, a reply drafted, a job, a review, a message to
  * another chat, a notification. One that only looked stays in the panel. */
 export function acted(evs: any[]): boolean {
-  const does = ['awak reply draft', 'awak reply sent', 'awak job add', 'awak notify', 'awak review request', 'awak send ', 'awak new ']
+  const does = ['awak reply draft', 'awak reply sent', 'awak job add', 'awak notify', 'awak review request', 'awak send ', 'awak new ', 'awak review logged']
   for (const ev of evs) {
     if (ev.type !== 'assistant') continue
     for (const b of ev.message?.content ?? []) {
