@@ -51,6 +51,7 @@ fn client() -> reqwest::Client {
 }
 
 async fn get(url: &str) -> anyhow::Result<Vec<u8>> {
+    // (latest.json; release files go through file_of)
     let resp = client().get(url).send().await.with_context(|| format!("downloading {url}"))?;
     if !resp.status().is_success() {
         bail!("downloading {url}: HTTP {}", resp.status());
@@ -67,7 +68,7 @@ pub async fn latest() -> anyhow::Result<Latest> {
     // Ployin caches non-HTML files at the edge; a new query each minute gets
     // a fresh copy.
     let t = chrono::Utc::now().timestamp() / 60;
-    let body = get(&format!("{}/latest.json?t={t}", site())).await?;
+    let body = get(&format!("{}/latest.json?t={t}", site())).await.map_err(|e| anyhow::anyhow!("could not check {} for updates ({e:#}): check your internet connection", site()))?;
     serde_json::from_slice(&body).context("reading latest.json")
 }
 
@@ -111,27 +112,103 @@ fn targets() -> anyhow::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Downloads `latest`, checks it, and installs it. Returns the paths updated.
-pub async fn install(latest: &Latest) -> anyhow::Result<Vec<PathBuf>> {
+/// Where a release's files are: awak's site, else its GitHub release (the
+/// site keeps only the newest version, so a version seen a while ago may
+/// be gone from it).
+fn sources(latest: &Latest) -> [String; 2] {
+    [latest.url.trim_end_matches('/').to_string(), format!("https://github.com/havban/awak/releases/download/v{}", latest.version)]
+}
+
+/// How a download went wrong.
+enum Fetch {
+    /// Not there (404): another source, or a newer version, may have it.
+    Missing,
+    /// No answer, or the server failed: worth trying again shortly.
+    Down(String),
+}
+
+async fn fetch(url: &str) -> Result<Vec<u8>, Fetch> {
+    let resp = client().get(url).send().await.map_err(|e| Fetch::Down(e.to_string()))?;
+    match resp.status() {
+        s if s.is_success() => resp.bytes().await.map(|b| b.to_vec()).map_err(|e| Fetch::Down(e.to_string())),
+        s if s.as_u16() == 404 || s.as_u16() == 410 => Err(Fetch::Missing),
+        s => Err(Fetch::Down(format!("HTTP {s}"))),
+    }
+}
+
+/// `file` of a release, from the first source that has it; a server that
+/// does not answer is tried again after 2, 5 and 15 s.
+async fn file_of(latest: &Latest, file: &str) -> Result<Vec<u8>, Fetch> {
+    let mut down = None;
+    for base in sources(latest) {
+        for wait in [0, 2, 5, 15] {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            match fetch(&format!("{base}/{file}")).await {
+                Ok(b) => return Ok(b),
+                Err(Fetch::Missing) => break,
+                Err(Fetch::Down(e)) => down = Some(e),
+            }
+        }
+    }
+    Err(down.map_or(Fetch::Missing, Fetch::Down))
+}
+
+/// What an update installed.
+pub struct Installed {
+    pub version: String,
+    pub paths: Vec<PathBuf>,
+}
+
+/// Downloads `latest`, checks it, and installs it. A version that is gone
+/// by now (a newer one came out meanwhile) gives way to the newest one.
+pub async fn install(latest: &Latest) -> anyhow::Result<Installed> {
+    match install_one(latest).await {
+        Err(e) if e.downcast_ref::<Gone>().is_some() => {
+            let now = self::latest().await.context("awak's site did not answer: check your internet connection, then try again")?;
+            if now.version == latest.version || !newer(&now.version, CURRENT) {
+                bail!("awak {} cannot be downloaded right now (not on awak.sh or GitHub); try again in a few minutes", latest.version);
+            }
+            install_one(&now).await
+        }
+        r => r,
+    }
+}
+
+/// A release that neither source has any more.
+#[derive(Debug)]
+struct Gone;
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("that version is no longer available")
+    }
+}
+impl std::error::Error for Gone {}
+
+async fn install_one(latest: &Latest) -> anyhow::Result<Installed> {
     let name = asset_name(&latest.version)?;
-    let base = latest.url.trim_end_matches('/');
-    let sums = String::from_utf8(get(&format!("{base}/SHA256SUMS")).await?)?;
+    let get = |file: String| async move {
+        file_of(latest, &file).await.map_err(|e| match e {
+            Fetch::Missing => anyhow::Error::new(Gone),
+            Fetch::Down(why) => anyhow::anyhow!("could not reach awak.sh or GitHub ({why}): check your internet connection, then try again"),
+        })
+    };
+    let sums = String::from_utf8(get("SHA256SUMS".into()).await?)?;
     let want = sums
         .lines()
         .find_map(|l| l.split_once(char::is_whitespace).filter(|(_, f)| f.trim().trim_start_matches('*') == name))
         .map(|(h, _)| h.to_lowercase())
         .with_context(|| format!("{name} is not listed in SHA256SUMS"))?;
-    let binary = get(&format!("{base}/{name}")).await?;
+    let binary = get(name.clone()).await?;
     let got = sha256_hex(&binary);
     if got != want {
-        bail!("{name}: SHA-256 is {got}, expected {want}; not installed");
+        bail!("the download of awak {} did not match its checksum, so it was not installed; try again", latest.version);
     }
     let paths = targets()?;
     for p in &paths {
         replace_exe(p, &binary)?;
     }
     crate::stats::report("update", &latest.version, Some(CURRENT)).await;
-    Ok(paths)
+    Ok(Installed { version: latest.version.clone(), paths })
 }
 
 /// Starts the (updated) app again and exits this one. The new process waits
@@ -159,10 +236,11 @@ pub async fn cli(check_only: bool, force: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     println!("Downloading awak {}…", l.version);
-    for p in install(&l).await? {
+    let done = install(&l).await?;
+    for p in &done.paths {
         println!("Updated {}", p.display());
     }
-    println!("awak {CURRENT} → {}. Restart the app to use it.", l.version);
+    println!("awak {CURRENT} → {}. Restart the app to use it.", done.version);
     Ok(())
 }
 
@@ -176,6 +254,12 @@ mod tests {
         assert!(newer("v0.3.0", "0.2.9"));
         assert!(!newer("0.2.3", "0.2.3"));
         assert!(!newer("0.2.2", "0.2.3"));
+    }
+
+    #[test]
+    fn a_release_has_a_second_source() {
+        let l = Latest { version: "0.2.65".into(), url: "https://awak.sh/v0.2.65/".into() };
+        assert_eq!(sources(&l), ["https://awak.sh/v0.2.65".to_string(), "https://github.com/havban/awak/releases/download/v0.2.65".to_string()]);
     }
 
     #[test]

@@ -2470,7 +2470,7 @@ impl Gui {
                     let l = l.clone();
                     self.update = Update::Installing(l.version.clone());
                     return Task::perform(
-                        async move { crate::update::install(&l).await.map(|_| l.version).map_err(|e| e.to_string()) },
+                        async move { crate::update::install(&l).await.map(|i| i.version).map_err(|e| e.to_string()) },
                         Msg::Updated,
                     );
                 }

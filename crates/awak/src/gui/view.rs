@@ -741,7 +741,8 @@ impl Gui {
                 .into()
             }
             Update::Failed(e) => column![
-                text(format!("Update failed: {}", crate::app::shorten(e, 120))).size(12).color(RED),
+                text(format!("Couldn't update: {}", crate::app::shorten(e, 160))).size(12).color(ORANGE),
+                muted("Nothing changed: you are still on this version. awak checks again within the hour.").size(11),
                 small("Try again", "", Msg::CheckNow),
             ]
             .spacing(4)
