@@ -314,6 +314,8 @@ pub enum Msg {
     PluginSetting(String, String, String),
     PluginSaveSettings(String),
     PluginRestart(String),
+    /// A plugin one place up (true) or down in the order (Settings → Plugins).
+    PluginMove(String, bool),
     PluginsReload,
     PluginInstallPath(String),
     PluginInstallLink(bool),
@@ -2215,6 +2217,7 @@ impl Gui {
             | Msg::PluginSetting(..)
             | Msg::PluginSaveSettings(..)
             | Msg::PluginRestart(..)
+            | Msg::PluginMove(..)
             | Msg::PluginsReload
             | Msg::PluginInstallPath(..)
             | Msg::PluginInstallLink(..)

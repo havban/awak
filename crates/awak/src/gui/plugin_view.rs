@@ -114,6 +114,15 @@ impl Gui {
                 let app = self.app.clone();
                 return Task::perform(async move { crate::plugins::restart(&app, &plugin).await.map_err(|e| e.to_string()) }, Msg::Done);
             }
+            Msg::PluginMove(name, up) => {
+                // Takes effect now, without the settings page's Save.
+                let names: Vec<String> = self.plugins.iter().map(|p| p.name.clone()).collect();
+                let mut s = self.app.settings();
+                s.plugin_order = s.plugin_moved(&names, &name, up);
+                self.settings.plugin_order = s.plugin_order.clone();
+                self.settings_base.plugin_order = s.plugin_order.clone();
+                self.app.save_settings(s);
+            }
             Msg::PluginInstallPath(p) => self.plugin_install = p,
             Msg::PluginInstallLink(on) => self.plugin_link = on,
             Msg::PluginInstall => {
@@ -178,9 +187,15 @@ impl Gui {
     }
 
     /// The sidebar: each plugin's pages, then its section and items.
+    /// The plugins in the user's order (Settings → Plugins, ▲▼).
+    pub(super) fn ordered_plugins(&self) -> Vec<&crate::plugins::View> {
+        let names: Vec<String> = self.plugins.iter().map(|p| p.name.clone()).collect();
+        self.app.settings().plugin_rank(&names).iter().filter_map(|n| self.plugins.iter().find(|p| &p.name == n)).collect()
+    }
+
     pub(super) fn plugin_sidebar(&self) -> Column<'_, Msg> {
         let mut col = Column::new().spacing(2);
-        let running: Vec<&crate::plugins::View> = self.plugins.iter().filter(|p| p.status == "running").collect();
+        let running: Vec<&crate::plugins::View> = self.ordered_plugins().into_iter().filter(|p| p.status == "running").collect();
         if running.is_empty() {
             return col;
         }
@@ -366,7 +381,9 @@ impl Gui {
         if self.plugins.is_empty() {
             col = col.push(muted("No plugins yet.").size(13));
         }
-        for p in &self.plugins {
+        let all = self.ordered_plugins();
+        let last = all.len().saturating_sub(1);
+        for (i, p) in all.into_iter().enumerate() {
             let version = p.info["version"].as_str().unwrap_or("");
             let color = match p.status.as_str() {
                 "running" => GREEN,
@@ -379,6 +396,20 @@ impl Gui {
                     muted(version.to_string()).size(12),
                     text(p.status.clone()).size(12).color(color),
                     space().width(Length::Fill),
+                    {
+                        let mut up = button(text("▲").size(11)).padding([2, 8]).style(btn("ghost"));
+                        if i > 0 {
+                            up = up.on_press(Msg::PluginMove(p.name.clone(), true));
+                        }
+                        up
+                    },
+                    {
+                        let mut down = button(text("▼").size(11)).padding([2, 8]).style(btn("ghost"));
+                        if i < last {
+                            down = down.on_press(Msg::PluginMove(p.name.clone(), false));
+                        }
+                        down
+                    },
                     small("Restart", "", Msg::PluginRestart(p.name.clone())),
                     small("Remove", "ghost", Msg::PluginRemove(p.name.clone())),
                 ]

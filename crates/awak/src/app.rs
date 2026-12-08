@@ -308,6 +308,9 @@ pub struct Settings {
     pub idle_stop_minutes: u32,
     /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
     pub sidebar_order: Vec<String>,
+    /// Plugins in the sidebar and Settings, top to bottom, by name (the
+    /// rest after them, by name).
+    pub plugin_order: Vec<String>,
     /// The desktop app also serves the web app (as `awak serve` does), on
     /// `serve_bind` (addresses, comma separated).
     pub serve_web: bool,
@@ -427,6 +430,27 @@ impl Settings {
         out
     }
 
+    /// `names` in the user's plugin order: the ones it names first, the rest
+    /// after them by name.
+    pub fn plugin_rank(&self, names: &[String]) -> Vec<String> {
+        let mut rest: Vec<String> = names.iter().filter(|n| !self.plugin_order.contains(n)).cloned().collect();
+        rest.sort();
+        self.plugin_order.iter().filter(|n| names.contains(n)).cloned().chain(rest).collect()
+    }
+
+    /// The plugin order with `name` moved one place up (`up`) or down,
+    /// among `names` (the installed plugins).
+    pub fn plugin_moved(&self, names: &[String], name: &str, up: bool) -> Vec<String> {
+        let mut o = self.plugin_rank(names);
+        if let Some(i) = o.iter().position(|n| n == name) {
+            let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < o.len()) };
+            if let Some(j) = j {
+                o.swap(i, j);
+            }
+        }
+        o
+    }
+
     /// The order with section `i` moved one place up (`up`) or down.
     pub fn sidebar_moved(&self, i: usize, up: bool) -> Vec<String> {
         let mut o: Vec<String> = self.sidebar_order().into_iter().map(String::from).collect();
@@ -458,6 +482,7 @@ impl Default for Settings {
             crew_worker_model: String::new(),
             idle_stop_minutes: 30,
             sidebar_order: vec![],
+            plugin_order: vec![],
             serve_web: false,
             serve_bind: "127.0.0.1:3200".into(),
             rag: true,
@@ -1263,6 +1288,21 @@ pub fn git_branch(cwd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn plugins_go_in_the_users_order() {
+        let names: Vec<String> = ["pr-board", "digest", "jenkins"].iter().map(|s| s.to_string()).collect();
+        let mut s = Settings::default();
+        assert_eq!(s.plugin_rank(&names), ["digest", "jenkins", "pr-board"], "by name at first");
+        s.plugin_order = s.plugin_moved(&names, "pr-board", true);
+        assert_eq!(s.plugin_rank(&names), ["digest", "pr-board", "jenkins"]);
+        s.plugin_order = s.plugin_moved(&names, "pr-board", true);
+        assert_eq!(s.plugin_rank(&names), ["pr-board", "digest", "jenkins"]);
+        assert_eq!(s.plugin_moved(&names, "pr-board", true), ["pr-board", "digest", "jenkins"], "the top one stays");
+        let more: Vec<String> = ["pr-board", "digest", "jenkins", "alpha"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(s.plugin_rank(&more), ["pr-board", "digest", "jenkins", "alpha"], "a new one goes after, removed ones drop out");
+    }
+
     use super::*;
 
     #[test]
