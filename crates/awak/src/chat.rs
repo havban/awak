@@ -411,10 +411,14 @@ pub fn problem_of(v: &Value) -> Option<String> {
     let kind = v["error"].as_str().unwrap_or("");
     let limit = kind == "rate_limit" || (low.contains("hit your") && low.contains("limit")) || low.contains("usage limit reached");
     let say = |fallback: &str| Some(if line.is_empty() { fallback.to_string() } else { shorten(line, 120) });
+    // Claude Code's own error lines ("API Error: Connection lost while your
+    // computer was asleep") can come with no error kind: still a problem.
+    let api_error = text.trim_start().starts_with("API Error:");
     match kind {
         _ if limit => say("Usage limit reached"),
         "billing_error" => say("Billing problem with this account"),
         "authentication_failed" => say("Not signed in: log in to this account again"),
+        "" | "unknown" if api_error => say("Claude's API returned an error"),
         "" | "unknown" => None,
         _ => say("Claude's API returned an error"),
     }
@@ -2427,6 +2431,11 @@ mod tests {
         assert!(passing("Can't reach the API server — check your internet or DNS (ENOTFOUND)"));
         assert!(passing("API Error: 529 Overloaded"));
         assert!(passing("Connection error."));
+        // After a sleep: an error line with no error kind is still a passing problem.
+        let slept = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "API Error: Connection lost while your computer was asleep"}]}});
+        let p = problem_of(&slept).unwrap();
+        assert!(p.contains("asleep") && passing(&p), "{p}");
+        assert!(problem_of(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The API docs say: API Error: is a prefix"}]}})).is_none());
         assert!(!passing("You've hit your 5-hour limit · resets 8:10pm"));
         assert!(!passing("Not signed in: log in to this account again"));
     }
