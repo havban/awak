@@ -1403,6 +1403,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     w.tokens_cache_write += write;
                     w.api_usd += crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout);
                 });
+                // On the account that ran it (Usage → Accounts).
+                if let Some(w) = app.get(id) {
+                    let account = app.procs.lock().unwrap().get(id).and_then(|p| p.account.clone()).or(w.account.clone()).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                    crate::savings::used_by(app, &account, tin + tout + tcached + write, crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout));
+                }
             }
             // The end of a /compact (compact()), not of a reply: no "finished",
             // no Done; the queued message (if any) runs next.

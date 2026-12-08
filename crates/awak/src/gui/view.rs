@@ -3106,6 +3106,23 @@ impl Gui {
             let name = format!("{}{}", c["name"].as_str().unwrap_or(""), if c["active"] == true { "" } else { " (let go)" });
             col = col.push(line(name, String::new(), k(&c["tokens"]), usd(&c["usd"])));
         }
+        // Each Claude account: what it ran, and its plan windows now.
+        if let Some(accts) = r["accounts"].as_array().filter(|a| !a.is_empty()) {
+            let since = r["accounts_since"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Local).format("%-d %b").to_string());
+            col = col.push(rule::horizontal(1)).push(text("Accounts").font(BOLD).size(16)).push(
+                muted(match &since {
+                    Some(d) => format!("Tokens and their API price per account since {d}, counted on the account that ran each turn; then its 5-hour and weekly windows now."),
+                    None => "Counted per account from the next turn on; then each account's 5-hour and weekly windows now.".into(),
+                })
+                .size(12.5),
+            );
+            for a in accts {
+                let pct = |x: &serde_json::Value| format!("{:.0}%", x.as_f64().unwrap_or(0.0) * 100.0);
+                let cap = a["cap"].as_f64().filter(|c| *c < 1.0).map(|c| format!(" (cap {:.0}%)", c * 100.0)).unwrap_or_default();
+                let windows = format!("5 h {}{cap} · week {}", pct(&a["five_hour"]), pct(&a["week"]));
+                col = col.push(line(a["name"].as_str().unwrap_or("").into(), windows, k(&a["tokens"]), usd(&a["usd"])));
+            }
+        }
         if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
             col = col.push(rule::horizontal(1)).push(text("Recent jobs").font(BOLD).size(16));
             for j in jobs {

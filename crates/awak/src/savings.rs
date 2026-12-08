@@ -32,6 +32,12 @@ pub struct Savings {
     /// Estimates of other savings that are kept here (the search tool).
     #[serde(default)]
     pub estimates: BTreeMap<String, Kind>,
+    /// Tokens and their API price per Claude account, counted turn by turn
+    /// on the account that ran it (checks: turns), from accounts_since.
+    #[serde(default)]
+    pub accounts: BTreeMap<String, Kind>,
+    #[serde(default)]
+    pub accounts_since: Option<DateTime<Utc>>,
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -80,6 +86,17 @@ pub fn search(app: &Shared, workspace: &str, hits: &[crate::rag::Hit], returned:
         k.checks += 1;
         k.tokens += saved;
         k.usd += crate::cost::turn_usd(&model, saved, 0, 0, 0);
+    });
+}
+
+/// A turn's tokens (and their API price), on the account that ran it.
+pub fn used_by(app: &Shared, account: &str, tokens: u64, usd: f64) {
+    change(app, |s| {
+        s.accounts_since.get_or_insert_with(Utc::now);
+        let k = s.accounts.entry(account.to_string()).or_default();
+        k.checks += 1;
+        k.tokens += tokens;
+        k.usd += usd;
     });
 }
 
@@ -205,8 +222,20 @@ pub fn report(app: &Shared) -> Value {
         {"kind": "model", "label": label("model"), "tokens": 0, "usd": model_usd},
     ]);
     let (saved_tokens, saved_usd) = (s.kinds.values().map(|k| k.tokens).sum::<u64>(), s.kinds.values().map(|k| k.usd).sum::<f64>());
+    // Per account: what it ran (since counting began), and its plan windows now.
+    let accounts: Vec<Value> = app
+        .accounts()
+        .into_iter()
+        .map(|a| {
+            let k = s.accounts.get(&a.id).cloned().unwrap_or_default();
+            let (five, week) = app.used(&a.id);
+            json!({"id": a.id, "name": a.name, "turns": k.checks, "tokens": k.tokens, "usd": k.usd, "five_hour": five, "week": week, "cap": app.cap(&a.id)})
+        })
+        .collect();
     json!({
         "used": used.json(),
+        "accounts": accounts,
+        "accounts_since": s.accounts_since,
         "crew": crew,
         "jobs": jobs,
         "saved": {
@@ -232,6 +261,22 @@ pub fn report(app: &Shared) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_is_kept_per_account() {
+        let dir = crate::test_dir().join(format!("awak-acctuse-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        used_by(&app, "default", 1000, 0.5);
+        used_by(&app, "default", 500, 0.25);
+        used_by(&app, "work", 200, 0.1);
+        let r = report(&app);
+        let d = r["accounts"].as_array().unwrap().iter().find(|a| a["id"] == "default").unwrap().clone();
+        assert_eq!((d["turns"].as_u64(), d["tokens"].as_u64(), d["name"].as_str()), (Some(2), Some(1500), Some("Default")));
+        assert!((d["usd"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+        assert!(r["accounts_since"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_check_without_ai_counts_as_a_turn_saved() {
