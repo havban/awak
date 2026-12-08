@@ -12,7 +12,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const bin = process.env.AWAK_BIN ?? resolve(import.meta.dir, '../../target/deploy/awak')
-const port = 3000 + Math.floor(Math.random() * 1000) + 3000
+// 20000–29999: no port Chrome refuses as unsafe (6000–6999 holds several, e.g. 6697).
+const port = 20000 + Math.floor(Math.random() * 10000)
 // A short path: awak's socket lives in it (Unix sockets allow ~100 chars).
 const data = mkdtempSync(join(tmpdir(), 'awe-'))
 const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}` }
