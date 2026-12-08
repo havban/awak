@@ -928,7 +928,7 @@ pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
     let ws = scheduled_chat(app, LOG_CHAT).await?;
     let (h, m) = s.review_log_time.split_once(':').unwrap_or(("17", "30"));
     let cron = format!("{} {} * * 1-5", m.trim().parse::<u32>().unwrap_or(30), h.trim().parse::<u32>().unwrap_or(17));
-    set_schedule(app, LOG_SCHEDULE, &ws.id, cron, daily_prompt(&project));
+    set_schedule(app, LOG_SCHEDULE, &ws.id, cron, daily_prompt(&project, &labels(&s.review_log_labels)));
     Ok(())
 }
 
@@ -1198,7 +1198,19 @@ pub async fn request(app: &Shared, url: &str, reply_to: Option<String>, again: b
     again_to(app, &r, reply_to).await.map(Some)
 }
 
-fn daily_prompt(project: &str) -> String {
+/// The daily log's labels: the ones set, cleaned (Jira labels have no spaces).
+fn labels(set: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for l in set.split([',', ' ']).map(str::trim).filter(|l| !l.is_empty()) {
+        if !out.iter().any(|o| o == l) {
+            out.push(l.to_string());
+        }
+    }
+    out
+}
+
+fn daily_prompt(project: &str, labels: &[String]) -> String {
+    let labels = if labels.is_empty() { String::new() } else { format!(" with the labels {}", labels.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(", ")) };
     format!(
         "Daily work log. Gather the day's work: run `awak review work` (crew jobs, replies, posts, chats since the last log) and \
 `awak review report` (code review rounds not logged yet), and list the user's own pull requests opened or merged today with \
@@ -1206,7 +1218,7 @@ gh (`gh search prs --author @me --created >=<today>` and `gh search prs --author
 all of it is empty, reply \"Nothing to log today\" and stop. Otherwise create a Jira ticket in project {project}: summary \
 \"Work log {{today's date}}\", and as its description a short summary first (what got done, in a few lines), then sections \
 Pull requests, Jobs, Code reviews (the review report without its last \"Round ids\" line) and Replies, leaving out empty \
-ones; assigned to me; then move it to Done. Use the Jira access you have (a Jira skill or command line if one is installed, \
+ones; assigned to me{labels}; then move it to Done. Use the Jira access you have (a Jira skill or command line if one is installed, \
 else Jira's REST API with the credentials in your environment). If the review report had rounds, run `awak review logged \
 <ticket key> <the ids from its Round ids line>` so they are not logged again. Reply with the ticket as a link. If creating \
 the ticket fails, say why and do not run `awak review logged`: those rounds then go into the next day's log."
@@ -1258,6 +1270,14 @@ mod tests {
         let m = slack_window(&task, Some(now - chrono::Duration::days(5)), now);
         assert!(m.contains(&format!("{} or later", (now - chrono::Duration::hours(24)).timestamp())));
         assert_eq!(slack_window("Check PR #7", None, now), "Check PR #7", "other prompts as they are");
+    }
+
+    #[test]
+    fn the_daily_ticket_gets_its_labels() {
+        assert_eq!(labels("awak-work-log, team daily ,awak-work-log"), ["awak-work-log", "team", "daily"]);
+        let p = daily_prompt("PROJ", &labels("awak-work-log,mine"));
+        assert!(p.contains("with the labels \"awak-work-log\", \"mine\"") && p.contains("project PROJ"), "{p}");
+        assert!(!daily_prompt("PROJ", &[]).contains("labels"));
     }
 
     #[test]

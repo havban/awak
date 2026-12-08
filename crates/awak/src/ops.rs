@@ -662,6 +662,12 @@ fn last_reply(transcript: &str) -> Option<String> {
     })
 }
 
+/// Whether Claude's transcript holds the result of tool call `id` (its
+/// question was answered).
+fn answered_in(transcript: &str, id: &str) -> bool {
+    !id.is_empty() && transcript.lines().any(|l| l.contains("\"tool_result\"") && l.contains(&format!("\"tool_use_id\":\"{id}\"")))
+}
+
 /// Status reports from Claude Code hooks in terminal workspaces.
 pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()> {
     let w = app.get(ws).ok_or_else(|| anyhow!("no such workspace"))?;
@@ -671,12 +677,22 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
             app.update(&w.id, |w| w.session_id = Some(sid));
         }
     // A question in the terminal is answered (here, on the phone or in the
-    // terminal) once Claude goes on.
+    // terminal) once its answer is in Claude's transcript, or the user
+    // wrote, or the turn ended. Not on any other hook: a sub-agent's tool
+    // calls go on while the question waits, and cleared it unseen.
     if event != "notification" && w.pending.iter().any(|p| p["terminal"] == true) {
-        for p in w.pending.iter().filter(|p| p["terminal"] == true) {
-            app.record(&w.id, json!({"type": "awak_perm_answer", "request_id": p["request_id"], "decision": "allow"}));
+        let transcript = p["transcript_path"].as_str().and_then(|t| std::fs::read_to_string(t).ok()).unwrap_or_default();
+        let done = |q: &Value| {
+            matches!(event, "prompt" | "stop")
+                || q["request_id"].as_str().and_then(|r| r.strip_prefix("term-")).is_some_and(|id| answered_in(&transcript, id))
+        };
+        let gone: Vec<Value> = w.pending.iter().filter(|q| q["terminal"] == true && done(q)).cloned().collect();
+        for q in &gone {
+            app.record(&w.id, json!({"type": "awak_perm_answer", "request_id": q["request_id"], "decision": "allow"}));
         }
-        app.update(&w.id, |w| w.pending.retain(|p| p["terminal"] != true));
+        if !gone.is_empty() {
+            app.update(&w.id, |w| w.pending.retain(|q| !gone.iter().any(|g| g["request_id"] == q["request_id"])));
+        }
     }
     match event {
         "start" => {
@@ -1299,6 +1315,16 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_terminal_question_is_answered_only_by_its_own_result() {
+        let t = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_q1\",\"name\":\"AskUserQuestion\"}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_b2\",\"content\":\"hi\"}]}}";
+        assert!(!answered_in(t, "toolu_q1"), "a sub-agent's Bash result is not the answer");
+        let t2 = format!("{t}\n{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_q1\",\"content\":\"Yes\"}}]}}}}");
+        assert!(answered_in(&t2, "toolu_q1"));
+        assert!(!answered_in(&t2, ""));
+    }
+
     use super::*;
 
     /// --page needs the background browser; --pr does not (gh). Both are

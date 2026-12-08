@@ -326,6 +326,7 @@
       <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} />{@render opt('A Jira ticket for every crew job', 'Found or created in that project; each job can turn it off.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.review_log} />{@render opt('Daily work log', 'The day\'s work (pull requests, crew jobs, code reviews, replies) goes in a ticket in that project, marked Done.')}</label>
       <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" /></div>
+      <div class="row sub"><span class="muted small">Labels</span><input bind:value={f.review_log_labels} placeholder="awak-work-log" /><span class="muted small">On every daily ticket, comma separated, so a Jira filter finds them all.</span></div>
     </section>
     {/if}
 

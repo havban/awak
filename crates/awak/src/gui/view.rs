@@ -2960,12 +2960,20 @@ impl Gui {
             note("Found or created in that project; each job can turn it off."),
             check(s.review_log, "Daily work log", SettingsField::ReviewLog),
             row![
-                muted("The day's code reviews go in a ticket, marked Done, on weekdays at").size(13),
+                muted("The day's work (pull requests, crew jobs, code reviews, replies) goes in a ticket, marked Done, on weekdays at").size(13),
                 iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            row![
+                muted("Labels").size(13),
+                iced::widget::text_input("awak-work-log", &s.review_log_labels).on_input(|v| Msg::SetField(SettingsField::ReviewLogLabels(v))).size(13.5).padding([3, 6]).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
+            note("On every daily ticket, comma separated, so a Jira filter finds them all (labels = awak-work-log)."),
         ]
         .spacing(8);
         let backup = column![

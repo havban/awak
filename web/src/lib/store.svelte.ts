@@ -150,6 +150,7 @@ export interface Settings {
   jira_project: string
   jira_for_jobs: boolean
   review_log: boolean
+  review_log_labels?: string
   review_log_time: string
   review_thread_minutes: number
   review_inbox: boolean

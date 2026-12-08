@@ -351,6 +351,8 @@ pub struct Settings {
     pub review_log: bool,
     /// When the daily review log runs on weekdays (HH:MM, local).
     pub review_log_time: String,
+    /// Labels on the daily work log's ticket (comma separated), to find them.
+    pub review_log_labels: String,
     /// Account review chats start on (an id or "auto"); empty: the one for
     /// new workspaces. Pin it to the account where Slack or Teams is signed in.
     pub review_account: String,
@@ -498,6 +500,7 @@ impl Default for Settings {
             jira_for_jobs: false,
             review_log: false,
             review_log_time: "17:30".into(),
+            review_log_labels: "awak-work-log".into(),
             review_account: String::new(),
             chrome_in_chats: false,
             background_browser: false,
