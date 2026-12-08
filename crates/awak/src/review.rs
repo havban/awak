@@ -996,13 +996,38 @@ pub const SLACK_SCHEDULE: &str = "Slack check";
 /// What a Slack check always searches: a new channel post that @-mentions
 /// the user is found only by a search for their user id, so it never
 /// depends on what the chat remembers.
-const SLACK_SEARCHES: &str = "Every check runs all three of these searches, each from your last check (at least the last 3 \
-hours), whatever your memory says: (1) mentions of the user by their Slack user id, `<@USERID>` (look the id up once with \
+const SLACK_SEARCHES: &str = "Every check runs all three of these searches, each over the time window awak gives at the end \
+of this message (worked out from the real clock: never from your own sense of the time, your memory or a time you add up), \
+whatever your memory says: (1) mentions of the user by their Slack user id, `<@USERID>` (look the id up once with \
 the Slack tool's own profile or user search and keep it in memory): this alone finds a new post in a channel that \
 @-mentions them; (2) direct and group messages to them; (3) threads they are in (new replies after theirs). Slack's \
 search lags new messages by minutes, so also (4) read, from its last reply on, every Slack thread posted in during the \
 last 6 hours by you or the user (`awak posts --app slack --hours 6` lists the ones awak posted): a follow-up there is \
 found this way even before search has it. Read each hit's thread before acting on it.";
+
+/// A Slack check's time window, from the real clock: an agent's own sense of
+/// the time drifts (it once counted forward from a guess and skipped a
+/// message). From the last check or 3 hours ago, whichever is earlier, and
+/// never more than a day back. Other prompts are returned as they are.
+pub fn slack_window(prompt: &str, since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    if !prompt.contains(SLACK_SEARCHES) {
+        return prompt.to_string();
+    }
+    let three = now - chrono::Duration::hours(3);
+    let from = since.map_or(three, |t| t.min(three)).max(now - chrono::Duration::hours(24));
+    let local = |t: DateTime<Utc>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M %Z").to_string();
+    // Slack's `after:` takes a day and means after it: the day before.
+    let day = (from.with_timezone(&Local).date_naive() - chrono::Duration::days(1)).format("%Y-%m-%d");
+    format!(
+        "{prompt}\n\n(From awak, by the real clock: it is now {} (Unix {}). The Slack searches cover {} to now: Unix {} on, \
+so search with `after:{day}` and take a message as new when its ts is {} or later.)",
+        local(now),
+        now.timestamp(),
+        local(from),
+        from.timestamp(),
+        from.timestamp()
+    )
+}
 
 /// The Slack timer's check (Settings; a Claude turn each time, so off by
 /// default): Slack read with its connector.
@@ -1184,6 +1209,22 @@ mod tests {
         assert_eq!(named_pr("projects"), None);
     }
     use serde_json::json;
+
+    #[test]
+    fn the_slack_window_comes_from_the_real_clock() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T04:30:00Z").unwrap().with_timezone(&Utc);
+        let task = slack_task(true, true);
+        // Checked 5 minutes ago: still the last 3 hours.
+        let m = slack_window(&task, Some(now - chrono::Duration::minutes(5)), now);
+        assert!(m.starts_with(&task) && m.contains(&format!("Unix {}", now.timestamp())) && m.contains(&format!("{} or later", (now - chrono::Duration::hours(3)).timestamp())), "{m}");
+        // Last checked 6 hours ago (asleep): from then.
+        let m = slack_window(&task, Some(now - chrono::Duration::hours(6)), now);
+        assert!(m.contains(&format!("{} or later", (now - chrono::Duration::hours(6)).timestamp())));
+        // Never more than a day back.
+        let m = slack_window(&task, Some(now - chrono::Duration::days(5)), now);
+        assert!(m.contains(&format!("{} or later", (now - chrono::Duration::hours(24)).timestamp())));
+        assert_eq!(slack_window("Check PR #7", None, now), "Check PR #7", "other prompts as they are");
+    }
 
     #[test]
     fn pr_links() {

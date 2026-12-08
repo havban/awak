@@ -139,7 +139,7 @@ pub async fn run(app: Shared) {
             }
             // A timed watch wakes Claude every time (tokens): what can be
             // watched without AI is moved over by the agent itself.
-            let prompt = prompt_of(&s);
+            let prompt = crate::review::slack_window(&prompt_of(&s), s.last_run, Utc::now());
             let res = crate::ops::deliver(&app, &s.workspace, &prompt, Some(&format!("schedule {}", s.name))).await;
             let err = res.err().map(|e| e.to_string());
             if let Some(e) = &err {

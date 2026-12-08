@@ -252,7 +252,8 @@ fn message(w: &PageWatch, new: &[String]) -> String {
     }
     // An agent's own watch is named after its link: the link says it.
     let what = if w.name.starts_with(crate::ops::WATCH) { w.url.clone() } else { format!("{} ({})", w.name, w.url) };
-    format!("New at {what}, seen by awak without AI; these are the lines that were not there before:\n{}\n\n{}", shown.join("\n"), w.prompt)
+    let task = crate::review::slack_window(&w.prompt, w.last, Utc::now());
+    format!("New at {what}, seen by awak without AI; these are the lines that were not there before:\n{}\n\n{}", shown.join("\n"), task)
 }
 
 /// The Teams tab's holder while a watch reads it.
