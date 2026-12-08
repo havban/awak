@@ -2958,7 +2958,7 @@ impl Gui {
             .align_y(Alignment::Center),
             check(s.jira_for_jobs, "A Jira ticket for every crew job", SettingsField::JiraForJobs),
             note("Found or created in that project; each job can turn it off."),
-            check(s.review_log, "Daily review log", SettingsField::ReviewLog),
+            check(s.review_log, "Daily work log", SettingsField::ReviewLog),
             row![
                 muted("The day's code reviews go in a ticket, marked Done, on weekdays at").size(13),
                 iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),

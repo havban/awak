@@ -316,6 +316,9 @@ enum ReviewCmd {
     },
     /// The rounds not logged in Jira yet, as a report (ends with their ids).
     Report,
+    /// The day's other work, since the last daily log: crew jobs, replies,
+    /// posts, chats (for the daily work log).
+    Work,
     /// Approving waits for the user's OK (complex, suspicious, sensitive
     /// data, security): `awak review hold <PR> --reason "<what and where>"`.
     Hold {
@@ -903,6 +906,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             ReviewCmd::Report => {
                 let r = call(json!({"op": "review", "do": "report"})).await?;
                 println!("{}", r.as_str().unwrap_or("Nothing to log: every review round is already in a Jira ticket."));
+            }
+            ReviewCmd::Work => {
+                let r = call(json!({"op": "review", "do": "work"})).await?;
+                println!("{}", r.as_str().unwrap_or("Nothing since the last log: no jobs, replies, posts or chats."));
             }
             ReviewCmd::Logged { ticket, ids } => {
                 let n = call(json!({"op": "review", "do": "logged", "ticket": ticket, "ids": ids})).await?;

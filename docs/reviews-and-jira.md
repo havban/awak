@@ -91,15 +91,22 @@ should be the account where Slack or Teams is signed in.
   same Claude account, and Chrome open. Claude reaches the extension only
   when it uses it; if the extension is missing, the chat says so.
 
-## The daily review log
+## The daily work log
 
-In Settings, set the **Jira project** (its key) and turn on **Daily review
-log** (weekdays, at the time you choose). At that time a `review-log`
-chat runs `awak review report`. It then creates a ticket in that project
-with the rounds no ticket has logged yet, assigns it to you and marks it
-Done. Finally it runs `awak review logged <KEY> <ids>`. If a day is skipped
-or the ticket could not be created, those rounds go into the next log.
-No round is logged twice.
+In Settings → Jira, set the **Jira project** (its key) and turn on **Daily
+work log** (weekdays, at the time you choose). At that time a `review-log`
+chat gathers the day's work:
+
+- your pull requests opened or merged today (with `gh`);
+- crew jobs finished, and the ones still under way (`awak review work`);
+- code review rounds not logged yet (`awak review report`);
+- replies sent in Slack and Teams, and the chats you worked in.
+
+It creates a ticket in that project ("Work log <date>"): a short summary,
+then a section for each kind of work. It assigns the ticket to you and
+marks it Done, then runs `awak review logged <KEY> <ids>` for the review
+rounds. If a day is skipped or the ticket could not be created, those
+rounds go into the next log. No round is logged twice.
 
 The chat uses whatever Jira access its Claude has: a Jira skill, an MCP
 tool, a command line, or the REST API with credentials from its

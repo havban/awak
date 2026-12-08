@@ -432,6 +432,35 @@ pub fn report(app: &Shared) -> Option<String> {
     ))
 }
 
+/// The day's work besides reviews, since the last daily log (else the last
+/// 24 hours): crew jobs finished or under way, replies sent, posts made,
+/// chats worked in. For the daily work log's ticket. None: nothing.
+pub fn work_report(app: &Shared) -> Option<String> {
+    let last = app.schedules.lock().unwrap().iter().find(|s| s.name == LOG_SCHEDULE).and_then(|s| s.last_run);
+    let since = last.filter(|t| *t > Utc::now() - chrono::Duration::days(4)).unwrap_or_else(|| Utc::now() - chrono::Duration::hours(24));
+    let crews = app.crews.lock().unwrap().clone();
+    let crew = |id: &str| crews.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+    let one = |s: &str| crate::app::shorten(s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""), 160).replace('|', " ");
+    let jobs = app.jobs.lock().unwrap().clone();
+    let done: Vec<String> = jobs.iter().filter(|j| j.finished_at.is_some_and(|t| t >= since)).map(|j| format!("- {} ({}): {}", j.title, crew(&j.crew), one(&j.result))).collect();
+    let doing: Vec<String> = jobs.iter().filter(|j| j.column == crate::crew::Column::Doing).map(|j| format!("- {} ({})", j.title, crew(&j.crew))).collect();
+    let replies: Vec<String> = crate::replies::load(app).into_iter().filter(|r| r.state == crate::replies::State::Sent && r.sent_at.or(Some(r.at)).is_some_and(|t| t >= since)).map(|r| format!("- To {} in {} ({}): {}", if r.from.is_empty() { "someone" } else { &r.from }, if r.place.is_empty() { &r.app } else { &r.place }, r.link, one(&r.text))).collect();
+    let posts = crate::posts::load(app).into_iter().filter(|p| p.state == "posted" && p.at >= since).count();
+    let chats: Vec<String> = app.list().into_iter().filter(|w| w.updated_at >= since && w.job.is_none() && !w.review && !w.archived && w.kind == crate::app::Kind::Chat).map(|w| format!("- {}: {}", w.name, one(&w.preview))).collect();
+    if done.is_empty() && doing.is_empty() && replies.is_empty() && posts == 0 && chats.is_empty() {
+        return None;
+    }
+    let when = since.with_timezone(&Local).format("%a %d %b %H:%M");
+    let part = |title: &str, rows: &[String]| if rows.is_empty() { String::new() } else { format!("{title}\n{}\n\n", rows.join("\n")) };
+    Some(format!(
+        "Work since {when}.\n\n{}{}{}{}Posts in Slack and Teams: {posts}.",
+        part("Jobs finished:", &done),
+        part("Jobs under way:", &doing),
+        part("Replies sent:", &replies),
+        part("Chats worked in:", &chats),
+    ))
+}
+
 /// Marks rounds as logged in a Jira ticket.
 pub fn logged(app: &Shared, ticket: &str, ids: &[String]) -> anyhow::Result<usize> {
     let mut list = load(app);
@@ -881,13 +910,15 @@ fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
     let _ = save(app, &list);
 }
 
-const LOG_SCHEDULE: &str = "Daily review log";
+const LOG_SCHEDULE: &str = "Daily work log";
 pub const LOG_CHAT: &str = "review-log";
 
 /// The daily Jira log, when it is on in Settings (with a project): a chat for it
 /// (in the reviews folder, Auto mode) and a schedule (weekdays at the time
 /// set). Without a project, the schedule is turned off.
 pub async fn ensure_daily_log(app: &Shared) -> anyhow::Result<()> {
+    // Its name before it covered all work: not run twice.
+    disable_schedule(app, "Daily review log");
     let s = app.settings();
     let project = if s.review_log { s.jira_project.trim().to_uppercase() } else { String::new() };
     if project.is_empty() {
@@ -1169,13 +1200,16 @@ pub async fn request(app: &Shared, url: &str, reply_to: Option<String>, again: b
 
 fn daily_prompt(project: &str) -> String {
     format!(
-        "Daily code review log. Run `awak review report`. If it says there is nothing to log, reply \"Nothing to log today\" and \
-stop. Otherwise create a Jira ticket in project {project}: summary \"Code review log {{today's date}}\", the report as its \
-description (without its last \"Round ids\" line), assigned to me; then move it to Done. Use the Jira access you have (a Jira \
-skill or command line if one is installed, else Jira's REST API with the credentials in your environment). Then run \
-`awak review logged <ticket key> <the ids from the report's Round ids line>` so those rounds are not logged again, and \
-reply with the ticket as a link. If creating the ticket fails, say why and do not run `awak review logged`: the rounds \
-then go into the next day's log."
+        "Daily work log. Gather the day's work: run `awak review work` (crew jobs, replies, posts, chats since the last log) and \
+`awak review report` (code review rounds not logged yet), and list the user's own pull requests opened or merged today with \
+gh (`gh search prs --author @me --created >=<today>` and `gh search prs --author @me --merged >=<today>`, as links). If \
+all of it is empty, reply \"Nothing to log today\" and stop. Otherwise create a Jira ticket in project {project}: summary \
+\"Work log {{today's date}}\", and as its description a short summary first (what got done, in a few lines), then sections \
+Pull requests, Jobs, Code reviews (the review report without its last \"Round ids\" line) and Replies, leaving out empty \
+ones; assigned to me; then move it to Done. Use the Jira access you have (a Jira skill or command line if one is installed, \
+else Jira's REST API with the credentials in your environment). If the review report had rounds, run `awak review logged \
+<ticket key> <the ids from its Round ids line>` so they are not logged again. Reply with the ticket as a link. If creating \
+the ticket fails, say why and do not run `awak review logged`: those rounds then go into the next day's log."
     )
 }
 
@@ -1224,6 +1258,23 @@ mod tests {
         let m = slack_window(&task, Some(now - chrono::Duration::days(5)), now);
         assert!(m.contains(&format!("{} or later", (now - chrono::Duration::hours(24)).timestamp())));
         assert_eq!(slack_window("Check PR #7", None, now), "Check PR #7", "other prompts as they are");
+    }
+
+    #[test]
+    fn the_work_log_has_the_days_jobs_and_replies() {
+        let dir = crate::test_dir().join(format!("awak-worklog-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        assert!(work_report(&app).is_none(), "nothing yet");
+        let now = Utc::now();
+        let job: crate::crew::Job = serde_json::from_value(serde_json::json!({"id": "j1", "crew": "c1", "title": "Fix the cart total", "prompt": "…", "column": "done",
+            "result": "Fixed; PR https://github.com/acme/shop/pull/7", "created_at": now, "finished_at": now})).unwrap();
+        app.jobs.lock().unwrap().push(job);
+        let (r, _) = crate::replies::draft(&app, crate::replies::Draft { link: "https://acme.slack.com/archives/C1/p1".into(), app: "slack".into(), from: "Lee".into(), kind: "dm".into(), text: "Done, see the PR.".into(), ..Default::default() }).unwrap();
+        crate::replies::sent(&app, &r.id, None).unwrap();
+        let w = work_report(&app).unwrap();
+        assert!(w.contains("Jobs finished:\n- Fix the cart total") && w.contains("Fixed; PR https://github.com/acme/shop/pull/7") && w.contains("To Lee") && w.contains("Done, see the PR."), "{w}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
