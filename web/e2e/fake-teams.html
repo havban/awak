@@ -12,7 +12,7 @@
 <script>
 // "keys-only": an editor that takes only real keystrokes (no page script,
 // no paste), as Teams' can be.
-if (location.pathname.includes('keys-only')) {
+if (location.href.includes('keys-only')) {
   const ed = document.getElementById('ed')
   document.execCommand = () => false
   ed.addEventListener('beforeinput', (e) => { if (!e.isTrusted) e.preventDefault() })
@@ -20,7 +20,7 @@ if (location.pathname.includes('keys-only')) {
 }
 // "paste-only": an editor that ignores typed text and takes only a paste,
 // as Teams' can in a background tab.
-if (location.pathname.includes('paste-only')) {
+if (location.href.includes('paste-only')) {
   const ed = document.getElementById('ed')
   ed.addEventListener('beforeinput', (e) => e.preventDefault())
   ed.addEventListener('paste', (e) => { e.preventDefault(); ed.innerText += e.clipboardData.getData('text/plain') })

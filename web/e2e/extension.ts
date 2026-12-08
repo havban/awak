@@ -19,6 +19,8 @@ let scheme: 'bearer' | 'skype' = 'bearer'
 // Bearer calls refused once (as if the token were renewed meanwhile).
 let reject = 0
 let loads = 0
+// Times a Teams link reached the desktop-app launcher.
+let launched = 0
 const posts: { path: string; auth: string; body: any }[] = []
 const reads: { path: string; auth: string }[] = []
 // Where Teams keeps its sign-in (stand-ins): MSAL's ic3 access token, the
@@ -71,6 +73,15 @@ const teams = Bun.serve({
       if (path.includes('flaky') && posts.filter((p) => p.path === path).length === 1) return new Response('bad gateway', { status: 502 })
       return Response.json({ OriginalArrivalTime: '1796300000000' }, { status: 201 })
     }
+    // Teams' links first go to its "open the desktop app" launcher, whose
+    // "Use the web app instead" goes on to the web address it carries.
+    if (u.pathname.startsWith('/l/') || u.searchParams.has('desktop')) {
+      launched++
+      return Response.redirect(`${u.origin}/dl/launcher/launcher.html?url=${encodeURIComponent(u.searchParams.has('desktop') ? '/v2/' : '/_#' + u.pathname + u.search)}&type=message`, 302)
+    }
+    if (u.pathname.startsWith('/dl/launcher/')) {
+      return new Response(`<html><body><h1>Stay better connected with the Teams desktop app</h1><button onclick="location.href=new URLSearchParams(location.search).get('url')">Use the web app instead</button></body></html>`, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+    }
     if (almost) return page("<html><body><p>Almost there…</p><p>Thanks for hanging in there!</p><script>/*AUTH*/</script></body></html>")
     if (splash > 0) {
       splash--
@@ -85,6 +96,7 @@ const ctx = await chromium.launchPersistentContext(`${data}/chrome`, {
   ignoreHTTPSErrors: true,
   args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--host-resolver-rules=MAP teams.microsoft.com 127.0.0.1:${teams.port}`, '--ignore-certificate-errors'],
 })
+const teamsTab = () => ctx.pages().find((p) => p.url().startsWith('https://teams.microsoft.com'))!
 let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'))
 await sw.evaluate(([t]) => chrome.storage.local.set({ token: t, port: 3219 }), [token])
 // MCP, as an agent uses it.
@@ -120,6 +132,13 @@ splash = 2
 const stuck2 = await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/124', wait_seconds: 5 })
 check(stuck2.includes('nine review findings'), 'stuck through a reload: cache cleared, then read: ' + stuck2.slice(0, 160))
 check(ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'still one Teams tab after recovering')
+// A Teams link read from the page: its web address, never the desktop-app launcher.
+const viaPage = await tool('browser_open', { url: 'https://teams.microsoft.com/l/message/125', wait_seconds: 5 })
+check(viaPage.includes('nine review findings') && !viaPage.includes('Stay better connected') && launched === 0, `a Teams link opens in the web app, not the desktop launcher (launcher hits ${launched}): ` + viaPage.slice(0, 120))
+// Landed on the launcher anyway (Teams sent it there): on to the web app by itself.
+await teamsTab().goto('https://teams.microsoft.com/l/message/126')
+const escaped = await tool('browser_open', { url: 'https://teams.microsoft.com/v2/?desktop=1', wait_seconds: 5 })
+check(escaped.includes('nine review findings') && !teamsTab().url().includes('/dl/launcher/'), 'from the desktop launcher on to the web app: ' + escaped.slice(0, 100) + ' at ' + teamsTab().url().slice(0, 60))
 // A send that does not arrive: said so, not "sent".
 await tool('browser_click', { target: 'Reply' })
 const lost = await tool('browser_type', { text: 'DROPME please', send: true })
@@ -172,7 +191,6 @@ check(reopened.includes('nine review findings'), 'a closed Teams tab: a fresh on
 // Reconnect: a new tab, loaded; still one.
 const re = await tool('browser_reset', {})
 check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().startsWith('https://teams.microsoft.com')).length === 1, 'browser_reset: one new Teams tab: ' + re.slice(0, 160) + ' tabs=' + ctx.pages().length)
-const teamsTab = () => ctx.pages().find((p) => p.url().startsWith('https://teams.microsoft.com'))!
 // A thread through Teams' message service: its root post, then the replies, oldest first.
 const threadLink = 'https://teams.microsoft.com/l/message/19:ci@thread.tacv2/1796300000001?parentMessageId=1796300000000'
 const th = await tool('browser_open', { url: threadLink, wait_seconds: 5 })

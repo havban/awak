@@ -169,9 +169,55 @@ async function navigated(tabId) {
   const until = Date.now() + 30000
   while (Date.now() < until) {
     const t = await chrome.tabs.get(tabId).catch(() => null)
-    if (!t || t.status === 'complete') return
+    if (!t) return
+    if (t.status === 'complete') {
+      // Teams' "open the desktop app" page (and Chrome's "Open Microsoft
+      // Teams?" dialog over it): on to the web app, as its "Use the web app
+      // instead" does; leaving the page closes the dialog too.
+      if (launcher(t.url)) {
+        await toWebApp(tabId, t.url)
+        continue
+      }
+      return
+    }
     await sleep(300)
   }
+}
+
+// Teams' desktop-app launcher page.
+function launcher(u) {
+  return /^https:\/\/[^/]+\/dl\/launcher\//.test(u || '')
+}
+
+// From the launcher to the web app: its "Use the web app instead" button,
+// else the web address the launcher carries (its `url`), else Teams' home.
+async function toWebApp(tabId, u) {
+  const clicked = await inTab(tabId, () => {
+    const b = [...document.querySelectorAll('button, a, [role="button"]')].find((e) => /use the web app|use the web app instead|continue on this browser|view in (the )?web/i.test(e.innerText || e.getAttribute('aria-label') || ''))
+    if (b) b.click()
+    return !!b
+  }).catch(() => false)
+  await sleep(1500)
+  const t = await chrome.tabs.get(tabId).catch(() => null)
+  if (clicked && t && !launcher(t.url)) return
+  let to = 'https://teams.microsoft.com/v2/'
+  try {
+    const at = new URL(u)
+    const inner = at.searchParams.get('url')
+    if (inner && inner.startsWith('/')) to = at.origin + inner
+  } catch {}
+  await chrome.tabs.update(tabId, { url: to }).catch(() => {})
+  await sleep(500)
+}
+
+// A Teams link (/l/message/…, /l/chat/…) opened as the web app's own
+// address, so Teams does not first offer its desktop app.
+function pageUrl(u) {
+  try {
+    const at = new URL(u)
+    if (TEAMS_ORIGINS.includes(at.origin) && at.pathname.startsWith('/l/')) return `${at.origin}/_#${at.pathname}${at.search}`
+  } catch {}
+  return u
 }
 
 // Waits until Teams has loaded (not its loading screen), up to `secs`.
@@ -662,9 +708,9 @@ async function run(job) {
       if (job.activity || job.check) return { ok: false, error: r.error }
       tab = await chrome.tabs.get(tab.id).catch(() => tab)
     }
-    const there = (tab.url || '').startsWith(job.url) || (home(job.url) && teams(tab.url) && !signin(tab.url))
+    const there = (tab.url || '').startsWith(job.url) || (tab.url || '').startsWith(pageUrl(job.url)) || (home(job.url) && teams(tab.url) && !signin(tab.url) && !launcher(tab.url))
     if (job.url && !there) {
-      await chrome.tabs.update(tab.id, { url: job.url })
+      await chrome.tabs.update(tab.id, { url: pageUrl(job.url) })
       await navigated(tab.id)
     }
     tab = await healthy(tab, job.url || tab.url)

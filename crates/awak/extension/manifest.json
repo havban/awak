@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "awak for Teams",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Lets the awak app on this computer read and answer in Teams, in a pinned tab of its own. Talks only to awak on 127.0.0.1.",
   "icons": {
     "16": "icons/icon-16.png",
