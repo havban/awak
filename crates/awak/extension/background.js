@@ -530,6 +530,70 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
     return a.length - b.length || a.localeCompare(b)
   }
   const line = (m) => `${m.originalarrivaltime || m.composetime || ''} ${m.imdisplayname || ''}: ${strip(m.content).slice(0, 2000)}`
+  // A post's HTML: lines as paragraphs, links clickable ([text](url) or a
+  // bare URL), `@[Full Name]` a real mention of the person of that name in
+  // the conversation (else plain "@Name", reported as missing).
+  let written = null
+  const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  const rich = (body, who) => {
+    const mentions = []
+    const missing = []
+    const re = /@\[([^\]\n]+)\]|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)/g
+    const one = (l) => {
+      let out = ''
+      let at = 0
+      for (const m of l.matchAll(re)) {
+        out += esc(l.slice(at, m.index))
+        at = m.index + m[0].length
+        if (m[1]) {
+          const name = m[1].trim()
+          const mri = who.get(name.toLowerCase())
+          if (mri) {
+            const id = String(mentions.length)
+            mentions.push({ '@type': 'http://schema.skype.com/Mention', itemid: id, mri, mentionType: 'person', displayName: name })
+            out += `<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="${id}">${esc(name)}</span>`
+          } else {
+            missing.push(name)
+            out += esc('@' + name)
+          }
+        } else if (m[2]) {
+          out += `<a href="${esc(m[3])}" title="${esc(m[3])}">${esc(m[2])}</a>`
+        } else {
+          const tail = (m[4].match(/[.,;:!?)\]]+$/) || [''])[0]
+          const u = tail ? m[4].slice(0, -tail.length) : m[4]
+          out += `<a href="${esc(u)}" title="${esc(u)}">${esc(u)}</a>${esc(tail)}`
+        }
+      }
+      return out + esc(l.slice(at))
+    }
+    return { content: body.split('\n').map((l) => `<p>${one(l) || '&nbsp;'}</p>`).join(''), mentions, missing }
+  }
+  // Who is in the conversation, by name: the people who wrote in it (and
+  // in its channel, and in the activity feed), with their Teams ids.
+  const people = async (base, headers) => {
+    const who = new Map()
+    const add = (name, mri) => {
+      if (name && mri && /^8:/.test(mri) && !who.has(name.toLowerCase())) who.set(name.toLowerCase(), mri)
+    }
+    const [conv] = conversation.split(';messageid=')
+    for (const c of [conversation, conv, '48:notifications']) {
+      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(c)}/messages?view=msnp24Equivalent&pageSize=200`, { credentials: 'include', headers }).catch(() => null)
+      const j = r && r.ok ? await r.json().catch(() => null) : null
+      for (const m of (j && j.messages) || []) {
+        add(m.imdisplayname, String(m.from || '').split('/contacts/').pop())
+        let a = m.properties && m.properties.activity
+        if (typeof a === 'string') {
+          try {
+            a = JSON.parse(a)
+          } catch {
+            a = null
+          }
+        }
+        if (a) add(a.sourceUserImDisplayName, a.sourceUserId)
+      }
+    }
+    return who
+  }
   let last = ''
   let transient = false
   for (let pass = 0; pass < 2; pass++) {
@@ -543,9 +607,9 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
             const conv = op === 'activity' ? '48%3Anotifications' : encodeURIComponent(conversation)
             r = await fetch(`${base}/v1/users/ME/conversations/${conv}/messages?view=msnp24Equivalent&pageSize=${op === 'activity' ? 40 : 50}`, { credentials: 'include', headers })
           } else {
-            const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            const content = text.split('\n').map((l) => `<p>${esc(l) || '&nbsp;'}</p>`).join('')
-            const body = JSON.stringify({ content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: cmid, imdisplayname: '' })
+            if (!written) written = rich(text, /@\[/.test(text) ? await people(base, headers) : new Map())
+            const props = written.mentions.length ? { mentions: JSON.stringify(written.mentions) } : undefined
+            const body = JSON.stringify({ content: written.content, messagetype: 'RichText/Html', contenttype: 'text', clientmessageid: cmid, imdisplayname: '', ...(props ? { properties: props } : {}) })
             r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conversation)}/messages`, { method: 'POST', credentials: 'include', headers, body }).catch(() => null)
             // No answer, or a server error: it may have been stored all the
             // same. Looked for in the conversation; posted again only when
@@ -556,7 +620,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
               const j = g && g.ok ? await g.json().catch(() => null) : null
               if (!j) return { ok: false, ambiguous: true, error: `${last}, and whether it was posted cannot be told` }
               const m = (j.messages || []).find((x) => String(x.clientmessageid || '') === cmid)
-              if (m) return { ok: true, base, id: m.id || '' }
+              if (m) return { ok: true, base, id: m.id || '', mentioned: written.mentions.map((x) => x.displayName), missing: written.missing }
               transient = true
               continue
             }
@@ -574,7 +638,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
           }
           if (op === 'post') {
             const j = await r.json().catch(() => ({}))
-            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '' }
+            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '', mentioned: written.mentions.map((x) => x.displayName), missing: written.missing }
           }
           const j = await r.json()
           if (op === 'read') {
@@ -835,7 +899,11 @@ async function run(job) {
         await navigated(tab.id)
       }
       const r = await api(tab, 'post', where.conversation, job.text || '', 120)
-      if (r && r.ok) return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).` }
+      if (r && r.ok) {
+        const named = (r.mentioned || []).length ? ` Mentioned ${r.mentioned.join(', ')}.` : ''
+        const plain = (r.missing || []).length ? ` Not found in that conversation, so written as plain names (no ping): ${r.missing.join(', ')}.` : ''
+        return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).${named}${plain}` }
+      }
       // Not allowed there, or perhaps posted already: never typed as well.
       if (r && r.final) return { ok: false, error: r.error }
       await say(`Direct post did not work (${(r && r.error) || 'no answer'}); typing it instead.`)
@@ -848,7 +916,8 @@ async function run(job) {
         if (r && r.ok) break
       }
     }
-    const typed = await run({ kind: 'type', text: job.text || '', send: true })
+    // Typed: mentions as plain names, links as they are.
+    const typed = await run({ kind: 'type', text: (job.text || '').replace(/@\[([^\]\n]+)\]/g, '@$1').replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)'), send: true })
     return { ...typed, how: 'typed' }
   }
   if (job.kind === 'attach') {

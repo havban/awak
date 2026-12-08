@@ -60,7 +60,7 @@ const teams = Bun.serve({
         reads.push({ path, auth: bearer || skype })
         // Where a post that got a 502 was stored all the same.
         if (path.includes('flaky')) return Response.json({ messages: posts.filter((p) => p.path === path).map((p) => ({ id: '1796300000099', clientmessageid: p.body.clientmessageid, messagetype: 'RichText/Html', content: p.body.content })) })
-        const m = (id: string, who: string, text: string) => ({ id, messagetype: 'RichText/Html', content: `<p>${text}</p>`, imdisplayname: who, originalarrivaltime: `2026-12-04T11:${id.slice(-2)}:00Z`, rootMessageId: '1796300000000' })
+        const m = (id: string, who: string, text: string) => ({ id, messagetype: 'RichText/Html', content: `<p>${text}</p>`, imdisplayname: who, from: `https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:${who.toLowerCase()}-id`, originalarrivaltime: `2026-12-04T11:${id.slice(-2)}:00Z`, rootMessageId: '1796300000000' })
         // A thread: its replies (newest first, as the service sends them); its root on its own.
         if (path.endsWith('/conversations/19:ci@thread.tacv2;messageid=1796300000000/messages')) return Response.json({ messages: [m('1796300000012', 'Kim', 'Second reply'), m('1796300000011', 'Budi', 'First reply')] })
         if (path.endsWith('/conversations/19:ci@thread.tacv2/messages/1796300000000')) return Response.json(m('1796300000000', 'Lee', 'Root post: please review PR 241'))
@@ -195,6 +195,15 @@ check(re.includes('Teams reconnected') && ctx.pages().filter((p) => p.url().star
 const threadLink = 'https://teams.microsoft.com/l/message/19:ci@thread.tacv2/1796300000001?parentMessageId=1796300000000'
 const th = await tool('browser_open', { url: threadLink, wait_seconds: 5 })
 check(/Root post[\s\S]*First reply[\s\S]*Second reply/.test(th) && th.includes("from Teams' message service"), 'a thread read through the message service, root first: ' + th.slice(0, 200))
+// A real @mention of someone in the thread, and clickable links; a name not there stays plain.
+const mention = await tool('browser_post', { url: threadLink, text: '@[Kim] please review https://github.com/acme/api/pull/7. See [the build](https://ci.example.com/job/7). Thanks @[Nobody Here]' })
+const pm = posts.at(-1)!
+const mentions = JSON.parse(pm.body.properties?.mentions ?? '[]')
+check(mention.includes('Mentioned Kim') && mention.includes('plain names (no ping): Nobody Here')
+  && pm.body.content.includes('itemtype="http://schema.skype.com/Mention" itemid="0">Kim</span>') && mentions[0]?.mri === '8:orgid:kim-id'
+  && pm.body.content.includes('<a href="https://github.com/acme/api/pull/7" title="https://github.com/acme/api/pull/7">https://github.com/acme/api/pull/7</a>.')
+  && pm.body.content.includes('<a href="https://ci.example.com/job/7" title="https://ci.example.com/job/7">the build</a>') && pm.body.content.includes('@Nobody Here'),
+  'browser_post: a real @mention and clickable links: ' + mention.slice(0, 140) + ' ' + pm.body.content.slice(0, 200))
 // A Bearer refused once: read again and tried again, no reload.
 let before = loads
 reject = 1
