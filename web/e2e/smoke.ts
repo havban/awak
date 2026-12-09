@@ -149,8 +149,8 @@ try {
       await page.locator('.tabs .tab', { hasText: 'Plugins' }).click()
       check(await page.locator('h3', { hasText: 'Plugins' }).count() === 1, 'Settings: the Plugins tab')
       await page.locator('.tabs .tab', { hasText: 'Slack and Teams' }).click()
-      await page.waitForSelector('text=Extension', { timeout: 5000 }).catch(() => {})
-      check(await page.locator('text=/Extension (connecting|not connected)/').count() > 0, 'Settings: the extension\'s state')
+      const extState = await page.waitForSelector('text=/Extension (connecting|not connected)/', { timeout: 15000 }).then(() => true, () => false)
+      check(extState, 'Settings: the extension\'s state')
       check(await page.locator('.upd').count() === 1, 'Sidebar: the update line')
     } else {
       await noSideScroll(page, 'Replies')
