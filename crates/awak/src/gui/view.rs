@@ -978,20 +978,33 @@ impl Gui {
         )]
         .spacing(6);
         if let Some(b) = &w.branch {
-            sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE));
+            sub = sub.push(text(format!("⎇ {b}")).size(12).color(PURPLE).wrapping(iced::widget::text::Wrapping::None));
         }
-        sub = sub.push(muted(self.short_path(&w.cwd)).size(12));
+        // A long folder by its last two parts (the whole one on hover).
+        let path = self.short_path(&w.cwd);
+        let parts: Vec<&str> = path.trim_end_matches('/').rsplitn(3, '/').collect();
+        let shown = if path.chars().count() > 36 && parts.len() == 3 { format!("…/{}/{}", parts[1], parts[0]) } else { path.clone() };
+        let folder = muted(shown.clone()).size(12).wrapping(iced::widget::text::Wrapping::None);
+        sub = sub.push(if shown == path {
+            Element::from(folder)
+        } else {
+            iced::widget::tooltip(folder, container(text(path).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
+        });
         if w.trusted {
-            sub = sub.push(text("· trusted: allows everything").size(12).color(ORANGE));
+            sub = sub.push(iced::widget::tooltip(
+                text("· trusted").size(12).color(ORANGE).wrapping(iced::widget::text::Wrapping::None),
+                container(text("Trusted: allows everything without asking").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
         }
         // The model and the account, always: which plan pays for this chat.
-        sub = sub.push(muted(format!("· {}", w.model.as_deref().unwrap_or("default model"))).size(12));
-        sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12));
+        sub = sub.push(muted(format!("· {}", w.model.as_deref().unwrap_or("default model"))).size(12).wrapping(iced::widget::text::Wrapping::None));
+        sub = sub.push(muted(format!("· {}", self.account_name(w.account.as_deref()))).size(12).wrapping(iced::widget::text::Wrapping::None));
         if w.context_tokens > 0 {
             // Claude reads all of it on every turn; past ~120k a fresh
             // conversation is much cheaper.
             let k = (w.context_tokens as f64 / 1000.0).round();
-            sub = sub.push(text(format!("· {k:.0}k context")).size(12).color(if w.context_tokens > 120_000 { ORANGE } else { MUTED }));
+            sub = sub.push(text(format!("· {k:.0}k context")).size(12).wrapping(iced::widget::text::Wrapping::None).color(if w.context_tokens > 120_000 { ORANGE } else { MUTED }));
         }
         // On a Claude plan the cost Claude reports is only what the API would
         // have charged, so it is shown only when an API key is in use.
@@ -1006,7 +1019,7 @@ impl Gui {
                 }
                 r.push(container(self.title_view(w)).width(Length::Fill).clip(true))
             },
-            sub
+            sub.wrap()
         ]
         .spacing(2)
         .width(Length::Fill);
@@ -2741,35 +2754,48 @@ impl Gui {
     fn accounts_section(&self) -> Element<'_, Msg> {
         let s = &self.settings;
         let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
-        // Up to how much of its 5-hour window it is used (empty: all of it).
-        let cap = |id: &str| -> Element<'_, Msg> {
+        // Up to how much of its 5-hour window, and of its week, it is used
+        // (empty: all of it).
+        let cap_box = |id: &str, week: bool| -> Element<'_, Msg> {
             let id2 = id.to_string();
-            let v = s.account_caps.get(id).map(|p| p.to_string()).unwrap_or_default();
+            let caps = if week { s.account_week_caps.as_ref().unwrap_or(&s.account_caps) } else { &s.account_caps };
+            let v = caps.get(id).map(|p| p.to_string()).unwrap_or_default();
+            let tip = if week {
+                "Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets."
+            } else {
+                "Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it."
+            };
             iced::widget::tooltip(
                 row![
-                    text_input("100", &v).on_input(move |x| Msg::AccountCap(id2.clone(), x)).size(13).width(50).style(input_style),
+                    text_input("100", &v).on_input(move |x| if week { Msg::AccountWeekCap(id2.clone(), x) } else { Msg::AccountCap(id2.clone(), x) }).size(13).width(50).style(input_style),
                     muted("%").size(12),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
-                container(text("Use up to this much of its 5-hour window and of its week. Past it, chats move to another account (compacting here first), and nothing new starts on it.").size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
+                container(text(tip).size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Top,
             )
             .into()
         };
+        let cap = |id: &str| -> Element<'_, Msg> { row![container(cap_box(id, false)).width(CAP), container(cap_box(id, true)).width(CAP)].spacing(8).into() };
         // A table: the same columns for every account.
         const NAME: f32 = 150.0;
-        const USE: f32 = 80.0;
-        const CAP: f32 = 80.0;
+        const USE: f32 = 90.0;
+        const CAP: f32 = 76.0;
         const ACT: f32 = 110.0;
+        // Used now: 5 hours · week, red at its cap.
         let usage = |id: &str| -> Element<'_, Msg> {
-            let used = self.usages.get(id).and_then(|u| u.five_hour).map(|_| self.app.used(id).0);
-            let color = match used {
-                Some(u) if u >= self.app.cap(id) => RED,
-                Some(u) if u >= 0.8 => ORANGE,
-                _ => FG,
+            let u = self.usages.get(id);
+            let (five, week) = self.app.used(id);
+            let color = if self.app.at_cap(id) {
+                RED
+            } else if five >= 0.8 || week >= 0.8 {
+                ORANGE
+            } else {
+                FG
             };
-            text(used.map(|u| format!("{:.0}%", u * 100.0)).unwrap_or_else(|| "–".into())).size(13).color(color).width(USE).into()
+            let pct = |known: bool, x: f64| if known { format!("{:.0}%", x * 100.0) } else { "–".into() };
+            text(format!("{} · {}", pct(u.and_then(|u| u.five_hour).is_some(), five), pct(u.and_then(|u| u.seven_day).is_some(), week))).size(13).color(color).width(USE).into()
         };
         let mut col = column![
             column![
@@ -2780,8 +2806,9 @@ impl Gui {
             row![
                 muted("Account").size(12).width(NAME),
                 muted("Config folder").size(12).width(Length::Fill),
-                muted("5-hour use").size(12).width(USE),
-                muted("Cap").size(12).width(CAP),
+                muted("Use 5 h · week").size(12).width(USE),
+                muted("5-hour cap").size(12).width(CAP),
+                muted("Week cap").size(12).width(CAP),
                 space().width(ACT),
             ]
             .spacing(8),
@@ -2799,7 +2826,7 @@ impl Gui {
                     text("Default").font(BOLD).size(14).width(NAME),
                     muted("~/.claude").size(13).width(Length::Fill),
                     usage("default"),
-                    container(cap("default")).width(CAP),
+                    cap("default"),
                     actions,
                 ]
                 .spacing(8)
@@ -2823,7 +2850,7 @@ impl Gui {
                         text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(NAME).style(input_style),
                         text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
                         if known { usage(&a.id) } else { space().width(USE).into() },
-                        if known { container(cap(&a.id)).width(CAP) } else { container(space()).width(CAP) },
+                        if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
                         actions,
                     ]
                     .spacing(8)

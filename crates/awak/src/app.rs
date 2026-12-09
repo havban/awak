@@ -341,6 +341,10 @@ pub struct Settings {
     /// on it first) and picks it for nothing new: a buffer to compact with,
     /// or plan kept for other work (scheduled jobs).
     pub account_caps: std::collections::HashMap<String, u8>,
+    /// The same for each account's week (none: 100). Not set yet (settings
+    /// from before it): the 5-hour caps count for the week too, as they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_week_caps: Option<std::collections::HashMap<String, u8>>,
     /// Jira project key used by default (crew jobs' tickets, the review
     /// log); empty: none.
     pub jira_project: String,
@@ -496,6 +500,7 @@ impl Default for Settings {
             keep_free: true,
             auto_switch_account: true,
             account_caps: Default::default(),
+            account_week_caps: None,
             jira_project: String::new(),
             jira_for_jobs: false,
             review_log: false,
@@ -986,9 +991,16 @@ impl App {
         id
     }
 
-    /// An account's cap on its 5-hour window and its week, 0.0 to 1.0 (Settings).
+    /// An account's cap on its 5-hour window, 0.0 to 1.0 (Settings).
     pub fn cap(&self, account: &str) -> f64 {
         self.settings.lock().unwrap().account_caps.get(account).map(|p| (*p).clamp(1, 100) as f64 / 100.0).unwrap_or(1.0)
+    }
+
+    /// An account's cap on its week, 0.0 to 1.0 (Settings); before week caps
+    /// were set apart, its 5-hour cap.
+    pub fn week_cap(&self, account: &str) -> f64 {
+        let s = self.settings.lock().unwrap();
+        s.account_week_caps.as_ref().unwrap_or(&s.account_caps).get(account).map(|p| (*p).clamp(1, 100) as f64 / 100.0).unwrap_or(1.0)
     }
 
     /// Share of its 5-hour and weekly windows an account used, as it last
@@ -1000,24 +1012,28 @@ impl App {
         (used(u.five_hour), used(u.seven_day))
     }
 
-    /// How much an account has left under its cap, in the fuller of its
-    /// 5-hour window and its week: an account with a fresh 5-hour window but
-    /// its week used up has no room.
+    /// How much an account has left under its caps: the less of its room
+    /// in the 5-hour window and in the week (an account with a fresh 5-hour
+    /// window but its week used up has none).
     pub fn room(&self, account: &str) -> f64 {
         let (five, week) = self.used(account);
-        self.cap(account) - five.max(week)
+        (self.cap(account) - five).min(self.week_cap(account) - week)
     }
 
-    /// Which window took an account to its cap, and how full it is, e.g.
-    /// "its week (100%)".
+    /// The window nearest its cap, how full it is and its cap, e.g. "its
+    /// week (92% of 90%)".
     pub fn cap_window(&self, account: &str) -> String {
         let (five, week) = self.used(account);
-        if week > five { format!("its week ({:.0}%)", week * 100.0) } else { format!("its 5-hour window ({:.0}%)", five * 100.0) }
+        let (c5, cw) = (self.cap(account), self.week_cap(account));
+        let pct = |x: f64| format!("{:.0}%", x * 100.0);
+        if cw - week < c5 - five { format!("its week ({} of {})", pct(week), pct(cw)) } else { format!("its 5-hour window ({} of {})", pct(five), pct(c5)) }
     }
 
     /// The account reached its cap (below 100%): time to move off it.
     pub fn at_cap(&self, account: &str) -> bool {
-        self.cap(account) < 1.0 && self.room(account) <= 0.0
+        let (five, week) = self.used(account);
+        let (c5, cw) = (self.cap(account), self.week_cap(account));
+        (c5 < 1.0 && five >= c5) || (cw < 1.0 && week >= cw) || week >= 0.99
     }
 
     /// An account hit its usage limit: until its 5-hour window resets (as
@@ -1071,7 +1087,7 @@ impl App {
                 } else if week >= 0.99 {
                     format!("{} has used its week", a.name)
                 } else if self.room(&a.id) <= 0.0 {
-                    format!("{} is at its cap ({} of {})", a.name, pct(five.max(week)), pct(self.cap(&a.id)))
+                    format!("{} is at its cap in {}", a.name, self.cap_window(&a.id))
                 } else if five >= 0.97 {
                     format!("{} is nearly used up ({})", a.name, pct(five))
                 } else {

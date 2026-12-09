@@ -224,20 +224,26 @@
     {#if tab === 'accounts'}
     <section class="card">
       <h3>Claude accounts</h3>
-      {#snippet capBox(id: string)}
-        <label class="cap small" title="Use up to this much of its 5-hour window and of its week. Past it, chats move to another account (compacting here first), and nothing new starts on it.">
-          <input type="number" min="1" max="100" placeholder="100" value={f.account_caps?.[id] ?? ''}
+      {#snippet capBox(id: string, week: boolean)}
+        {@const caps = week ? (f.account_week_caps ?? f.account_caps ?? {}) : (f.account_caps ?? {})}
+        <label class="cap small" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.'}>
+          <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''}
             oninput={(e) => {
               const n = Number(e.currentTarget.value)
-              const caps = { ...(f.account_caps ?? {}) }
-              if (n >= 1 && n < 100) caps[id] = Math.round(n)
-              else delete caps[id]
-              f.account_caps = caps
+              const next = { ...caps }
+              if (n >= 1 && n < 100) next[id] = Math.round(n)
+              else delete next[id]
+              if (week) f.account_week_caps = next
+              else {
+                // The week keeps the caps it had (they used to count for both).
+                if (!f.account_week_caps) f.account_week_caps = { ...(f.account_caps ?? {}) }
+                f.account_caps = next
+              }
             }} />%
         </label>
       {/snippet}
       <p class="muted small">Each signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side.</p>
-      <div class="acct head muted small"><span class="name">Account</span><span class="grow">Config folder</span><span class="use">5-hour use</span><span class="capcol">Cap</span><span class="act"></span></div>
+      <div class="acct head muted small"><span class="name">Account</span><span class="grow">Config folder</span><span class="use">Use 5 h · week</span><span class="capcol">5-hour cap</span><span class="capcol">Week cap</span><span class="act"></span></div>
       {#snippet who(st: any)}
         <div class="who small">{#if st === 'checking'}<span class="muted">checking…</span>{:else if st}<span class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}</div>
       {/snippet}
@@ -247,8 +253,9 @@
           <div class="acct">
             <b class="name">Default</b>
             <span class="grow muted small">~/.claude</span>
-            <span class="use small">{pct(a.id, 'five_hour')}</span>
-            <span class="capcol">{@render capBox(a.id)}</span>
+            <span class="use small">{pct(a.id, 'five_hour')} · {pct(a.id, 'seven_day')}</span>
+            <span class="capcol five">{@render capBox(a.id, false)}</span>
+            <span class="capcol week">{@render capBox(a.id, true)}</span>
             <span class="act">{#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}</span>
           </div>
           {@render who(st)}
@@ -261,8 +268,9 @@
           <div class="acct">
             <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" />
             <input class="grow" bind:value={a.config_dir} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
-            <span class="use small">{saved ? pct(saved.id, 'five_hour') : ''}</span>
-            <span class="capcol">{#if saved}{@render capBox(saved.id)}{/if}</span>
+            <span class="use small">{saved ? `${pct(saved.id, 'five_hour')} · ${pct(saved.id, 'seven_day')}` : ''}</span>
+            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
+            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
             <span class="act">
               {#if saved}<button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>{/if}
               <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
@@ -457,7 +465,7 @@
     min-width: 0;
   }
   .acct .use {
-    width: 72px;
+    width: 96px;
     flex: none;
   }
   .acct .capcol {
@@ -511,12 +519,20 @@
       width: auto;
     }
     .acct .use:not(:empty)::before {
-      content: '5-hour use ';
+      content: 'use 5 h · week ';
       color: var(--muted);
     }
     .acct .capcol {
       order: 5;
       width: auto;
+    }
+    .acct .capcol.five:not(:empty)::before {
+      content: '5-hour cap ';
+      color: var(--muted);
+    }
+    .acct .capcol.week:not(:empty)::before {
+      content: 'week cap ';
+      color: var(--muted);
     }
     .acct.head {
       display: none;

@@ -148,6 +148,8 @@ export interface Settings {
   keep_free: boolean
   auto_switch_account: boolean
   account_caps: Record<string, number>
+  /** Caps on the week; not set yet: the 5-hour caps count for both. */
+  account_week_caps?: Record<string, number> | null
   jira_project: string
   jira_for_jobs: boolean
   review_log: boolean

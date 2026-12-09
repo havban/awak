@@ -235,6 +235,8 @@ pub enum Msg {
     AccountName(usize, String),
     /// An account's cap on its 5-hour window, in percent (empty: none).
     AccountCap(String, String),
+    /// An account's cap on its week, in percent (empty: none).
+    AccountWeekCap(String, String),
     AccountDir(usize, String),
     AccountRemove(usize),
     AccountCheck(String),
@@ -1746,6 +1748,19 @@ impl Gui {
                     }
                     _ => {
                         self.settings.account_caps.remove(&id);
+                    }
+                }
+            }
+            Msg::AccountWeekCap(id, v) => {
+                let v: String = v.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+                // Set apart from the 5-hour caps from now on (they counted for both).
+                let caps = self.settings.account_week_caps.get_or_insert_with(|| self.settings.account_caps.clone());
+                match v.parse::<u8>() {
+                    Ok(p) if (1..100).contains(&p) => {
+                        caps.insert(id, p);
+                    }
+                    _ => {
+                        caps.remove(&id);
                     }
                 }
             }
@@ -4023,6 +4038,20 @@ mod tests {
         let ws = gui.app.get("a1").unwrap();
         let _ = gui.on_bus(Out::Ws { ws });
         shot(&gui, &out, "long-title");
+        // A trusted chat in a deep folder: the line under the title stays tidy.
+        gui.app.update("a1", |w| {
+            w.trusted = true;
+            w.cwd = "/Users/dev/Library/Application Support/awak/reviews".into();
+        });
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
+        shot(&gui, &out, "header-trusted");
+        gui.app.update("a1", |w| {
+            w.trusted = false;
+            w.cwd = "/home/dev/projects/shop".into();
+        });
+        let ws = gui.app.get("a1").unwrap();
+        let _ = gui.on_bus(Out::Ws { ws });
         gui.app.update("a1", |w| {
             w.name = name;
             w.status = Status::Idle;

@@ -82,8 +82,8 @@
     </div>
     <div class="sub">
       {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
-      <span>{shortPath(ws.cwd)}</span>
-      {#if ws.trusted}<span class="trusted" title="awak allows every action here without asking">· trusted: allows everything</span>{/if}
+      <span class="path" title={shortPath(ws.cwd)}>{shortPath(ws.cwd)}</span>
+      {#if ws.trusted}<span class="trusted" title="Trusted: awak allows every action here without asking">· trusted</span>{/if}
       <span>· {ws.model || 'default model'}</span>
       <span>· {accountName(ws.account)}</span>
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
@@ -212,6 +212,15 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* A long folder gives way first (cut with …), the rest stays whole. */
+  .sub .path {
+    min-width: 3em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub > span:not(.path) {
+    flex: none;
   }
   .branch {
     color: var(--purple);
