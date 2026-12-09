@@ -717,7 +717,23 @@ impl Gui {
                 .style(btn("primary"))
                 .on_press(Msg::DoUpdate)
                 .into(),
-            Update::Installing(v) => muted(format!("Downloading v{v}…")).size(12.5).into(),
+            Update::Installing(v) => {
+                let p = crate::update::progress().unwrap_or_default();
+                let mb = |b: u64| b as f32 / 1_048_576.0;
+                let amount = match p.total {
+                    Some(t) if t > 0 => format!("{:.1} of {:.1} MB · {}%", mb(p.done), mb(t), p.done * 100 / t),
+                    _ if p.done > 0 => format!("{:.1} MB", mb(p.done)),
+                    _ => String::new(),
+                };
+                let stage = if p.stage.is_empty() { "Starting".to_string() } else { p.stage };
+                let v = if p.version.is_empty() { v.clone() } else { p.version.clone() };
+                let mut c = column![text(format!("Updating to v{v}")).size(12.5)].spacing(4);
+                if let Some(t) = p.total.filter(|t| *t > 0) {
+                    c = c.push(progress_bar(0.0..=t as f32, p.done as f32).girth(4));
+                }
+                c = c.push(muted(if amount.is_empty() { format!("{stage}…") } else { format!("{stage}… {amount}") }).size(11));
+                c.into()
+            }
             Update::Ready(v) => {
                 let busy = self.busy_chats();
                 let when = if !self.restart_when_idle {

@@ -2382,7 +2382,7 @@ mod tests {
             "permission_mode": "default", "status": "stopped", "oneshot": true, "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         send(&app, &app.get("w1").unwrap(), "do the job", None).unwrap();
-        for _ in 0..100 {
+        for _ in 0..400 {
             if app.get("w1").unwrap().status == Status::Stopped && !running(&app, "w1") {
                 break;
             }

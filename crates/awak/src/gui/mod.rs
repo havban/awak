@@ -2886,9 +2886,9 @@ impl Gui {
             | Msg::Suggested(_)
             | Msg::ShowMemory(_)) => return self.crew_update(m),
             Msg::Focus(f) => {
-                if f && self.last_check.elapsed() > Duration::from_secs(30 * 60) {
-                    let _ = self.update(Msg::CheckUpdate);
-                }
+                // Back at the window after a while: the update offered is
+                // checked again, so the button names the newest release.
+                let check = if f && self.last_check.elapsed() > Duration::from_secs(10 * 60) { self.update(Msg::CheckUpdate) } else { Task::none() };
                 if !f {
                     // Leaving the window: keep the unsent text if awak is quit.
                     self.save_ui();
@@ -2898,6 +2898,7 @@ impl Gui {
                     && let Some(id) = self.selected.clone() {
                         ops::seen(&self.app, &id);
                     }
+                return check;
             }
             Msg::Tick => {
                 self.frame = self.frame.wrapping_add(1);
@@ -2997,7 +2998,8 @@ impl Gui {
         let running = self.jobs.iter().any(|j| j.column == crate::crew::Column::Doing);
         let waiting_to_restart = self.restart_when_idle && matches!(self.update, Update::Ready(_));
         let switching = self.workspaces.iter().any(|w| w.moving_to.is_some());
-        if !self.toasts.is_empty() || running || waiting_to_restart || switching {
+        let updating = matches!(self.update, Update::Installing(_));
+        if !self.toasts.is_empty() || running || waiting_to_restart || switching || updating {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick));
         }
         for t in self.terms.values() {

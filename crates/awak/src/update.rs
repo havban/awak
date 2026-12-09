@@ -43,8 +43,13 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 fn client() -> reqwest::Client {
+    // A download that stalls (no data for 30 s) fails fast, so the retries,
+    // the GitHub copy and the newest-release lookup take over; a slow but
+    // moving one may take up to 10 minutes.
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(600))
         .user_agent(concat!("awak/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_default()
@@ -119,6 +124,36 @@ fn sources(latest: &Latest) -> [String; 2] {
     [latest.url.trim_end_matches('/').to_string(), format!("https://github.com/havban/awak/releases/download/v{}", latest.version)]
 }
 
+/// What an update is doing now, for the app to show while it runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// The version being downloaded: the newest, which may be newer than
+    /// the one the button offered.
+    pub version: String,
+    /// What is happening, e.g. "Downloading from awak.sh".
+    pub stage: String,
+    pub done: u64,
+    /// The size, when the server says it.
+    pub total: Option<u64>,
+}
+
+static PROGRESS: std::sync::Mutex<Option<Progress>> = std::sync::Mutex::new(None);
+
+/// The running update's progress, if one runs.
+pub fn progress() -> Option<Progress> {
+    PROGRESS.lock().ok().and_then(|p| p.clone())
+}
+
+fn set_progress(f: impl FnOnce(&mut Progress)) {
+    if let Ok(mut p) = PROGRESS.lock() {
+        f(p.get_or_insert_with(Progress::default));
+    }
+}
+
+fn host_of(url: &str) -> &str {
+    if url.contains("github.com") { "GitHub" } else { url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url) }
+}
+
 /// How a download went wrong.
 enum Fetch {
     /// Not there (404): another source, or a newer version, may have it.
@@ -128,9 +163,21 @@ enum Fetch {
 }
 
 async fn fetch(url: &str) -> Result<Vec<u8>, Fetch> {
-    let resp = client().get(url).send().await.map_err(|e| Fetch::Down(e.to_string()))?;
+    let mut resp = client().get(url).send().await.map_err(|e| Fetch::Down(e.to_string()))?;
     match resp.status() {
-        s if s.is_success() => resp.bytes().await.map(|b| b.to_vec()).map_err(|e| Fetch::Down(e.to_string())),
+        s if s.is_success() => {
+            let total = resp.content_length();
+            set_progress(|p| {
+                p.done = 0;
+                p.total = total;
+            });
+            let mut body = Vec::with_capacity(total.unwrap_or(0) as usize);
+            while let Some(chunk) = resp.chunk().await.map_err(|e| Fetch::Down(e.to_string()))? {
+                body.extend_from_slice(&chunk);
+                set_progress(|p| p.done = body.len() as u64);
+            }
+            Ok(body)
+        }
         s if s.as_u16() == 404 || s.as_u16() == 410 => Err(Fetch::Missing),
         s => Err(Fetch::Down(format!("HTTP {s}"))),
     }
@@ -142,7 +189,18 @@ async fn file_of(latest: &Latest, file: &str) -> Result<Vec<u8>, Fetch> {
     let mut down = None;
     for base in sources(latest) {
         for wait in [0, 2, 5, 15] {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+            if wait > 0 {
+                let why = down.clone().unwrap_or_default();
+                for left in (1..=wait).rev() {
+                    set_progress(|p| {
+                        p.stage = format!("{} did not answer ({why}); trying again in {left} s", host_of(&base));
+                        p.done = 0;
+                        p.total = None;
+                    });
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            set_progress(|p| p.stage = format!("{} from {}", if file == "SHA256SUMS" { "Checking" } else { "Downloading" }, host_of(&base)));
             match fetch(&format!("{base}/{file}")).await {
                 Ok(b) => return Ok(b),
                 Err(Fetch::Missing) => break,
@@ -162,6 +220,15 @@ pub struct Installed {
 /// Downloads `latest`, checks it, and installs it. A version that is gone
 /// by now (a newer one came out meanwhile) gives way to the newest one.
 pub async fn install(latest: &Latest) -> anyhow::Result<Installed> {
+    set_progress(|p| *p = Progress { stage: "Looking for the newest release".into(), ..Default::default() });
+    let r = install_newest(latest).await;
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = None;
+    }
+    r
+}
+
+async fn install_newest(latest: &Latest) -> anyhow::Result<Installed> {
     // The newest now, not the one seen at the last check (a release may
     // have come out since).
     let newest = self::latest().await.ok().filter(|n| newer(&n.version, &latest.version) && asset_name(&n.version).is_ok());
@@ -189,6 +256,7 @@ impl std::fmt::Display for Gone {
 impl std::error::Error for Gone {}
 
 async fn install_one(latest: &Latest) -> anyhow::Result<Installed> {
+    set_progress(|p| p.version = latest.version.clone());
     let name = asset_name(&latest.version)?;
     let get = |file: String| async move {
         file_of(latest, &file).await.map_err(|e| match e {
@@ -207,6 +275,7 @@ async fn install_one(latest: &Latest) -> anyhow::Result<Installed> {
     if got != want {
         bail!("the download of awak {} did not match its checksum, so it was not installed; try again", latest.version);
     }
+    set_progress(|p| p.stage = "Installing".into());
     let paths = targets()?;
     for p in &paths {
         replace_exe(p, &binary)?;
@@ -251,6 +320,23 @@ pub async fn cli(check_only: bool, force: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_download_reports_its_progress() {
+        let body = vec![7u8; 300_000];
+        let served = body.clone();
+        let app = axum::Router::new().route("/f", axum::routing::get(move || async move { served }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        set_progress(|p| p.stage = "Downloading".into());
+        let got = fetch(&format!("http://{addr}/f")).await.ok().unwrap();
+        assert_eq!(got, body);
+        let p = progress().unwrap();
+        assert_eq!((p.done, p.total), (300_000, Some(300_000)));
+        assert_eq!(host_of("https://github.com/havban/awak/releases/download/v1"), "GitHub");
+        assert_eq!(host_of("https://awak.sh/v0.3.0"), "awak.sh");
+    }
 
     #[test]
     fn version_order() {
