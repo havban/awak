@@ -1592,6 +1592,9 @@ done
         let mut bus = app.tx.subscribe();
         ops::hook(&app, &wid, "prompt", &json!({"prompt": "merge it now"})).unwrap();
         wait_for("in progress again", || jobs_of(&app, &c.id)[0].column == Column::Doing).await;
+        // Claude's idle reminder asks nothing: no notification (counted below).
+        ops::hook(&app, &wid, "notification", &json!({"message": "Claude is waiting for your input", "notification_type": "idle_prompt"})).unwrap();
+        assert_ne!(app.get(&wid).unwrap().status, crate::app::Status::Waiting);
         ops::hook(&app, &wid, "stop", &json!({"last_assistant_message": "Merged PR 4 from the phone."})).unwrap();
         wait_for("done again", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         assert_eq!(jobs_of(&app, &c.id)[0].result, "Merged PR 4 from the phone.");

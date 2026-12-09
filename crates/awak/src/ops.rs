@@ -744,6 +744,11 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
         }
         "notification" => {
             let msg = p["message"].as_str().unwrap_or("Claude needs your attention").to_string();
+            // Claude's reminder that it sits idle ("Claude is waiting for your
+            // input"): nothing is asked, so no notification and no unread mark.
+            if p["notification_type"] == "idle_prompt" || msg.contains("waiting for your input") {
+                return Ok(());
+            }
             let needs = msg.contains("permission") || msg.contains("approv") || msg.contains("question");
             if needs {
                 app.update(&w.id, |w| {
