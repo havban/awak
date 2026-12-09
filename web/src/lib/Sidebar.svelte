@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
+  import { pluginColor, pluginsInOrder, api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
   import Avatar from './Avatar.svelte'
+  import Update from './Update.svelte'
 
   const active = (v: View) => JSON.stringify(v) === JSON.stringify(s.view)
   const isWs = (id: string) => s.view.k === 'ws' && s.view.id === id
@@ -34,6 +35,16 @@
   /** Slack and Teams signed in (background browser): from the last Test
    * or the inbox's last look. */
   let tested = $state<Record<string, { ok: boolean; why: string; at: number }>>({})
+  // The awak for Teams extension, as the server sees it (checked each minute while Teams is read).
+  let ext = $state<{ connected: boolean; connecting: boolean } | null>(null)
+  $effect(() => {
+    if (!s.settings?.background_browser) return
+    const look = () => api<{ connected: boolean; connecting: boolean }>('POST', '/api/extension/status', {}).then((r) => (ext = r)).catch(() => {})
+    look()
+    const t = setInterval(look, 60_000)
+    return () => clearInterval(t)
+  })
+  const teamsOut = $derived(!!s.settings?.background_browser && !!ext && !ext.connected && !ext.connecting)
   let testing = $state(false)
   function conn(name: string, watch: string): { cls: string; tip: string } {
     if (!s.settings?.background_browser) return { cls: 'c-off', tip: 'The background browser is off (Settings): Slack and Teams are not read.' }
@@ -341,9 +352,33 @@
       {:else if key === 'replies'}{@render repliesSection()}
       {:else}{@render chatsSection()}{/if}
     {/each}
+    <!-- Plugins: each one's pages, then its section and items. -->
+    {#each pluginsInOrder().filter((p) => p.status === 'running') as p, i (p.name)}
+      {#if i === 0}<div class="phead">PLUGINS</div>{/if}
+      {@const c = p.info?.contributes ?? {}}
+      {#each c.pages ?? [] as pg (pg.id)}
+        <button class="pl" class:on={s.view.k === 'plugin' && s.view.plugin === p.name && s.view.page === pg.id} onclick={() => go({ k: 'plugin', plugin: p.name, page: pg.id })}>{pg.icon || '▸'} {pg.title ?? pg.id}</button>
+      {/each}
+      {#if c.sidebar?.title}
+        <div class="ptitle">{c.sidebar.title}</div>
+        {#each p.sidebar as it}
+          {#if it.url}
+            <a class="pitem" href={it.url} target="_blank" rel="noopener noreferrer"><span style="color: {pluginColor(it.status ?? '')}">●</span> {it.title}{#if it.subtitle}<small>{it.subtitle}</small>{/if}</a>
+          {:else}
+            <button class="pitem" disabled={!c.pages?.[0]} onclick={() => c.pages?.[0] && go({ k: 'plugin', plugin: p.name, page: c.pages[0].id })}><span style="color: {pluginColor(it.status ?? '')}">●</span> {it.title}{#if it.subtitle}<small>{it.subtitle}</small>{/if}</button>
+          {/if}
+        {:else}
+          <div class="pitem muted">Nothing yet.</div>
+        {/each}
+      {/if}
+    {/each}
   </nav>
 
   <footer>
+    <Update />
+    {#if teamsOut}
+      <div class="signin"><span>Teams: the Chrome extension is not connected.</span><button class="small ghost" onclick={() => go({ k: 'settings' })}>How…</button></div>
+    {/if}
     {#if s.accounts.length > 1}
       <div class="usage" title="Plan used per account: the 5-hour window and the week">
         {#each s.accounts as a}
@@ -644,6 +679,53 @@
   }
   .links .on {
     color: var(--accent);
+  }
+  .phead {
+    padding: 12px 10px 2px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .pl {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--fg);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .pl.on,
+  .pl:hover {
+    background: var(--panel2);
+  }
+  .ptitle {
+    padding: 6px 10px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .pitem {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    padding: 2px 8px 2px 18px;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--fg);
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .pitem small {
+    color: var(--muted);
+    font-size: 11.5px;
   }
   .links .due {
     color: var(--orange, var(--accent));

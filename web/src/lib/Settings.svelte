@@ -4,6 +4,7 @@
   import TopBar from './TopBar.svelte'
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
+  import PluginsSettings from './PluginsSettings.svelte'
   import { go, type Account } from './store.svelte'
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
@@ -34,7 +35,7 @@
   }
 
   let f: Settings = $state({ ...s.settings! })
-  const TABS: [string, string][] = [['general', 'General'], ['accounts', 'Accounts'], ['speed', 'Speed and tokens'], ['chat', 'Slack and Teams'], ['jira', 'Jira'], ['backup', 'Backup']]
+  const TABS: [string, string][] = [['general', 'General'], ['accounts', 'Accounts'], ['speed', 'Speed and tokens'], ['chat', 'Slack and Teams'], ['jira', 'Jira'], ['backup', 'Backup'], ['plugins', 'Plugins']]
   let tab = $state('general')
   // As opened (or last saved): a change is what differs.
   let base = $state(JSON.stringify(s.settings))
@@ -72,6 +73,22 @@
   }
   let saved = $state(false)
   let backingUp = $state(false)
+  let restorePath = $state('')
+  let restoring = $state(false)
+  async function restoreNow() {
+    if (!confirm(`Restore ${restorePath.trim()}? awak starts again and replaces its chats, crew and settings here with the backup's.`)) return
+    restoring = true
+    if ((await run(api('POST', '/api/restore', { path: restorePath.trim() }))) === undefined) {
+      restoring = false
+      return
+    }
+    setTimeout(() => location.reload(), 15_000)
+  }
+  // The awak for Teams extension, as the server sees it.
+  let ext = $state<{ connected: boolean; connecting: boolean; outdated: [string, string] | null; note: string | null } | null>(null)
+  $effect(() => {
+    if (tab === 'chat') api('POST', '/api/extension/status', {}).then((r) => (ext = r)).catch(() => {})
+  })
   async function backupNow() {
     backingUp = true
     const f = await run(api<string>('POST', '/api/backup', {}))
@@ -305,6 +322,9 @@
       <h3>Slack and Teams</h3>
       <p class="muted small">Teams through the Chrome extension, Slack through its connector.</p>
       <label class="check"><input type="checkbox" bind:checked={f.background_browser} />{@render opt('Read Teams with the Chrome extension', 'The awak for Teams extension keeps a pinned Teams tab of its own in your Chrome, with your sign-in, and does there what awak asks (no tokens for looking). It talks to the awak on the same computer as that Chrome.')}</label>
+      {#if ext}
+        <div class="row sub"><span class="small" style="color: var({ext.connected && ext.outdated ? '--orange' : ext.connected ? '--green' : ext.connecting ? '--blue' : '--orange'})">● {ext.connected && ext.outdated ? 'Extension out of date: reload it in chrome://extensions' : ext.connected ? 'Extension connected' : ext.connecting ? 'Extension connecting…' : 'Extension not connected'}</span>{#if ext.note}<span class="small muted">{ext.note}</span>{/if}</div>
+      {/if}
       <div class="row sub"><a class="small" href="https://awak.sh/awak-teams-extension.zip" download>Download the extension</a><span class="small muted">Unzip, then in Chrome: chrome://extensions → Developer mode → Load unpacked. Paste awak's token in its options.</span></div>
       <label class="field sub">Extension folder <input bind:value={f.teams_extension_dir} placeholder={extDir || '~/Downloads/awak-teams-extension'} /></label>
       <div class="row sub"><button type="button" class="small" disabled={syncing} onclick={syncExt}>{syncing ? 'Syncing…' : 'Sync now'}</button><span class="small muted">Point Chrome's Load unpacked at this folder; awak keeps it up to date.{extDir ? ` Now: ${extDir}` : ''}</span></div>
@@ -338,6 +358,9 @@
       </div>
     </section>
     {/if}
+    {#if tab === 'plugins'}
+      <PluginsSettings />
+    {/if}
     {#if tab === 'backup'}
     <section class="card">
       <h3>Backup</h3>
@@ -346,7 +369,11 @@
       <div class="row sub"><span class="muted small">every</span><input class="time" type="number" min="0" bind:value={f.backup_hours} /><span class="muted small">hours (0: never; the last 7 are kept)</span></div>
       <div class="row sub">
         <button type="button" class="small" disabled={backingUp} onclick={backupNow}>{backingUp ? 'Backing up…' : 'Back up now'}</button>
-        <span class="muted small">Restore on the other computer: Settings → Backup in the desktop app, or <code>awak restore &lt;file&gt;</code>.</span>
+      </div>
+      <p class="muted small">Restore a backup made elsewhere: its file on {s.host || 'the machine awak runs on'}. awak starts again and restores it first; what is here now is replaced.</p>
+      <div class="row sub">
+        <input class="grow" bind:value={restorePath} placeholder="~/Backups/awak-backup-….tar.gz" />
+        <button type="button" class="small danger" disabled={!restorePath.trim() || restoring} onclick={restoreNow}>{restoring ? 'Restarting…' : 'Restore and restart'}</button>
       </div>
     </section>
     {/if}

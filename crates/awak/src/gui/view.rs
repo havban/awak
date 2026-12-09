@@ -3189,7 +3189,7 @@ impl Gui {
     fn skills_view(&self) -> Element<'_, Msg> {
         let mut col = column![
             row![small("‹ Back", "ghost", Msg::Back), text("Skills").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
-            muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat.").size(13),
+            muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat. Saved for all projects, it goes to every account, so a chat keeps it when it moves to another account.").size(13),
         ]
         .spacing(12)
         .max_width(820);
@@ -3206,7 +3206,8 @@ impl Gui {
             let open = self.skill_open.contains(&d.id);
             let project = std::path::Path::new(&d.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.cwd.clone());
             let replaces = self.skills.iter().any(|s| s.name == d.name && match &s.place {
-                crate::skills::Place::Everywhere(_) => true,
+                crate::skills::Place::Everywhere => true,
+                crate::skills::Place::Plugin(_) => false,
                 crate::skills::Place::Project(p) => *p == d.cwd,
             });
             let mut card = column![
@@ -3234,31 +3235,51 @@ impl Gui {
             );
             col = col.push(container(card).padding(12).width(Length::Fill).style(panel(PANEL, ORANGE)));
         }
-        let mut last: Option<&crate::skills::Place> = None;
+        let many = self.app.accounts().len() > 1;
+        let mut last: Option<String> = None;
         for s in &self.skills {
-            if last != Some(&s.place) {
+            let group = s.group();
+            if last.as_ref() != Some(&group) {
                 let head = match &s.place {
-                    crate::skills::Place::Everywhere(a) if self.app.accounts().len() > 1 => format!("All projects · {a}"),
-                    crate::skills::Place::Everywhere(_) => "All projects".to_string(),
                     crate::skills::Place::Project(p) => self.short_path(p),
+                    _ => group.clone(),
                 };
                 col = col.push(rule::horizontal(1)).push(text(head).font(BOLD).size(16));
-                last = Some(&s.place);
+                if matches!(s.place, crate::skills::Place::Plugin(_)) {
+                    col = col.push(muted("Managed with /plugin in Claude Code: read here, not changed.").size(12));
+                }
+                last = Some(group);
+            }
+            // Where it is from, and which accounts have it (chats move between them).
+            let mut about = vec![];
+            if let Some(m) = &s.made {
+                about.push(m.clone());
+            }
+            if many && !s.accounts.is_empty() {
+                about.push(format!("on {}", s.accounts.join(", ")));
             }
             let key = s.path.display().to_string();
             let open = self.skill_open.contains(&key);
             let deleting = self.skill_delete.as_ref() == Some(&s.path);
             let mut row_ = row![
-                button(column![text(&s.name).font(MONO).size(13.5).color(BLUE), muted(crate::app::shorten(&s.description, 220)).size(12)].spacing(2))
+                button({
+                    let mut c = column![text(&s.name).font(MONO).size(13.5).color(BLUE), muted(crate::app::shorten(&s.description, 220)).size(12)].spacing(2);
+                    if !about.is_empty() {
+                        c = c.push(text(about.join(" · ")).size(11.5).color(ACCENT));
+                    }
+                    c
+                })
                     .width(Length::Fill)
                     .padding([4, 6])
                     .style(btn("ghost"))
                     .on_press(Msg::SkillToggle(key.clone())),
-                small("Use", "ghost", Msg::SkillUse(s.name.clone())),
+                small("Use", "ghost", Msg::SkillUse(s.command())),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
-            row_ = if deleting {
+            row_ = if matches!(s.place, crate::skills::Place::Plugin(_)) {
+                row_
+            } else if deleting {
                 row_.push(small("Delete it", "danger", Msg::SkillDelete(s.path.clone())))
             } else {
                 row_.push(small("Delete", "ghost", Msg::SkillAskDelete(s.path.clone())))

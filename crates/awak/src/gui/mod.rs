@@ -4089,9 +4089,11 @@ mod tests {
         let _ = gui.update(Msg::ShowSkills);
         gui.skills = vec![
             crate::skills::Skill { name: "jira-validation".into(), description: "Checks a Jira ticket has what the team needs before work starts. Use when a ticket is picked up.".into(),
-                path: "/home/dev/.claude/skills/jira-validation/SKILL.md".into(), place: crate::skills::Place::Everywhere("Default".into()) },
+                path: "/home/dev/.claude/skills/jira-validation/SKILL.md".into(), place: crate::skills::Place::Everywhere, accounts: vec!["Default".into(), "work".into()], made: Some("from api · 09 Dec 2026".into()) },
+            crate::skills::Skill { name: "wrangler".into(), description: "Cloudflare Workers CLI: deploy, dev, secrets.".into(),
+                path: "/home/dev/.claude/plugins/cache/cloudflare/cloudflare/1.0.4/skills/wrangler/SKILL.md".into(), place: crate::skills::Place::Plugin("cloudflare@cloudflare".into()), accounts: vec!["Default".into()], made: None },
             crate::skills::Skill { name: "ci-job".into(), description: "Reads a failed CI job's log and finds the first real error.".into(),
-                path: "/home/dev/projects/shop/.claude/skills/ci-job/SKILL.md".into(), place: crate::skills::Place::Project("/home/dev/projects/shop".into()) },
+                path: "/home/dev/projects/shop/.claude/skills/ci-job/SKILL.md".into(), place: crate::skills::Place::Project("/home/dev/projects/shop".into()), accounts: vec![], made: None },
         ];
         let id = gui.skill_drafts[0].id.clone();
         let _ = gui.update(Msg::SkillToggle(id));

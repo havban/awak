@@ -285,6 +285,20 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/ok", post(review_ok))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/usage", post(usage))
+        .route("/api/update", post(update_status))
+        .route("/api/plugins/install", post(plugin_install))
+        .route("/api/plugins/reload", post(plugins_reload))
+        .route("/api/plugins/{name}/page/{page}", post(plugin_page))
+        .route("/api/plugins/{name}/action", post(plugin_action))
+        .route("/api/plugins/{name}/settings", post(plugin_settings))
+        .route("/api/plugins/{name}/restart", post(plugin_restart))
+        .route("/api/plugins/{name}/remove", post(plugin_remove))
+        .route("/api/plugins/{name}/move", post(plugin_move))
+        .route("/api/update/install", post(update_install))
+        .route("/api/update/restart", post(update_restart))
+        .route("/api/extension/status", post(extension_status))
+        .route("/api/restore", post(restore))
+        .route("/api/workspaces/{id}/written", post(written_file))
         .route("/api/skills", post(skills_list))
         .route("/api/skills/read", post(skill_read))
         .route("/api/skills/delete", post(skill_delete))
@@ -493,7 +507,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -1106,12 +1120,212 @@ async fn usage(State(web): State<Web>) -> Json<Value> {
     Json(crate::savings::report(&web.app))
 }
 
+/// A plugin's page: its blocks (plugins::page).
+async fn plugin_page(State(web): State<Web>, Path((name, page)): Path<(String, String)>) -> Res<Json<Value>> {
+    Ok(Json(crate::plugins::page(&web.app, &name, &page).await.map_err(bad)?))
+}
+
+/// A button or form on a plugin's page: {toast, refresh, open}.
+async fn plugin_action(State(web): State<Web>, Path(name): Path<String>, Json(call): Json<Value>) -> Res<Json<Value>> {
+    Ok(Json(crate::plugins::action(&web.app, &name, call).await.map_err(bad)?))
+}
+
+#[derive(Deserialize)]
+struct PluginValues {
+    values: std::collections::HashMap<String, String>,
+}
+
+async fn plugin_settings(State(web): State<Web>, Path(name): Path<String>, Json(b): Json<PluginValues>) -> Res<StatusCode> {
+    crate::plugins::save_settings(&web.app, &name, b.values).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn plugin_restart(State(web): State<Web>, Path(name): Path<String>) -> Res<StatusCode> {
+    crate::plugins::restart(&web.app, &name).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn plugin_remove(State(web): State<Web>, Path(name): Path<String>) -> Res<StatusCode> {
+    crate::plugins::remove(&web.app, &name).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PluginMove {
+    up: bool,
+}
+
+/// Up or down in the plugins' order (the sidebar's and Settings').
+async fn plugin_move(State(web): State<Web>, Path(name): Path<String>, Json(b): Json<PluginMove>) -> Json<Settings> {
+    let names: Vec<String> = crate::plugins::views(&web.app).into_iter().map(|p| p.name).collect();
+    let mut s = web.app.settings();
+    s.plugin_order = s.plugin_moved(&names, &name, b.up);
+    web.app.save_settings(s.clone());
+    Json(s)
+}
+
+#[derive(Deserialize)]
+struct PluginInstall {
+    /// A plugin's folder, or its Rust project (built first).
+    folder: String,
+    #[serde(default)]
+    link: bool,
+}
+
+async fn plugin_install(State(web): State<Web>, Json(b): Json<PluginInstall>) -> Res<Json<Value>> {
+    let folder = ops::expand(b.folder.trim());
+    if folder.is_empty() {
+        return Err(bad("the folder of a plugin (or its Rust project)"));
+    }
+    let data = web.app.data.clone();
+    let (name, dest) = tokio::task::spawn_blocking(move || crate::plugins::install(&data, FsPath::new(&folder), b.link)).await.map_err(bad)?.map_err(bad)?;
+    crate::plugins::start(&web.app, &dest).await.map_err(bad)?;
+    Ok(Json(json!({"name": name})))
+}
+
+async fn plugins_reload(State(web): State<Web>) -> StatusCode {
+    crate::plugins::start_all(web.app.clone()).await;
+    StatusCode::NO_CONTENT
+}
+
+/// The web app's update: the newest release seen, one installing (its
+/// progress is update::progress) or installed, and why one failed.
+#[derive(Default, Clone, serde::Serialize)]
+struct WebUpdate {
+    latest: Option<String>,
+    installing: Option<String>,
+    ready: Option<String>,
+    error: Option<String>,
+}
+
+static WEB_UPDATE: std::sync::Mutex<Option<WebUpdate>> = std::sync::Mutex::new(None);
+
+fn web_update() -> WebUpdate {
+    WEB_UPDATE.lock().unwrap().clone().unwrap_or_default()
+}
+
+fn set_web_update(f: impl FnOnce(&mut WebUpdate)) {
+    f(WEB_UPDATE.lock().unwrap().get_or_insert_with(WebUpdate::default));
+}
+
+fn update_json(app: &Shared) -> Value {
+    let busy = app.list().iter().filter(|w| matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting)).count();
+    json!({"current": crate::update::CURRENT, "state": web_update(), "progress": crate::update::progress(), "busy": busy})
+}
+
+/// What the server runs and the newest release (`check`: look again now).
+async fn update_status(State(web): State<Web>, Json(b): Json<Value>) -> Json<Value> {
+    if b["check"] == true && web_update().installing.is_none() {
+        match crate::update::check().await {
+            Ok(l) => set_web_update(|u| {
+                u.latest = l.map(|l| l.version);
+                u.error = None;
+            }),
+            Err(e) => set_web_update(|u| u.error = Some(e.to_string())),
+        }
+    }
+    Json(update_json(&web.app))
+}
+
+/// Installs the newest release in the background; its progress comes with
+/// the status.
+async fn update_install(State(web): State<Web>) -> Res<Json<Value>> {
+    if web_update().installing.is_some() {
+        return Ok(Json(update_json(&web.app)));
+    }
+    let latest = crate::update::check().await.map_err(bad)?.ok_or_else(|| bad("this is the newest version"))?;
+    set_web_update(|u| {
+        u.installing = Some(latest.version.clone());
+        u.error = None;
+    });
+    tokio::spawn(async move {
+        let r = crate::update::install(&latest).await;
+        set_web_update(|u| {
+            u.installing = None;
+            match r {
+                Ok(i) => u.ready = Some(i.version),
+                Err(e) => u.error = Some(e.to_string()),
+            }
+        });
+    });
+    Ok(Json(update_json(&web.app)))
+}
+
+/// Starts the server again (on the version installed); the page reconnects.
+async fn update_restart(State(web): State<Web>) -> StatusCode {
+    let socket = web.app.socket.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::update::restart(&socket);
+    });
+    StatusCode::ACCEPTED
+}
+
+/// The awak for Teams extension, as this server sees it.
+async fn extension_status() -> Json<Value> {
+    Json(json!({"connected": crate::ext::connected(), "connecting": crate::ext::connecting(), "outdated": crate::ext::outdated(), "note": crate::ext::outdated_note()}))
+}
+
+#[derive(Deserialize)]
+struct RestoreBody {
+    /// A backup file on the machine the server runs on.
+    path: String,
+}
+
+/// Restores a backup: awak starts again and restores it before anything
+/// else (backup::schedule_restore).
+async fn restore(State(web): State<Web>, Json(b): Json<RestoreBody>) -> Res<StatusCode> {
+    let file = ops::expand(b.path.trim().trim_matches(['"', '\'']));
+    crate::backup::schedule_restore(&web.app.data, FsPath::new(&file)).map_err(|e| bad(format!("{e:#}")))?;
+    let socket = web.app.socket.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::update::restart(&socket);
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+struct WrittenBody {
+    path: String,
+}
+
+/// A file the chat wrote or edited (its Outputs panel): only one its log
+/// has a Write/Edit for. Images show; anything else downloads.
+async fn written_file(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<WrittenBody>) -> Res<Response> {
+    let log = tokio::fs::read_to_string(web.app.log_path(&id)).await.map_err(|_| missing("workspace"))?;
+    let wrote = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| {
+        v["type"] == "assistant"
+            && v["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["type"] == "tool_use" && crate::outputs::written_file(c["name"].as_str().unwrap_or(""), &c["input"]).as_deref() == Some(b.path.as_str()))
+    });
+    if !wrote {
+        return Err((StatusCode::FORBIDDEN, "not a file this chat wrote".into()));
+    }
+    let path = std::path::PathBuf::from(&b.path);
+    let meta = tokio::fs::metadata(&path).await.map_err(|_| (StatusCode::NOT_FOUND, "the file is not there any more".to_string()))?;
+    if !meta.is_file() || meta.len() > 50 * 1024 * 1024 {
+        return Err(bad("not a file, or bigger than 50 MB"));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(bad)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().replace('"', "")).unwrap_or_else(|| "file".into());
+    let image = crate::uploads::is_image(&path);
+    let mime = mime_guess::from_path(&path).first_or_octet_stream();
+    let disposition = if image { "inline".to_string() } else { format!("attachment; filename=\"{name}\"") };
+    let ctype = if image { mime.essence_str().to_string() } else { "application/octet-stream".into() };
+    Ok(([(header::CONTENT_TYPE, ctype), (header::CONTENT_DISPOSITION, disposition)], bytes).into_response())
+}
+
 fn skill_json(s: &crate::skills::Skill) -> Value {
     let (kind, label) = match &s.place {
-        crate::skills::Place::Everywhere(a) => ("everywhere", a.as_str()),
+        crate::skills::Place::Everywhere => (if s.made.is_some() { "made" } else { "yours" }, ""),
+        crate::skills::Place::Plugin(p) => ("plugin", p.as_str()),
         crate::skills::Place::Project(p) => ("project", p.as_str()),
     };
-    json!({"name": s.name, "description": s.description, "path": s.path, "kind": kind, "label": label})
+    json!({"name": s.name, "command": s.command(), "description": s.description, "path": s.path, "kind": kind, "label": label, "group": s.group(), "accounts": s.accounts, "made": s.made})
 }
 
 async fn skills_list(State(web): State<Web>) -> Json<Value> {

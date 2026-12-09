@@ -281,6 +281,27 @@
     // A phone: the panel covers the chat, so get out of the way.
     if (window.innerWidth <= 640) promptsOpen = false
   }
+  /** A file the chat wrote, from the machine awak runs on: an image opens, anything else downloads. */
+  async function openWritten(path: string) {
+    const r = await fetch(`/api/workspaces/${ws.id}/written`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    }).catch(() => null)
+    if (!r?.ok) {
+      toast({ ws: null, title: 'Cannot open it', body: r ? await r.text() : 'awak did not answer' })
+      return
+    }
+    const url = URL.createObjectURL(await r.blob())
+    const a = document.createElement('a')
+    a.href = url
+    if ((r.headers.get('content-disposition') ?? '').startsWith('attachment')) a.download = path.split('/').pop() ?? 'file'
+    else a.target = '_blank'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+
   /** The chat drafts a skill of what it did; it waits under Skills to be saved. */
   async function makeSkill() {
     const id = ws.id
@@ -881,7 +902,7 @@
     {/each}
     {#if outputs.files.length}
       <h4>Files written</h4>
-      {#each outputs.files as f (f)}<div class="out file" title={f}><b>{f.split('/').pop()}</b><span>{f}</span></div>{/each}
+      {#each outputs.files as f (f)}<button class="out file" title="Open {f}" onclick={() => openWritten(f)}><b>{f.split('/').pop()}</b><span>{f}</span></button>{/each}
     {/if}
   </div>
 {/if}
@@ -1128,8 +1149,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  a.out:hover {
+  a.out:hover,
+  button.out:hover {
     background: var(--panel2);
+  }
+  button.out {
+    width: 100%;
+    text-align: left;
+    align-items: flex-start;
+    background: none;
+    border: none;
+    font: inherit;
+    cursor: pointer;
+  }
+  button.out b {
+    color: var(--blue);
+    font-weight: 500;
   }
   .makeskill {
     margin-top: 12px;

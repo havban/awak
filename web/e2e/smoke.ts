@@ -129,8 +129,34 @@ try {
       check(await page.locator('.sitem.hit', { hasText: '#1 failed' }).count() === 1, 'Search: the newest match outlined')
       await page.press('.searchbar input', 'Enter')
       check(await page.locator('.searchbar', { hasText: '1 of 2' }).count() === 1 && (await page.locator('.sitem.hit', { hasText: 'Build the shop' }).count()) === 1, 'Search: Enter goes to the one before')
+      // A file the chat wrote opens from Outputs; one it did not write does not.
+      writeFileSync(join(data, 'notes.txt'), 'hello')
+      writeFileSync(join(data, 'logs', `${w.id}.jsonl`), [...ev, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: join(data, 'notes.txt'), content: 'hello' } }] } }].map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
+      const got = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'notes.txt') }) })
+      const denied = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'token') }) })
+      check(got.status === 200 && (await got.text()) === 'hello' && denied.status === 403, `Outputs: a written file opens, another does not (${got.status}, ${denied.status})`)
+      // Skills: a chat's draft waits on the Skills page; saved for the project, it is listed.
+      writeFileSync(join(data, 'SKILL.md'), '---\nname: release-shop\ndescription: Releases the shop. Use when asked to release.\n---\n\n## Steps\n1. Tag it.\n')
+      spawnSync(bin, ['skill', '--file', join(data, 'SKILL.md')], { env: { ...env, AWAK_WORKSPACE: w.id } })
+      await page.goto(base + '/skills')
+      await page.waitForSelector('text=Drafts to save', { timeout: 10000 })
+      check(await page.locator('.draft', { hasText: 'release-shop' }).count() === 1, 'Skills: the drafted skill waits')
+      await page.locator('.draft button', { hasText: 'Save for' }).nth(1).click()
+      await page.waitForSelector('.skill >> text=release-shop', { timeout: 5000 }).catch(() => {})
+      check(await page.locator('.skill', { hasText: 'release-shop' }).count() === 1 && (await page.locator('.draft').count()) === 0, 'Skills: saved for the project, listed')
+      // Settings → Plugins, the extension's state, and the update line.
+      await page.goto(base + '/settings')
+      await page.locator('.tabs .tab', { hasText: 'Plugins' }).click()
+      check(await page.locator('h3', { hasText: 'Plugins' }).count() === 1, 'Settings: the Plugins tab')
+      await page.locator('.tabs .tab', { hasText: 'Slack and Teams' }).click()
+      await page.waitForSelector('text=Extension', { timeout: 5000 }).catch(() => {})
+      check(await page.locator('text=/Extension (connecting|not connected)/').count() > 0, 'Settings: the extension\'s state')
+      check(await page.locator('.upd').count() === 1, 'Sidebar: the update line')
     } else {
       await noSideScroll(page, 'Replies')
+      await page.goto(base + '/skills')
+      await page.waitForSelector('h1, .topbar', { timeout: 10000 }).catch(() => {})
+      await noSideScroll(page, 'Skills')
     }
     await page.close()
   }

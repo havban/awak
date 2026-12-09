@@ -4,6 +4,13 @@
 //! and hands it over with `awak skill`; the draft waits on the Skills page
 //! until the user saves it (for all projects, or the chat's project) or
 //! discards it. Nothing is written into a skills folder without that.
+//!
+//! "All projects" means every account's folder: a chat moves between
+//! accounts (at a cap or limit) and keeps its skills. awak remembers what
+//! it saved (skills-made.json), so the list tells its skills from the ones
+//! written by hand and from the ones plugins bring (Claude Code's
+//! marketplaces, `<config>/plugins/installed_plugins.json`), which are
+//! managed with /plugin and only read here.
 
 use std::path::{Path, PathBuf};
 
@@ -18,17 +25,65 @@ use crate::app::Shared;
 pub struct Skill {
     pub name: String,
     pub description: String,
-    /// Its SKILL.md.
+    /// Its SKILL.md (the first, when several accounts have it).
     pub path: PathBuf,
     pub place: Place,
+    /// The accounts that have it (names), for all-projects and plugin skills.
+    pub accounts: Vec<String>,
+    /// Saved by awak: from which chat, when.
+    pub made: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
-    /// For all projects, in an account's config folder (its name).
-    Everywhere(String),
+    /// For all projects: made in awak, or written by hand.
+    Everywhere,
+    /// Brought by an installed plugin (its "name@marketplace"); read only.
+    Plugin(String),
     /// For one project (its folder).
     Project(String),
+}
+
+impl Skill {
+    /// What starts it in a chat (without "/"): a plugin's is "plugin:name".
+    pub fn command(&self) -> String {
+        match &self.place {
+            Place::Plugin(p) => format!("{}:{}", p.split('@').next().unwrap_or(p), self.name),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// Its heading on the Skills page.
+    pub fn group(&self) -> String {
+        match &self.place {
+            Place::Everywhere if self.made.is_some() => "Made in awak · all projects".into(),
+            Place::Everywhere => "Yours · all projects".into(),
+            Place::Plugin(p) => format!("From the plugin {p}"),
+            Place::Project(p) => p.clone(),
+        }
+    }
+}
+
+/// A skill awak saved: where it wrote it, from which chat, when.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Made {
+    name: String,
+    paths: Vec<PathBuf>,
+    chat: String,
+    at: DateTime<Utc>,
+}
+
+fn made_path(app: &Shared) -> PathBuf {
+    app.data.join("skills-made.json")
+}
+
+fn made(app: &Shared) -> Vec<Made> {
+    std::fs::read_to_string(made_path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_made(app: &Shared, list: &[Made]) -> anyhow::Result<()> {
+    std::fs::write(made_path(app), serde_json::to_string_pretty(list)?)?;
+    Ok(())
 }
 
 /// A skill a chat drafted, waiting for the user.
@@ -166,16 +221,17 @@ pub fn propose(app: &Shared, key: &str, text: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// Where a skill folder goes: all projects (the chat's account), or its project.
-fn folder_for(app: &Shared, d: &Draft, everywhere: bool) -> anyhow::Result<PathBuf> {
+/// Where a skill's folders go: all projects (every account's), or its project.
+fn folders_for(app: &Shared, d: &Draft, everywhere: bool) -> anyhow::Result<Vec<PathBuf>> {
     if everywhere {
-        let account = app.get(&d.workspace).and_then(|w| w.account);
-        Ok(config_dir(app, account.as_deref()).join("skills").join(&d.name))
+        let mut dirs: Vec<PathBuf> = app.accounts().iter().map(|a| config_dir(app, Some(&a.id)).join("skills").join(&d.name)).collect();
+        dirs.dedup();
+        Ok(dirs)
     } else {
         if d.cwd.is_empty() || !Path::new(&d.cwd).is_dir() {
             bail!("the chat's folder ({}) is not there any more", d.cwd);
         }
-        Ok(Path::new(&d.cwd).join(".claude").join("skills").join(&d.name))
+        Ok(vec![Path::new(&d.cwd).join(".claude").join("skills").join(&d.name)])
     }
 }
 
@@ -187,17 +243,25 @@ fn config_dir(app: &Shared, account: Option<&str>) -> PathBuf {
     }
 }
 
-/// Saves a draft as a skill; returns its SKILL.md.
+/// Saves a draft as a skill (in every account's folder, for all projects);
+/// returns its first SKILL.md.
 pub fn save(app: &Shared, id: &str, everywhere: bool) -> anyhow::Result<PathBuf> {
     let mut list = drafts(app);
     let i = list.iter().position(|d| d.id == id).ok_or_else(|| anyhow!("that draft is gone"))?;
-    let dir = folder_for(app, &list[i], everywhere)?;
-    std::fs::create_dir_all(&dir)?;
-    let file = dir.join("SKILL.md");
-    std::fs::write(&file, &list[i].text)?;
-    list.remove(i);
+    let mut paths = vec![];
+    for dir in folders_for(app, &list[i], everywhere)? {
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("SKILL.md");
+        std::fs::write(&file, &list[i].text)?;
+        paths.push(file);
+    }
+    let d = list.remove(i);
+    let mut m = made(app);
+    m.retain(|x| !x.paths.iter().any(|p| paths.contains(p)));
+    m.push(Made { name: d.name, paths: paths.clone(), chat: d.chat, at: Utc::now() });
+    save_made(app, &m)?;
     save_drafts(app, &list)?;
-    Ok(file)
+    Ok(paths.remove(0))
 }
 
 pub fn discard(app: &Shared, id: &str) -> anyhow::Result<()> {
@@ -206,44 +270,94 @@ pub fn discard(app: &Shared, id: &str) -> anyhow::Result<()> {
     save_drafts(app, &list)
 }
 
-/// The skills in one skills folder.
-fn scan(dir: &Path, place: &Place, out: &mut Vec<Skill>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let file = e.path().join("SKILL.md");
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
-        let (name, description) = front(&text);
-        let name = if name.is_empty() { e.file_name().to_string_lossy().into_owned() } else { name };
-        out.push(Skill { name, description, path: file, place: place.clone() });
-    }
+/// The skills in one skills folder: (name, description, SKILL.md).
+fn scan(dir: &Path) -> Vec<(String, String, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut out: Vec<(String, String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let file = e.path().join("SKILL.md");
+            let text = std::fs::read_to_string(&file).ok()?;
+            let (name, description) = front(&text);
+            let name = if name.is_empty() { e.file_name().to_string_lossy().into_owned() } else { name };
+            Some((name, description, file))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
-/// Every skill: for all projects (each account's), then each chat folder's.
+/// The plugins installed on an account: ("name@marketplace", their folder).
+fn installed_plugins(config: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(t) = std::fs::read_to_string(config.join("plugins").join("installed_plugins.json")) else { return vec![] };
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+    let mut out = vec![];
+    for (key, installs) in v["plugins"].as_object().into_iter().flatten() {
+        for i in installs.as_array().into_iter().flatten() {
+            if let Some(p) = i["installPath"].as_str() {
+                out.push((key.clone(), PathBuf::from(p)));
+            }
+        }
+    }
+    out
+}
+
+/// Every skill: made in awak, yours (by hand) and plugins' for all projects,
+/// then each chat folder's.
 pub fn list(app: &Shared) -> Vec<Skill> {
-    let mut out = Vec::new();
-    let mut seen = Vec::new();
+    let made = made(app);
+    let made_of = |p: &Path| made.iter().find(|m| m.paths.iter().any(|x| x == p));
+    let when = |m: &Made| format!("from {} · {}", m.chat, m.at.with_timezone(&chrono::Local).format("%d %b %Y"));
+    let mut mine: Vec<Skill> = vec![];
+    let mut plugins: Vec<Skill> = vec![];
+    let mut seen = vec![];
     for a in app.accounts() {
-        let dir = config_dir(app, Some(&a.id)).join("skills");
-        if seen.contains(&dir) {
+        let config = config_dir(app, Some(&a.id));
+        if seen.contains(&config) {
             continue;
         }
-        let at = out.len();
-        scan(&dir, &Place::Everywhere(a.name.clone()), &mut out);
-        out[at..].sort_by(|a, b| a.name.cmp(&b.name));
-        seen.push(dir);
+        seen.push(config.clone());
+        for (name, description, path) in scan(&config.join("skills")) {
+            let m = made_of(&path);
+            // One line for a skill on several accounts (the same one: awak
+            // saved it, or the same text).
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let same = mine.iter_mut().find(|s| {
+                s.name == name && (m.is_some() && s.made.is_some() || std::fs::read_to_string(&s.path).is_ok_and(|t| t == text))
+            });
+            match same {
+                Some(s) => s.accounts.push(a.name.clone()),
+                None => mine.push(Skill { name, description, path, place: Place::Everywhere, accounts: vec![a.name.clone()], made: m.map(when) }),
+            }
+        }
+        for (plugin, dir) in installed_plugins(&config) {
+            for (name, description, path) in scan(&dir.join("skills")) {
+                match plugins.iter_mut().find(|s| s.path == path) {
+                    Some(s) => s.accounts.push(a.name.clone()),
+                    None => plugins.push(Skill { name, description, path, place: Place::Plugin(plugin.clone()), accounts: vec![a.name.clone()], made: None }),
+                }
+            }
+        }
     }
+    // Made in awak first, then yours; plugins by plugin.
+    mine.sort_by(|a, b| (a.made.is_none(), &a.name).cmp(&(b.made.is_none(), &b.name)));
+    plugins.sort_by(|a, b| (&a.place, &a.name).cmp(&(&b.place, &b.name)));
+    let mut out = mine;
+    out.extend(plugins);
     let mut cwds: Vec<String> = app.list().into_iter().map(|w| w.cwd).collect();
     cwds.sort();
     cwds.dedup();
+    let mut dirs = vec![];
     for cwd in cwds {
         let dir = Path::new(&cwd).join(".claude").join("skills");
-        if seen.contains(&dir) {
+        if dirs.contains(&dir) {
             continue;
         }
-        let at = out.len();
-        scan(&dir, &Place::Project(cwd.clone()), &mut out);
-        out[at..].sort_by(|a, b| a.name.cmp(&b.name));
-        seen.push(dir);
+        for (name, description, path) in scan(&dir) {
+            let m = made_of(&path).map(when);
+            out.push(Skill { name, description, path, place: Place::Project(cwd.clone()), accounts: vec![], made: m });
+        }
+        dirs.push(dir);
     }
     out
 }
@@ -253,7 +367,8 @@ fn existing(app: &Shared, name: &str, cwd: &str) -> Vec<Skill> {
     list(app)
         .into_iter()
         .filter(|s| s.name == name && match &s.place {
-            Place::Everywhere(_) => true,
+            Place::Everywhere => true,
+            Place::Plugin(_) => false,
             Place::Project(p) => p == cwd,
         })
         .collect()
@@ -261,19 +376,43 @@ fn existing(app: &Shared, name: &str, cwd: &str) -> Vec<Skill> {
 
 /// A listed skill's SKILL.md.
 pub fn read(app: &Shared, path: &Path) -> anyhow::Result<String> {
-    if !list(app).iter().any(|s| s.path == path) {
+    let mut known: Vec<PathBuf> = list(app).into_iter().map(|s| s.path).collect();
+    known.extend(made(app).into_iter().flat_map(|m| m.paths));
+    if !known.iter().any(|p| p == path) {
         bail!("{} is not a skill awak knows", path.display());
     }
     Ok(std::fs::read_to_string(path)?)
 }
 
-/// Deletes a skill's folder; only one awak lists.
+/// Deletes a skill: awak's from every account it saved it to, one written
+/// by hand from its folder (each account that has the same one). A plugin's
+/// is removed with the plugin (/plugin in Claude Code).
 pub fn delete(app: &Shared, path: &Path) -> anyhow::Result<()> {
-    if !list(app).iter().any(|s| s.path == path) {
-        bail!("{} is not a skill awak knows", path.display());
+    let all = list(app);
+    let s = all.iter().find(|s| s.path == path).ok_or_else(|| anyhow!("{} is not a skill awak knows", path.display()))?;
+    if let Place::Plugin(p) = &s.place {
+        bail!("{} comes with the plugin {p}: remove or turn off the plugin with /plugin in Claude Code", s.name);
     }
-    let dir = path.parent().ok_or_else(|| anyhow!("no folder"))?;
-    std::fs::remove_dir_all(dir)?;
+    let mut m = made(app);
+    let mut paths = vec![path.to_path_buf()];
+    if let Some(i) = m.iter().position(|x| x.paths.iter().any(|p| p == path)) {
+        paths = m.remove(i).paths;
+        save_made(app, &m)?;
+    } else if s.place == Place::Everywhere && s.accounts.len() > 1 {
+        // The same skill on other accounts: their copies go too.
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        for a in app.accounts() {
+            let p = config_dir(app, Some(&a.id)).join("skills").join(path.parent().and_then(|d| d.file_name()).unwrap_or_default()).join("SKILL.md");
+            if p != path && std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
+                paths.push(p);
+            }
+        }
+    }
+    for p in paths {
+        if let Some(dir) = p.parent().filter(|d| d.join("SKILL.md") == p) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
     Ok(())
 }
 
@@ -321,7 +460,19 @@ mod tests {
         let l = mine();
         assert_eq!(l.len(), 1);
         assert_eq!((l[0].name.as_str(), &l[0].place), ("release-shop", &Place::Project(project.display().to_string())));
+        assert!(l[0].made.as_deref().is_some_and(|m| m.starts_with("from shop")), "made in awak");
         assert!(delete(&app, Path::new("/etc/passwd")).is_err());
+        // A plugin's skills, on an account: listed as the plugin's, not deletable here.
+        let cfg = dir.join("cfg-work");
+        let plugin = dir.join("cache/acme/jenkins/1.0.0");
+        std::fs::create_dir_all(plugin.join("skills/ci-job")).unwrap();
+        std::fs::write(plugin.join("skills/ci-job/SKILL.md"), "---\nname: ci-job\ndescription: Reads a failed job.\n---\n").unwrap();
+        std::fs::create_dir_all(cfg.join("plugins")).unwrap();
+        std::fs::write(cfg.join("plugins/installed_plugins.json"), json!({"version": 2, "plugins": {"jenkins@acme": [{"scope": "user", "installPath": plugin}]}}).to_string()).unwrap();
+        app.save_settings(crate::app::Settings { accounts: vec![crate::app::Account { id: "work".into(), name: "work".into(), config_dir: cfg.display().to_string() }], ..Default::default() });
+        let p = list(&app).into_iter().find(|s| s.name == "ci-job").unwrap();
+        assert_eq!((p.place, p.accounts), (Place::Plugin("jenkins@acme".into()), vec!["work".to_string()]));
+        assert!(delete(&app, &plugin.join("skills/ci-job/SKILL.md")).unwrap_err().to_string().contains("/plugin"));
         delete(&app, &file).unwrap();
         assert!(mine().is_empty() && !file.exists());
         let _ = std::fs::remove_dir_all(&dir);

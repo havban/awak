@@ -5,23 +5,24 @@
 
   // Claude Code skills (skills.rs): drafts a chat handed over, waiting to be
   // saved, then every skill, for all projects and per project.
-  type Skill = { name: string; description: string; path: string; kind: 'everywhere' | 'project'; label: string }
+  type Skill = { name: string; command: string; description: string; path: string; kind: 'made' | 'yours' | 'plugin' | 'project'; label: string; group: string; accounts: string[]; made: string | null }
 
   let skills = $state<Skill[] | null>(null)
   let open = $state<Record<string, string | null>>({})
   let deleting = $state<string | null>(null)
   const drafts = $derived(s.skillDrafts.slice().reverse())
   const manyAccounts = $derived((s.accounts?.length ?? 1) > 1)
-  // Grouped by where they are, in the server's order.
+  // Grouped as the server sends them: made in awak, yours, each plugin's, each project's.
   const groups = $derived.by(() => {
-    const out: { head: string; list: Skill[] }[] = []
+    const out: { head: string; plugin: boolean; list: Skill[] }[] = []
     for (const k of skills ?? []) {
-      const head = k.kind === 'everywhere' ? (manyAccounts ? `All projects · ${k.label}` : 'All projects') : shortPath(k.label)
-      if (out.at(-1)?.head !== head) out.push({ head, list: [] })
+      const head = k.kind === 'project' ? shortPath(k.label) : k.group
+      if (out.at(-1)?.head !== head) out.push({ head, plugin: k.kind === 'plugin', list: [] })
       out.at(-1)!.list.push(k)
     }
     return out
   })
+  const about = (k: Skill) => [k.made, manyAccounts && k.accounts.length ? `on ${k.accounts.join(', ')}` : ''].filter(Boolean).join(' · ')
 
   async function refresh() {
     const r = await run(api<{ skills: Skill[]; drafts: SkillDraft[] }>('POST', '/api/skills'))
@@ -33,7 +34,7 @@
   onMount(refresh)
 
   const project = (d: SkillDraft) => d.cwd.split('/').filter(Boolean).at(-1) ?? d.cwd
-  const replaces = (d: SkillDraft) => (skills ?? []).some((k) => k.name === d.name && (k.kind === 'everywhere' || k.label === d.cwd))
+  const replaces = (d: SkillDraft) => (skills ?? []).some((k) => k.name === d.name && (k.kind === 'made' || k.kind === 'yours' || (k.kind === 'project' && k.label === d.cwd)))
 
   async function save(d: SkillDraft, everywhere: boolean) {
     const r = await run(api<{ file: string }>('POST', `/api/skills/drafts/${d.id}/save`, { everywhere }))
@@ -62,13 +63,13 @@
   function use(k: Skill) {
     const id = s.view.k === 'ws' ? s.view.id : (s.lastWs ?? null)
     if (!id || !wsById(id)) {
-      toast({ ws: null, title: 'Open a chat first', body: `Then type /${k.name} there.` })
+      toast({ ws: null, title: 'Open a chat first', body: `Then type /${k.command} there.` })
       return
     }
     // The chat keeps its unsent text in this browser (Chat.svelte), and reads it on opening.
     try {
       const d = JSON.parse(localStorage.getItem('awak-drafts') || '{}')
-      d[id] = `/${k.name} `
+      d[id] = `/${k.command} `
       localStorage.setItem('awak-drafts', JSON.stringify(d))
     } catch {}
     go({ k: 'ws', id })
@@ -90,7 +91,7 @@
           {#if replaces(d)}<p class="small warn-text">A skill with this name exists: saving replaces it.</p>{/if}
           {#if shownDraft[d.id]}<pre>{d.text}</pre>{/if}
           <div class="row">
-            <button class="small primary" onclick={() => save(d, true)}>Save for all projects</button>
+            <button class="small primary" onclick={() => save(d, true)} title={manyAccounts ? 'In every account’s skills folder, so a chat keeps it when it moves to another account' : ''}>Save for all projects</button>
             <button class="small" onclick={() => save(d, false)}>Save for {project(d)}</button>
             <button class="small ghost" onclick={() => (shownDraft[d.id] = !shownDraft[d.id])}>{shownDraft[d.id] ? 'Hide text' : 'Read it'}</button>
             <span class="grow"></span>
@@ -108,13 +109,14 @@
     {#each groups as g (g.head)}
       <section class="card">
         <h3>{g.head}</h3>
+        {#if g.plugin}<p class="muted small">Managed with /plugin in Claude Code: read here, not changed.</p>{/if}
         {#each g.list as k (k.path)}
           <div class="skill">
-            <button class="ghost text grow" onclick={() => toggle(k)}><code class="name">{k.name}</code><span class="muted small desc">{k.description}</span></button>
+            <button class="ghost text grow" onclick={() => toggle(k)}><code class="name">{k.name}</code><span class="muted small desc">{k.description}</span>{#if about(k)}<span class="small from">{about(k)}</span>{/if}</button>
             <button class="small ghost" onclick={() => use(k)}>Use</button>
-            {#if deleting === k.path}
+            {#if k.kind !== 'plugin' && deleting === k.path}
               <button class="small danger" onclick={() => remove(k)}>Delete it</button>
-            {:else}
+            {:else if k.kind !== 'plugin'}
               <button class="small ghost" onclick={() => (deleting = k.path)}>Delete</button>
             {/if}
           </div>
@@ -145,6 +147,9 @@
   .name {
     color: var(--blue);
     font-size: 14px;
+  }
+  .from {
+    color: var(--accent);
   }
   .warn-text {
     color: var(--orange);

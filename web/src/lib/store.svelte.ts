@@ -126,6 +126,7 @@ export interface Job {
 }
 
 export interface Settings {
+  plugin_order?: string[]
   folder: string
   model: string
   permission_mode: string
@@ -351,6 +352,19 @@ export interface Usage {
   seven_day: [number, number] | null
 }
 
+/** A plugin (plugins.rs View): its state, what it contributes, its sidebar items and settings (secrets left out). */
+export interface PluginView {
+  name: string
+  dir: string
+  status: string
+  error: string
+  info: any
+  sidebar: any[]
+  tools: string[]
+  settings: Record<string, string>
+  secret_set: string[]
+}
+
 /** A skill a chat drafted, waiting to be saved or discarded (skills.rs). */
 export interface SkillDraft {
   id: string
@@ -387,6 +401,7 @@ export type View =
   | { k: 'usage' }
   | { k: 'replies' }
   | { k: 'skills' }
+  | { k: 'plugin'; plugin: string; page: string }
 
 function savedView(): View {
   try {
@@ -408,6 +423,8 @@ export const s = $state({
   reviews: [] as Review[],
   replies: [] as Reply[],
   skillDrafts: [] as SkillDraft[],
+  plugins: [] as PluginView[],
+  pluginsDir: '',
   posts: [] as Post[],
   /** Pages awak watches without AI (pagewatch.rs). */
   watches: [] as Watch[],
@@ -490,6 +507,8 @@ export function viewPath(v: View): string {
       return `/w/${encodeURIComponent(v.id)}`
     case 'crew':
       return `/crew/${encodeURIComponent(v.id)}${v.tab === 'chat' ? '' : '/' + v.tab}`
+    case 'plugin':
+      return `/plugin/${encodeURIComponent(v.plugin)}/${encodeURIComponent(v.page)}`
     default:
       return `/${v.k}`
   }
@@ -500,6 +519,7 @@ export function pathView(path: string): View | null {
   if (parts.length === 0) return { k: 'home' }
   const [a, b, c] = parts
   if (a === 'w' && b) return { k: 'ws', id: b }
+  if (a === 'plugin' && b && c) return { k: 'plugin', plugin: b, page: c }
   if (a === 'crew' && b) {
     const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
@@ -512,6 +532,7 @@ export function pathView(path: string): View | null {
 export function viewExists(v: View): boolean {
   if (v.k === 'ws') return !!wsById(v.id)
   if (v.k === 'crew') return !!crewById(v.id)
+  if (v.k === 'plugin') return s.plugins.some((p) => p.name === v.plugin)
   return true
 }
 
@@ -556,6 +577,8 @@ export async function loadState() {
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
   s.skillDrafts = st.skill_drafts ?? []
+  s.plugins = st.plugins ?? []
+  s.pluginsDir = st.plugins_dir ?? ''
   s.posts = st.posts ?? []
   s.watches = st.watches ?? []
   s.slackConnector = st.slack_connector ?? null
@@ -660,6 +683,9 @@ function onMessage(m: any) {
       break
     case 'skills':
       s.skillDrafts = m.drafts
+      break
+    case 'plugins':
+      s.plugins = m.list
       break
     case 'posts':
       s.posts = m.list
@@ -877,6 +903,18 @@ setInterval(() => {
 /** "45k tokens (+300k cached)": what a session used; cached input is cheap. */
 /** The sidebar's sections, top to bottom: the user's order, unknown keys
  * dropped and missing ones added (as app.rs sidebar_order does). */
+/** The plugins in the user's order (Settings → Plugins, ▲▼): the order first, the rest by name. */
+export function pluginsInOrder(): PluginView[] {
+  const order: string[] = s.settings?.plugin_order ?? []
+  const rest = s.plugins.filter((p) => !order.includes(p.name)).sort((a, b) => a.name.localeCompare(b.name))
+  return [...order.map((n) => s.plugins.find((p) => p.name === n)).filter((p): p is PluginView => !!p), ...rest]
+}
+
+/** A plugin's status colour (ok, failed, running, waiting, info). */
+export function pluginColor(st: string): string {
+  return ({ ok: 'var(--green)', failed: 'var(--red)', running: 'var(--blue)', waiting: 'var(--orange)', info: 'var(--accent)' } as Record<string, string>)[st] ?? 'var(--muted)'
+}
+
 export const SIDEBAR_SECTIONS: [string, string][] = [['crew', 'Crew'], ['reviews', 'Reviews'], ['replies', 'Replies'], ['chats', 'Concierge and review log']]
 export function sidebarOrder(saved: string[] | undefined): string[] {
   const keys = SIDEBAR_SECTIONS.map(([k]) => k)

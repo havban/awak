@@ -14,6 +14,7 @@
   import TopBar from './lib/TopBar.svelte'
   import Knowledge from './lib/Knowledge.svelte'
   import Skills from './lib/Skills.svelte'
+  import PluginPage from './lib/PluginPage.svelte'
   import Usage from './lib/Usage.svelte'
   import Replies from './lib/Replies.svelte'
   import Toasts from './lib/Toasts.svelte'
@@ -146,6 +147,8 @@
         <Knowledge />
       {:else if v.k === 'skills'}
         <Skills />
+      {:else if v.k === 'plugin'}
+        <PluginPage plugin={v.plugin} page={v.page} />
       {:else if v.k === 'usage'}
         <Usage />
       {:else if v.k === 'replies'}

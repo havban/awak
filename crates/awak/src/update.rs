@@ -125,7 +125,7 @@ fn sources(latest: &Latest) -> [String; 2] {
 }
 
 /// What an update is doing now, for the app to show while it runs.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Progress {
     /// The version being downloaded: the newest, which may be newer than
     /// the one the button offered.
@@ -287,12 +287,20 @@ async fn install_one(latest: &Latest) -> anyhow::Result<Installed> {
 /// Starts the (updated) app again and exits this one. The new process waits
 /// a moment so this one can release the control socket first.
 pub fn restart(socket: &Path) -> ! {
+    let _ = std::fs::remove_file(socket);
+    // `awak serve` as a systemd service: systemd starts it again (a second
+    // one started here would race it for the socket).
+    let serving = std::env::args().nth(1).as_deref() == Some("serve");
+    if serving && std::env::var_os("INVOCATION_ID").is_some() {
+        std::process::exit(0);
+    }
+    // Started again the way it was (the app, or `awak serve …`).
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("awak"));
     let _ = std::process::Command::new("/bin/sh")
-        .args(["-c", "sleep 1; exec \"$0\"", &exe.display().to_string()])
+        .args(["-c", "sleep 1; exec \"$0\" \"$@\"", &exe.display().to_string()])
+        .args(std::env::args().skip(1))
         .stdin(std::process::Stdio::null())
         .spawn();
-    let _ = std::fs::remove_file(socket);
     std::process::exit(0);
 }
 
