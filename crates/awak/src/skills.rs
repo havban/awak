@@ -432,10 +432,9 @@ fn existing(app: &Shared, name: &str, cwd: &str) -> Vec<Skill> {
 pub fn read(app: &Shared, path: &Path) -> anyhow::Result<String> {
     let mut known: Vec<PathBuf> = list(app).into_iter().map(|s| s.path).collect();
     known.extend(made(app).into_iter().flat_map(|m| m.paths));
-    if !known.iter().any(|p| p == path) {
-        bail!("{} is not a skill awak knows", path.display());
-    }
-    Ok(std::fs::read_to_string(path)?)
+    // The file read is awak's own path for it, not the one asked with.
+    let file = known.into_iter().find(|p| p == path).ok_or_else(|| anyhow!("{} is not a skill awak knows", path.display()))?;
+    Ok(std::fs::read_to_string(file)?)
 }
 
 /// Deletes a skill: awak's from every account it saved it to, one written
@@ -444,6 +443,8 @@ pub fn read(app: &Shared, path: &Path) -> anyhow::Result<String> {
 pub fn delete(app: &Shared, path: &Path) -> anyhow::Result<()> {
     let all = list(app);
     let s = all.iter().find(|s| s.path == path).ok_or_else(|| anyhow!("{} is not a skill awak knows", path.display()))?;
+    // From here on, awak's own path for it, not the one asked with.
+    let path = s.path.as_path();
     if let Place::Plugin(p) = &s.place {
         bail!("{} comes with the plugin {p}: remove or turn off the plugin with /plugin in Claude Code", s.name);
     }
