@@ -4296,10 +4296,18 @@ mod tests {
         s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into() }];
         s.account = crate::app::AUTO_ACCOUNT.into();
         s.crew_worker_model = "sonnet".into();
+        // Work keeps a buffer in each window: 90% of 5 hours, 70% of its week.
+        s.account_caps = [("work".to_string(), 90u8)].into_iter().collect();
+        s.account_week_caps = Some([("work".to_string(), 70u8), ("default".to_string(), 95u8)].into_iter().collect());
         gui.app.save_settings(s);
         let now = chrono::Utc::now().timestamp();
-        gui.usages.insert("default".into(), crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) });
-        gui.usages.insert("work".into(), crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)) });
+        for (id, u) in [
+            ("default", crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) }),
+            ("work", crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)) }),
+        ] {
+            gui.app.set_usage(Some(id), u.clone());
+            gui.usages.insert(id.into(), u);
+        }
         let _ = gui.update(Msg::ShowSettings);
         gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: None }));
         gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
