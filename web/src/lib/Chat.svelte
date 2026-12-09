@@ -281,6 +281,13 @@
     // A phone: the panel covers the chat, so get out of the way.
     if (window.innerWidth <= 640) promptsOpen = false
   }
+  /** The chat drafts a skill of what it did; it waits under Skills to be saved. */
+  async function makeSkill() {
+    const id = ws.id
+    if ((await run(api('POST', `/api/workspaces/${id}/make-skill`, {}))) === undefined) return
+    toast({ ws: null, title: 'Drafting a skill', body: 'The chat is drafting a skill of what it did. It shows under Skills, for you to save or discard.' })
+  }
+
   async function copyPrompt(t: string) {
     try { await navigator.clipboard.writeText(t) } catch { /* not allowed */ }
   }
@@ -890,6 +897,9 @@
     {:else}
       <p class="muted small">{promptsFilter.trim() ? 'No prompt has those words.' : 'Nothing sent yet.'}</p>
     {/each}
+    <!-- Out of the way at the bottom: what this chat worked out, kept as a skill. -->
+    <button class="small ghost makeskill" onclick={makeSkill}
+      title="The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Skills, for all projects or this one">Make a skill from this chat…</button>
   </div>
 {/if}
 {#if routineOpen}
@@ -1120,6 +1130,13 @@
   }
   a.out:hover {
     background: var(--panel2);
+  }
+  .makeskill {
+    margin-top: 12px;
+    width: 100%;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    padding-top: 10px;
   }
   .pfind {
     width: 100%;

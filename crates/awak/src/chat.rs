@@ -1251,6 +1251,14 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
         // queued. The echo itself is not kept.
         "user" if v["isReplay"] == true => {
             if let Some(u) = v["uuid"].as_str() {
+                // Claude reads its input in order, but does not always echo
+                // each of several messages that came together (awak's note
+                // that the crew's memory changed, then the message itself):
+                // earlier ones it was given are read too, not left waiting.
+                let earlier: Vec<String> = undelivered(app, id).into_iter().map(|(x, _, _)| x).take_while(|x| x != u).collect();
+                for x in earlier.into_iter().filter(|x| with_claude(app, id, x)) {
+                    app.record(id, json!({"type": "awak_taken", "uuid": x}));
+                }
                 app.record(id, json!({"type": "awak_taken", "uuid": u}));
             }
         }
@@ -1686,6 +1694,15 @@ mod tests {
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         assert_eq!((last["type"].as_str(), last["uuid"].as_str()), (Some("awak_taken"), Some("u-1")));
+        // Two given together (awak's note, then the message), only the second
+        // echoed: both are read. One awak still holds is not.
+        app.record("w1", json!({"type": "awak_user", "text": "[from awak] The crew's shared memory changed", "uuid": "n1", "held": false}));
+        app.record("w1", json!({"type": "awak_user", "text": "held back", "uuid": "h1"}));
+        app.record("w1", json!({"type": "awak_user", "text": "go on", "uuid": "m1", "held": false}));
+        handle(&app, "w1", json!({"type": "user", "isReplay": true, "uuid": "m1", "message": {"role": "user", "content": "go on"}}));
+        let left: Vec<String> = undelivered(&app, "w1").into_iter().map(|(u, _, _)| u).collect();
+        assert_eq!(left, ["h1"]);
+        app.record("w1", json!({"type": "awak_unqueued", "uuid": "h1"}));
         // A forked command starting (/code-review): the message that asked
         // for it is read, though Claude says so only when the fork is done.
         app.record("w1", json!({"type": "awak_user", "text": "/code-review https://github.com/x/y/pull/9", "uuid": "cr"}));

@@ -373,6 +373,7 @@
     {/if}
     <div class="links">
       <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
+      <button class="ghost small" class:on={active({ k: 'skills' })} class:due={s.skillDrafts.length > 0} onclick={() => go({ k: 'skills' })}>✦ Skills{s.skillDrafts.length ? ` · ${s.skillDrafts.length}` : ''}</button>
       <button class="ghost small" class:on={active({ k: 'knowledge' })} onclick={() => go({ k: 'knowledge' })}>⌕ Knowledge</button>
       <button class="ghost small" class:on={active({ k: 'usage' })} onclick={() => go({ k: 'usage' })}>◔ Usage</button>
       <button class="ghost small" class:on={active({ k: 'settings' })} onclick={() => go({ k: 'settings' })}>⚙ Settings</button>
@@ -643,6 +644,9 @@
   }
   .links .on {
     color: var(--accent);
+  }
+  .links .due {
+    color: var(--orange, var(--accent));
   }
   .usage {
     display: flex;

@@ -259,6 +259,14 @@ fn existing(app: &Shared, name: &str, cwd: &str) -> Vec<Skill> {
         .collect()
 }
 
+/// A listed skill's SKILL.md.
+pub fn read(app: &Shared, path: &Path) -> anyhow::Result<String> {
+    if !list(app).iter().any(|s| s.path == path) {
+        bail!("{} is not a skill awak knows", path.display());
+    }
+    Ok(std::fs::read_to_string(path)?)
+}
+
 /// Deletes a skill's folder; only one awak lists.
 pub fn delete(app: &Shared, path: &Path) -> anyhow::Result<()> {
     if !list(app).iter().any(|s| s.path == path) {

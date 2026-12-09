@@ -285,6 +285,12 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/ok", post(review_ok))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/usage", post(usage))
+        .route("/api/skills", post(skills_list))
+        .route("/api/skills/read", post(skill_read))
+        .route("/api/skills/delete", post(skill_delete))
+        .route("/api/skills/drafts/{id}/save", post(skill_save))
+        .route("/api/skills/drafts/{id}/discard", post(skill_discard))
+        .route("/api/workspaces/{id}/make-skill", post(make_skill))
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/restore", post(reply_restore))
@@ -487,7 +493,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -1098,6 +1104,56 @@ async fn ws_permission(Path(id): Path<String>, Json(b): Json<Permission>) -> Res
 /// Tokens used (at API prices, to compare) and what awak saved.
 async fn usage(State(web): State<Web>) -> Json<Value> {
     Json(crate::savings::report(&web.app))
+}
+
+fn skill_json(s: &crate::skills::Skill) -> Value {
+    let (kind, label) = match &s.place {
+        crate::skills::Place::Everywhere(a) => ("everywhere", a.as_str()),
+        crate::skills::Place::Project(p) => ("project", p.as_str()),
+    };
+    json!({"name": s.name, "description": s.description, "path": s.path, "kind": kind, "label": label})
+}
+
+async fn skills_list(State(web): State<Web>) -> Json<Value> {
+    let list: Vec<Value> = crate::skills::list(&web.app).iter().map(skill_json).collect();
+    Json(json!({"skills": list, "drafts": crate::skills::drafts(&web.app)}))
+}
+
+#[derive(Deserialize)]
+struct SkillPath {
+    path: std::path::PathBuf,
+}
+
+async fn skill_read(State(web): State<Web>, Json(b): Json<SkillPath>) -> Res<Json<Value>> {
+    Ok(Json(json!({"text": crate::skills::read(&web.app, &b.path).map_err(bad)?})))
+}
+
+async fn skill_delete(State(web): State<Web>, Json(b): Json<SkillPath>) -> Res<StatusCode> {
+    crate::skills::delete(&web.app, &b.path).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SkillSave {
+    /// For all projects (else the chat's project).
+    everywhere: bool,
+}
+
+async fn skill_save(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<SkillSave>) -> Res<Json<Value>> {
+    let file = crate::skills::save(&web.app, &id, b.everywhere).map_err(bad)?;
+    Ok(Json(json!({"file": file})))
+}
+
+async fn skill_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
+    crate::skills::discard(&web.app, &id).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The chat drafts a skill of what it did (skills::ASK).
+async fn make_skill(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
+    ops::send(&web.app, &w.id, crate::skills::ASK, None, false, None).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn reply_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {

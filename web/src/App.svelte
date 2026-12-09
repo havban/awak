@@ -13,6 +13,7 @@
   import Board from './lib/Board.svelte'
   import TopBar from './lib/TopBar.svelte'
   import Knowledge from './lib/Knowledge.svelte'
+  import Skills from './lib/Skills.svelte'
   import Usage from './lib/Usage.svelte'
   import Replies from './lib/Replies.svelte'
   import Toasts from './lib/Toasts.svelte'
@@ -143,6 +144,8 @@
         <Settings />
       {:else if v.k === 'knowledge'}
         <Knowledge />
+      {:else if v.k === 'skills'}
+        <Skills />
       {:else if v.k === 'usage'}
         <Usage />
       {:else if v.k === 'replies'}

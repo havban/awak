@@ -351,6 +351,18 @@ export interface Usage {
   seven_day: [number, number] | null
 }
 
+/** A skill a chat drafted, waiting to be saved or discarded (skills.rs). */
+export interface SkillDraft {
+  id: string
+  name: string
+  description: string
+  text: string
+  workspace: string
+  chat: string
+  cwd: string
+  at: string
+}
+
 export interface Toast {
   id: number
   ws: string | null
@@ -374,6 +386,7 @@ export type View =
   | { k: 'knowledge' }
   | { k: 'usage' }
   | { k: 'replies' }
+  | { k: 'skills' }
 
 function savedView(): View {
   try {
@@ -394,6 +407,7 @@ export const s = $state({
   workspaces: [] as Ws[],
   reviews: [] as Review[],
   replies: [] as Reply[],
+  skillDrafts: [] as SkillDraft[],
   posts: [] as Post[],
   /** Pages awak watches without AI (pagewatch.rs). */
   watches: [] as Watch[],
@@ -420,6 +434,8 @@ export const s = $state({
   view: savedView(),
   events: {} as Record<string, any[]>,
   drafts: {} as Record<string, string>,
+  /** The chat open last (Skills' Use puts /name in its message box). */
+  lastWs: null as string | null,
   toasts: [] as Toast[],
   /** Sidebar shown on narrow screens (iPad portrait, phones). */
   nav: true,
@@ -488,7 +504,7 @@ export function pathView(path: string): View | null {
     const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
   }
-  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies', 'usage'].includes(a) && !b) return { k: a } as View
+  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies', 'usage', 'skills'].includes(a) && !b) return { k: a } as View
   return null
 }
 
@@ -513,6 +529,7 @@ export function go(v: View, mode: 'push' | 'replace' | 'none' = 'push') {
   const path = viewPath(v)
   if (mode === 'replace' || (mode === 'push' && path === location.pathname)) history.replaceState({ awak: 1 }, '', path)
   else if (mode === 'push') history.pushState({ awak: 1 }, '', path)
+  if (s.view.k === 'ws') s.lastWs = s.view.id
   s.view = v
   s.nav = false
   localStorage.setItem('awak-view', JSON.stringify(v))
@@ -538,6 +555,7 @@ export async function loadState() {
   s.workspaces = st.workspaces
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
+  s.skillDrafts = st.skill_drafts ?? []
   s.posts = st.posts ?? []
   s.watches = st.watches ?? []
   s.slackConnector = st.slack_connector ?? null
@@ -639,6 +657,9 @@ function onMessage(m: any) {
       break
     case 'replies':
       s.replies = m.list
+      break
+    case 'skills':
+      s.skillDrafts = m.drafts
       break
     case 'posts':
       s.posts = m.list
