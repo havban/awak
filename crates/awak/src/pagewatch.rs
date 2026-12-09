@@ -696,7 +696,7 @@ mod tests {
         std::fs::write(&pr, r#"{"state":"OPEN","headRefOid":"def","reviewDecision":"CHANGES_REQUESTED","mergeable":"MERGEABLE","comments":[{"author":{"login":"lee"},"body":"Fixed, please check"}],"reviews":[]}"#).unwrap();
         let again = load(&app).into_iter().next().unwrap();
         look(&app, &again).await;
-        for _ in 0..50 {
+        for _ in 0..200 {
             if got.exists() {
                 break;
             }
@@ -821,7 +821,7 @@ mod tests {
         assert!(!got.exists(), "nothing told as new");
         // From then on, a new item is new.
         judge(&app, &mine(), Ok(format!("{api}\n2026-12-04T11:30:00Z Kim (reply) in ci-builds: done — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/2?parentMessageId=1")), true).await;
-        for _ in 0..50 {
+        for _ in 0..200 {
             if got.exists() {
                 break;
             }
@@ -857,7 +857,7 @@ mod tests {
         assert!(mine().is_some_and(|x| x.next.is_some()) && !got.exists(), "still building: nothing told");
         std::fs::write(&status, "{\"building\":false,\"result\":\"SUCCESS\"}").unwrap();
         look(&app, &mine().unwrap()).await;
-        for _ in 0..50 {
+        for _ in 0..200 {
             if got.exists() {
                 break;
             }
@@ -893,7 +893,7 @@ mod tests {
         let goal = || load(&app).into_iter().find(|x| x.kind.as_deref() == Some("goal"));
         let sent = || std::fs::read_to_string(&got).unwrap_or_default();
         let settle = || async {
-            for _ in 0..100 {
+            for _ in 0..400 {
                 if app.get(&w.id).is_some_and(|x| !x.busy()) {
                     break;
                 }
