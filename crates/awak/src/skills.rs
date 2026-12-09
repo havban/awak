@@ -5,8 +5,10 @@
 //! until the user saves it (for all projects, or the chat's project) or
 //! discards it. Nothing is written into a skills folder without that.
 //!
-//! "All projects" means every account's folder: a chat moves between
-//! accounts (at a cap or limit) and keeps its skills. awak remembers what
+//! "All projects" means every account: a chat moves between accounts (at
+//! a cap or limit) and keeps its skills. The one copy is awak's own
+//! (`<data>/skills/<name>`), linked into each account's skills folder, so
+//! an edit made anywhere is the same for all. awak remembers what
 //! it saved (skills-made.json), so the list tells its skills from the ones
 //! written by hand and from the ones plugins bring (Claude Code's
 //! marketplaces, `<config>/plugins/installed_plugins.json`), which are
@@ -71,6 +73,57 @@ struct Made {
     paths: Vec<PathBuf>,
     chat: String,
     at: DateTime<Utc>,
+    /// For all projects: the one copy (a folder), linked from every account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master: Option<PathBuf>,
+}
+
+/// Links each account's skills folder to awak's copy of each skill made for
+/// all projects (an account added later gets them too). Returns the links.
+fn link_all(app: &Shared, name: &str, master: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut links = vec![];
+    let mut seen = vec![];
+    for a in app.accounts() {
+        let skills = config_dir(app, Some(&a.id)).join("skills");
+        if seen.contains(&skills) {
+            continue;
+        }
+        seen.push(skills.clone());
+        let link = skills.join(name);
+        if std::fs::read_link(&link).is_ok_and(|t| t == master) {
+            links.push(link.join("SKILL.md"));
+            continue;
+        }
+        std::fs::create_dir_all(&skills)?;
+        // What was there (an older copy of this skill) gives way: saving
+        // said it replaces it.
+        match std::fs::symlink_metadata(&link) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&link)?,
+            Ok(_) => std::fs::remove_file(&link)?,
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(master, &link)?;
+        links.push(link.join("SKILL.md"));
+    }
+    Ok(links)
+}
+
+/// Accounts added since a skill was made get its link.
+fn link_new_accounts(app: &Shared) {
+    let mut m = made(app);
+    let mut changed = false;
+    for x in m.iter_mut() {
+        let Some(master) = x.master.clone().filter(|p| p.is_dir()) else { continue };
+        if let Ok(links) = link_all(app, &x.name, &master)
+            && links != x.paths
+        {
+            x.paths = links;
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save_made(app, &m);
+    }
 }
 
 fn made_path(app: &Shared) -> PathBuf {
@@ -221,24 +274,14 @@ pub fn propose(app: &Shared, key: &str, text: &str) -> anyhow::Result<String> {
     ))
 }
 
-/// Where a skill's folders go: all projects (every account's), or its project.
-fn folders_for(app: &Shared, d: &Draft, everywhere: bool) -> anyhow::Result<Vec<PathBuf>> {
-    if everywhere {
-        let mut dirs: Vec<PathBuf> = app.accounts().iter().map(|a| config_dir(app, Some(&a.id)).join("skills").join(&d.name)).collect();
-        dirs.dedup();
-        Ok(dirs)
-    } else {
-        if d.cwd.is_empty() || !Path::new(&d.cwd).is_dir() {
-            bail!("the chat's folder ({}) is not there any more", d.cwd);
-        }
-        Ok(vec![Path::new(&d.cwd).join(".claude").join("skills").join(&d.name)])
-    }
-}
+
 
 /// An account's Claude config folder (`~/.claude` for the default).
 fn config_dir(app: &Shared, account: Option<&str>) -> PathBuf {
     match app.account(account) {
         Some(a) if !a.config_dir.trim().is_empty() => PathBuf::from(crate::ops::expand(a.config_dir.trim())),
+        // Tests keep away from this machine's own ~/.claude.
+        _ if cfg!(test) => app.data.join("default-claude"),
         _ => crate::privacy::home().join(".claude"),
     }
 }
@@ -248,17 +291,27 @@ fn config_dir(app: &Shared, account: Option<&str>) -> PathBuf {
 pub fn save(app: &Shared, id: &str, everywhere: bool) -> anyhow::Result<PathBuf> {
     let mut list = drafts(app);
     let i = list.iter().position(|d| d.id == id).ok_or_else(|| anyhow!("that draft is gone"))?;
-    let mut paths = vec![];
-    for dir in folders_for(app, &list[i], everywhere)? {
+    let d = &list[i];
+    let (paths, master) = if everywhere {
+        // One copy, awak's, linked into every account.
+        let master = app.data.join("skills").join(&d.name);
+        std::fs::create_dir_all(&master)?;
+        std::fs::write(master.join("SKILL.md"), &d.text)?;
+        (link_all(app, &d.name, &master)?, Some(master))
+    } else {
+        if d.cwd.is_empty() || !Path::new(&d.cwd).is_dir() {
+            bail!("the chat's folder ({}) is not there any more", d.cwd);
+        }
+        let dir = Path::new(&d.cwd).join(".claude").join("skills").join(&d.name);
         std::fs::create_dir_all(&dir)?;
-        let file = dir.join("SKILL.md");
-        std::fs::write(&file, &list[i].text)?;
-        paths.push(file);
-    }
+        std::fs::write(dir.join("SKILL.md"), &d.text)?;
+        (vec![dir.join("SKILL.md")], None)
+    };
+    let mut paths = paths;
     let d = list.remove(i);
     let mut m = made(app);
-    m.retain(|x| !x.paths.iter().any(|p| paths.contains(p)));
-    m.push(Made { name: d.name, paths: paths.clone(), chat: d.chat, at: Utc::now() });
+    m.retain(|x| !x.paths.iter().any(|p| paths.contains(p)) && (master.is_none() || x.master != master));
+    m.push(Made { name: d.name, paths: paths.clone(), chat: d.chat, at: Utc::now(), master });
     save_made(app, &m)?;
     save_drafts(app, &list)?;
     Ok(paths.remove(0))
@@ -305,6 +358,7 @@ fn installed_plugins(config: &Path) -> Vec<(String, PathBuf)> {
 /// Every skill: made in awak, yours (by hand) and plugins' for all projects,
 /// then each chat folder's.
 pub fn list(app: &Shared) -> Vec<Skill> {
+    link_new_accounts(app);
     let made = made(app);
     let made_of = |p: &Path| made.iter().find(|m| m.paths.iter().any(|x| x == p));
     let when = |m: &Made| format!("from {} · {}", m.chat, m.at.with_timezone(&chrono::Local).format("%d %b %Y"));
@@ -396,8 +450,19 @@ pub fn delete(app: &Shared, path: &Path) -> anyhow::Result<()> {
     let mut m = made(app);
     let mut paths = vec![path.to_path_buf()];
     if let Some(i) = m.iter().position(|x| x.paths.iter().any(|p| p == path)) {
-        paths = m.remove(i).paths;
+        let x = m.remove(i);
+        paths = x.paths;
         save_made(app, &m)?;
+        // The links go below; then awak's copy.
+        if let Some(master) = x.master {
+            for p in &paths {
+                if let Some(link) = p.parent() {
+                    let _ = std::fs::remove_file(link);
+                }
+            }
+            let _ = std::fs::remove_dir_all(master);
+            return Ok(());
+        }
     } else if s.place == Place::Everywhere && s.accounts.len() > 1 {
         // The same skill on other accounts: their copies go too.
         let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -473,6 +538,28 @@ mod tests {
         let p = list(&app).into_iter().find(|s| s.name == "ci-job").unwrap();
         assert_eq!((p.place, p.accounts), (Place::Plugin("jenkins@acme".into()), vec!["work".to_string()]));
         assert!(delete(&app, &plugin.join("skills/ci-job/SKILL.md")).unwrap_err().to_string().contains("/plugin"));
+        // For all projects: one copy, linked into every account; listed once.
+        propose(&app, "w1", text).unwrap();
+        let first = save(&app, &drafts(&app)[0].id, true).unwrap();
+        let master = dir.join("data/skills/release-shop");
+        let links = [dir.join("data/default-claude/skills/release-shop"), cfg.join("skills/release-shop")];
+        assert!(links.iter().all(|l| std::fs::read_link(l).is_ok_and(|t| t == master)), "linked");
+        assert_eq!(first, links[0].join("SKILL.md"));
+        let all: Vec<Skill> = list(&app).into_iter().filter(|s| s.name == "release-shop" && s.place == Place::Everywhere).collect();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].accounts, ["Default", "work"]);
+        // An edit through one account is the others' too.
+        std::fs::write(master.join("SKILL.md"), text.replace("Tag it.", "Tag it twice.")).unwrap();
+        assert!(std::fs::read_to_string(links[1].join("SKILL.md")).unwrap().contains("twice"));
+        // An account added later gets it.
+        let cfg2 = dir.join("cfg-gdn");
+        let mut st = app.settings();
+        st.accounts.push(crate::app::Account { id: "gdn".into(), name: "gdn".into(), config_dir: cfg2.display().to_string() });
+        app.save_settings(st);
+        assert_eq!(list(&app).into_iter().find(|s| s.name == "release-shop" && s.place == Place::Everywhere).unwrap().accounts, ["Default", "work", "gdn"]);
+        // Deleted: every link and the copy.
+        delete(&app, &first).unwrap();
+        assert!(!master.exists() && links.iter().chain([&cfg2.join("skills/release-shop")]).all(|l| std::fs::symlink_metadata(l).is_err()));
         delete(&app, &file).unwrap();
         assert!(mine().is_empty() && !file.exists());
         let _ = std::fs::remove_dir_all(&dir);
