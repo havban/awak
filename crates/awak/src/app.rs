@@ -564,6 +564,8 @@ pub enum Out {
     BrowserStep { text: String },
     /// Watched pages changed (looked at, a problem, added or removed).
     Watches { list: Vec<crate::pagewatch::PageWatch> },
+    /// Skill drafts changed (one handed over, saved or discarded).
+    Skills { drafts: Vec<crate::skills::Draft> },
     /// A chat's log was rewritten (replies filled in at their place): views
     /// load it again.
     Reload { id: String },
@@ -984,7 +986,7 @@ impl App {
         id
     }
 
-    /// An account's cap on its 5-hour window, 0.0 to 1.0 (Settings).
+    /// An account's cap on its 5-hour window and its week, 0.0 to 1.0 (Settings).
     pub fn cap(&self, account: &str) -> f64 {
         self.settings.lock().unwrap().account_caps.get(account).map(|p| (*p).clamp(1, 100) as f64 / 100.0).unwrap_or(1.0)
     }
@@ -998,9 +1000,19 @@ impl App {
         (used(u.five_hour), used(u.seven_day))
     }
 
-    /// How much of its 5-hour window an account has left under its cap.
+    /// How much an account has left under its cap, in the fuller of its
+    /// 5-hour window and its week: an account with a fresh 5-hour window but
+    /// its week used up has no room.
     pub fn room(&self, account: &str) -> f64 {
-        self.cap(account) - self.used(account).0
+        let (five, week) = self.used(account);
+        self.cap(account) - five.max(week)
+    }
+
+    /// Which window took an account to its cap, and how full it is, e.g.
+    /// "its week (100%)".
+    pub fn cap_window(&self, account: &str) -> String {
+        let (five, week) = self.used(account);
+        if week > five { format!("its week ({:.0}%)", week * 100.0) } else { format!("its 5-hour window ({:.0}%)", five * 100.0) }
     }
 
     /// The account reached its cap (below 100%): time to move off it.
@@ -1017,7 +1029,10 @@ impl App {
 
     pub fn mark_limited(&self, account: &str) {
         let now = Utc::now().timestamp();
-        let reset = self.usages.lock().unwrap().get(account).and_then(|u| u.five_hour).map(|(_, r)| r).filter(|r| *r > now).unwrap_or(now + 3600);
+        let u = self.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
+        // A used-up week lasts until the week resets, not the 5 hours.
+        let window = if self.used(account).1 >= 0.99 { u.seven_day } else { u.five_hour };
+        let reset = window.map(|(_, r)| r).filter(|r| *r > now).unwrap_or(now + 3600);
         self.limited.lock().unwrap().insert(account.to_string(), reset);
     }
 
@@ -1053,12 +1068,12 @@ impl App {
                 let pct = |x: f64| format!("{:.0}%", x * 100.0);
                 if limited.get(&a.id).is_some_and(|until| *until > now) {
                     format!("{} hit its usage limit", a.name)
-                } else if self.room(&a.id) <= 0.0 {
-                    format!("{} is at its cap ({} of {})", a.name, pct(five), pct(self.cap(&a.id)))
-                } else if five >= 0.97 {
-                    format!("{} is nearly used up ({})", a.name, pct(five))
                 } else if week >= 0.99 {
                     format!("{} has used its week", a.name)
+                } else if self.room(&a.id) <= 0.0 {
+                    format!("{} is at its cap ({} of {})", a.name, pct(five.max(week)), pct(self.cap(&a.id)))
+                } else if five >= 0.97 {
+                    format!("{} is nearly used up ({})", a.name, pct(five))
                 } else {
                     format!("{} has room", a.name)
                 }
@@ -1205,6 +1220,9 @@ Not waiting any more (it came another way, or is not needed): `awak wait --done`
 - `awak publish <file.html> --title \"<title>\"`: publishes an HTML page you made (a deck, a report) as a private \
 claude.ai Artifact, through Claude on the web (you have no Artifact tool here). Make it one self-contained file; the user \
 approves the publish on claude.ai and finds the link there. Say so when you run it.\n\
+- `awak skill --file <SKILL.md>`: when the user asks to make or save a skill (a reusable procedure for Claude Code), \
+write its SKILL.md in a temporary folder and hand it over with this; never write into a skills folder yourself. The user \
+saves it (for all projects or this project) or discards it on awak's Skills page.\n\
 - `awak goal --check \"<read-only status command>\" --done \"<text when met>\" --failed \"<text when not>\" \"<what done looks like>\"`: \
 when the user asks you to keep at something until it holds (CI green, a deploy healthy, tests passing on main), set a goal \
 and end your turn after each step. awak runs the check without AI while you are free and wakes you with each new failing \

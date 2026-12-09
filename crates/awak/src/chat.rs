@@ -422,7 +422,7 @@ pub fn cap_move(app: &Shared, id: &str, from: &str) {
     match app.fresh_account_for(from, &app.needs(id)) {
         Some(to) => {
             CAP_TOLD.lock().unwrap().remove(id);
-            app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% of its 5-hour window set for it: switching this chat to {}.", name(from), app.cap(from) * 100.0, name(&to))}));
+            app.record(id, json!({"type": "awak_note", "text": format!("{} reached the {:.0}% cap set for it in {}: switching this chat to {}.", name(from), app.cap(from) * 100.0, app.cap_window(from), name(&to))}));
             if let Err(e) = crate::ops::set_account(app, id, &to) {
                 app.record(id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
             }
@@ -430,8 +430,8 @@ pub fn cap_move(app: &Shared, id: &str, from: &str) {
         None => {
             if CAP_TOLD.lock().unwrap().insert(id.to_string()) {
                 app.record(id, json!({"type": "awak_note", "text": format!(
-                    "{} is past the {:.0}% of its 5-hour window set for it, but no other account can take this chat: {}. It stays on {}; raise a cap in Settings → Accounts, or wait for a reset.",
-                    name(from), app.cap(from) * 100.0, app.why_none_fresh(from), name(from))}));
+                    "{} is past the {:.0}% cap set for it in {}, but no other account can take this chat: {}. It stays on {}; raise a cap in Settings → Accounts, or wait for a reset.",
+                    name(from), app.cap(from) * 100.0, app.cap_window(from), app.why_none_fresh(from), name(from))}));
             }
         }
     }
@@ -2024,6 +2024,18 @@ mod tests {
         assert_eq!(app.fresh_account_for("work", &[]), None, "every other one is past its cap or nearly used up");
         assert!(app.why_none_fresh("work").contains("JOBS is at its cap (71% of 70%)") && app.why_none_fresh("work").contains("is nearly used up (98%)"), "{}", app.why_none_fresh("work"));
         app.set_usage(Some("default"), usage(0.5));
+        // A fresh 5-hour window does not hide a used-up week: the cap counts both.
+        let week_out = crate::app::Usage { five_hour: Some((0.0, later)), seven_day: Some((1.0, later + 86_400)) };
+        app.set_usage(Some("jobs"), week_out);
+        assert!(app.at_cap("jobs"), "jobs used its week");
+        assert_eq!(app.resolve_account("auto"), "default", "not jobs, with its empty 5-hour window");
+        assert_eq!(app.account_for_new("jobs", &[]), "default");
+        assert!(app.why_none_fresh("work").contains("JOBS has used its week"), "{}", app.why_none_fresh("work"));
+        assert_eq!(app.cap_window("jobs"), "its week (100%)");
+        // Its limit lasts until the week resets, not the 5-hour window.
+        app.mark_limited("jobs");
+        assert_eq!(app.limited.lock().unwrap().remove("jobs"), Some(later + 86_400));
+        app.set_usage(Some("jobs"), usage(0.71));
 
         let now = chrono::Utc::now();
         let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "chat", "cwd": dir.display().to_string(), "kind": "chat",
@@ -2040,7 +2052,7 @@ mod tests {
         let w = app.get("w1").unwrap();
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         assert_eq!(w.account, None, "moved to Default: {log}");
-        assert!(log.contains("WORK reached the 90% of its 5-hour window set for it: switching this chat to Default"), "{log}");
+        assert!(log.contains("WORK reached the 90% cap set for it in its 5-hour window (92%): switching this chat to Default"), "{log}");
         assert_eq!(w.moving_to, None);
         stop(&app, "w1");
         // An idle chat on an account that just went past its cap moves at

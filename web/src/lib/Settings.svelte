@@ -208,7 +208,7 @@
     <section class="card">
       <h3>Claude accounts</h3>
       {#snippet capBox(id: string)}
-        <label class="cap small" title="Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.">
+        <label class="cap small" title="Use up to this much of its 5-hour window and of its week. Past it, chats move to another account (compacting here first), and nothing new starts on it.">
           <input type="number" min="1" max="100" placeholder="100" value={f.account_caps?.[id] ?? ''}
             oninput={(e) => {
               const n = Number(e.currentTarget.value)

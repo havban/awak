@@ -38,6 +38,7 @@ mod publish;
 mod push;
 mod rag;
 mod savings;
+mod skills;
 mod readonly;
 mod replies;
 mod review;
@@ -257,6 +258,14 @@ enum Cmd {
         stop: bool,
         /// What done looks like.
         what: Vec<String>,
+    },
+    /// Hand a drafted skill (a SKILL.md) to the user: `awak skill --file
+    /// /tmp/x/SKILL.md`. It waits on awak's Skills page until they save it
+    /// (for all projects or this project) or discard it.
+    Skill {
+        /// The SKILL.md (default: read from stdin).
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
     },
     /// Show a desktop notification.
     Notify {
@@ -979,6 +988,15 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Goal { check, done, failed, rounds, every, stop, what } => {
             let ws = me().ok_or_else(|| anyhow::anyhow!("awak goal is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
             let r = call(json!({"op": "goal", "workspace": ws, "what": what.join(" "), "check": check, "done": done, "failed": failed, "rounds": rounds, "every": every, "stop": stop})).await?;
+            println!("{}", r.as_str().unwrap_or(""));
+        }
+        Cmd::Skill { file } => {
+            let ws = me().ok_or_else(|| anyhow::anyhow!("awak skill is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+            let text = match file {
+                Some(f) => std::fs::read_to_string(&f).map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?,
+                None => joined_or_stdin(vec![])?,
+            };
+            let r = call(json!({"op": "skill", "workspace": ws, "text": text})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
         Cmd::Notify { title, text } => {

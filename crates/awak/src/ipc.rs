@@ -326,6 +326,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             req["every"].as_u64().unwrap_or(5) as u32,
             s(req, "what").unwrap_or("")
         )?)),
+        "skill" => Ok(json!(crate::skills::propose(app, need("workspace")?, need("text")?)?)),
         "goal" => Ok(json!(crate::ops::goal(app, need("workspace")?, serde_json::from_value(req.clone())?)?)),
         "watch" if s(req, "cmd").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_cmd(
             app,

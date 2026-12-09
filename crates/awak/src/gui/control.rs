@@ -178,6 +178,7 @@ impl Gui {
             "settings" => self.update(Msg::ShowSettings),
             "schedules" => self.update(Msg::ShowSchedules),
             "knowledge" => self.update(Msg::ShowKnowledge),
+            "skills" => self.update(Msg::ShowSkills),
             "usage" => self.update(Msg::ShowUsage),
             "team" => self.update(Msg::ShowTeam),
             "new" => self.update(Msg::ShowNew),
@@ -231,6 +232,7 @@ impl Gui {
             Page::Team => "team",
             Page::Plugin => "plugin",
             Page::Replies => "replies",
+            Page::Skills => "skills",
         };
         let ws = self.selected.as_ref().and_then(|id| self.app.get(id));
         let running: Vec<Value> = ws

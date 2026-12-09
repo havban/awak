@@ -238,6 +238,7 @@ impl Gui {
             Page::Crew => self.crew_view(),
             Page::Team => self.team_view(),
             Page::Replies => self.replies_view(),
+            Page::Skills => self.skills_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -316,13 +317,17 @@ impl Gui {
         let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let hint = row![
             link("Schedules", self.page == Page::Schedules, Msg::ShowSchedules),
+            button(text(if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) }).size(12).color(if self.skill_drafts.is_empty() { FG } else { ORANGE }))
+                .padding([2, 8])
+                .style(btn(if self.page == Page::Skills { "" } else { "ghost" }))
+                .on_press(Msg::ShowSkills),
             link("Knowledge", self.page == Page::Knowledge, Msg::ShowKnowledge),
             link("Usage", self.page == Page::Usage, Msg::ShowUsage),
             link("Settings", self.page == Page::Settings, Msg::ShowSettings),
-            space().width(Length::Fill),
         ]
         .spacing(2)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
         container(column![
             header,
             rule::horizontal(1),
@@ -1587,7 +1592,21 @@ impl Gui {
         if n == 0 {
             list = list.push(muted(if words.is_empty() { "Nothing sent yet." } else { "No prompt has those words." }).size(12.5));
         }
-        container(column![head, filter, scrollable(list).height(Length::Fill)].spacing(8))
+        // Out of the way at the bottom: what this chat worked out, kept as a skill.
+        let make = button(text("Make a skill from this chat…").size(12))
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(btn("ghost"))
+            .on_press_maybe((!self.prompts.is_empty()).then_some(Msg::MakeSkill));
+        let make = iced::widget::tooltip(
+            make,
+            container(text("The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Skills, for all projects or this one").size(12))
+                .padding([4, 8])
+                .max_width(300)
+                .style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Top,
+        );
+        container(column![head, filter, scrollable(list).height(Length::Fill), rule::horizontal(1), make].spacing(8))
             .width(320)
             .height(Length::Fill)
             .padding([10, 10])
@@ -2733,7 +2752,7 @@ impl Gui {
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
-                container(text("Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.").size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
+                container(text("Use up to this much of its 5-hour window and of its week. Past it, chats move to another account (compacting here first), and nothing new starts on it.").size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Top,
             )
             .into()
@@ -3161,6 +3180,104 @@ impl Gui {
             for j in jobs {
                 col = col.push(line(j["title"].as_str().unwrap_or("").into(), j["crew"].as_str().unwrap_or("").into(), k(&j["tokens"]), usd(&j["usd"])));
             }
+        }
+        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    /// Skills: drafts waiting to be saved, then every skill (all projects,
+    /// then each project's), each with its text, Use and Delete.
+    fn skills_view(&self) -> Element<'_, Msg> {
+        let mut col = column![
+            row![small("‹ Back", "ghost", Msg::Back), text("Skills").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat.").size(13),
+        ]
+        .spacing(12)
+        .max_width(820);
+        let body = |t: &str| {
+            container(text(t.to_string()).font(MONO).size(12))
+                .padding(10)
+                .width(Length::Fill)
+                .style(panel(PANEL2, BORDER))
+        };
+        if !self.skill_drafts.is_empty() {
+            col = col.push(rule::horizontal(1)).push(text("Drafts to save").font(BOLD).size(16));
+        }
+        for d in self.skill_drafts.iter().rev() {
+            let open = self.skill_open.contains(&d.id);
+            let project = std::path::Path::new(&d.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.cwd.clone());
+            let replaces = self.skills.iter().any(|s| s.name == d.name && match &s.place {
+                crate::skills::Place::Everywhere(_) => true,
+                crate::skills::Place::Project(p) => *p == d.cwd,
+            });
+            let mut card = column![
+                row![text(&d.name).font(MONO).size(14).color(BLUE), space().width(Length::Fill), muted(format!("from {} · {}", d.chat, d.at.with_timezone(&chrono::Local).format("%a %d %b %H:%M"))).size(11.5)]
+                    .align_y(Alignment::Center),
+                text(&d.description).size(13),
+            ]
+            .spacing(6);
+            if replaces {
+                card = card.push(text("A skill with this name exists: saving replaces it.").size(12).color(ORANGE));
+            }
+            if open {
+                card = card.push(body(&d.text));
+            }
+            card = card.push(
+                row![
+                    small("Save for all projects", "primary", Msg::SkillSave(d.id.clone(), true)),
+                    button(text(format!("Save for {project}")).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::SkillSave(d.id.clone(), false)),
+                    small(if open { "Hide text" } else { "Read it" }, "ghost", Msg::SkillToggle(d.id.clone())),
+                    space().width(Length::Fill),
+                    small("Discard", "ghost", Msg::SkillDiscard(d.id.clone())),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+            col = col.push(container(card).padding(12).width(Length::Fill).style(panel(PANEL, ORANGE)));
+        }
+        let mut last: Option<&crate::skills::Place> = None;
+        for s in &self.skills {
+            if last != Some(&s.place) {
+                let head = match &s.place {
+                    crate::skills::Place::Everywhere(a) if self.app.accounts().len() > 1 => format!("All projects · {a}"),
+                    crate::skills::Place::Everywhere(_) => "All projects".to_string(),
+                    crate::skills::Place::Project(p) => self.short_path(p),
+                };
+                col = col.push(rule::horizontal(1)).push(text(head).font(BOLD).size(16));
+                last = Some(&s.place);
+            }
+            let key = s.path.display().to_string();
+            let open = self.skill_open.contains(&key);
+            let deleting = self.skill_delete.as_ref() == Some(&s.path);
+            let mut row_ = row![
+                button(column![text(&s.name).font(MONO).size(13.5).color(BLUE), muted(crate::app::shorten(&s.description, 220)).size(12)].spacing(2))
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(btn("ghost"))
+                    .on_press(Msg::SkillToggle(key.clone())),
+                small("Use", "ghost", Msg::SkillUse(s.name.clone())),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            row_ = if deleting {
+                row_.push(small("Delete it", "danger", Msg::SkillDelete(s.path.clone())))
+            } else {
+                row_.push(small("Delete", "ghost", Msg::SkillAskDelete(s.path.clone())))
+            };
+            col = col.push(row_);
+            if open {
+                let text_ = std::fs::read_to_string(&s.path).unwrap_or_default();
+                col = col.push(
+                    column![
+                        body(&text_),
+                        row![muted(self.short_path(&key)).font(MONO).size(11), space().width(Length::Fill), small("Open file", "ghost", Msg::OpenUrl(key.clone()))]
+                            .align_y(Alignment::Center),
+                    ]
+                    .spacing(4),
+                );
+            }
+        }
+        if self.skills.is_empty() && self.skill_drafts.is_empty() {
+            col = col.push(muted("No skills yet.").size(13));
         }
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
     }

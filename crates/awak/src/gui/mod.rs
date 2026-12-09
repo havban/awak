@@ -197,6 +197,18 @@ pub enum Msg {
     Keep,
     ShowSchedules,
     ShowKnowledge,
+    ShowSkills,
+    /// Ask the open chat to draft a skill of what it did.
+    MakeSkill,
+    /// Save a draft: for all projects (true) or its chat's project.
+    SkillSave(String, bool),
+    SkillDiscard(String),
+    /// Show or fold a draft's or skill's text (its id or path).
+    SkillToggle(String),
+    SkillAskDelete(std::path::PathBuf),
+    SkillDelete(std::path::PathBuf),
+    /// Put `/name ` in the open chat's composer.
+    SkillUse(String),
     ShowUsage,
     ToggleRoutine,
     /// Settings → Sidebar: move section i up (true) or down.
@@ -427,6 +439,8 @@ pub enum Page {
     Plugin,
     /// Auto replies: waiting for approval, and sent.
     Replies,
+    /// Claude Code skills, and drafts waiting to be saved.
+    Skills,
 }
 
 /// A crew member's character change, asked in words (crew page).
@@ -770,6 +784,12 @@ pub struct Gui {
     /// Code reviews (Reviews section), the PR link being typed, older ones shown.
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
+    pub skill_drafts: Vec<crate::skills::Draft>,
+    /// The Skills page: what is on disk (read when it opens), the texts
+    /// shown, and the skill waiting for a second click to be deleted.
+    pub skills: Vec<crate::skills::Skill>,
+    pub skill_open: Vec<String>,
+    pub skill_delete: Option<std::path::PathBuf>,
     /// Answers typed instead of a job request's job, by reply id.
     pub reply_alts: HashMap<String, String>,
     /// Everything agents posted in Slack and Teams (Replies → Posted).
@@ -964,6 +984,10 @@ impl Gui {
             show_archived: false,
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
+            skill_drafts: crate::skills::drafts(&app),
+            skills: vec![],
+            skill_open: vec![],
+            skill_delete: None,
             reply_alts: HashMap::new(),
             reply_target: HashMap::new(),
             posts: crate::posts::load(&app),
@@ -1302,6 +1326,7 @@ impl Gui {
             Out::Replies { list } => self.replies = list,
             Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
+            Out::Skills { drafts } => self.skill_drafts = drafts,
             Out::BrowserStep { text } => {
                 self.browser_step = text;
                 self.browser_step_at = Instant::now();
@@ -1583,6 +1608,59 @@ impl Gui {
             Msg::UsageRefresh => self.usage_report = Some(crate::savings::report(&self.app)),
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
+            Msg::ShowSkills => {
+                self.menu = false;
+                self.page = Page::Skills;
+                self.skills = crate::skills::list(&self.app);
+                self.skill_delete = None;
+            }
+            Msg::MakeSkill => {
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                self.follow = true;
+                let app = self.app.clone();
+                return Task::perform(
+                    async move { ops::deliver(&app, &id, crate::skills::ASK, None).await.map(|_| ()).map_err(|e| e.to_string()) },
+                    Msg::Done,
+                )
+                .chain(Task::done(Msg::Toast("The chat is drafting a skill of what it did. It shows under Skills (sidebar), for you to save or discard.".into())));
+            }
+            Msg::SkillSave(id, everywhere) => match crate::skills::save(&self.app, &id, everywhere) {
+                Ok(file) => {
+                    self.skills = crate::skills::list(&self.app);
+                    return Task::done(Msg::Toast(format!("Saved {}", self.short_path(&file.display().to_string()))));
+                }
+                Err(e) => return Task::done(Msg::Toast(e.to_string())),
+            },
+            Msg::SkillDiscard(id) => {
+                if let Err(e) = crate::skills::discard(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::SkillToggle(k) => {
+                if let Some(i) = self.skill_open.iter().position(|x| *x == k) {
+                    self.skill_open.remove(i);
+                } else {
+                    self.skill_open.push(k);
+                }
+            }
+            Msg::SkillAskDelete(p) => self.skill_delete = Some(p),
+            Msg::SkillDelete(p) => {
+                self.skill_delete = None;
+                let r = crate::skills::delete(&self.app, &p);
+                self.skills = crate::skills::list(&self.app);
+                if let Err(e) = r {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::SkillUse(name) => {
+                if self.selected.is_none() {
+                    return Task::done(Msg::Toast("Open a chat first, then use the skill there.".into()));
+                }
+                self.page = Page::Workspace;
+                self.composer = text_editor::Content::with_text(&format!("/{name} "));
+                self.composer.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                return iced::widget::operation::focus(view::COMPOSER_ID);
+            }
             Msg::ShowKnowledge => {
                 self.menu = false;
                 self.page = Page::Knowledge;
@@ -4000,6 +4078,25 @@ mod tests {
         done.toggled.extend(ids);
         gui.logs.insert("a1".into(), done);
         shot(&gui, &out, "nested-done");
+        // Making a skill: the button at the bottom of Your prompts, then the
+        // draft and the skills on the Skills page.
+        let _ = gui.update(Msg::TogglePrompts);
+        shot(&gui, &out, "prompts-make-skill");
+        let _ = gui.update(Msg::TogglePrompts);
+        let md = "---\nname: release-shop\ndescription: Releases the shop app: bumps the version, tags it and watches the release build. Use when asked to release or ship the shop.\n---\n\n## Steps\n1. Bump the version in package.json.\n2. `git tag -a v<version>` and push the tag.\n";
+        crate::skills::propose(&gui.app, "a1", md).unwrap();
+        gui.skill_drafts = crate::skills::drafts(&gui.app);
+        let _ = gui.update(Msg::ShowSkills);
+        gui.skills = vec![
+            crate::skills::Skill { name: "jira-validation".into(), description: "Checks a Jira ticket has what the team needs before work starts. Use when a ticket is picked up.".into(),
+                path: "/home/dev/.claude/skills/jira-validation/SKILL.md".into(), place: crate::skills::Place::Everywhere("Default".into()) },
+            crate::skills::Skill { name: "ci-job".into(), description: "Reads a failed CI job's log and finds the first real error.".into(),
+                path: "/home/dev/projects/shop/.claude/skills/ci-job/SKILL.md".into(), place: crate::skills::Place::Project("/home/dev/projects/shop".into()) },
+        ];
+        let id = gui.skill_drafts[0].id.clone();
+        let _ = gui.update(Msg::SkillToggle(id));
+        shot(&gui, &out, "skills");
+        gui.page = Page::Workspace;
         // A plugin: its sidebar section and page, and its settings.
         gui.plugins = vec![crate::plugins::View {
             name: "jenkins".into(),
