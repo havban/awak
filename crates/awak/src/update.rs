@@ -290,7 +290,8 @@ pub fn restart(socket: &Path) -> ! {
     let _ = std::fs::remove_file(socket);
     // `awak serve` as a systemd service: systemd starts it again (a second
     // one started here would race it for the socket).
-    let serving = std::env::args().nth(1).as_deref() == Some("serve");
+    // Not a security decision: how this process was started, to start it again the same way.
+    let serving = std::env::args().nth(1).as_deref() == Some("serve"); // nosemgrep: rust.lang.security.args.args
     if serving && std::env::var_os("INVOCATION_ID").is_some() {
         std::process::exit(0);
     }
@@ -298,7 +299,7 @@ pub fn restart(socket: &Path) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("awak"));
     let _ = std::process::Command::new("/bin/sh")
         .args(["-c", "sleep 1; exec \"$0\" \"$@\"", &exe.display().to_string()])
-        .args(std::env::args().skip(1))
+        .args(std::env::args().skip(1)) // nosemgrep: rust.lang.security.args.args
         .stdin(std::process::Stdio::null())
         .spawn();
     std::process::exit(0);
