@@ -42,3 +42,22 @@ fi
 [ -n "$want" ] && [ "$got" = "$want" ] || { echo "checksum mismatch for $name; not installed" >&2; exit 1; }
 chmod +x "$dir/awak"
 "$dir/awak" install
+
+# tmux: for Remote Control (a chat or the Concierge from the Claude app on
+# your phone) and terminal workspaces. With Homebrew it is installed here;
+# otherwise this says how (nothing is run with sudo).
+has_tmux() { command -v tmux >/dev/null 2>&1 || [ -x /opt/homebrew/bin/tmux ] || [ -x /usr/local/bin/tmux ]; }
+if ! has_tmux; then
+  brew=$(command -v brew 2>/dev/null || { [ -x /opt/homebrew/bin/brew ] && echo /opt/homebrew/bin/brew; } || { [ -x /usr/local/bin/brew ] && echo /usr/local/bin/brew; } || true)
+  if [ -n "$brew" ]; then
+    echo "Installing tmux (for Remote Control from your phone)…"
+    "$brew" install tmux >/dev/null || echo "tmux was not installed; for Remote Control: brew install tmux" >&2
+  else
+    echo
+    echo "Optional: tmux, for Remote Control (your chats from the Claude app on your phone)."
+    case "$(uname -s)" in
+      Darwin) echo "  Install Homebrew (https://brew.sh), then: brew install tmux" ;;
+      *) echo "  sudo apt install tmux   (or your system's package manager)" ;;
+    esac
+  fi
+fi

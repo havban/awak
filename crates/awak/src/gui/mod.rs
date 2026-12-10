@@ -1806,8 +1806,15 @@ impl Gui {
             },
             Msg::AccountSignIn(id) => {
                 let app = self.app.clone();
-                // Opens the sign-in terminal; what went wrong shows here
-                // (Created shows errors on the New page only).
+                // In awak's own terminal (tmux), else the system's Terminal;
+                // what went wrong shows here (Created shows errors on the
+                // New page only).
+                if !crate::term::available() {
+                    return Task::done(Msg::Toast(match ops::account_login_outside(&app, &id) {
+                        Ok(term) => format!("Sign in: Claude opened in {term} for this account. Sign in there, then close it; Settings shows the account signed in."),
+                        Err(e) => format!("Sign in: {e}"),
+                    }));
+                }
                 return Task::perform(async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
                     Ok(id) => Msg::Created(Ok(id)),
                     Err(e) => Msg::Toast(format!("Sign in: {e}")),
