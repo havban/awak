@@ -397,6 +397,9 @@ pub enum Msg {
     /// Result of a check on awak.sh (None: up to date or offline).
     UpdateChecked(Option<crate::update::Latest>),
     CheckUpdate,
+    /// After an update: show or hide what is new, or put it away.
+    ToggleWhatsNew,
+    DismissWhatsNew,
     /// The "Check for updates" button: like CheckUpdate, but says so when
     /// there is nothing newer or the check fails.
     CheckNow,
@@ -787,6 +790,8 @@ pub struct Gui {
     pub reviews: Vec<crate::review::Review>,
     pub replies: Vec<crate::replies::Reply>,
     pub skill_drafts: Vec<crate::skills::Draft>,
+    /// The release notes after an update, unfolded.
+    pub whats_new_open: bool,
     /// The Skills page: what is on disk (read when it opens), the texts
     /// shown, and the skill waiting for a second click to be deleted.
     pub skills: Vec<crate::skills::Skill>,
@@ -987,6 +992,7 @@ impl Gui {
             reviews: crate::review::load(&app),
             replies: crate::replies::load(&app),
             skill_drafts: crate::skills::drafts(&app),
+            whats_new_open: false,
             skills: vec![],
             skill_open: vec![],
             skill_delete: None,
@@ -2574,6 +2580,11 @@ impl Gui {
                 }
             }
             Msg::RestartLater => self.restart_when_idle = false,
+            Msg::ToggleWhatsNew => self.whats_new_open = !self.whats_new_open,
+            Msg::DismissWhatsNew => {
+                self.whats_new_open = false;
+                crate::update::dismiss_whats_new();
+            }
             Msg::UpdateChecked(l) => {
                 if let Some(l) = l {
                     // Not an older or the same version over one waiting or installed.
@@ -4046,6 +4057,12 @@ mod tests {
         let ws = gui.app.get("a1").unwrap();
         let _ = gui.on_bus(Out::Ws { ws });
         shot(&gui, &out, "header-trusted");
+        // Just updated: what is new, unfolded under the sidebar.
+        crate::update::set_whats_new("0.3.4", "- What's new after an update: the release notes under the sidebar, until dismissed.\n- Faster checks before a release.");
+        let _ = gui.update(Msg::ToggleWhatsNew);
+        shot(&gui, &out, "whats-new");
+        let _ = gui.update(Msg::DismissWhatsNew);
+        assert!(crate::update::whats_new_now().is_none());
         gui.app.update("a1", |w| {
             w.trusted = false;
             w.cwd = "/home/dev/projects/shop".into();

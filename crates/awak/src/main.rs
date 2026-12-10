@@ -564,6 +564,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
+            rt.spawn(update::whats_new(app.clone()));
             rt.spawn(review::run(app.clone()));
             rt.spawn(pagewatch::run(app.clone()));
             rt.spawn(ext::serve(app.clone()));
@@ -626,6 +627,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
+    tokio::spawn(update::whats_new(app.clone()));
     tokio::spawn(review::run(app.clone()));
     tokio::spawn(pagewatch::run(app.clone()));
     tokio::spawn(ext::serve(app.clone()));

@@ -9,6 +9,13 @@
     busy: number
     state: { latest: string | null; installing: string | null; ready: string | null; error: string | null }
     progress: { version: string; stage: string; done: number; total: number | null } | null
+    /** Just updated: the version and its release notes, until dismissed. */
+    whats_new: { version: string; notes: string } | null
+  }
+  let notesOpen = $state(false)
+  async function dismiss() {
+    await api('DELETE', '/api/update/whats-new').catch(() => {})
+    if (st) st.whats_new = null
   }
   let st = $state<Status | null>(null)
   let checking = $state(false)
@@ -29,8 +36,13 @@
   onMount(() => {
     // What runs now at once; the newest release when the check answers.
     load().then(() => load(true))
+    // The notes after an update arrive a moment after awak starts.
+    const soon = setTimeout(() => load(), 10_000)
     const hourly = setInterval(() => load(true), 3_600_000)
-    return () => clearInterval(hourly)
+    return () => {
+      clearInterval(hourly)
+      clearTimeout(soon)
+    }
   })
   // Installing: its progress every second.
   $effect(() => {
@@ -73,6 +85,9 @@
     {:else if st.state.ready}
       <div class="small ok">v{st.state.ready} is installed.</div>
       <div class="row"><button class="small primary" onclick={restart}>Restart now</button><span class="muted small">{st.busy ? `${st.busy} chat${st.busy === 1 ? '' : 's'} working` : 'Chats carry on after it.'}</span></div>
+    {:else if st.whats_new}
+      <div class="row"><span class="small ok grow">Updated to v{st.whats_new.version}</span><button class="small ghost" onclick={() => (notesOpen = !notesOpen)}>{notesOpen ? 'Hide' : "What's new"}</button><button class="small ghost" onclick={dismiss} aria-label="Dismiss">✕</button></div>
+      {#if notesOpen}<div class="notes small muted">{st.whats_new.notes || 'The release notes could not be fetched.'}</div>{/if}
     {:else if offered}
       <button class="small primary wide" onclick={install}>Update to v{offered}</button>
     {:else}
@@ -88,6 +103,11 @@
     flex-direction: column;
     gap: 4px;
     padding: 4px 0 6px;
+  }
+  .notes {
+    white-space: pre-wrap;
+    max-height: 220px;
+    overflow-y: auto;
   }
   .wide {
     width: 100%;

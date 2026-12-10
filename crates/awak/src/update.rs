@@ -124,6 +124,62 @@ fn sources(latest: &Latest) -> [String; 2] {
     [latest.url.trim_end_matches('/').to_string(), format!("https://github.com/havban/awak/releases/download/v{}", latest.version)]
 }
 
+/// After an update: the version now running and its release notes, shown
+/// until dismissed (whats_new).
+static WHATS_NEW: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// The version just updated to and its notes, until dismissed.
+pub fn whats_new_now() -> Option<(String, String)> {
+    WHATS_NEW.lock().ok().and_then(|w| w.clone())
+}
+
+#[cfg(test)]
+pub fn set_whats_new(version: &str, notes: &str) {
+    *WHATS_NEW.lock().unwrap() = Some((version.into(), notes.into()));
+}
+
+pub fn dismiss_whats_new() {
+    if let Ok(mut w) = WHATS_NEW.lock() {
+        *w = None;
+    }
+}
+
+/// A release's notes: its GitHub release's text (the tag's message), the
+/// title line left out.
+async fn notes(version: &str) -> Option<String> {
+    let url = format!("https://api.github.com/repos/havban/awak/releases/tags/v{version}");
+    let v: serde_json::Value = serde_json::from_slice(&get(&url).await.ok()?).ok()?;
+    let body = v["body"].as_str()?;
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("awak ")).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// At start: if awak runs a newer version than last time (it was updated),
+/// what is new in it, once: shown under the sidebar and as a notification.
+/// The first start of a new install is no update.
+pub async fn whats_new(app: crate::app::Shared) {
+    let mark = app.data.join("version");
+    let before = std::fs::read_to_string(&mark).ok().map(|s| s.trim().to_string());
+    if before.as_deref() == Some(CURRENT) {
+        return;
+    }
+    let _ = std::fs::write(&mark, CURRENT);
+    // No mark yet: an install from before this note, if it has chats.
+    let updated = match &before {
+        Some(b) => newer(CURRENT, b),
+        None => !app.list().is_empty(),
+    };
+    if !updated {
+        return;
+    }
+    let notes = notes(CURRENT).await.unwrap_or_default();
+    if let Ok(mut w) = WHATS_NEW.lock() {
+        *w = Some((CURRENT.to_string(), notes.clone()));
+    }
+    let first = notes.lines().next().unwrap_or("").trim_start_matches("- ").to_string();
+    app.notify(None, format!("Updated to awak {CURRENT}"), if first.is_empty() { "See what's new under the sidebar.".into() } else { first });
+}
+
 /// What an update is doing now, for the app to show while it runs.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Progress {

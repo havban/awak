@@ -296,6 +296,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/plugins/{name}/move", post(plugin_move))
         .route("/api/update/install", post(update_install))
         .route("/api/update/restart", post(update_restart))
+        .route("/api/update/whats-new", axum::routing::delete(whats_new_dismiss))
         .route("/api/extension/status", post(extension_status))
         .route("/api/restore", post(restore))
         .route("/api/workspaces/{id}/written", post(written_file))
@@ -1210,7 +1211,8 @@ fn set_web_update(f: impl FnOnce(&mut WebUpdate)) {
 
 fn update_json(app: &Shared) -> Value {
     let busy = app.list().iter().filter(|w| matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting)).count();
-    json!({"current": crate::update::CURRENT, "state": web_update(), "progress": crate::update::progress(), "busy": busy})
+    let whats_new = crate::update::whats_new_now().map(|(version, notes)| json!({"version": version, "notes": notes}));
+    json!({"current": crate::update::CURRENT, "state": web_update(), "progress": crate::update::progress(), "busy": busy, "whats_new": whats_new})
 }
 
 /// What the server runs and the newest release (`check`: look again now).
@@ -1249,6 +1251,12 @@ async fn update_install(State(web): State<Web>) -> Res<Json<Value>> {
         });
     });
     Ok(Json(update_json(&web.app)))
+}
+
+/// What is new after an update, put away.
+async fn whats_new_dismiss() -> StatusCode {
+    crate::update::dismiss_whats_new();
+    StatusCode::NO_CONTENT
 }
 
 /// Starts the server again (on the version installed); the page reconnects.

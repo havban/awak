@@ -711,6 +711,25 @@ impl Gui {
         let version = muted(format!("awak v{}", crate::update::CURRENT)).size(11.5);
         let check = || button(text("Check for updates").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CheckNow);
         let body: Element<Msg> = match &self.update {
+            // Just updated: what is new in it, until dismissed.
+            Update::None if crate::update::whats_new_now().is_some() => {
+                let (v, notes) = crate::update::whats_new_now().unwrap_or_default();
+                let mut c = column![
+                    row![
+                        text(format!("Updated to v{v}")).size(12.5).color(GREEN),
+                        space().width(Length::Fill),
+                        button(text(if self.whats_new_open { "Hide" } else { "What's new" }).size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWhatsNew),
+                        button(text("✕").size(11)).padding([2, 6]).style(btn("ghost")).on_press(Msg::DismissWhatsNew),
+                    ]
+                    .align_y(Alignment::Center)
+                ]
+                .spacing(4);
+                if self.whats_new_open {
+                    let body = if notes.is_empty() { "The release notes could not be fetched.".to_string() } else { notes };
+                    c = c.push(muted(body).size(11.5));
+                }
+                c.into()
+            }
             Update::None => row![version, space().width(Length::Fill), check()].align_y(Alignment::Center).into(),
             Update::Checking => muted("Checking for updates…").size(11.5).into(),
             Update::UpToDate => row![text(format!("v{} is the latest", crate::update::CURRENT)).size(11.5).color(GREEN), space().width(Length::Fill), check()]
