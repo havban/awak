@@ -527,12 +527,46 @@ pub async fn post(app: &Shared, link: &str, text: &str, file: Option<&str>) -> a
         attach(f).await?;
         return type_text(app, text, true).await;
     }
+    // An extension from before 1.0.17 posts the text as it is: no
+    // `@[Name]` brackets or link markup left in it then, and said so.
+    let old = crate::ext::outdated().is_some_and(|(have, _)| crate::ext::older(&have, "1.0.17"));
+    let text = if old { plain_markup(text) } else { text.to_string() };
     step(app, "Posting to Teams…");
     let r = crate::ext::ask(json!({"kind": "post", "link": link, "text": text}), Duration::from_secs(240)).await;
     step(app, "");
     let r = r?;
     let how = if r["how"] == "direct" { "posted directly" } else { "typed and sent in the page" };
-    Ok(format!("Posted ({how}). {}", r["text"].as_str().unwrap_or("").lines().next().unwrap_or("")))
+    let note = if old { " The Teams extension is out of date, so @mentions went as plain names and links as text: the user should reload it in chrome://extensions." } else { "" };
+    Ok(format!("Posted ({how}). {}{note}", r["text"].as_str().unwrap_or("").lines().next().unwrap_or("")))
+}
+
+/// `@[Name]` as "@Name" and `[text](link)` as "text (link)", for an
+/// extension that would post them as they are.
+pub fn plain_markup(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('[') {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        let close = from.find(']');
+        match close {
+            Some(c) if before.ends_with('@') && !from[1..c].contains('\n') => {
+                out.push_str(&from[1..c]);
+                rest = &from[c + 1..];
+            }
+            Some(c) if from[c + 1..].starts_with("(http") && from[c + 1..].contains(')') => {
+                let end = c + 1 + from[c + 1..].find(')').unwrap_or(0);
+                out.push_str(&format!("{} {}", &from[1..c], &from[c + 1..=end]));
+                rest = &from[end + 1..];
+            }
+            _ => {
+                out.push('[');
+                rest = &from[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Attaches a file to the reply box open in the Teams tab (click Reply
@@ -655,6 +689,14 @@ pub async fn run(app: &Shared, js: &str, wait_secs: u64) -> anyhow::Result<Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn markup_is_plain_for_an_old_extension() {
+        assert_eq!(
+            super::plain_markup("@[Shelly] the PR is merged: [PR 7](https://github.com/o/r/pull/7)\n- see [1] and a@b"),
+            "@Shelly the PR is merged: PR 7 (https://github.com/o/r/pull/7)\n- see [1] and a@b"
+        );
+    }
+
     use super::*;
 
     #[test]

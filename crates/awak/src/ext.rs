@@ -146,7 +146,7 @@ pub fn outdated() -> Option<(String, String)> {
     older(&have, &want).then(|| (if have.is_empty() { "older than 1.0.5".into() } else { have }, want))
 }
 
-fn older(have: &str, want: &str) -> bool {
+pub fn older(have: &str, want: &str) -> bool {
     let v = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
     have.is_empty() || v(have) < v(want)
 }
@@ -241,18 +241,32 @@ async fn next(State(web): State<Web>, h: HeaderMap) -> Response {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let version = h.get("x-awak-ext").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let first = EXT.version.lock().unwrap().replace(version.clone()).as_deref() != Some(version.as_str());
+    EXT.version.lock().unwrap().replace(version.clone());
     // Older, and able to reload itself (1.0.5 on): once, it picks up the
     // newer files awak wrote to its folder.
-    if first && !version.is_empty() && older(&version, &bundled()) {
-        // Its folder current first, so the reload picks up these files.
-        let dir = SYNCED.lock().unwrap().clone();
-        if let Some(d) = dir
-            && let Err(e) = sync(&d)
-        {
-            tracing::warn!("Teams extension folder {}: {e:#}", d.display());
+    if !version.is_empty() && older(&version, &bundled()) {
+        match old_extension(&version) {
+            Some("reload") => {
+                // Its folder current first, so the reload picks up these files.
+                let dir = SYNCED.lock().unwrap().clone();
+                if let Some(d) = dir
+                    && let Err(e) = sync(&d)
+                {
+                    tracing::warn!("Teams extension folder {}: {e:#}", d.display());
+                }
+                EXT.jobs.lock().unwrap().push_front(json!({"id": 0, "kind": "reload"}));
+            }
+            Some(_) => {
+                if let Some(app) = APP.get() {
+                    app.notify_urgent(
+                        None,
+                        format!("The awak for Teams extension is still {version}"),
+                        format!("It reloaded but did not update: Chrome loads it from another folder. In chrome://extensions remove it, then Load unpacked: {}", folder()),
+                    );
+                }
+            }
+            None => {}
         }
-        EXT.jobs.lock().unwrap().push_front(json!({"id": 0, "kind": "reload"}));
     }
     Json(next_in(&EXT).await).into_response()
 }
@@ -272,6 +286,7 @@ fn router(token: String) -> Router {
 /// Listens for the extension on 127.0.0.1 (AWAK_EXT_PORT overrides the port).
 pub async fn serve(app: Shared) {
     std::sync::LazyLock::force(&STARTED);
+    let _ = APP.set(app.clone());
     // The extension's folder, kept current: an old extension loaded from
     // it only needs a reload (newer ones reload themselves).
     match dir(&app) {
@@ -300,6 +315,34 @@ pub async fn serve(app: Shared) {
 
 /// The folder awak keeps the extension in (for the notes and the reload).
 static SYNCED: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// awak, to tell the user (set when it starts listening).
+static APP: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+
+/// The old version asked to reload, when, and whether the user was told it
+/// came back old all the same.
+static RELOAD: Mutex<Option<(String, Instant, bool)>> = Mutex::new(None);
+
+/// What to do about an older extension that asks for work: reload it once
+/// (it picks up the newer files awak keeps in its folder); back a while
+/// later and still old, Chrome loads it from another folder: the user is
+/// told, once, which folder to load. None: nothing.
+fn old_extension(version: &str) -> Option<&'static str> {
+    let mut r = RELOAD.lock().unwrap();
+    match r.as_mut() {
+        Some((v, at, told)) if v == version => {
+            if !*told && at.elapsed() > Duration::from_secs(30) {
+                *told = true;
+                return Some("tell");
+            }
+            None
+        }
+        _ => {
+            *r = Some((version.to_string(), Instant::now(), false));
+            Some("reload")
+        }
+    }
+}
 
 /// That folder, for the user.
 fn folder() -> String {
