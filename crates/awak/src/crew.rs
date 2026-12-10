@@ -354,6 +354,12 @@ fn team_changed(app: &Shared) {
     let note = team_note(app);
     for w in app.list().into_iter().filter(|w| w.crew.is_some() && !w.archived) {
         let working = matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting);
+        // One unread note is enough: it says to read the file again, which
+        // has every change since.
+        let unread = crate::chat::undelivered(app, &w.id).iter().any(|(_, t, _)| t.contains("crew's shared memory changed"));
+        if working && unread {
+            continue;
+        }
         if working {
             let (a, id, n) = (app.clone(), w.id.clone(), note.clone());
             tokio::spawn(async move {

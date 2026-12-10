@@ -680,6 +680,28 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
 /// Whether a message went to the Claude running now (it may not have read
 /// it yet), from the log: sent at once, or later from the queue, and not to
 /// a Claude that stopped since.
+/// Messages given to Claude before the turn's last tool result, at its
+/// end: Claude reads a message given during a step when that step ends,
+/// but does not always say so, so they would wait for good. One given
+/// after the last step is read next (it starts a turn, and is echoed).
+pub fn read_in_turn(app: &Shared, id: &str) -> Vec<String> {
+    let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return vec![] };
+    let lines: Vec<Value> = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect();
+    // Claude's own steps (a sub-agent's end while Claude is still busy).
+    let Some(last_step) = lines.iter().rposition(|v| v["type"] == "user" && v["parent_tool_use_id"].is_null() && v["message"]["content"].to_string().contains("tool_result")) else {
+        return vec![];
+    };
+    let unread: Vec<String> = undelivered(app, id).into_iter().map(|(u, _, _)| u).collect();
+    unread
+        .into_iter()
+        .filter(|u| {
+            // When it went to Claude: sent at once, or later (awak_sent).
+            let at = lines.iter().rposition(|v| v["uuid"] == u.as_str() && (v["type"] == "awak_sent" || (v["type"] == "awak_user" && v["held"] == false)));
+            at.is_some_and(|i| i < last_step)
+        })
+        .collect()
+}
+
 /// Whether a message was ever given to Claude (any Claude of this chat).
 fn given(app: &Shared, id: &str, uuid: &str) -> bool {
     let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return false };
@@ -1382,6 +1404,9 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
         "result" => {
             // Its turn is over: the Teams tab is free for the next one.
             crate::ext::release(id);
+            for u in read_in_turn(app, id) {
+                app.record(id, json!({"type": "awak_taken", "uuid": u}));
+            }
             let text = v["result"].as_str().unwrap_or("").to_string();
             // Claude ends a turn awak interrupted (Stop, Send now) with an
             // error: it is a stop, not a problem.
@@ -1717,6 +1742,16 @@ mod tests {
         let left: Vec<String> = undelivered(&app, "w1").into_iter().map(|(u, _, _)| u).collect();
         assert_eq!(left, ["h1"]);
         app.record("w1", json!({"type": "awak_unqueued", "uuid": "h1"}));
+        // Given during a step, never echoed: read once a later step ended,
+        // counted so at the turn's end; one given after the last step waits.
+        app.record("w1", json!({"type": "awak_user", "text": "[from awak] memory changed", "uuid": "mid", "held": false}));
+        app.record("w1", json!({"type": "user", "parent_tool_use_id": "sub", "message": {"content": [{"type": "tool_result", "content": "sub-agent step"}]}}));
+        assert!(read_in_turn(&app, "w1").is_empty(), "a sub-agent's step is not Claude's");
+        app.record("w1", json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}));
+        app.record("w1", json!({"type": "awak_user", "text": "after the last step", "uuid": "late", "held": false}));
+        assert_eq!(read_in_turn(&app, "w1"), ["mid"]);
+        app.record("w1", json!({"type": "awak_unqueued", "uuid": "late"}));
+        app.record("w1", json!({"type": "awak_taken", "uuid": "mid"}));
         // A forked command starting (/code-review): the message that asked
         // for it is read, though Claude says so only when the fork is done.
         app.record("w1", json!({"type": "awak_user", "text": "/code-review https://github.com/x/y/pull/9", "uuid": "cr"}));
