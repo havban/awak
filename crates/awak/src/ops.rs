@@ -1449,7 +1449,7 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
         bail!("no such account");
     }
     if !term::available() {
-        bail!("signing in from awak needs tmux (macOS: brew install tmux)");
+        bail!("it opens Claude's sign-in in a terminal, which needs tmux: install it (brew install tmux) and press Sign in again");
     }
     let name = format!("login-{id}");
     if let Some(w) = app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {

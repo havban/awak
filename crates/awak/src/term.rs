@@ -15,26 +15,40 @@ fn session(id: &str) -> String {
     format!("awak-{id}")
 }
 
-static TMUX: OnceLock<Option<String>> = OnceLock::new();
+/// The PATH awak was given, and tmux found on it (None: not yet).
+static PATH: OnceLock<String> = OnceLock::new();
+static TMUX: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Finds tmux on the given PATH (Homebrew's folders are not on the PATH of
-/// apps started from Finder).
-pub fn init(path: &str) {
-    let found = path
+/// tmux on the PATH, else in Homebrew's folders (not on the PATH of apps
+/// started from Finder).
+fn find() -> Option<String> {
+    PATH.get()
+        .map(String::as_str)
+        .unwrap_or("")
         .split(':')
         .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
         .map(|d| std::path::Path::new(d).join("tmux"))
         .find(|p| p.is_file())
-        .map(|p| p.display().to_string());
-    let _ = TMUX.set(found);
+        .map(|p| p.display().to_string())
 }
 
+pub fn init(path: &str) {
+    let _ = PATH.set(path.to_string());
+    *TMUX.lock().unwrap() = find();
+}
+
+/// Whether tmux is there: looked for again while it is not, so one
+/// installed while awak runs (brew install tmux) works without a restart.
 pub fn available() -> bool {
-    TMUX.get().is_some_and(Option::is_some)
+    let mut t = TMUX.lock().unwrap();
+    if t.is_none() {
+        *t = find();
+    }
+    t.is_some()
 }
 
 fn tmux_bin() -> String {
-    TMUX.get().cloned().flatten().unwrap_or_else(|| "tmux".into())
+    TMUX.lock().unwrap().clone().unwrap_or_else(|| "tmux".into())
 }
 
 fn tmux() -> Command {

@@ -1806,10 +1806,12 @@ impl Gui {
             },
             Msg::AccountSignIn(id) => {
                 let app = self.app.clone();
-                return Task::perform(
-                    async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) },
-                    Msg::Created,
-                );
+                // Opens the sign-in terminal; what went wrong shows here
+                // (Created shows errors on the New page only).
+                return Task::perform(async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
+                    Ok(id) => Msg::Created(Ok(id)),
+                    Err(e) => Msg::Toast(format!("Sign in: {e}")),
+                });
             }
             Msg::NewAccount(c) => self.new.account = c.0,
             Msg::HireAccount(c) => self.hire.account = c.0,
