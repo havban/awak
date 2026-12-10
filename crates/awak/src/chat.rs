@@ -680,6 +680,14 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
 /// Whether a message went to the Claude running now (it may not have read
 /// it yet), from the log: sent at once, or later from the queue, and not to
 /// a Claude that stopped since.
+/// Whether a message was ever given to Claude (any Claude of this chat).
+fn given(app: &Shared, id: &str, uuid: &str) -> bool {
+    let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return false };
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| v["uuid"] == uuid && (v["type"] == "awak_sent" || (v["type"] == "awak_user" && v["held"] == false)))
+}
+
 fn with_claude(app: &Shared, id: &str, uuid: &str) -> bool {
     let Ok(log) = std::fs::read_to_string(app.log_path(id)) else { return false };
     let mut sent = false;
@@ -1255,8 +1263,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // each of several messages that came together (awak's note
                 // that the crew's memory changed, then the message itself):
                 // earlier ones it was given are read too, not left waiting.
+                // Also ones a Claude before this one was given (awak did not
+                // hear that it read them, and they were not sent again).
+                // Ones still held in awak (never given) stay waiting.
                 let earlier: Vec<String> = undelivered(app, id).into_iter().map(|(x, _, _)| x).take_while(|x| x != u).collect();
-                for x in earlier.into_iter().filter(|x| with_claude(app, id, x)) {
+                for x in earlier.into_iter().filter(|x| given(app, id, x)) {
                     app.record(id, json!({"type": "awak_taken", "uuid": x}));
                 }
                 app.record(id, json!({"type": "awak_taken", "uuid": u}));
@@ -1696,6 +1707,9 @@ mod tests {
         assert_eq!((last["type"].as_str(), last["uuid"].as_str()), (Some("awak_taken"), Some("u-1")));
         // Two given together (awak's note, then the message), only the second
         // echoed: both are read. One awak still holds is not.
+        // One a Claude before this one was given, never heard read: read too.
+        app.record("w1", json!({"type": "awak_user", "text": "[from awak] The crew's memory changed (Dec 4)", "uuid": "n0", "held": false}));
+        app.record("w1", json!({"type": "awak_exit", "ok": true}));
         app.record("w1", json!({"type": "awak_user", "text": "[from awak] The crew's shared memory changed", "uuid": "n1", "held": false}));
         app.record("w1", json!({"type": "awak_user", "text": "held back", "uuid": "h1"}));
         app.record("w1", json!({"type": "awak_user", "text": "go on", "uuid": "m1", "held": false}));
