@@ -314,9 +314,7 @@ impl Gui {
             }
         }
         list = list.push(self.plugin_sidebar());
-        // One even row: each link an equal share of the width. Usage opens
-        // from the usage bars above (they show it already), or here while
-        // there are none.
+        // One even row: each link an equal share of the width.
         let link = |t: String, on: bool, color: iced::Color, m: Msg| {
             button(container(text(t).size(12).color(color).wrapping(iced::widget::text::Wrapping::None)).center_x(Length::Fill))
                 .width(Length::Fill)
@@ -324,29 +322,25 @@ impl Gui {
                 .style(btn(if on { "" } else { "ghost" }))
                 .on_press(m)
         };
-        let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
-        let mut hint = row![
+        // Knowledge holds Skills too (its tabs): a skill waiting to be saved
+        // shows here, and opens there.
+        let drafts = self.skill_drafts.len();
+        // Orange while one waits (its count is on the Skills tab: the row has no room).
+        let knowledge = "Knowledge".to_string();
+        let hint = row![
             link("Schedules".into(), self.page == Page::Schedules, FG, Msg::ShowSchedules),
-            link(skills, self.page == Page::Skills, if self.skill_drafts.is_empty() { FG } else { ORANGE }, Msg::ShowSkills),
-            link("Knowledge".into(), self.page == Page::Knowledge, FG, Msg::ShowKnowledge),
+            link(
+                knowledge,
+                matches!(self.page, Page::Knowledge | Page::Skills),
+                if drafts == 0 { FG } else { ORANGE },
+                if drafts == 0 { Msg::ShowKnowledge } else { Msg::ShowSkills }
+            ),
+            link("Usage".into(), self.page == Page::Usage, FG, Msg::ShowUsage),
+            link("Settings".into(), self.page == Page::Settings, FG, Msg::ShowSettings),
         ]
         .spacing(2)
         .align_y(Alignment::Center);
-        let usage_shown = self.usage.is_some() || !self.usages.is_empty();
-        if !usage_shown {
-            hint = hint.push(link("Usage".into(), self.page == Page::Usage, FG, Msg::ShowUsage));
-        }
-        hint = hint.push(link("Settings".into(), self.page == Page::Settings, FG, Msg::ShowSettings));
-        let usage: Element<'_, Msg> = if usage_shown {
-            iced::widget::tooltip(
-                button(self.usage_view()).padding(0).width(Length::Fill).style(btn("ghost")).on_press(Msg::ShowUsage),
-                container(text("Usage: tokens and their API price, per chat and account").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
-                iced::widget::tooltip::Position::Top,
-            )
-            .into()
-        } else {
-            self.usage_view()
-        };
+        let usage = self.usage_view();
         container(column![
             header,
             rule::horizontal(1),
@@ -1651,7 +1645,7 @@ impl Gui {
             .on_press_maybe((!self.prompts.is_empty()).then_some(Msg::MakeSkill));
         let make = iced::widget::tooltip(
             make,
-            container(text("The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Skills, for all projects or this one").size(12))
+            container(text("The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Knowledge → Skills, for all projects or this one").size(12))
                 .padding([4, 8])
                 .max_width(300)
                 .style(panel(PANEL2, BORDER)),
@@ -3251,9 +3245,25 @@ impl Gui {
 
     /// Skills: drafts waiting to be saved, then every skill (all projects,
     /// then each project's), each with its text, Use and Delete.
+    /// Knowledge's two tabs: what agents search, and their skills.
+    fn knowledge_tabs(&self) -> Element<'_, Msg> {
+        let tab = |t: String, on: bool, m: Msg| button(text(t).size(14)).padding([4, 12]).style(btn(if on { "" } else { "ghost" })).on_press(m);
+        let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
+        row![
+            small("‹ Back", "ghost", Msg::Back),
+            text("Knowledge").font(BOLD).size(20),
+            space().width(12),
+            tab("Search".into(), self.page == Page::Knowledge, Msg::ShowKnowledge),
+            tab(skills, self.page == Page::Skills, Msg::ShowSkills),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     fn skills_view(&self) -> Element<'_, Msg> {
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Skills").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            self.knowledge_tabs(),
             muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat. Saved for all projects, it goes to every account, so a chat keeps it when it moves to another account.").size(13),
         ]
         .spacing(12)
@@ -3372,7 +3382,7 @@ impl Gui {
         let k = &self.knowledge;
         let folders = self.app.settings().knowledge;
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Knowledge").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            self.knowledge_tabs(),
             muted("What agents find with the search tool: their own workspace folder, crew memory, and these folders (docs, notes, other projects). Files ignored by git, build output and binaries are skipped.").size(13),
         ]
         .spacing(12)

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, go, run, s, shortPath, toast, wsById, type SkillDraft } from './store.svelte'
   import TopBar from './TopBar.svelte'
+  import KnowledgeTabs from './KnowledgeTabs.svelte'
 
   // Claude Code skills (skills.rs): drafts a chat handed over, waiting to be
   // saved, then every skill, for all projects and per project.
@@ -77,9 +78,10 @@
   let shownDraft = $state<Record<string, boolean>>({})
 </script>
 
-<TopBar title="Skills" sub="Procedures Claude picks up when a task matches, or that you start with /name" />
+<TopBar title="Knowledge" sub="Skills: procedures Claude picks up when a task matches, or that you start with /name" />
 <div class="page">
   <div class="page-body">
+    <KnowledgeTabs on="skills" />
     <p class="muted small">Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat. The chat drafts it; nothing is saved until you say where.</p>
 
     {#if drafts.length}

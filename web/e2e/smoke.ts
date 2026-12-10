@@ -141,6 +141,7 @@ try {
       await page.goto(base + '/skills')
       await page.waitForSelector('text=Drafts to save', { timeout: 10000 })
       check(await page.locator('.draft', { hasText: 'release-shop' }).count() === 1, 'Skills: the drafted skill waits')
+      check(await page.locator('.links button', { hasText: 'Knowledge · 1' }).count() === 1 && (await page.locator('.tabs .tab.on', { hasText: 'Skills' }).count()) === 1, 'Skills: under Knowledge, the waiting draft counted on its link')
       await page.locator('.draft button', { hasText: 'Save for' }).nth(1).click()
       await page.waitForSelector('.skill >> text=release-shop', { timeout: 5000 }).catch(() => {})
       check(await page.locator('.skill', { hasText: 'release-shop' }).count() === 1 && (await page.locator('.draft').count()) === 0, 'Skills: saved for the project, listed')

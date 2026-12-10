@@ -1630,7 +1630,7 @@ impl Gui {
                     async move { ops::deliver(&app, &id, crate::skills::ASK, None).await.map(|_| ()).map_err(|e| e.to_string()) },
                     Msg::Done,
                 )
-                .chain(Task::done(Msg::Toast("The chat is drafting a skill of what it did. It shows under Skills (sidebar), for you to save or discard.".into())));
+                .chain(Task::done(Msg::Toast("The chat is drafting a skill of what it did. It shows under Knowledge → Skills, for you to save or discard.".into())));
             }
             Msg::SkillSave(id, everywhere) => match crate::skills::save(&self.app, &id, everywhere) {
                 Ok(file) => {

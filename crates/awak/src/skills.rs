@@ -266,7 +266,7 @@ pub fn propose(app: &Shared, key: &str, text: &str) -> anyhow::Result<String> {
     });
     save_drafts(app, &list)?;
     let there = existing(app, &name, &w.cwd);
-    app.notify(Some(&w.id), format!("Skill drafted: {name}"), "Open Skills in the sidebar to save it or discard it.".into());
+    app.notify(Some(&w.id), format!("Skill drafted: {name}"), "Open Knowledge → Skills in the sidebar to save it or discard it.".into());
     Ok(format!(
         "Handed to the user: the skill \"{name}\" waits on awak's Skills page, to be saved for all projects or for {} (or discarded).{}",
         w.cwd,

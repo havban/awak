@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { api, ago, run, s, shortPath, type Settings } from './store.svelte'
   import TopBar from './TopBar.svelte'
+  import KnowledgeTabs from './KnowledgeTabs.svelte'
 
   type Index = { root: string; files: number; chunks: number; terms: number; built_at: string; truncated: boolean }
   type Hit = { path: string; start: number; end: number; score: number; text: string }
@@ -49,6 +50,7 @@
 <TopBar title="Knowledge" sub="What agents can find with the search tool" />
 <div class="page">
   <div class="page-body">
+    <KnowledgeTabs on="knowledge" />
     {#if !s.settings?.rag}
       <p class="card warn">The search tool is off. Turn it on in Settings → Speed and tokens.</p>
     {/if}

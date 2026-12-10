@@ -306,7 +306,7 @@
   async function makeSkill() {
     const id = ws.id
     if ((await run(api('POST', `/api/workspaces/${id}/make-skill`, {}))) === undefined) return
-    toast({ ws: null, title: 'Drafting a skill', body: 'The chat is drafting a skill of what it did. It shows under Skills, for you to save or discard.' })
+    toast({ ws: null, title: 'Drafting a skill', body: 'The chat is drafting a skill of what it did. It shows under Knowledge → Skills, for you to save or discard.' })
   }
 
   async function copyPrompt(t: string) {
@@ -920,7 +920,7 @@
     {/each}
     <!-- Out of the way at the bottom: what this chat worked out, kept as a skill. -->
     <button class="small ghost makeskill" onclick={makeSkill}
-      title="The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Skills, for all projects or this one">Make a skill from this chat…</button>
+      title="The chat drafts a Claude Code skill (SKILL.md) of what worked here; you save it under Knowledge → Skills, for all projects or this one">Make a skill from this chat…</button>
   </div>
 {/if}
 {#if routineOpen}
