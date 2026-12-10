@@ -566,15 +566,17 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
         out += esc(l.slice(at, m.index))
         at = m.index + m[0].length
         if (m[1]) {
-          const name = m[1].trim()
-          const hit = who.get(name.toLowerCase())
+          const typed = m[1].trim()
+          const hit = who.get(typed.toLowerCase())
           if (hit) {
+            // Its own name ("General", not "channel"), as Teams shows it.
+            const name = hit.name || typed
             const id = String(mentions.length)
             mentions.push({ '@type': 'http://schema.skype.com/Mention', itemid: id, mri: hit.mri, mentionType: hit.type, displayName: name })
             out += `<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="${id}">${esc(name)}</span>`
           } else {
-            missing.push(name)
-            out += esc('@' + name)
+            missing.push(typed)
+            out += esc('@' + typed)
           }
         } else if (m[2]) {
           out += `<a href="${esc(m[3])}" title="${esc(m[3])}">${esc(m[2])}</a>`
@@ -601,10 +603,13 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
     if (/@thread\.(tacv2|skype)$/.test(conv)) {
       const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conv)}?view=msnp24Equivalent`, { credentials: 'include', headers }).catch(() => null)
       const j = r && r.ok ? await r.json().catch(() => null) : null
-      const tp = (j && j.threadProperties) || {}
-      const channel = tp.topicThreadTopic || tp.topic || 'General'
-      for (const n of [channel, 'channel']) if (!who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: conv, type: 'channel' })
-      if (tp.spaceId) for (const n of [tp.spaceThreadTopic, 'team']) if (n && !who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: tp.spaceId, type: 'team' })
+      // Its details loaded: a channel without a name of its own is General.
+      if (j && j.threadProperties) {
+        const tp = j.threadProperties
+        const channel = tp.topicThreadTopic || tp.topic || 'General'
+        for (const n of [channel, 'channel']) if (!who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: conv, type: 'channel', name: channel })
+        if (tp.spaceId) for (const n of [tp.spaceThreadTopic, 'team']) if (n && !who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: tp.spaceId, type: 'team', name: tp.spaceThreadTopic || 'team' })
+      }
     }
     for (const c of [conversation, conv, '48:notifications']) {
       const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(c)}/messages?view=msnp24Equivalent&pageSize=200`, { credentials: 'include', headers }).catch(() => null)
@@ -650,7 +655,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
               const j = g && g.ok ? await g.json().catch(() => null) : null
               if (!j) return { ok: false, ambiguous: true, error: `${last}, and whether it was posted cannot be told` }
               const m = (j.messages || []).find((x) => String(x.clientmessageid || '') === cmid)
-              if (m) return { ok: true, base, id: m.id || '', mentioned: written.mentions.map((x) => x.displayName), missing: written.missing }
+              if (m) return { ok: true, base, id: m.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing }
               transient = true
               continue
             }
@@ -668,7 +673,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
           }
           if (op === 'post') {
             const j = await r.json().catch(() => ({}))
-            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '', mentioned: written.mentions.map((x) => x.displayName), missing: written.missing }
+            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing }
           }
           const j = await r.json()
           if (op === 'read') {

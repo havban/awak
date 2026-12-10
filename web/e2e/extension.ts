@@ -207,9 +207,10 @@ check(mention.includes('Mentioned Kim') && mention.includes('plain names (no pin
   && pm.body.content.includes('<a href="https://ci.example.com/job/7" title="https://ci.example.com/job/7">the build</a>') && pm.body.content.includes('@Nobody Here'),
   'browser_post: a real @mention and clickable links: ' + mention.slice(0, 140) + ' ' + pm.body.content.slice(0, 200))
 // The channel and its team mentioned by name.
-const chan = await tool('browser_post', { url: threadLink, text: 'Hi @[ci-builds] and @[Platform], please look.' })
+const chan = await tool('browser_post', { url: threadLink, text: 'Hi @[channel] and @[Platform], please look.' })
 const cm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
-check(cm.length === 2 && cm[0]?.mentionType === 'channel' && cm[0]?.mri === '19:ci@thread.tacv2' && cm[1]?.mentionType === 'team' && cm[1]?.mri === '19:team@thread.tacv2',
+check(cm.length === 2 && cm[0]?.mentionType === 'channel' && cm[0]?.mri === '19:ci@thread.tacv2' && cm[0]?.displayName === 'ci-builds' && posts.at(-1)!.body.content.includes('itemid="0">ci-builds</span>')
+  && cm[1]?.mentionType === 'team' && cm[1]?.mri === '19:team@thread.tacv2',
   'browser_post: a channel and its team mentioned: ' + chan.slice(0, 100) + ' ' + JSON.stringify(cm))
 // A Bearer refused once: read again and tried again, no reload.
 let before = loads
