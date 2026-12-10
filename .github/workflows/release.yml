@@ -60,63 +60,30 @@ jobs:
       - name: Tests
         run: cargo test --profile deploy
 
-  # The browser tests run the Linux binary build-linux made (the one that
-  # is released), instead of compiling awak again.
   e2e:
-    needs: build-linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          name: awak-linux-x86_64
-          path: dist
+          key: e2e
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Web app (embedded in the binary)
+        run: cd web && bun install --frozen-lockfile && bun run build
       - name: Browser tests (the web app and the Teams extension)
         run: |
-          bin=$(ls "$PWD"/dist/awak-*-linux-x86_64) && chmod +x "$bin"
-          cd web && bun install --frozen-lockfile && bunx playwright install --with-deps chromium
-          AWAK_BIN=$bin bun run e2e
-          AWAK_BIN=$bin AWAK_E2E_CHROME=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | sort -V | tail -1) bun run e2e:ext
+          cargo build --profile deploy -p awak
+          cd web && bunx playwright install --with-deps chromium
+          bun run e2e
+          AWAK_E2E_CHROME=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | sort -V | tail -1) bun run e2e:ext
 
   security:
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
       security-events: write
-
-  # Linux x86_64, on every run: released on a tag, and what the browser
-  # tests run (main and pull requests too).
-  build-linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: x86_64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: linux-x86_64
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - name: Web app (embedded in the binary)
-        run: cd web && bun install --frozen-lockfile && bun run build
-      - name: Build
-        run: cargo build --release -p awak --target x86_64-unknown-linux-gnu && packaging/package.sh linux x86_64-unknown-linux-gnu
-      - name: Build provenance
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-        with:
-          subject-path: dist/awak-*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: awak-linux-x86_64
-          path: dist/awak-*
 
   # On a tag, or by hand (gh workflow run release.yml) to try the builds.
   # They start with the checks (not after them), so the macOS runner's queue
@@ -129,6 +96,9 @@ jobs:
         include:
           - os: macos-latest
             name: macos
+          - os: ubuntu-24.04
+            name: linux-x86_64
+            target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             name: linux-aarch64
             target: aarch64-unknown-linux-gnu
@@ -169,7 +139,7 @@ jobs:
   # Published only when every check, security scan and build passed.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test, e2e, security, build, build-linux]
+    needs: [lint, test, e2e, security, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
