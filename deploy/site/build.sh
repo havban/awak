@@ -20,7 +20,7 @@ gh release download "$TAG" --dir "$OUT/v$VERSION" --pattern 'awak-*'
 # The Teams extension: also at a link that stays the same.
 [ -f "$OUT/v$VERSION/awak-teams-extension.zip" ] && cp "$OUT/v$VERSION/awak-teams-extension.zip" "$OUT/"
 (cd "$OUT/v$VERSION" && chmod +x awak-$VERSION-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
-cp install.sh icon.svg privacy.html "$OUT/"
+cp install.sh icon.svg privacy.html robots.txt sitemap.xml llms.txt 7c51aed54104a3ef2b8d9e62c4ccf214.txt "$OUT/"
 cp img/*.png "$OUT/img/"
 # Docs pages (made by docs.py from docs/*.md), without their templates.
 cp -r docs "$OUT/" && find "$OUT/docs" -name '*.template.html' -delete

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Multiple Claude accounts in awak: account switcher, usage caps, automatic switching</title>
+<meta name="description" content="Run Claude Code on several Claude accounts at once with awak: a multi-account switcher that shows each account's 5-hour and weekly usage, caps per account, and moves chats to the account with the most plan left when one hits its usage limit.">
+<link rel="canonical" href="https://awak.sh/docs/accounts/">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+/* A reference manual: contents rail on wide screens, one reading column, code in recessed wells. Colors follow the awak app. */
+:root { --bg: #fbfaf7; --panel: #f1eee7; --fg: #1d1f24; --muted: #646a76; --line: #dcd7cc; --accent: #b8681e;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; color-scheme: light }
+@media (prefers-color-scheme: dark) { :root { --bg: #16181d; --panel: #1c1f26; --fg: #e3e6ec; --muted: #8d94a3; --line: #323744; --accent: #e8a15c; color-scheme: dark } }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15.5px/1.6 var(--sans) }
+.bar { border-bottom: 1px solid var(--line); padding: 12px max(16px, env(safe-area-inset-left, 0px)) }
+.bar a { color: var(--fg); text-decoration: none; font-weight: 600; display: inline-flex; gap: 8px; align-items: center }
+.bar img { width: 22px; height: 22px }
+.wrap { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 48px; max-width: 1120px; margin: 0 auto; padding-block: 32px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+nav { position: sticky; top: 24px; align-self: start; font-size: 13.5px; max-height: calc(100vh - 48px); overflow: auto }
+nav h4 { font: 600 11px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 18px 0 8px }
+nav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px }
+nav a { color: var(--fg); text-decoration: none }
+nav a:hover, nav a:focus-visible { color: var(--accent) }
+main { min-width: 0; max-width: 760px }
+header h1 { font: 600 34px/1.15 var(--sans); margin: 0 0 8px; text-wrap: balance }
+header p { margin: 0 0 8px; color: var(--muted) }
+.proto { font-family: var(--mono); font-size: 13px; color: var(--accent) }
+section > h1 { font: 600 26px/1.2 var(--sans); margin: 48px 0 8px }
+h2 { font: 600 20px/1.3 var(--sans); margin: 36px 0 8px }
+h3 { font: 600 16px/1.35 var(--mono); margin: 26px 0 6px }
+p, li { max-width: 68ch }
+a { color: var(--accent) }
+code { font: 13.5px var(--mono); background: var(--panel); padding: 1px 5px; border-radius: 4px }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.5 }
+pre code { background: none; padding: 0; font-size: inherit }
+.tbl { overflow-x: auto; margin: 12px 0 }
+table { border-collapse: collapse; font-size: 14px; min-width: 100% }
+th, td { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line) }
+th { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: .04em; text-transform: uppercase }
+blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 6px 6px 0 }
+blockquote p { margin: 0 }
+hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
+@media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr); gap: 16px } nav { position: static; max-height: none } }
+</style>
+</head>
+<body>
+<div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
+<div class="wrap">
+<nav aria-label="Contents">
+  <h4>Contents</h4><ul><li><a href="#how-it-works">How it works</a></li><li><a href="#adding-an-account">Adding an account</a></li><li><a href="#choosing-the-account-for-a-chat">Choosing the account for a chat</a></li><li><a href="#usage-per-account">Usage per account</a></li><li><a href="#caps-keep-part-of-a-plan">Caps: keep part of a plan</a></li><li><a href="#switching-at-a-usage-limit">Switching at a usage limit</a></li><li><a href="#skills-on-every-account">Skills on every account</a></li><li><a href="#compared-with-switching-by-hand">Compared with switching by hand</a></li></ul>
+  <h4>More</h4><ul><li><a href="/docs/reviews/">Reviews and Jira</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
+</nav>
+<main>
+  <header>
+    <h1>Multiple Claude accounts</h1>
+    <p>Several Claude Code accounts side by side, out of the box: usage per account, caps, and automatic switching at a usage limit.</p>
+  </header>
+  <section id="accounts"><p>awak runs Claude Code on several Claude accounts side by side, out of the
+box: a work plan and a personal one, or a few Max plans for a team of agents.
+It is a multi-account switcher for Claude Code that does the switching for
+you: each chat or crew job runs on an account, you see how much of each
+account's 5-hour and weekly limits is used, and when one account runs out (or
+reaches the cap you set), its chats move to the account with the most plan
+left and carry on, conversation and all.</p>
+<p>No API keys are involved: every account is a normal Claude login (Pro or
+Max), and awak never picks up an <code>ANTHROPIC_API_KEY</code> from your shell by
+accident.</p>
+<h2 id="how-it-works">How it works</h2>
+<p>Claude Code keeps its login, settings and conversations in one config
+folder, <code>~/.claude</code>, or the folder named by <code>CLAUDE_CONFIG_DIR</code>. awak gives
+each account its own folder (for example <code>~/.claude-work</code>) and starts each
+chat's Claude with that account's <code>CLAUDE_CONFIG_DIR</code>. So several accounts
+are signed in at the same time, each chat on its own, with no logging out and
+in.</p>
+<h2 id="adding-an-account">Adding an account</h2>
+<ol>
+<li><strong>Settings → Accounts → + Add account</strong>: a name (e.g. "Work") and a config
+   folder (e.g. <code>~/.claude-work</code>; a new folder is fine). Save.</li>
+<li><strong>Sign in</strong>: opens Claude for that account in a terminal (in awak, or your
+   system's Terminal when tmux is not installed). Claude asks you to sign in
+   on its first start; follow the link, paste the code back.</li>
+<li>Settings then shows the account as signed in, with its email.</li>
+</ol>
+<p>The Default account is your usual <code>~/.claude</code> login.</p>
+<h2 id="choosing-the-account-for-a-chat">Choosing the account for a chat</h2>
+<ul>
+<li><strong>Every chat's header</strong> has an account menu showing each account and how
+  much of its 5-hour window is used ("Work · 62% of 5 h"). Pick another to
+  move the chat; its conversation moves with it, so Claude carries on where
+  it was.</li>
+<li><strong>Auto</strong> picks the account with the most plan left when work starts.</li>
+<li><strong>New work and crew</strong> (Settings → Accounts) is the account new chats and
+  crew members start on: one account, or Auto.</li>
+<li><strong>Reviews</strong> can have their own account, e.g. the one where your Slack or
+  Teams connector is set up.</li>
+<li>Each <strong>crew member</strong> can have an account of their own (their About tab).</li>
+</ul>
+<h2 id="usage-per-account">Usage per account</h2>
+<ul>
+<li><strong>The sidebar</strong> shows each account's 5-hour window and its week, with when
+  each resets, so you can see at a glance which account has room.</li>
+<li><strong>The Usage page</strong> shows tokens and their price at API rates per account,
+  so you see how each plan is used.</li>
+<li>Settings → Accounts lists both windows for every account.</li>
+</ul>
+<h2 id="caps-keep-part-of-a-plan">Caps: keep part of a plan</h2>
+<p>Each account can have two caps, in percent:</p>
+<ul>
+<li><strong>5-hour cap</strong>: use up to this much of its 5-hour window.</li>
+<li><strong>Week cap</strong>: use up to this much of its week.</li>
+</ul>
+<p>Past either cap the account gets no new work, and its chats move to the
+account with the most room (compacting first, so the new account starts from
+a summary). Caps are a buffer, or a way to keep part of a plan for yourself
+or for scheduled jobs. An account whose week is used up is never picked,
+even with a fresh 5-hour window.</p>
+<h2 id="switching-at-a-usage-limit">Switching at a usage limit</h2>
+<p>With <strong>Switch account at a usage limit</strong> on (Settings → Accounts), a chat
+whose account hits its limit moves to the account with the most plan left
+and goes on with the same conversation. If every account is at its limit,
+it says so and waits for a reset. Chats that need a connector (Slack, Jira)
+prefer the accounts where it is connected.</p>
+<h2 id="skills-on-every-account">Skills on every account</h2>
+<p>A skill saved "for all projects" (Knowledge → Skills) is kept once and
+linked into every account's skills folder, so a chat keeps its skills when
+it moves to another account. Skills from plugins show which accounts have
+them.</p>
+<h2 id="compared-with-switching-by-hand">Compared with switching by hand</h2>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th></th>
+<th>By hand (<code>/login</code>, swapping config folders)</th>
+<th>awak</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Several accounts signed in at once</td>
+<td>no, one at a time</td>
+<td>yes, each with its own config folder</td>
+</tr>
+<tr>
+<td>Which account has room</td>
+<td>check each one</td>
+<td>sidebar: 5-hour and week, per account</td>
+</tr>
+<tr>
+<td>When an account runs out</td>
+<td>stop, log in to another, start over</td>
+<td>the chat moves and carries on</td>
+</tr>
+<tr>
+<td>Keep part of a plan</td>
+<td>discipline</td>
+<td>5-hour and week caps</td>
+</tr>
+<tr>
+<td>Usage per account</td>
+<td>not shown</td>
+<td>tokens and API-price estimate per account</td>
+</tr>
+</tbody>
+</table></div></section>
+</main>
+</div>
+</body>
+</html>

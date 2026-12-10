@@ -1,0 +1,92 @@
+# Multiple Claude accounts
+
+awak runs Claude Code on several Claude accounts side by side, out of the
+box: a work plan and a personal one, or a few Max plans for a team of agents.
+It is a multi-account switcher for Claude Code that does the switching for
+you: each chat or crew job runs on an account, you see how much of each
+account's 5-hour and weekly limits is used, and when one account runs out (or
+reaches the cap you set), its chats move to the account with the most plan
+left and carry on, conversation and all.
+
+No API keys are involved: every account is a normal Claude login (Pro or
+Max), and awak never picks up an `ANTHROPIC_API_KEY` from your shell by
+accident.
+
+## How it works
+
+Claude Code keeps its login, settings and conversations in one config
+folder, `~/.claude`, or the folder named by `CLAUDE_CONFIG_DIR`. awak gives
+each account its own folder (for example `~/.claude-work`) and starts each
+chat's Claude with that account's `CLAUDE_CONFIG_DIR`. So several accounts
+are signed in at the same time, each chat on its own, with no logging out and
+in.
+
+## Adding an account
+
+1. **Settings → Accounts → + Add account**: a name (e.g. "Work") and a config
+   folder (e.g. `~/.claude-work`; a new folder is fine). Save.
+2. **Sign in**: opens Claude for that account in a terminal (in awak, or your
+   system's Terminal when tmux is not installed). Claude asks you to sign in
+   on its first start; follow the link, paste the code back.
+3. Settings then shows the account as signed in, with its email.
+
+The Default account is your usual `~/.claude` login.
+
+## Choosing the account for a chat
+
+- **Every chat's header** has an account menu showing each account and how
+  much of its 5-hour window is used ("Work · 62% of 5 h"). Pick another to
+  move the chat; its conversation moves with it, so Claude carries on where
+  it was.
+- **Auto** picks the account with the most plan left when work starts.
+- **New work and crew** (Settings → Accounts) is the account new chats and
+  crew members start on: one account, or Auto.
+- **Reviews** can have their own account, e.g. the one where your Slack or
+  Teams connector is set up.
+- Each **crew member** can have an account of their own (their About tab).
+
+## Usage per account
+
+- **The sidebar** shows each account's 5-hour window and its week, with when
+  each resets, so you can see at a glance which account has room.
+- **The Usage page** shows tokens and their price at API rates per account,
+  so you see how each plan is used.
+- Settings → Accounts lists both windows for every account.
+
+## Caps: keep part of a plan
+
+Each account can have two caps, in percent:
+
+- **5-hour cap**: use up to this much of its 5-hour window.
+- **Week cap**: use up to this much of its week.
+
+Past either cap the account gets no new work, and its chats move to the
+account with the most room (compacting first, so the new account starts from
+a summary). Caps are a buffer, or a way to keep part of a plan for yourself
+or for scheduled jobs. An account whose week is used up is never picked,
+even with a fresh 5-hour window.
+
+## Switching at a usage limit
+
+With **Switch account at a usage limit** on (Settings → Accounts), a chat
+whose account hits its limit moves to the account with the most plan left
+and goes on with the same conversation. If every account is at its limit,
+it says so and waits for a reset. Chats that need a connector (Slack, Jira)
+prefer the accounts where it is connected.
+
+## Skills on every account
+
+A skill saved "for all projects" (Knowledge → Skills) is kept once and
+linked into every account's skills folder, so a chat keeps its skills when
+it moves to another account. Skills from plugins show which accounts have
+them.
+
+## Compared with switching by hand
+
+| | By hand (`/login`, swapping config folders) | awak |
+|---|---|---|
+| Several accounts signed in at once | no, one at a time | yes, each with its own config folder |
+| Which account has room | check each one | sidebar: 5-hour and week, per account |
+| When an account runs out | stop, log in to another, start over | the chat moves and carries on |
+| Keep part of a plan | discipline | 5-hour and week caps |
+| Usage per account | not shown | tokens and API-price estimate per account |

@@ -33,6 +33,15 @@ built, every check must pass: clippy (warnings fail), the Rust tests, the
 browser tests, cargo-deny, bun audit, Trivy, Gitleaks, Semgrep and CodeQL
 (`.github/workflows/security.yml`, also weekly).
 
+**Multiple Claude accounts, out of the box.** Sign in to several Claude
+accounts at once (Pro or Max logins, each with its own `CLAUDE_CONFIG_DIR`)
+and give each chat or crew job one: an account switcher on every chat, each
+account's 5-hour and weekly usage in the sidebar, a 5-hour cap and a week cap
+per account, and chats that move to the account with the most plan left when
+one hits its usage limit, conversation and all. See
+[docs/multiple-accounts.md](docs/multiple-accounts.md) or
+[awak.sh/docs/accounts](https://awak.sh/docs/accounts/).
+
 One binary: `awak` opens the window; `awak install` adds it to
 Applications or the app menu; `awak <command>` talks to the running
 app through its control socket.

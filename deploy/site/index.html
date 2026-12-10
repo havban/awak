@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>awak · a desktop app for running Claude Code agents</title>
-<meta name="description" content="awak is a native desktop app for macOS and Linux that runs a crew of Claude Code agents: jobs, code reviews, Slack and Teams replies, with status, notifications, permission prompts, token usage and a CLI so agents can work together.">
+<meta name="description" content="awak is a native desktop app for macOS and Linux that runs a crew of Claude Code agents on one or several Claude accounts (a multi-account switcher with usage caps and automatic switching at usage limits): jobs, code reviews, Slack and Teams replies, with status, notifications, permission prompts, token usage and a CLI so agents can work together.">
+<link rel="canonical" href="https://awak.sh/">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"awak","url":"https://awak.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://www.gnu.org/licenses/gpl-3.0.html","codeRepository":"https://github.com/havban/awak","description":"A native desktop app that runs a crew of Claude Code agents.","featureList":["Multiple Claude accounts signed in at once (one CLAUDE_CONFIG_DIR each), with an account switcher on every chat","5-hour and weekly usage per account, and a 5-hour cap and a week cap per account","Automatic switch to the account with the most plan left at a usage limit, the conversation carried over","Crew of agents with jobs on a board","Code reviews that approve once findings are fixed","Slack and Teams replies","Skills made from chats","Plugins","Web app for phones and tablets","Watches and goals checked without AI tokens"]}</script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta property="og:title" content="awak">
 <meta property="og:description" content="Run a crew of Claude Code agents from one native window.">
@@ -120,6 +122,7 @@
       <a href="#agents">Agents together</a>
       <a href="#cli">CLI</a>
       <a href="#install">Install</a>
+      <a href="/docs/accounts/">Accounts</a>
       <a href="/docs/plugins/">Plugins</a>
       <a href="https://github.com/havban/awak">GitHub</a>
     </nav>
@@ -164,7 +167,7 @@
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Reviews that approve when fixed</h3><p>Paste a pull request link. Its review runs once; with nothing blocking it approves, otherwise awak watches the review comments and approves when the author has resolved them all.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Outputs and your prompts</h3><p>Tabs on a chat's right edge: the pull requests, tickets, builds and files it made, and every prompt you sent, to find one and jump back to it.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Queue, edit, send now</h3><p>Type while an agent works: messages queue, marked as waiting, with Claude or read. Edit one before it is read, or hand it over at once. Nothing queued is lost on a crash or restart.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Several Claude accounts</h3><p>Give each chat or job an account. When one hits its usage limit, the chat can move to the account with the most plan left and carry on.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Multiple Claude accounts</h3><p>Several Claude Code accounts signed in at once, out of the box: an account switcher on every chat, each account's 5-hour and weekly usage in the sidebar, caps per account, and chats that move to the account with the most plan left when one hits its usage limit. <a href="/docs/accounts/">How it works</a>.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Jira, if you use it</h3><p>Name a Jira project and each crew job finds its ticket or makes one; the day's code reviews can go into a ticket of their own. awak holds no Jira credentials: Claude uses the access it has.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>On your phone</h3><p>The desktop app (Settings → General) or <code>awak serve</code> on a server runs the same app as a web page for your phone, tablet or other computers, with notifications and an Android app.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
@@ -291,6 +294,7 @@ xattr -d com.apple.quarantine awak-__VERSION__-macos
     <span>An independent app that runs Claude Code. Not affiliated with Anthropic.</span>
     <span><a href="https://github.com/havban/awak">Source on GitHub</a> · <a href="https://github.com/havban/awak/blob/main/LICENSE">GPL-3.0-or-later</a> (plugin library MIT)</span>
     <span><a href="/privacy.html">Extension privacy</a></span>
+    <span><a href="/docs/accounts/">Multiple Claude accounts</a></span>
     <span><a href="/docs/reviews/">Reviews and Jira</a></span>
     <span><a href="/docs/plugins/">Writing plugins</a></span>
     <span>Hosted on <a href="https://ployin.dev">Ployin</a></span>

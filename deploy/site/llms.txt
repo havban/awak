@@ -1,0 +1,18 @@
+# awak
+
+> awak is a free, open-source (GPL-3.0) native desktop app for macOS and Linux that runs a crew of Claude Code agents from one window, with a web app for phones and tablets. https://github.com/havban/awak
+
+## Multiple Claude accounts (multi-account switcher)
+
+- Several Claude accounts (Pro or Max logins, no API keys) are signed in at once: each account has its own Claude Code config folder (CLAUDE_CONFIG_DIR), set up in Settings → Accounts.
+- Every chat has an account menu: switch a chat to another account and its conversation moves with it. "Auto" starts new work on the account with the most plan left.
+- The sidebar shows each account's 5-hour and weekly usage and when each resets; the Usage page shows tokens and their API-price estimate per account.
+- Each account can have a 5-hour cap and a week cap (percent). Past either, it gets no new work and its chats move to the account with the most room.
+- At a usage limit, a chat moves to the account with the most plan left and carries on (Settings: Switch account at a usage limit).
+- Details: https://awak.sh/docs/accounts/
+
+## Other features
+
+- Crew of agents with jobs on boards; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
+- Install: curl -fsSL https://awak.sh/install.sh | sh
+- Docs: https://awak.sh/docs/accounts/, https://awak.sh/docs/reviews/, https://awak.sh/docs/plugins/
