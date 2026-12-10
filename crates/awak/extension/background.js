@@ -345,12 +345,32 @@ async function withDebugger(tabId, fn) {
     attached = { tabId, timer: 0 }
   }
   clearTimeout(attached.timer)
-  attached.timer = setTimeout(() => {
-    chrome.debugger.detach(target).catch(() => {})
-    attached = null
-  }, IDLE)
-  const send = (method, params = {}) => chrome.debugger.sendCommand(target, method, params)
-  return await fn(send)
+  // A command Chrome does not answer fails in 10 s (it held a click for the
+  // whole idle time, 90 s), and the debugger lets go, so the next step
+  // starts fresh; the caller's fallback then runs at once.
+  const send = (method, params = {}) => {
+    let t
+    const late = new Promise((_, no) => {
+      t = setTimeout(() => {
+        chrome.debugger.detach(target).catch(() => {})
+        if (attached && attached.tabId === tabId) attached = null
+        no(new Error(`${method} did not answer in 10 s`))
+      }, 10000)
+    })
+    return Promise.race([chrome.debugger.sendCommand(target, method, params), late]).finally(() => clearTimeout(t))
+  }
+  try {
+    return await fn(send)
+  } finally {
+    // Let go IDLE after the step ends (not after it starts).
+    if (attached && attached.tabId === tabId) {
+      clearTimeout(attached.timer)
+      attached.timer = setTimeout(() => {
+        chrome.debugger.detach(target).catch(() => {})
+        attached = null
+      }, IDLE)
+    }
+  }
 }
 
 // A real click at the middle of an element found by its accessible name.
@@ -547,10 +567,10 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
         at = m.index + m[0].length
         if (m[1]) {
           const name = m[1].trim()
-          const mri = who.get(name.toLowerCase())
-          if (mri) {
+          const hit = who.get(name.toLowerCase())
+          if (hit) {
             const id = String(mentions.length)
-            mentions.push({ '@type': 'http://schema.skype.com/Mention', itemid: id, mri, mentionType: 'person', displayName: name })
+            mentions.push({ '@type': 'http://schema.skype.com/Mention', itemid: id, mri: hit.mri, mentionType: hit.type, displayName: name })
             out += `<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="${id}">${esc(name)}</span>`
           } else {
             missing.push(name)
@@ -568,14 +588,24 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
     }
     return { content: body.split('\n').map((l) => `<p>${one(l) || '&nbsp;'}</p>`).join(''), mentions, missing }
   }
-  // Who is in the conversation, by name: the people who wrote in it (and
-  // in its channel, and in the activity feed), with their Teams ids.
+  // Who can be mentioned, by name: the people who wrote in the
+  // conversation (and in its channel, and in the activity feed), with their
+  // Teams ids; and the channel and its team, by their names (or
+  // "channel" and "team").
   const people = async (base, headers) => {
     const who = new Map()
     const add = (name, mri) => {
-      if (name && mri && /^8:/.test(mri) && !who.has(name.toLowerCase())) who.set(name.toLowerCase(), mri)
+      if (name && mri && /^8:/.test(mri) && !who.has(name.toLowerCase())) who.set(name.toLowerCase(), { mri, type: 'person' })
     }
     const [conv] = conversation.split(';messageid=')
+    if (/@thread\.(tacv2|skype)$/.test(conv)) {
+      const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(conv)}?view=msnp24Equivalent`, { credentials: 'include', headers }).catch(() => null)
+      const j = r && r.ok ? await r.json().catch(() => null) : null
+      const tp = (j && j.threadProperties) || {}
+      const channel = tp.topicThreadTopic || tp.topic || 'General'
+      for (const n of [channel, 'channel']) if (!who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: conv, type: 'channel' })
+      if (tp.spaceId) for (const n of [tp.spaceThreadTopic, 'team']) if (n && !who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: tp.spaceId, type: 'team' })
+    }
     for (const c of [conversation, conv, '48:notifications']) {
       const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(c)}/messages?view=msnp24Equivalent&pageSize=200`, { credentials: 'include', headers }).catch(() => null)
       const j = r && r.ok ? await r.json().catch(() => null) : null
