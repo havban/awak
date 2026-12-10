@@ -420,6 +420,19 @@ impl ChatLog {
             self.routine = Some(vec![ev.clone()]);
             return;
         }
+        // About a message from before the check (one still waiting, not the
+        // check's own): it is the chat's. Claude taking it in this turn makes
+        // the turn more than the check's, so it shows after all.
+        if self.routine.is_some()
+            && matches!(kind, "awak_taken" | "awak_sent" | "awak_unqueued")
+            && ev["uuid"].as_str().is_some_and(|u| self.pending.iter().any(|(p, _)| p == u))
+        {
+            if kind == "awak_taken" {
+                self.flush_routine();
+            }
+            self.apply(ev);
+            return;
+        }
         if let Some(held) = self.routine.as_mut() {
             if kind == "awak_user" {
                 // Someone wrote meanwhile: the check's turn shows after all.
@@ -716,6 +729,26 @@ impl ChatLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// awak's note just before a watch's check: Claude took it in the check's
+    /// turn. It is read (not left waiting), and the turn, which answered it
+    /// too, shows in the chat.
+    #[test]
+    fn a_note_taken_in_a_checks_turn_is_read() {
+        let j = |v: serde_json::Value| v;
+        let evs = [
+            j(serde_json::json!({"seq": 1, "type": "awak_user", "from": "awak", "text": "[from awak] The crew's shared memory changed", "uuid": "note", "held": false})),
+            j(serde_json::json!({"seq": 2, "type": "awak_user", "from": "awak watch", "text": "[from awak watch] Teams Activity: nothing new", "uuid": "check", "held": true})),
+            j(serde_json::json!({"seq": 3, "type": "awak_taken", "uuid": "note"})),
+            j(serde_json::json!({"seq": 4, "type": "awak_sent", "uuid": "check"})),
+            j(serde_json::json!({"seq": 5, "type": "awak_taken", "uuid": "check"})),
+            j(serde_json::json!({"seq": 6, "type": "assistant", "message": {"content": [{"type": "text", "text": "Read TEAM.md again; following it."}]}})),
+            j(serde_json::json!({"seq": 7, "type": "result", "subtype": "success", "result": "Read TEAM.md again; following it."})),
+        ];
+        let log = ChatLog::from_events(&evs);
+        assert!(log.pending.is_empty(), "nothing left waiting: {:?}", log.pending.iter().map(|p| &p.0).collect::<Vec<_>>());
+        assert!(log.items.iter().any(|i| matches!(i, Item::Text { raw, .. } if raw.contains("TEAM.md"))), "the reply shows");
+    }
 
     /// A routine check's quiet turn stays out of the chat and goes to the
     /// Routine panel; one that found something shows as usual; one that
