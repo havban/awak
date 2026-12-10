@@ -813,6 +813,27 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
     Ok(())
 }
 
+/// A Remote Control chat shown as working whose turn is over by its
+/// conversation's file: it ended without the Stop hook (Claude runs none
+/// for an interrupted turn or an API error), so it is idle. Only after a few
+/// quiet minutes, so a turn under way is never cut short.
+pub fn unstick(app: &Shared, w: Workspace) -> Workspace {
+    let quiet = Utc::now() - w.updated_at > chrono::TimeDelta::minutes(3);
+    if w.kind != Kind::Terminal || !w.chat_view || w.status != Status::Working || w.waiting_for.is_some() || !quiet || w.pending.iter().any(|q| q["terminal"] == true) {
+        return w;
+    }
+    if !crate::follow::turn_over(app, &w) {
+        return w;
+    }
+    tracing::info!("{}: shown as working, but its turn is over: idle", w.name);
+    crate::term::clear_asking(&w.id);
+    app.update(&w.id, |x| {
+        x.status = Status::Idle;
+        x.activity.clear();
+    })
+    .unwrap_or(w)
+}
+
 /// A terminal workspace's turn ended (its Stop hook): the reply recorded
 /// as the turn's end, the workspace idle, and its notification.
 fn end_turn(app: &Shared, w: &Workspace, text: String) {

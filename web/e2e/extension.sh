@@ -1,9 +1,9 @@
 #!/bin/bash
-# Runs e2e/extension.ts: a real `awak serve` (target/deploy/awak) on a
+# Runs e2e/extension.ts: a real `awak serve` (target/deploy/awak, or AWAK_BIN) on a
 # throwaway data folder, and Chromium with the extension loaded.
 set -e
 cd "$(dirname "$0")/../.."
-bin=$PWD/target/deploy/awak
+bin=${AWAK_BIN:-$PWD/target/deploy/awak}
 # Short: the socket path must fit in SUN_LEN.
 data=$(mktemp -d /tmp/awx.XXXX)
 trap 'kill $pid 2>/dev/null; rm -rf "$data"' EXIT

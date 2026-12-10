@@ -57,6 +57,44 @@ fn transcript(app: &Shared, w: &Workspace) -> Option<PathBuf> {
     std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())
 }
 
+/// Whether a conversation's last turn is over, from its file's end: Claude's
+/// last reply finished (end_turn and the like) or was an API error, or the
+/// user interrupted it. A reply asking for a tool, or a message it has not
+/// answered yet, is a turn under way.
+pub fn turn_over_in(tail: &str) -> bool {
+    for v in tail.lines().rev().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        match v["type"].as_str() {
+            Some("assistant") => {
+                return v["isApiErrorMessage"] == true || matches!(v["message"]["stop_reason"].as_str(), Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal"));
+            }
+            Some("user") => return v["message"]["content"].to_string().contains("[Request interrupted by user"),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the workspace's turn is over, by its conversation's file (which
+/// has not changed for a few minutes either).
+pub fn turn_over(app: &Shared, w: &Workspace) -> bool {
+    let Some(file) = transcript(app, w) else { return false };
+    let quiet = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > std::time::Duration::from_secs(180));
+    if !quiet {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(&file) else { return false };
+    use std::io::{Read, Seek, SeekFrom};
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(512 * 1024)));
+    let mut tail = String::new();
+    let mut bytes = vec![];
+    if f.read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    tail.push_str(&String::from_utf8_lossy(&bytes));
+    turn_over_in(&tail)
+}
+
 /// Records what Claude wrote since the last look. A conversation file seen
 /// for the first time is read from its end: what came before is in the log
 /// already (or belongs to an older conversation).
@@ -190,6 +228,23 @@ pub fn reset(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_is_over_by_its_file() {
+        let line = |v: serde_json::Value| format!("{v}\n");
+        let ask = line(json!({"type": "user", "message": {"role": "user", "content": "check slack"}}));
+        let tool = line(json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "name": "Bash"}]}}));
+        let done = line(json!({"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Nothing new."}]}}));
+        let error = line(json!({"type": "assistant", "isApiErrorMessage": true, "message": {"stop_reason": null, "content": [{"type": "text", "text": "API Error: Connection error."}]}}));
+        let stopped = line(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}));
+        let other = line(json!({"type": "system", "subtype": "turn_duration"}));
+        assert!(!turn_over_in(&ask), "a message not answered yet");
+        assert!(!turn_over_in(&format!("{ask}{tool}")), "a tool under way");
+        assert!(turn_over_in(&format!("{ask}{tool}{done}{other}")), "finished");
+        assert!(turn_over_in(&format!("{ask}{error}")), "an API error");
+        assert!(turn_over_in(&format!("{ask}{tool}{stopped}")), "interrupted");
+        assert!(!turn_over_in(&format!("{done}{ask}")), "a new message after it");
+    }
 
     /// A Remote Control session from before the chat view: its replies are
     /// filled in under the prompts they answered, once.

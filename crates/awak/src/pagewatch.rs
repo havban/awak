@@ -413,7 +413,7 @@ async fn judge(app: &Shared, w: &PageWatch, read: anyhow::Result<String>, teams:
     // Told when the chat is free; meanwhile what is new waits.
     let mut waiting = w.waiting.clone();
     waiting.extend(fresh);
-    let free = app.get(&w.workspace).is_some_and(|x| {
+    let free = app.get(&w.workspace).map(|x| crate::ops::unstick(app, x)).is_some_and(|x| {
         !x.busy() && x.pending.is_empty() && x.moving_to.is_none() && !app.is_limited(x.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT))
     });
     let tell = free && !waiting.is_empty();

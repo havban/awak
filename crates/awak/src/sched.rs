@@ -38,7 +38,7 @@ fn held(app: &Shared, s: &Schedule) -> Option<&'static str> {
     if !(s.name == crate::review::INBOX_SCHEDULE || s.name == crate::review::SLACK_SCHEDULE || s.name.starts_with(crate::ops::WATCH)) {
         return None;
     }
-    let w = app.get(&s.workspace)?;
+    let w = crate::ops::unstick(app, app.get(&s.workspace)?);
     if w.status == crate::app::Status::Waiting {
         Some("waiting for your answer")
     } else if w.busy() {
