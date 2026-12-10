@@ -746,7 +746,19 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
             let msg = p["message"].as_str().unwrap_or("Claude needs your attention").to_string();
             // Claude's reminder that it sits idle ("Claude is waiting for your
             // input"): nothing is asked, so no notification and no unread mark.
+            // It does say the turn is over: one that ended without its Stop
+            // hook (interrupted, or an API error) no longer shows as working,
+            // which held the chat's checks back for good. Waiting for
+            // something (`awak wait`) stays as it is.
             if p["notification_type"] == "idle_prompt" || msg.contains("waiting for your input") {
+                let stuck = matches!(w.status, Status::Working | Status::Waiting) && w.waiting_for.is_none() && !w.pending.iter().any(|q| q["terminal"] == true);
+                if stuck {
+                    crate::term::clear_asking(&w.id);
+                    app.update(&w.id, |w| {
+                        w.status = Status::Idle;
+                        w.activity.clear();
+                    });
+                }
                 return Ok(());
             }
             let needs = msg.contains("permission") || msg.contains("approv") || msg.contains("question");
