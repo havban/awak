@@ -31,6 +31,12 @@ for f in img/*.png; do
   h=$(sha256sum "$f" | cut -c1-10)
   sed -i "s|/$f\"|/$f?h=$h\"|g" "$OUT/index.html"
 done
+# Page views, counted by GoatCounter (no cookies, no personal data): its
+# script in every page's head.
+GC='<script data-goatcounter="https://awak.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>'
+find "$OUT" -name '*.html' | while read -r f; do
+  grep -q 'data-goatcounter' "$f" || sed -i "s|</head>|$GC\n</head>|" "$f"
+done
 printf '{"version":"%s","url":"https://awak.sh/v%s"}\n' "$VERSION" "$VERSION" > "$OUT/latest.json"
 echo "built $OUT for v$VERSION"
 [ "${2:-}" = "--no-deploy" ] || "$PLOYIN" deploy "$OUT" --project awak

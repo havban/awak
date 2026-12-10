@@ -314,27 +314,46 @@ impl Gui {
             }
         }
         list = list.push(self.plugin_sidebar());
-        let link = |t: &'static str, on: bool, m: Msg| button(text(t).size(12)).padding([2, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
-        let hint = row![
-            link("Schedules", self.page == Page::Schedules, Msg::ShowSchedules),
-            button(text(if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) }).size(12).color(if self.skill_drafts.is_empty() { FG } else { ORANGE }))
-                .padding([2, 8])
-                .style(btn(if self.page == Page::Skills { "" } else { "ghost" }))
-                .on_press(Msg::ShowSkills),
-            link("Knowledge", self.page == Page::Knowledge, Msg::ShowKnowledge),
-            link("Usage", self.page == Page::Usage, Msg::ShowUsage),
-            link("Settings", self.page == Page::Settings, Msg::ShowSettings),
+        // One even row: each link an equal share of the width. Usage opens
+        // from the usage bars above (they show it already), or here while
+        // there are none.
+        let link = |t: String, on: bool, color: iced::Color, m: Msg| {
+            button(container(text(t).size(12).color(color).wrapping(iced::widget::text::Wrapping::None)).center_x(Length::Fill))
+                .width(Length::Fill)
+                .padding([3, 0])
+                .style(btn(if on { "" } else { "ghost" }))
+                .on_press(m)
+        };
+        let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
+        let mut hint = row![
+            link("Schedules".into(), self.page == Page::Schedules, FG, Msg::ShowSchedules),
+            link(skills, self.page == Page::Skills, if self.skill_drafts.is_empty() { FG } else { ORANGE }, Msg::ShowSkills),
+            link("Knowledge".into(), self.page == Page::Knowledge, FG, Msg::ShowKnowledge),
         ]
         .spacing(2)
-        .align_y(Alignment::Center)
-        .wrap();
+        .align_y(Alignment::Center);
+        let usage_shown = self.usage.is_some() || !self.usages.is_empty();
+        if !usage_shown {
+            hint = hint.push(link("Usage".into(), self.page == Page::Usage, FG, Msg::ShowUsage));
+        }
+        hint = hint.push(link("Settings".into(), self.page == Page::Settings, FG, Msg::ShowSettings));
+        let usage: Element<'_, Msg> = if usage_shown {
+            iced::widget::tooltip(
+                button(self.usage_view()).padding(0).width(Length::Fill).style(btn("ghost")).on_press(Msg::ShowUsage),
+                container(text("Usage: tokens and their API price, per chat and account").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Top,
+            )
+            .into()
+        } else {
+            self.usage_view()
+        };
         container(column![
             header,
             rule::horizontal(1),
             scrollable(list).height(Length::Fill),
             self.update_view(),
             self.web_strip(),
-            self.usage_view(),
+            usage,
             container(hint).padding([6, 12])
         ])
         .width(300)
