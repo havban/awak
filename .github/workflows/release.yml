@@ -159,6 +159,11 @@ jobs:
           (cd dist && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
       - name: Release (notes from the tag's message)
         # In the checkout (gh takes the notes from the tag there; --repo cannot).
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "awak ${GITHUB_REF_NAME#v}" --notes-from-tag --latest
+        # The checkout leaves the tag as a plain pointer to the commit (its
+        # message is the commit's): the annotated tag is fetched first.
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          test "$(git cat-file -t "$GITHUB_REF_NAME")" = tag
+          gh release create "$GITHUB_REF_NAME" dist/* --title "awak ${GITHUB_REF_NAME#v}" --notes-from-tag --latest
         env:
           GH_TOKEN: ${{ github.token }}
