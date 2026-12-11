@@ -1112,7 +1112,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     }
                 }
                 if first {
-                    app.record(id, json!({"type": "awak_init", "model": v["model"], "cwd": v["cwd"],
+                    // Which agent started (none said: Claude), for the chat's line.
+                    app.record(id, json!({"type": "awak_init", "agent": v["agent"], "model": v["model"], "cwd": v["cwd"],
                     "permission_mode": v["permissionMode"]}));
                 }
             }

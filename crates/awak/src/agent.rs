@@ -173,7 +173,7 @@ pub mod ev {
     use serde_json::{Value, json};
 
     pub fn init(session_id: &str, model: &str, cwd: &str, mode: &str) -> Value {
-        json!({"type": "system", "subtype": "init", "session_id": session_id, "model": model, "cwd": cwd, "permissionMode": mode, "mcp_servers": []})
+        json!({"type": "system", "subtype": "init", "agent": "Codex", "session_id": session_id, "model": model, "cwd": cwd, "permissionMode": mode, "mcp_servers": []})
     }
 
     /// The agent started a block: "thinking", or a tool by name.

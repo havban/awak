@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
+  import { accountName, agentOf, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -11,6 +11,16 @@
     // Show the current one again until the server says it changed.
     el.value = ws.account || 'default'
     await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
+  }
+
+  /** The chat's agent: another one starts fresh, told the chat so far. */
+  const agent = $derived(agentOf(ws.account))
+  const mine = $derived(s.accounts.filter((a) => (a.agent ?? 'claude') === agent))
+  async function setAgent(e: Event) {
+    const el = e.target as HTMLSelectElement
+    const to = el.value
+    el.value = agent
+    await run(api('PATCH', `/api/workspaces/${ws.id}`, { agent: to }))
   }
 
   function setMode(e: Event) {
@@ -85,14 +95,14 @@
       <span class="path" title={shortPath(ws.cwd)}>{shortPath(ws.cwd)}</span>
       {#if ws.trusted}<span class="trusted" title="Trusted: awak allows every action here without asking">· trusted</span>{/if}
       <span>· {ws.model || 'default model'}</span>
-      <span>· {accountName(ws.account)}</span>
+      <span>· {accountName(ws.account)}{agent === 'codex' ? ' (Codex)' : ''}</span>
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
   <!-- On a phone these go on a second row, so the title keeps the first. -->
   <div class="ctl">
   <!-- The phone (Claude's Remote Control): start it, or where it stands (green: connected, orange: connecting, grey: off). -->
-  {#if ws.kind === 'chat' && (!ws.oneshot || ws.job)}
+  {#if ws.kind === 'chat' && (!ws.oneshot || ws.job) && agent === 'claude'}
     <button class="small phone" onclick={() => act('phone')} title="Continue on phone: Remote Control in the Claude app. The chat stays here too.">📱 Phone</button>
   {:else if ws.remote_control}
     {@const on = ws.status !== 'stopped' && ws.status !== 'error'}
@@ -101,10 +111,18 @@
       title={st === 'ok' ? 'Connected: open it in the Claude app or at claude.ai/code' : st === 'wait' ? 'Connecting: Claude is starting Remote Control' : 'Not running: it starts again with your next message'}><i class="rcdot"></i>📱 Remote Control</a>
   {/if}
   {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
-  {#if (ws.kind === 'chat' || ws.chat_view) && s.accounts.length > 1}
+  {#if ws.kind === 'chat' && !ws.chat_view}
+    <select class="agent" value={agent} onchange={setAgent} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
+      title={ws.status === 'working' || ws.status === 'waiting' ? 'Change the agent when the chat is idle' : "Agent: another one starts a new conversation, told this chat's recent messages"}
+      aria-label="Agent">
+      <option value="claude">Claude</option>
+      <option value="codex">Codex</option>
+    </select>
+  {/if}
+  {#if (ws.kind === 'chat' || ws.chat_view) && mine.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
       title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Claude account (the conversation moves with it)'}>
-      {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
+      {#each mine as a}<option value={a.id}>{a.name}</option>{/each}
     </select>
   {/if}
   <select value={ws.permission_mode} onchange={setMode} title="Permission mode">

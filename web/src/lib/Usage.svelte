@@ -11,7 +11,7 @@
     range?: { from: string; to: string } | null
     days_from?: string | null
     estimated_until?: string | null
-    accounts?: { id: string; name: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number }[]
+    accounts?: { id: string; name: string; agent?: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number; short?: string; long?: string; has_short?: boolean }[]
     accounts_since?: string | null
     compare: { since: string | null; cli_usd: number; awak_usd: number }
     saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
@@ -137,7 +137,7 @@
           <h3>Accounts</h3>
           <p class="muted small">{r.accounts_since ? `Tokens and their API price per account since ${new Date(r.accounts_since).toLocaleDateString([], { day: 'numeric', month: 'short' })}, counted on the account that ran each turn` : 'Counted per account from the next turn on'}; then its 5-hour and weekly windows now.</p>
           {#each r.accounts as a (a.id)}
-            <div class="line row"><span class="grow">{a.name}</span><span class="muted small">5 h {Math.round(a.five_hour * 100)}%{a.cap < 1 ? ` (cap ${Math.round(a.cap * 100)}%)` : ''} · week {Math.round(a.week * 100)}%</span><span class="num">{kTokens(a.tokens)}</span><span class="num">{usd(a.usd)}</span></div>
+            <div class="line row"><span class="grow">{a.name}</span><span class="muted small">{#if a.agent === 'codex' && a.has_short === false}{a.long ?? 'week'} {Math.round(a.week * 100)}%{:else}{a.short ?? '5 h'} {Math.round(a.five_hour * 100)}%{a.cap < 1 ? ` (cap ${Math.round(a.cap * 100)}%)` : ''} · {a.long ?? 'week'} {Math.round(a.week * 100)}%{/if}</span><span class="num">{kTokens(a.tokens)}</span><span class="num">{usd(a.usd)}</span></div>
           {/each}
         </section>
       {/if}

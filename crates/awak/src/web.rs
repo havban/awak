@@ -571,8 +571,10 @@ struct Patch {
     name: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
-    /// Another Claude account: an id, "default" or "auto".
+    /// Another account (of the chat's agent): an id, "default" or "auto".
     account: Option<String>,
+    /// Another agent ("claude", "codex"): it starts fresh with a brief.
+    agent: Option<String>,
     /// Forget an "Always allow … here" rule.
     remove_rule: Option<String>,
 }
@@ -584,6 +586,10 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
     }
     if let Some(m) = p.model {
         ops::set_model(&web.app, &w.id, &m);
+    }
+    if let Some(a) = p.agent {
+        let agent = crate::agent::Agent::parse(&a).ok_or_else(|| bad(format!("unknown agent {a}")))?;
+        ops::set_agent(&web.app, &w.id, agent).map_err(bad)?;
     }
     if let Some(a) = p.account {
         ops::set_account(&web.app, &w.id, &a).map_err(bad)?;
@@ -1513,6 +1519,18 @@ async fn account_status(State(web): State<Web>, Path(id): Path<String>) -> Res<J
 }
 
 async fn account_login(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    // Codex: a device code. The link and code go back to the page; the
+    // sign-in finishes in the background once the user enters it.
+    if web.app.agent_of(Some(&id)) == crate::agent::Agent::Codex {
+        let login = crate::codex::login_start(&web.app, &id).await.map_err(bad)?;
+        let (app, id) = (web.app.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::codex::login_wait(&app, &id).await {
+                tracing::info!("codex sign-in for {id}: {e}");
+            }
+        });
+        return Ok(Json(json!({"codex": login})));
+    }
     let w = ops::account_login(&web.app, &id).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }

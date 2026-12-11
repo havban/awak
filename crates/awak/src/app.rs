@@ -219,9 +219,30 @@ impl Usage {
         window_name(self.short_mins.unwrap_or(300))
     }
 
+    /// The short window's tag, e.g. "5 h".
+    pub fn short_tag(&self) -> String {
+        window_tag(self.short_mins.unwrap_or(300))
+    }
+
+    /// The long window's tag, e.g. "week" or "30 days".
+    pub fn long_tag(&self) -> String {
+        window_tag(self.long_mins.unwrap_or(7 * 24 * 60))
+    }
+
     /// The long window's name, e.g. "week" or "30-day window".
     pub fn long_name(&self) -> String {
         window_name(self.long_mins.unwrap_or(7 * 24 * 60))
+    }
+}
+
+/// A plan window, short, by its length: "5 h", "week", "30 days".
+pub fn window_tag(mins: u32) -> String {
+    match mins {
+        10_080 => "week".into(),
+        1440 => "day".into(),
+        m if m >= 1440 && m % 1440 == 0 => format!("{} days", m / 1440),
+        m if m >= 60 && m % 60 == 0 => format!("{} h", m / 60),
+        m => format!("{m} min"),
     }
 }
 
