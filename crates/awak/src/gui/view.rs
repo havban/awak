@@ -198,6 +198,15 @@ pub(super) fn scroll_to_item(i: usize) -> iced::Task<Msg> {
     iced::advanced::widget::operate(Find { item: item_id(i), log: iced::widget::Id::new(LOG_ID), content: None, at: None }).discard()
 }
 
+/// awak's own chats under Reviews: the Concierge (the inbox) and the daily
+/// log, not one review's. A review's chat whose review is gone is not one.
+pub(super) fn own_review_chat(w: &Workspace, reviews: &[crate::review::Review]) -> bool {
+    w.review
+        && !w.archived
+        && (w.name == crate::review::LOG_CHAT || w.name == crate::review::INBOX_CHAT)
+        && !reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)
+}
+
 pub(super) fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
     button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
 }
@@ -651,12 +660,10 @@ impl Gui {
     /// with what awak's own looking (no AI) is doing for them.
     fn awak_chats(&self) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(3);
-        // The chat under Reviews that is not one review's: the daily log. A
-        // review's chat whose review is gone (taken off for good) is not
-        // listed here.
-        for w in self.workspaces.iter().filter(|w| {
-            w.review && !w.archived && w.name == crate::review::LOG_CHAT && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)
-        }) {
+        // awak's own chats under Reviews, not one review's: the Concierge (the
+        // inbox) and the daily log. A review's chat whose review is gone
+        // (taken off for good) is not listed here.
+        for w in self.workspaces.iter().filter(|w| own_review_chat(w, &self.reviews)) {
             col = col.push(self.ws_card(w));
             // What awak's own looking (no AI) is doing for it, and Check now.
             if let Some((line, state)) = crate::pagewatch::status_of(&self.watches, &w.id) {

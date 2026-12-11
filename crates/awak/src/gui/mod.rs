@@ -4101,6 +4101,19 @@ mod tests {
         assert!(gui.toasts.is_empty());
     }
 
+    /// Under the Concierge's section: the Concierge and the daily log, never
+    /// a review's chat whose review was removed.
+    #[test]
+    fn the_concierge_stays_in_its_section() {
+        let now = chrono::Utc::now();
+        let ws = |id: &str, name: &str| -> Workspace {
+            serde_json::from_value(json!({"id": id, "name": name, "cwd": "/tmp", "kind": "chat", "permission_mode": "default", "status": "idle", "review": true, "created_at": now, "updated_at": now})).unwrap()
+        };
+        assert!(view::own_review_chat(&ws("i", crate::review::INBOX_CHAT), &[]), "the Concierge");
+        assert!(view::own_review_chat(&ws("l", crate::review::LOG_CHAT), &[]), "the daily log");
+        assert!(!view::own_review_chat(&ws("r", "review-shop#7"), &[]), "an orphaned review chat");
+    }
+
     #[test]
     fn snapshots() {
         let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into()));
