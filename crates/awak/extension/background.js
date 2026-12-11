@@ -484,7 +484,7 @@ function target(link) {
       return ''
     }
   }
-  const names = { channel: u.searchParams.get('channelName') || '', team: u.searchParams.get('teamName') || '' }
+  const names = { channel: u.searchParams.get('channelName') || '', team: u.searchParams.get('teamName') || '', groupId: u.searchParams.get('groupId') || '' }
   // A channel's link: a new post in that channel.
   const ch = u.pathname.match(/\/l\/channel\/([^/]+)(?:\/([^/?]+))?/)
   if (ch) return { kind: 'channel', conversation: decodeURIComponent(ch[1]), names: { ...names, channel: dec(ch[2]) || names.channel } }
@@ -607,7 +607,34 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
   // "channel" and "team").
   // `about`: why a channel or team name may not be found (its details not
   // loaded, and the HTTP status), and the channel's name as Teams has it.
-  const about = { details: '', channel: '', unnamed: false }
+  const about = { details: '', channel: '', unnamed: false, lookup: '', ambiguous: [] }
+  // An access token Teams holds for another service (`aud`, e.g. Microsoft
+  // Graph), from its MSAL cache; '' when none is current. Never leaves the page.
+  const tokenFor = (aud) => {
+    for (const st of [localStorage, sessionStorage]) {
+      for (let i = 0; i < st.length; i++) {
+        const k = st.key(i) || ''
+        if (!/\|accesstoken\|/i.test(k) || !k.toLowerCase().includes(aud)) continue
+        try {
+          const t = JSON.parse(st.getItem(k) || '')
+          if (t && t.secret && !(Number(t.expiresOn) && Number(t.expiresOn) < now + 60)) return t.secret
+        } catch {}
+      }
+    }
+    return ''
+  }
+  // Microsoft Graph with Teams' own sign-in: {j} or {err} ("HTTP 403", ...).
+  const graph = async (path) => {
+    const t = tokenFor('https://graph.microsoft.com')
+    if (!t) return { err: 'no Microsoft Graph sign-in in the Teams page' }
+    const r = await fetch(`https://graph.microsoft.com/v1.0${path}`, { headers: { authorization: `Bearer ${t}`, consistencylevel: 'eventual' } }).catch(() => null)
+    if (!r) return { err: 'no answer' }
+    if (!r.ok) return { err: `HTTP ${r.status}` }
+    const j = await r.json().catch(() => null)
+    return j ? { j } : { err: 'an answer awak could not read' }
+  }
+  // Names typed as @[Name] in the text.
+  const wanted = [...String(text).matchAll(/@\[([^\]\n]+)\]/g)].map((m) => m[1].trim())
   const people = async (base, headers) => {
     const who = new Map()
     const add = (name, mri) => {
@@ -638,6 +665,16 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
         const name = about.channel && !about.unnamed ? about.channel : names.channel
         for (const n of [names.channel, 'channel']) named(n, { mri: conv, type: 'channel', name })
       }
+      // The team, without its details: its thread is its General channel's,
+      // which Graph gives from the link's groupId.
+      const wantsTeam = wanted.some((n) => n.toLowerCase() === 'team' || (names && names.team && n.toLowerCase() === names.team.toLowerCase()))
+      if (wantsTeam && !who.has('team') && names && names.groupId) {
+        const g = await graph(`/teams/${encodeURIComponent(names.groupId)}/primaryChannel?$select=id`)
+        if (g.j && g.j.id) {
+          const name = names.team || 'team'
+          for (const n of [names.team, 'team']) named(n, { mri: g.j.id, type: 'team', name })
+        } else about.lookup = `The team lookup did not work (${g.err || 'no team'})`
+      }
     }
     for (const c of [conversation, conv, '48:notifications']) {
       const r = await fetch(`${base}/v1/users/ME/conversations/${encodeURIComponent(c)}/messages?view=msnp24Equivalent&pageSize=200`, { credentials: 'include', headers }).catch(() => null)
@@ -654,6 +691,20 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
         }
         if (a) add(a.sourceUserImDisplayName, a.sourceUserId)
       }
+    }
+    // People who have not written there lately: looked up in the
+    // organisation's directory by their exact name (one match only).
+    for (const n of wanted.filter((n) => !who.has(n.toLowerCase())).slice(0, 8)) {
+      if (['channel', 'team'].includes(n.toLowerCase())) continue
+      const q = n.replace(/"/g, '')
+      const g = await graph(`/users?$search=${encodeURIComponent(`"displayName:${q}"`)}&$select=id,displayName&$top=10`)
+      if (g.err) {
+        about.lookup = `The directory lookup did not work (${g.err})`
+        break
+      }
+      const hits = ((g.j && g.j.value) || []).filter((u) => String(u.displayName || '').toLowerCase() === n.toLowerCase())
+      if (hits.length === 1) who.set(n.toLowerCase(), { mri: `8:orgid:${hits[0].id}`, type: 'person', name: hits[0].displayName })
+      else if (hits.length > 1) about.ambiguous.push(n)
     }
     return who
   }
@@ -966,7 +1017,7 @@ async function run(job) {
         const named = (r.mentioned || []).length ? ` Mentioned ${r.mentioned.join(', ')}.` : ''
         // Why not: the channel's details not loaded, or its name differs.
         const a = r.about || {}
-        const why = a.details ? ` The channel's details could not be loaded (${a.details}), so only people who wrote there recently, and the channel's name from the link, can be mentioned.` : a.unnamed ? ' Teams gives this channel no name of its own (General, or a name only in its link).' : a.channel ? ` This channel is named "${a.channel}" in Teams.` : ''
+        const why = (a.ambiguous || []).length ? ` More than one person in the directory is named ${a.ambiguous.join(', ')}: use the full name as Teams shows it.` : a.lookup ? ` ${a.lookup}, so only people who wrote there recently can be mentioned.` : a.details ? ` The channel's details could not be loaded (${a.details}), so only people who wrote there recently, and the channel's name from the link, can be mentioned.` : a.unnamed ? ' Teams gives this channel no name of its own (General, or a name only in its link).' : a.channel ? ` This channel is named "${a.channel}" in Teams.` : ''
         const plain = (r.missing || []).length ? ` Not found in that conversation, so written as plain names (no ping): ${r.missing.join(', ')}.${why}` : ''
         return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).${named}${plain}` }
       }
