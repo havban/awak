@@ -68,6 +68,8 @@ const teams = Bun.serve({
         if (path.endsWith('/conversations/19:ci@thread.tacv2')) return Response.json({ id: '19:ci@thread.tacv2', threadProperties: { topic: 'ci-builds', spaceThreadTopic: 'Platform', spaceId: '19:team@thread.tacv2' } })
         // A channel whose details Teams refuses: its name comes from the link.
         if (path.endsWith('/conversations/19:quiet@thread.tacv2')) return new Response('no', { status: 403 })
+        // A channel Teams gives no name of its own.
+        if (path.endsWith('/conversations/19:plain@thread.tacv2')) return Response.json({ id: '19:plain@thread.tacv2', threadProperties: { spaceThreadTopic: 'Platform', spaceId: '19:team@thread.tacv2' } })
         return new Response('not found', { status: 404 })
       }
       if (u.pathname.includes('nodirect')) return new Response('no', { status: 400 })
@@ -226,6 +228,11 @@ const byName = await tool('browser_post', { url: threadLink + '&channelName=ci-b
 const bn = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
 check(bn.length === 1 && bn[0]?.mentionType === 'channel' && bn[0]?.displayName === 'ci-builds' && byName.includes('This channel is named "ci-builds" in Teams.'),
   'browser_post: the link\'s channelName, and the channel\'s real name said: ' + byName.slice(0, 260) + ' ' + JSON.stringify(bn))
+// No name of its own: the link's name is used, and the answer says Teams gave none.
+const plainCh = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aplain%40thread.tacv2/shr-team-x?groupId=g', text: 'Hi @[shr-team-x] and @[Nobody].' })
+const pc = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(pc.length === 1 && pc[0]?.displayName === 'shr-team-x' && plainCh.includes('no name of its own'),
+  'browser_post: a channel with no name of its own, named by its link: ' + plainCh.slice(0, 260) + ' ' + JSON.stringify(pc))
 // A Bearer refused once: read again and tried again, no reload.
 let before = loads
 reject = 1

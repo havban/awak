@@ -607,7 +607,7 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
   // "channel" and "team").
   // `about`: why a channel or team name may not be found (its details not
   // loaded, and the HTTP status), and the channel's name as Teams has it.
-  const about = { details: '', channel: '' }
+  const about = { details: '', channel: '', unnamed: false }
   const people = async (base, headers) => {
     const who = new Map()
     const add = (name, mri) => {
@@ -625,6 +625,7 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
         const tp = j.threadProperties
         const channel = tp.topicThreadTopic || tp.topic || 'General'
         about.channel = channel
+        about.unnamed = !(tp.topicThreadTopic || tp.topic)
         for (const n of [channel, 'channel']) named(n, { mri: conv, type: 'channel', name: channel })
         if (tp.spaceId) {
           for (const n of [tp.spaceThreadTopic, 'team', names && names.team]) named(n, { mri: tp.spaceId, type: 'team', name: tp.spaceThreadTopic || (names && names.team) || 'team' })
@@ -634,7 +635,7 @@ async function chatsvc(op, conversation, text, prefer, cmid, names) {
       }
       // The names in the link, as well (its own name, if the details had none).
       if (names && names.channel) {
-        const name = about.channel && about.channel !== 'General' ? about.channel : names.channel
+        const name = about.channel && !about.unnamed ? about.channel : names.channel
         for (const n of [names.channel, 'channel']) named(n, { mri: conv, type: 'channel', name })
       }
     }
@@ -965,7 +966,7 @@ async function run(job) {
         const named = (r.mentioned || []).length ? ` Mentioned ${r.mentioned.join(', ')}.` : ''
         // Why not: the channel's details not loaded, or its name differs.
         const a = r.about || {}
-        const why = a.details ? ` The channel's details could not be loaded (${a.details}), so only people who wrote there recently, and the channel's name from the link, can be mentioned.` : a.channel ? ` This channel is named "${a.channel}" in Teams.` : ''
+        const why = a.details ? ` The channel's details could not be loaded (${a.details}), so only people who wrote there recently, and the channel's name from the link, can be mentioned.` : a.unnamed ? ' Teams gives this channel no name of its own (General, or a name only in its link).' : a.channel ? ` This channel is named "${a.channel}" in Teams.` : ''
         const plain = (r.missing || []).length ? ` Not found in that conversation, so written as plain names (no ping): ${r.missing.join(', ')}.${why}` : ''
         return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).${named}${plain}` }
       }
