@@ -89,6 +89,16 @@ above.
   (Settings), each turn is also priced on the crew member's own model; the
   difference is the saving. Dollars only: the tokens are the same.
 
+### The project map: before and after
+
+The **Project map** section compares, for each repository awak has mapped,
+the input tokens of an average turn (new input plus what was read from the
+cache) in its chats before the map was first built and since; the day it was
+built counts as since. All time, whatever dates are picked. Chats deleted
+since are left out (the day-by-day counts know a chat by its id only). It is
+a comparison, not an estimate of a saving: what the chats asked about changes
+too. `awak usage` prints the same.
+
 ### What is not counted
 
 - **The Concierge's greeting and quick answers.** They are written by awak and

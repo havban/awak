@@ -27,6 +27,7 @@ mod install;
 mod follow;
 mod ipc;
 mod leak;
+mod map;
 mod ops;
 mod pagewatch;
 mod outputs;
@@ -113,6 +114,16 @@ enum Cmd {
     /// Tokens used (with what they would cost at API prices, to compare)
     /// and what awak saved by checking things without AI.
     Usage,
+    /// A repository's project map (built without AI, kept up to date by
+    /// awak): build it, or ask it what agents ask with awak's MCP tools.
+    /// Works without the app running.
+    Map {
+        /// A folder of the repository (default: this one).
+        #[arg(long, default_value = ".")]
+        folder: PathBuf,
+        #[command(subcommand)]
+        cmd: MapCmd,
+    },
     /// Restore a backup made with `awak backup` (quit awak first).
     Restore { file: String },
     /// List workspaces.
@@ -308,6 +319,30 @@ enum Cmd {
     /// MCP server (stdio) with the `search` tool, started by Claude (internal).
     #[command(hide = true)]
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum MapCmd {
+    /// Build or update the map now, and say what it did.
+    Build,
+    /// Its numbers: files, symbols, imports, size.
+    Stats,
+    /// The brief chats start with.
+    Brief,
+    /// The repository at a glance, or one folder's files.
+    Tree { path: Option<String> },
+    /// Where a name is defined.
+    Find {
+        name: String,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        limit: u64,
+    },
+    /// A file's symbols with their lines.
+    Outline { file: String },
+    /// Who uses a name or a file.
+    Uses { target: String },
 }
 
 #[derive(Subcommand)]
@@ -551,6 +586,7 @@ fn main() -> anyhow::Result<()> {
             println!("{}", web::token(&data_dir())?);
             Ok(())
         }
+        Some(Cmd::Map { folder, cmd }) => map_cli(&folder, cmd),
         Some(Cmd::Backup { to }) => rt.block_on(async {
             // awak running: it makes it; else straight from its files.
             let file = match call(json!({"op": "backup", "to": to})).await {
@@ -878,6 +914,21 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     println!("  {:<36} {:>8} tokens  {:>9}", x["label"].as_str().unwrap_or(""), t, usd(&x["usd"]));
                 }
             }
+            if let Some(m) = r["maps"].as_array().filter(|m| !m.is_empty()) {
+                println!("Project map: input tokens per turn (new + from cache) before the map was built and since:");
+                for x in m {
+                    let change = x["change_pct"].as_f64().map(|c| format!(" ({c:+.0}%)")).unwrap_or_default();
+                    println!(
+                        "  {:<20} {:>8} → {:<8}{change}  {} turns before, {} since {}",
+                        x["name"].as_str().unwrap_or(""),
+                        k(&x["before"]["input_per_turn"]),
+                        k(&x["after"]["input_per_turn"]),
+                        x["before"]["turns"],
+                        x["after"]["turns"],
+                        x["built"].as_str().unwrap_or("")
+                    );
+                }
+            }
             if let Some(j) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
                 println!("Recent jobs:");
                 for x in j.iter().take(10) {
@@ -1100,7 +1151,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } => {
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } | Cmd::Map { .. } => {
             unreachable!()
         }
     }
@@ -1108,11 +1159,24 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
 }
 
 /// `awak mcp`: a minimal MCP server over stdio (JSON-RPC, one message per
-/// line) with one tool, `search`, answered by the running app.
+/// line): `search`, the project map's tools, the background browser's and
+/// plugins' tools, answered by the running app.
 async fn mcp() -> anyhow::Result<()> {
+    mcp_loop(&socket(), me(), tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// The MCP server's loop, over any reader and writer (tests drive it
+/// without a process), asking the app at `sock` for workspace `ws`.
+async fn mcp_loop(
+    sock: &std::path::Path,
+    ws: Option<String>,
+    input: impl tokio::io::AsyncRead + Unpin,
+    mut out: impl tokio::io::AsyncWrite + Unpin,
+) -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = tokio::io::stdout();
+    let mut lines = BufReader::new(input).lines();
+    let call = |req: Value| ipc::call(sock, req);
+    let me = || ws.clone();
     let tool = json!({
         "name": "search",
         "description": "Keyword search over this workspace's folder, the user's knowledge folders and crew memory. \
@@ -1143,6 +1207,8 @@ query with identifiers, error messages, file names or a few distinctive words.",
                         for t in v["tools"].as_array().into_iter().flatten() {
                             if t["name"] == "search" {
                                 tools.push(tool.clone());
+                            } else if let Some(d) = map::tool_defs().into_iter().find(|d| d["name"] == t["name"]) {
+                                tools.push(d);
                             } else {
                                 tools.push(t.clone());
                             }
@@ -1158,6 +1224,13 @@ query with identifiers, error messages, file names or a few distinctive words.",
                 Ok(match r {
                     Ok(v) => json!({"content": [{"type": "text", "text": v.as_str().unwrap_or("")}]}),
                     Err(e) => json!({"content": [{"type": "text", "text": format!("background browser: {e}")}], "isError": true}),
+                })
+            }
+            "tools/call" if req["params"]["name"].as_str().is_some_and(|n| map::TOOLS.contains(&n)) => {
+                let r = call(json!({"op": "map", "workspace": me(), "tool": req["params"]["name"], "arguments": req["params"]["arguments"]})).await;
+                Ok(match r {
+                    Ok(v) => json!({"content": [{"type": "text", "text": v["text"].as_str().unwrap_or("")}]}),
+                    Err(e) => json!({"content": [{"type": "text", "text": format!("project map: {e}")}], "isError": true}),
                 })
             }
             "tools/call" if req["params"]["name"].as_str().is_some_and(|n| n.contains("__")) => {
@@ -1182,6 +1255,34 @@ query with identifiers, error messages, file names or a few distinctive words.",
         };
         out.write_all(format!("{reply}\n").as_bytes()).await?;
         out.flush().await?;
+    }
+    Ok(())
+}
+
+/// `awak map`: the project map from the terminal, straight from its file.
+fn map_cli(folder: &std::path::Path, cmd: MapCmd) -> anyhow::Result<()> {
+    let data = data_dir();
+    let root = map::root_of(folder).ok_or_else(|| anyhow::anyhow!("{}: not a folder awak maps (the home folder is too broad)", folder.display()))?;
+    let cwd = folder.display().to_string();
+    let ask = |tool: &str, args: Value| -> anyhow::Result<()> {
+        println!("{}", map::call(&data, &cwd, tool, &args)?.trim_end());
+        Ok(())
+    };
+    match cmd {
+        MapCmd::Build => println!("{}", serde_json::to_string_pretty(&map::update(&data, &root)?)?),
+        MapCmd::Stats => {
+            map::fresh(&data, &root)?;
+            println!("{}", serde_json::to_string_pretty(&map::stats(&data, &root)?)?);
+        }
+        MapCmd::Brief => {
+            map::fresh(&data, &root)?;
+            let c = map::open(&map::db_path(&data, &root))?;
+            println!("{}", map::meta(&c, "brief").unwrap_or_default().trim_end());
+        }
+        MapCmd::Tree { path } => ask("project_map", json!({"path": path}))?,
+        MapCmd::Find { name, kind, limit } => ask("find_symbol", json!({"name": name, "kind": kind, "limit": limit}))?,
+        MapCmd::Outline { file } => ask("outline", json!({"file": file}))?,
+        MapCmd::Uses { target } => ask("who_uses", json!({"target": target}))?,
     }
     Ok(())
 }

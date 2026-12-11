@@ -143,6 +143,7 @@ export interface Settings {
   idle_stop_minutes: number
   sidebar_order?: string[]
   rag: boolean
+  project_brief: boolean
   compact_at_tokens: number
   compact_on_switch: boolean
   keep_free: boolean

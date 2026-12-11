@@ -1250,7 +1250,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             let (mut searches, mut greps) = (0u32, 0u32);
             for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
                 match b["name"].as_str().unwrap_or("") {
-                    "mcp__awak__search" => searches += 1,
+                    "mcp__awak__search" | "mcp__awak__find_symbol" | "mcp__awak__outline" | "mcp__awak__who_uses" | "mcp__awak__project_map" => searches += 1,
                     "Grep" | "Glob" => greps += 1,
                     "Bash" if is_grep(b["input"]["command"].as_str().unwrap_or("")) => greps += 1,
                     _ => {}

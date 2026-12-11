@@ -95,6 +95,18 @@ app through its control socket.
 - **Search tool** (Knowledge): agents search their folder, crew memory and
   your knowledge folders through a local index instead of reading whole
   files.
+- **Project map**: awak maps each repository its chats work in, without AI
+  (tree-sitter for Rust, TypeScript/JavaScript, Svelte, Python, Go and Java;
+  git; the project's own manifests, CI and notes), in one SQLite file per
+  repository, kept up to date as files change. Agents get it as tools of
+  awak's MCP server: `find_symbol` (where a name is defined: file, lines,
+  signature, doc), `outline` (a file's symbols with their lines),
+  `who_uses` (callers and importers) and `project_map` (the folders and
+  files with what each is for), so they read only the lines they need. Each
+  chat also starts with a short brief of the repository (its commands, main
+  folders, recent hot spots), the same bytes in every chat so Claude's prompt
+  cache reuses it; Settings → Agents turns it off. The Usage page compares a
+  repository's input tokens per turn before and after it was mapped.
 - **Plugins**: small programs that add pages, a sidebar section, settings,
   timers and tools for agents, such as the Jenkins example. See
   [docs/plugins.md](docs/plugins.md).
@@ -203,13 +215,21 @@ awak job add "title" "instructions" --crew Rina   # crew members use it without 
 awak job list --crew Rina
 awak interrupt api
 awak usage                         # tokens used (at API prices) and what awak saved
+awak map find hold                 # where a name is defined (the project map; also outline, uses, tree, brief, build, stats)
 awak backup                        # chats, memory and sessions in one .tar.gz
 awak update [--check]              # install the latest release
 ```
 
 Inside a workspace, `awak send` marks the message as coming from that
 workspace (`[from api] …`), so one agent can hand work to another and wait
-for the answer. The CLI needs the app to be running.
+for the answer. The CLI needs the app to be running, except `awak map`,
+which reads and updates the map file itself (`--folder` picks the
+repository; default: the current folder).
+
+Agents also get awak's MCP server (`awak mcp`, added to every chat): `search`
+(keywords over the folder and knowledge folders), `find_symbol`, `outline`,
+`who_uses` and `project_map` (the project map), plus the Teams tools and
+plugins' tools when those are on.
 
 ## Install
 
@@ -293,8 +313,9 @@ runs a round trip through the control socket with a real `claude` (haiku).
 
 `~/Library/Application Support/awak` on macOS, `~/.local/share/awak` on
 Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
-`logs/<id>.jsonl` transcripts, `ui.json`, and the control socket
-`awak.sock` (mode 600).
+`logs/<id>.jsonl` transcripts, `ui.json`, `maps/<repository>-<hash>.db`
+(the project maps, one SQLite file per repository; safe to delete, they are
+built again), and the control socket `awak.sock` (mode 600).
 
 ## Checking a download
 

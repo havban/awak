@@ -320,8 +320,12 @@ pub struct Settings {
     /// `serve_bind` (addresses, comma separated).
     pub serve_web: bool,
     pub serve_bind: String,
-    /// Give agents the awak `search` tool over the indexed folders.
+    /// Give agents the awak `search` tool over the indexed folders, and
+    /// the project map's tools (find_symbol, outline, who_uses, project_map).
     pub rag: bool,
+    /// Start each chat with a short brief of its repository, made from the
+    /// project map without AI (map/answer.rs).
+    pub project_brief: bool,
     /// Folders indexed for every agent, besides its own workspace folder.
     pub knowledge: Vec<String>,
     /// A chat whose context is above this many tokens is compacted
@@ -497,6 +501,7 @@ impl Default for Settings {
             serve_web: false,
             serve_bind: "127.0.0.1:3200".into(),
             rag: true,
+            project_brief: true,
             knowledge: vec![],
             compact_at_tokens: 150_000,
             compact_on_switch: true,
@@ -1199,11 +1204,32 @@ impl App {
             "args": ["mcp"],
             "env": {"AWAK_SOCKET": self.socket.display().to_string(), "AWAK_WORKSPACE": w.id},
         }}});
-        let allowed = if s.background_browser { "mcp__awak__search,mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach,mcp__awak__browser_post,mcp__awak__browser_screenshot" } else { "mcp__awak__search" };
-        vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed.into()]
+        let map = "mcp__awak__search,mcp__awak__project_map,mcp__awak__find_symbol,mcp__awak__outline,mcp__awak__who_uses";
+        let allowed = if s.background_browser {
+            format!("{map},mcp__awak__browser_open,mcp__awak__browser_run,mcp__awak__browser_type,mcp__awak__browser_click,mcp__awak__browser_reset,mcp__awak__browser_attach,mcp__awak__browser_post,mcp__awak__browser_screenshot")
+        } else {
+            map.to_string()
+        };
+        vec!["--mcp-config".into(), cfg.to_string(), "--allowedTools".into(), allowed]
     }
 
+    /// What chats are told besides Claude Code's own prompt. The parts the
+    /// same for every chat come first and this chat's name last, so Claude's
+    /// prompt cache can reuse the start: the repository's brief, then the
+    /// crew member's persona, then awak's rules.
     pub fn system_prompt(&self, w: &Workspace) -> String {
+        let s = self.settings.lock().unwrap().clone();
+        let brief = if s.project_brief { crate::map::brief_for(&self.data, &w.cwd) } else { None };
+        let brief = brief
+            .map(|b| {
+                let tools = if s.rag {
+                    "Before opening files, use find_symbol, outline, who_uses and search (awak's tools, below) and read only the lines they point to.\n"
+                } else {
+                    ""
+                };
+                format!("{}\n{tools}\n", b.trim_end())
+            })
+            .unwrap_or_default();
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
         // The inbox: the user also talks to it from their phone (Remote
         // Control) to run the rest of their work from there.
@@ -1218,15 +1244,14 @@ posted in Slack and Teams). Answer them briefly, as on a phone.\n\n"
         } else {
             crew
         };
-        crew + crate::leak::RULE + "\n\n" + &format!(
-            "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
+        brief + &crew + crate::leak::RULE + "\n\n" + "Never search the whole home folder (find ~, grep -r ~, ls -R ~, du ~): macOS then asks the user to let \
 this app at their Photos, Documents, Desktop and Downloads. Search the workspace folder, or the exact folder you need.\n\n\
 When you mention something you created or found that has a web page (a ticket, pull request, build, \
 document, deployment), write it as a Markdown link to that page, e.g. [PROJ-5670](https://acme.atlassian.net/browse/PROJ-5670), \
 not a bare ID: awak lists the links in its Outputs panel. The same in questions you ask the user (AskUserQuestion): \
 each pull request or ticket as a link, so they can open it from the question.\n\n\
 You are running inside awak, a workspace manager for Claude Code agents. \
-This workspace is named \"{name}\" (id {id}). Other agents run in other workspaces. \
+Other agents run in other workspaces (yours is named at the end). \
 The `awak` command lets you coordinate with them:\n\
 - `awak list` shows all workspaces with status and last reply.\n\
 - `awak send <name> \"message\"` sends a message to another agent (it arrives as a user turn). \
@@ -1267,10 +1292,7 @@ its new lines), for a build or CI run `--cmd \"<read-only status command>\" --un
 it, e.g. `gh run view 123 --json status` or a curl GET of Jenkins' lastBuild/api/json, and wakes you once; never a shell loop \
 that sleeps, nor an `until … sleep` on a task's output), e.g. `awak watch --pr https://github.com/o/r/pull/7 --every 5 \"re-review when the author pushes\"`. A \
 plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers.\n\
-Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
-            name = w.name,
-            id = w.id
-        ) + if self.settings.lock().unwrap().keep_free {
+Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination." + if self.settings.lock().unwrap().keep_free {
             "\n\nThe user can write to you while you work, and must not wait on a long command. So: start every shell \
 command that may take more than about 5 seconds or might hang (builds, tests, installs, deploys, servers, sleep, polling \
 or waiting loops, long scripts, osascript or anything that drives a browser or another app) with the Bash tool's \
@@ -1306,15 +1328,19 @@ user."
         } else {
             ""
         } + if self.settings.lock().unwrap().rag {
-            "\n\nSearching code and notes: use the awak search tool, `mcp__awak__search` (if it is not loaded yet, load it \
-with ToolSearch `select:mcp__awak__search`). It is a keyword index over this workspace's folder and the user's \
-knowledge folders and returns the best matching chunks with file paths and line numbers. Whenever you need to find \
-where something is defined, used or explained, call it first, before grep, rg, find, Glob or reading whole files; \
-then read only the lines it points to. Use grep only to check something exact it did not find. This keeps the \
-context small and saves the user's plan."
+            "\n\nSearching code and notes: use awak's tools (if they are not loaded yet, load them with ToolSearch \
+`select:mcp__awak__search,mcp__awak__find_symbol,mcp__awak__outline,mcp__awak__who_uses,mcp__awak__project_map`). \
+`mcp__awak__find_symbol` says where a function, type or constant is defined (file, lines, signature, doc); \
+`mcp__awak__outline` lists a file's symbols with their lines without reading it; `mcp__awak__who_uses` lists the \
+callers of a name or the importers of a file; `mcp__awak__project_map` shows the repository or one folder with what \
+each file is for; `mcp__awak__search` is a keyword index over this workspace's folder and the user's knowledge \
+folders that returns the best matching chunks with line numbers. Whenever you need to find where something is \
+defined, used or explained, call them first, before grep, rg, find, Glob or reading whole files; then read only the \
+lines they point to (Read with offset and limit). Use grep only to check something exact they did not find. This \
+keeps the context small and saves the user's plan."
         } else {
             ""
-        }
+        } + &format!("\n\nThis workspace is named \"{}\" (id {}).", w.name, w.id)
     }
 }
 
