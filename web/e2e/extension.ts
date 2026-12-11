@@ -66,6 +66,8 @@ const teams = Bun.serve({
         if (path.endsWith('/conversations/19:ci@thread.tacv2/messages/1796300000000')) return Response.json(m('1796300000000', 'Lee', 'Root post: please review PR 241'))
         // The channel itself: its name and its team.
         if (path.endsWith('/conversations/19:ci@thread.tacv2')) return Response.json({ id: '19:ci@thread.tacv2', threadProperties: { topic: 'ci-builds', spaceThreadTopic: 'Platform', spaceId: '19:team@thread.tacv2' } })
+        // A channel whose details Teams refuses: its name comes from the link.
+        if (path.endsWith('/conversations/19:quiet@thread.tacv2')) return new Response('no', { status: 403 })
         return new Response('not found', { status: 404 })
       }
       if (u.pathname.includes('nodirect')) return new Response('no', { status: 400 })
@@ -212,6 +214,18 @@ const cm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
 check(cm.length === 2 && cm[0]?.mentionType === 'channel' && cm[0]?.mri === '19:ci@thread.tacv2' && cm[0]?.displayName === 'ci-builds' && posts.at(-1)!.body.content.includes('itemid="0">ci-builds</span>')
   && cm[1]?.mentionType === 'team' && cm[1]?.mri === '19:team@thread.tacv2',
   'browser_post: a channel and its team mentioned: ' + chan.slice(0, 100) + ' ' + JSON.stringify(cm))
+// A channel whose details are refused: mentioned by the name in its link,
+// and the answer says why another name was not found.
+const quiet = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aquiet%40thread.tacv2/release-notes?groupId=g', text: 'Hi @[release-notes] and @[Ronny Lee], please look.' })
+const qm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(qm.length === 1 && qm[0]?.mentionType === 'channel' && qm[0]?.mri === '19:quiet@thread.tacv2' && qm[0]?.displayName === 'release-notes'
+  && quiet.includes('plain names (no ping): Ronny Lee') && quiet.includes('could not be loaded (HTTP 403)'),
+  'browser_post: a channel named by its link when its details are refused: ' + quiet.slice(0, 260) + ' ' + JSON.stringify(qm))
+// A message link's channelName names the channel too, besides its real name.
+const byName = await tool('browser_post', { url: threadLink + '&channelName=ci-builds-old&teamName=Platform', text: 'Hi @[ci-builds-old] and @[Nobody], please look.' })
+const bn = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(bn.length === 1 && bn[0]?.mentionType === 'channel' && bn[0]?.displayName === 'ci-builds' && byName.includes('This channel is named "ci-builds" in Teams.'),
+  'browser_post: the link\'s channelName, and the channel\'s real name said: ' + byName.slice(0, 260) + ' ' + JSON.stringify(bn))
 // A Bearer refused once: read again and tried again, no reload.
 let before = loads
 reject = 1

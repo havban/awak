@@ -474,17 +474,28 @@ function target(link) {
   } catch {
     return null
   }
+  // The channel's and team's names, when the link has them (a channel
+  // link's last part; a message link's channelName and teamName): mentions
+  // by name work even when Teams does not give the channel's details.
+  const dec = (v) => {
+    try {
+      return decodeURIComponent(v || '').trim()
+    } catch {
+      return ''
+    }
+  }
+  const names = { channel: u.searchParams.get('channelName') || '', team: u.searchParams.get('teamName') || '' }
   // A channel's link: a new post in that channel.
-  const ch = u.pathname.match(/\/l\/channel\/([^/]+)/)
-  if (ch) return { kind: 'channel', conversation: decodeURIComponent(ch[1]) }
+  const ch = u.pathname.match(/\/l\/channel\/([^/]+)(?:\/([^/?]+))?/)
+  if (ch) return { kind: 'channel', conversation: decodeURIComponent(ch[1]), names: { ...names, channel: dec(ch[2]) || names.channel } }
   const m = u.pathname.match(/\/l\/(?:message|chat)\/([^/]+)(?:\/([^/?]+))?/)
   if (!m) return null
   const conv = decodeURIComponent(m[1])
   const msg = m[2] && /^\d+$/.test(m[2]) ? m[2] : ''
   const root = u.searchParams.get('parentMessageId') || msg
   // Channels: @thread.tacv2 / @thread.skype; a reply goes under its root.
-  if (/@thread\.(tacv2|skype)$/i.test(conv) && root && root !== '0') return { kind: 'thread', conversation: `${conv};messageid=${root}` }
-  return { kind: 'chat', conversation: conv }
+  if (/@thread\.(tacv2|skype)$/i.test(conv) && root && root !== '0') return { kind: 'thread', conversation: `${conv};messageid=${root}`, names }
+  return { kind: 'chat', conversation: conv, names }
 }
 
 // In the Teams page: Teams' own message service, signed in the way Teams
@@ -504,7 +515,7 @@ function target(link) {
 // conversation is read for it; {ambiguous} if that cannot tell. 403 is
 // {forbidden}: not allowed there, whatever the sign-in. Tokens never leave the page, and are
 // never returned or logged.
-async function chatsvc(op, conversation, text, prefer, cmid) {
+async function chatsvc(op, conversation, text, prefer, cmid, names) {
   const fetch = window.__awakFetch || window.fetch
   const now = Date.now() / 1000
   const look = () => {
@@ -588,16 +599,22 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
       }
       return out + esc(l.slice(at))
     }
-    return { content: body.split('\n').map((l) => `<p>${one(l) || '&nbsp;'}</p>`).join(''), mentions, missing }
+    return { content: body.split('\n').map((l) => `<p>${one(l) || '&nbsp;'}</p>`).join(''), mentions, missing, about }
   }
   // Who can be mentioned, by name: the people who wrote in the
   // conversation (and in its channel, and in the activity feed), with their
   // Teams ids; and the channel and its team, by their names (or
   // "channel" and "team").
+  // `about`: why a channel or team name may not be found (its details not
+  // loaded, and the HTTP status), and the channel's name as Teams has it.
+  const about = { details: '', channel: '' }
   const people = async (base, headers) => {
     const who = new Map()
     const add = (name, mri) => {
       if (name && mri && /^8:/.test(mri) && !who.has(name.toLowerCase())) who.set(name.toLowerCase(), { mri, type: 'person' })
+    }
+    const named = (n, v) => {
+      if (n && !who.has(n.toLowerCase())) who.set(n.toLowerCase(), v)
     }
     const [conv] = conversation.split(';messageid=')
     if (/@thread\.(tacv2|skype)$/.test(conv)) {
@@ -607,8 +624,18 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
       if (j && j.threadProperties) {
         const tp = j.threadProperties
         const channel = tp.topicThreadTopic || tp.topic || 'General'
-        for (const n of [channel, 'channel']) if (!who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: conv, type: 'channel', name: channel })
-        if (tp.spaceId) for (const n of [tp.spaceThreadTopic, 'team']) if (n && !who.has(n.toLowerCase())) who.set(n.toLowerCase(), { mri: tp.spaceId, type: 'team', name: tp.spaceThreadTopic || 'team' })
+        about.channel = channel
+        for (const n of [channel, 'channel']) named(n, { mri: conv, type: 'channel', name: channel })
+        if (tp.spaceId) {
+          for (const n of [tp.spaceThreadTopic, 'team', names && names.team]) named(n, { mri: tp.spaceId, type: 'team', name: tp.spaceThreadTopic || (names && names.team) || 'team' })
+        }
+      } else {
+        about.details = r ? (r.ok ? 'an answer awak could not read' : `HTTP ${r.status}`) : 'no answer'
+      }
+      // The names in the link, as well (its own name, if the details had none).
+      if (names && names.channel) {
+        const name = about.channel && about.channel !== 'General' ? about.channel : names.channel
+        for (const n of [names.channel, 'channel']) named(n, { mri: conv, type: 'channel', name })
       }
     }
     for (const c of [conversation, conv, '48:notifications']) {
@@ -655,7 +682,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
               const j = g && g.ok ? await g.json().catch(() => null) : null
               if (!j) return { ok: false, ambiguous: true, error: `${last}, and whether it was posted cannot be told` }
               const m = (j.messages || []).find((x) => String(x.clientmessageid || '') === cmid)
-              if (m) return { ok: true, base, id: m.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing }
+              if (m) return { ok: true, base, id: m.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing, about: written.about }
               transient = true
               continue
             }
@@ -673,7 +700,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
           }
           if (op === 'post') {
             const j = await r.json().catch(() => ({}))
-            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing }
+            return { ok: true, base, id: j.OriginalArrivalTime || j.id || '', mentioned: written.mentions.map((x) => (x.mentionType === 'person' ? x.displayName : `${x.mentionType} ${x.displayName}`)), missing: written.missing, about: written.about }
           }
           const j = await r.json()
           if (op === 'read') {
@@ -730,7 +757,7 @@ async function chatsvc(op, conversation, text, prefer, cmid) {
 // the tab reloaded once, then its storage (not its page) watched up to
 // 60 s for a fresh one. Busy or unreachable: tried again after 2, 5 and
 // 15 s. All within `secs`.
-async function api(tab, op, conversation, text, secs = 150) {
+async function api(tab, op, conversation, text, secs = 150, names = null) {
   // One id for this post, whatever is retried: Teams stores it once.
   const cmid = String(Date.now()) + String(Math.floor(Math.random() * 1000))
   const until = Date.now() + secs * 1000
@@ -752,7 +779,7 @@ async function api(tab, op, conversation, text, secs = 150) {
     const { chatBase } = await chrome.storage.session.get('chatBase')
     // The tab not answering: for a post, whether it went is not known.
     const lost = (error) => (op === 'post' ? { ok: false, ambiguous: true, error } : { ok: false, transient: true, error })
-    const r = (await inTab(tab.id, chatsvc, [op, conversation || '', text || '', chatBase || '', cmid], 'MAIN').catch((e) => lost(String(e && e.message ? e.message : e)))) || lost('the Teams tab did not answer')
+    const r = (await inTab(tab.id, chatsvc, [op, conversation || '', text || '', chatBase || '', cmid, names], 'MAIN').catch((e) => lost(String(e && e.message ? e.message : e)))) || lost('the Teams tab did not answer')
     if (r.ok) {
       if (r.base && r.base !== chatBase) await chrome.storage.session.set({ chatBase: r.base })
       return r
@@ -933,10 +960,13 @@ async function run(job) {
         await chrome.tabs.update(tab.id, { url: 'https://teams.microsoft.com/v2/' })
         await navigated(tab.id)
       }
-      const r = await api(tab, 'post', where.conversation, job.text || '', 120)
+      const r = await api(tab, 'post', where.conversation, job.text || '', 120, where.names || null)
       if (r && r.ok) {
         const named = (r.mentioned || []).length ? ` Mentioned ${r.mentioned.join(', ')}.` : ''
-        const plain = (r.missing || []).length ? ` Not found in that conversation, so written as plain names (no ping): ${r.missing.join(', ')}.` : ''
+        // Why not: the channel's details not loaded, or its name differs.
+        const a = r.about || {}
+        const why = a.details ? ` The channel's details could not be loaded (${a.details}), so only people who wrote there recently, and the channel's name from the link, can be mentioned.` : a.channel ? ` This channel is named "${a.channel}" in Teams.` : ''
+        const plain = (r.missing || []).length ? ` Not found in that conversation, so written as plain names (no ping): ${r.missing.join(', ')}.${why}` : ''
         return { ok: true, how: 'direct', title: '', url: job.link, text: `Posted ${where.kind === 'thread' ? 'in the thread' : where.kind === 'channel' ? 'as a new post in the channel' : 'in the chat'} (message ${r.id || ''}).${named}${plain}` }
       }
       // Not allowed there, or perhaps posted already: never typed as well.
