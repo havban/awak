@@ -35,6 +35,7 @@ mod plugin_sync;
 mod plugins;
 mod posts;
 mod privacy;
+mod prs;
 mod publish;
 mod push;
 mod rag;

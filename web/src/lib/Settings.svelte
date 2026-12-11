@@ -365,6 +365,10 @@
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
       </div>
     </section>
+    <section class="card">
+      <h3>Pull request links</h3>
+      <label class="check"><input type="checkbox" bind:checked={f.pr_links_in_browser} />{@render opt('Open them in the browser', 'Off: a click opens the pull request in awak, beside the chat, with its files and diff. Right-clicking a link offers both.')}</label>
+    </section>
     {/if}
     {#if tab === 'plugins'}
       <PluginsSettings />

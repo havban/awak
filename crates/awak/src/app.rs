@@ -368,6 +368,10 @@ pub struct Settings {
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
+    /// A click on a pull request link in a chat opens it in the browser;
+    /// off: in awak, beside the chat (its files and diff). Right-click
+    /// offers both either way.
+    pub pr_links_in_browser: bool,
     /// Look in Slack and Teams for PR reviews asked of the user, and start
     /// each as a review (review::ensure_inbox).
     pub review_inbox: bool,
@@ -515,6 +519,7 @@ impl Default for Settings {
             chrome_in_chats: false,
             background_browser: false,
             review_thread_minutes: 30,
+            pr_links_in_browser: false,
             review_inbox: false,
             review_inbox_minutes: 5,
             review_inbox_where: String::new(),

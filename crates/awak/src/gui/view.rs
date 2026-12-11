@@ -1698,8 +1698,12 @@ impl Gui {
     /// builds, artifacts, others) and the files it wrote; each opens.
     fn outputs_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
         use crate::outputs::Kind;
+        // A pull request opened beside the chat: its tab instead.
+        if let Some(url) = &self.pr_tab {
+            return self.pr_panel(url);
+        }
         let o = &log.outputs;
-        let mut col = column![row![text("OUTPUTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleOutputs)].align_y(Alignment::Center)].spacing(10);
+        let mut col = column![self.panel_tabs()].spacing(10);
         if o.is_empty() {
             col = col.push(muted("Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.").size(12.5));
         }
@@ -1708,7 +1712,7 @@ impl Gui {
                 .width(Length::Fill)
                 .padding([3, 6])
                 .style(btn("ghost"))
-                .on_press(Msg::OpenUrl(l.url.clone()))
+                .on_press(Msg::LinkOpen(l.url.clone()))
         };
         // The links you gave, then what the chat made or found.
         if !o.asked.is_empty() {
@@ -1733,7 +1737,7 @@ impl Gui {
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(btn("ghost"))
-                        .on_press(Msg::OpenUrl(l.url.clone())),
+                        .on_press(Msg::LinkOpen(l.url.clone())),
                 );
             }
             col = col.push(group);
@@ -1918,7 +1922,19 @@ impl Gui {
         let mut menu = row![small("Copy text", "", Msg::CopyItem(i)), small("Select text", "", Msg::SelectItem(i))]
             .spacing(6)
             .align_y(Alignment::Center);
-        for url in super::log::links(&log.plain(i)).into_iter().take(6) {
+        // Pull requests: in awak (beside the chat) or in the browser. The one
+        // right-clicked first, else each in the message.
+        let links = super::log::links(&log.plain(i));
+        let prs: Vec<String> = match &self.hover_url {
+            Some(u) if crate::review::parse_pr(u).is_some() => vec![u.clone()],
+            _ => links.iter().filter(|u| u.starts_with("https://github.com/") && crate::review::parse_pr(u).is_some()).take(3).cloned().collect(),
+        };
+        for url in &prs {
+            let name = crate::review::parse_pr(url).map(|(r, n)| format!("{}#{n}", r.rsplit('/').next().unwrap_or(&r))).unwrap_or_default();
+            menu = menu.push(button(text(format!("Open {name} in awak")).size(13)).padding([4, 10]).style(btn("primary")).on_press(Msg::PrShow(url.clone())));
+            menu = menu.push(button(text(format!("Open {name} in the browser")).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::OpenUrl(url.clone())));
+        }
+        for url in links.into_iter().take(6) {
             let label = format!("Copy link  {}", crate::app::shorten(&url, 48));
             menu = menu.push(button(text(label).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::Copy(url)));
         }
@@ -2761,7 +2777,24 @@ impl Gui {
             "accounts" => col.push(self.accounts_section()),
             "speed" | "chat" | "jira" | "backup" => col.push(self.speed_section(self.settings_tab)),
             "plugins" => col.push(self.plugins_settings()),
-            _ => col.push(sidebar).push(rule::horizontal(1)).push(crew).push(rule::horizontal(1)).push(self.web_section()),
+            _ => col
+                .push(sidebar)
+                .push(rule::horizontal(1))
+                .push(crew)
+                .push(rule::horizontal(1))
+                .push(
+                    column![
+                        text("Pull request links").font(BOLD).size(16),
+                        iced::widget::checkbox(s.pr_links_in_browser)
+                            .label("Open them in the browser (off: in awak, beside the chat, with their files and diff)")
+                            .on_toggle(|v| Msg::SetField(F::PrLinksInBrowser(v)))
+                            .text_size(14),
+                        muted("Right-clicking a message offers both.").size(12.5),
+                    ]
+                    .spacing(6),
+                )
+                .push(rule::horizontal(1))
+                .push(self.web_section()),
         };
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));
