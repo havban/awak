@@ -98,6 +98,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if alive(&w.id) {
         return Ok(());
     }
+    crate::trust::for_terminal(app, w.account.as_deref(), &w.cwd)?;
     let mut c = tmux();
     c.args(["new-session", "-d", "-s", &session(&w.id), "-x", "200", "-y", "50", "-c", &w.cwd]);
     for (k, v) in app.child_env(w) {
@@ -175,13 +176,24 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
         start(app, w)?;
         // Give the TUI time to draw its input box.
         std::thread::sleep(std::time::Duration::from_secs(4));
+        if !alive(&w.id) {
+            anyhow::bail!("Claude did not start in {}'s terminal (it quit at once): the message was not delivered", w.name);
+        }
     }
     let s = session(&w.id);
     let buf = format!("awak-{}", w.id);
-    tmux().args(["set-buffer", "-b", &buf, "--", text]).status()?;
-    tmux().args(["paste-buffer", "-p", "-d", "-b", &buf, "-t", &s]).status()?;
+    // tmux running is not tmux succeeding: a session gone meanwhile fails here.
+    let ok = |args: &[&str]| -> anyhow::Result<()> {
+        let st = tmux().args(args).status()?;
+        if !st.success() {
+            anyhow::bail!("{}'s terminal is gone (tmux {}): the message was not delivered", w.name, args[0]);
+        }
+        Ok(())
+    };
+    ok(&["set-buffer", "-b", &buf, "--", text])?;
+    ok(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", &s])?;
     std::thread::sleep(std::time::Duration::from_millis(300));
-    tmux().args(["send-keys", "-t", &s, "Enter"]).status()?;
+    ok(&["send-keys", "-t", &s, "Enter"])?;
     Ok(())
 }
 

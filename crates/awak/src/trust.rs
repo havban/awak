@@ -83,6 +83,30 @@ pub fn trust_folder(app: &Shared, account: Option<&str>, cwd: &str) -> anyhow::R
     Ok(())
 }
 
+/// Before a terminal Claude starts (Remote Control, the inbox on the phone):
+/// its folder trusted for its account, or Claude's trust question takes the
+/// message meant for it and answers "No, exit". Trusted already: fine.
+/// awak's own folders (its data folder): trusted. Trusted on another
+/// account (the user answered there; the chat moved accounts): the same
+/// here. Else it says what to do.
+pub fn for_terminal(app: &Shared, account: Option<&str>, cwd: &str) -> anyhow::Result<()> {
+    let dir = PathBuf::from(crate::ops::expand(cwd));
+    let trusted_on = |a: Option<&str>| {
+        let config = std::fs::read_to_string(claude_json(app, a)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+        is_trusted(&config, &dir)
+    };
+    if trusted_on(account) {
+        return Ok(());
+    }
+    let own = dir.starts_with(&app.data);
+    let elsewhere = app.accounts().iter().any(|a| Some(a.id.as_str()) != account && trusted_on(Some(&a.id)));
+    if own || elsewhere {
+        return trust_folder(app, account, &dir.display().to_string());
+    }
+    let name = app.account(account).map(|a| a.name).unwrap_or_else(|| "Default".into());
+    anyhow::bail!("{} is not trusted on the account {name} yet, so Claude would ask first and quit: open it as a chat once and trust it there (or in Claude on that account)", dir.display())
+}
+
 /// Not now: no more asking in this chat (until it starts somewhere else).
 pub fn dismiss(app: &Shared, id: &str) {
     app.update(id, |x| x.ask_trust = false);
@@ -91,6 +115,36 @@ pub fn dismiss(app: &Shared, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_carries_trust_across_accounts() {
+        let dir = crate::test_dir().join(format!("awak-trustterm-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b, proj, other) = (dir.join("cfg-a"), dir.join("cfg-b"), dir.join("proj"), dir.join("other"));
+        for d in [&a, &b, &proj, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Account a trusts the folder above proj (the user answered there).
+        std::fs::write(a.join(".claude.json"), json!({"projects": {dir.display().to_string(): {"hasTrustDialogAccepted": true}}}).to_string()).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let acct = |id: &str, d: &Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
+        let trusts = |cfg: &Path, d: &Path| {
+            let c: Value = std::fs::read_to_string(cfg.join(".claude.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+            is_trusted(&c, d)
+        };
+        for_terminal(&app, Some("b"), &proj.display().to_string()).unwrap();
+        assert!(trusts(&b, &proj), "carried over from account a");
+        // awak's own folder (the inbox's): trusted.
+        let own = dir.join("data").join("reviews");
+        std::fs::create_dir_all(&own).unwrap();
+        for_terminal(&app, Some("b"), &own.display().to_string()).unwrap();
+        assert!(trusts(&b, &own));
+        // Trusted nowhere: not trusted silently; it says so.
+        let e = for_terminal(&app, Some("b"), "/opt/never-trusted-here").unwrap_err().to_string();
+        assert!(e.contains("not trusted on the account b"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn asks_once_then_trusts() {

@@ -474,21 +474,33 @@ pub fn project_slug(cwd: &str) -> String {
 pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<String> {
     let file = format!("{sid}.jsonl");
     let dest = config_dir(app, to).join("projects").join(project_slug(cwd));
-    if dest.join(&file).is_file() {
-        return None;
-    }
-    let mut accounts: Vec<String> = vec![to.to_string()];
-    accounts.extend(app.accounts().into_iter().map(|a| a.id).filter(|a| a != to));
-    for a in accounts {
+    let here = dest.join(&file);
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    // The newest copy on any account: the conversation as it went on last
+    // (one left on this account from an earlier move is older).
+    let mut newest: Option<(std::time::SystemTime, String, std::path::PathBuf)> = None;
+    for a in app.accounts().into_iter().map(|a| a.id).filter(|a| a != to) {
         let Ok(dirs) = std::fs::read_dir(config_dir(app, &a).join("projects")) else { continue };
         for d in dirs.flatten() {
             let src = d.path().join(&file);
-            if src.is_file() && std::fs::create_dir_all(&dest).is_ok() && std::fs::copy(&src, dest.join(&file)).is_ok() {
-                return Some(a);
+            if let Some(t) = modified(&src)
+                && newest.as_ref().is_none_or(|(n, _, _)| t > *n)
+            {
+                newest = Some((t, a.clone(), src));
             }
         }
     }
-    None
+    let (t, a, src) = newest?;
+    if modified(&here).is_some_and(|h| h >= t) {
+        return None;
+    }
+    std::fs::create_dir_all(&dest).ok()?;
+    // An older copy here is kept beside it, not lost.
+    if here.is_file() {
+        let _ = std::fs::rename(&here, dest.join(format!("{sid}.jsonl.older")));
+    }
+    std::fs::copy(&src, &here).ok()?;
+    Some(a)
 }
 
 /// Back from a terminal workspace (Continue on phone, Remote Control) to a
@@ -818,6 +830,16 @@ pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()
 /// for an interrupted turn or an API error), so it is idle. Only after a few
 /// quiet minutes, so a turn under way is never cut short.
 pub fn unstick(app: &Shared, w: Workspace) -> Workspace {
+    // Shown as working with no Claude at all (its terminal is gone): stopped.
+    if w.kind == Kind::Terminal && w.chat_view && w.status == Status::Working && w.waiting_for.is_none() && !term::alive(&w.id) {
+        tracing::info!("{}: shown as working, but its terminal is gone: stopped", w.name);
+        return app
+            .update(&w.id, |x| {
+                x.status = Status::Stopped;
+                x.activity.clear();
+            })
+            .unwrap_or(w);
+    }
     let quiet = Utc::now() - w.updated_at > chrono::TimeDelta::minutes(3);
     if w.kind != Kind::Terminal || !w.chat_view || w.status != Status::Working || w.waiting_for.is_some() || !quiet || w.pending.iter().any(|q| q["terminal"] == true) {
         return w;
@@ -1506,6 +1528,32 @@ mod tests {
     }
 
     use super::*;
+
+    /// A chat moving to an account that has an older copy of its
+    /// conversation (from an earlier move) takes the newest one; the older
+    /// is kept beside it.
+    #[test]
+    fn a_move_takes_the_newest_conversation() {
+        let dir = crate::test_dir().join(format!("awak-fetchsess-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("cfg-a"), dir.join("cfg-b"));
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
+        let cwd = "/work/shop";
+        let (pa, pb) = (a.join("projects").join(project_slug(cwd)), b.join("projects").join(project_slug(cwd)));
+        std::fs::create_dir_all(&pa).unwrap();
+        std::fs::create_dir_all(&pb).unwrap();
+        std::fs::write(pb.join("s1.jsonl"), "old\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(pa.join("s1.jsonl"), "old\nnew\n").unwrap();
+        assert_eq!(fetch_session(&app, "b", "s1", cwd).as_deref(), Some("a"));
+        assert_eq!(std::fs::read_to_string(pb.join("s1.jsonl")).unwrap(), "old\nnew\n");
+        assert_eq!(std::fs::read_to_string(pb.join("s1.jsonl.older")).unwrap(), "old\n");
+        // Now the newest is here: nothing to fetch.
+        assert_eq!(fetch_session(&app, "b", "s1", cwd), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// --page needs the background browser; --pr does not (gh). Both are
     /// watches of that chat, show as watching, and end with --stop.
