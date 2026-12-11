@@ -50,6 +50,7 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # Sets the Dock icon at run time (the bare binary has no bundle icon).
 [target.'cfg(target_os = "macos")'.dependencies]

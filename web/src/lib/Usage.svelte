@@ -10,6 +10,7 @@
     jobs: (Sum & { title: string; crew: string; column: string; updated?: string })[]
     range?: { from: string; to: string } | null
     days_from?: string | null
+    estimated_until?: string | null
     accounts?: { id: string; name: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number }[]
     accounts_since?: string | null
     compare: { since: string | null; cli_usd: number; awak_usd: number }
@@ -54,6 +55,7 @@
   )
   // Day-by-day counts start on their first day; earlier ones are only in All time.
   const early = $derived(!!r?.range && (!r.days_from || r.range.from < r.days_from))
+  const estimated = $derived(!!r?.range && !!r.estimated_until && r.range.from < r.estimated_until)
   const PRESETS: [typeof preset, string][] = [['all', 'All time'], ['today', 'Today'], ['7', '7 days'], ['30', '30 days'], ['month', 'This month'], ['custom', 'Range…']]
   const usd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
 </script>
@@ -72,7 +74,8 @@
           <input type="date" bind:value={to} onchange={refresh} aria-label="To" />
         {/if}
       </div>
-      {#if early}<p class="muted small">Usage by date is counted from {r.days_from ? short(r.days_from) : 'today'} on; All time has everything before.</p>{/if}
+      {#if estimated && r.estimated_until}<p class="muted small">Before {short(r.estimated_until)}, each chat's tokens are estimated from its turns per day (awak kept totals only then); checks without AI are counted from {short(r.estimated_until)} on.</p>
+      {:else if early}<p class="muted small">Usage by date is counted from {r.days_from ? short(r.days_from) : 'today'} on; All time has everything before.</p>{/if}
       <div class="totals">
         <section class="card total">
           <span class="muted small">Used</span>

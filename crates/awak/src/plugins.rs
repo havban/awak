@@ -133,17 +133,28 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
     let Some((prog, rest)) = args.split_first() else { bail!("plugin.json: empty command") };
     // A relative program is in the plugin's folder.
     let prog = if prog.starts_with("./") || prog.starts_with("../") { plugin_dir.join(prog).display().to_string() } else { prog.clone() };
-    let mut child = tokio::process::Command::new(&prog)
-        .args(rest)
+    let mut cmd = tokio::process::Command::new(&prog);
+    cmd.args(rest)
         .current_dir(plugin_dir)
         .env("AWAK_PLUGIN_DIR", plugin_dir)
         .env("AWAK_DATA", &app.data)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| anyhow!("starting {prog}: {e}"))?;
+        .kill_on_drop(true);
+    // "Text file busy": the program was just written (installed) and is
+    // still open for writing somewhere (another thread's fork not yet at
+    // exec); it clears in a moment.
+    let mut tries = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Err(e) if e.raw_os_error() == Some(26) && tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            r => break r.map_err(|e| anyhow!("starting {prog}: {e}"))?,
+        }
+    };
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let p = Arc::new(Running {
         name: m.name.clone(),

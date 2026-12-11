@@ -3182,10 +3182,15 @@ impl Gui {
         // Day-by-day counts start on their first day; earlier ones are only
         // in All time.
         let first = r["days_from"].as_str().unwrap_or("");
-        let early = ranged && (first.is_empty() || r["range"]["from"].as_str().is_some_and(|f| f < first));
-        let early_note = early.then(|| {
-            muted(if first.is_empty() { "Usage by date is counted from today on; All time has everything before.".to_string() } else { format!("Usage by date is counted from {} on; All time has everything before.", short(first)) }).size(12)
-        });
+        let from = r["range"]["from"].as_str().unwrap_or("");
+        let estimated = r["estimated_until"].as_str().unwrap_or("");
+        let early_note = if ranged && !estimated.is_empty() && from < estimated {
+            Some(muted(format!("Before {}, each chat's tokens are estimated from its turns per day (awak kept totals only then); checks without AI are counted from {} on.", short(estimated), short(estimated))).size(12))
+        } else if ranged && (first.is_empty() || from < first) {
+            Some(muted(if first.is_empty() { "Usage by date is counted from today on; All time has everything before.".to_string() } else { format!("Usage by date is counted from {} on; All time has everything before.", short(first)) }).size(12))
+        } else {
+            None
+        };
         let line = |name: String, extra: String, tokens: String, dollars: String| {
             row![
                 text(name).size(13.5).width(Length::Fill),

@@ -1471,7 +1471,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     let account = app.procs.lock().unwrap().get(id).and_then(|p| p.account.clone()).or(w.account.clone()).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
                     let usd = crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout);
                     crate::savings::used_by(app, &account, tin + tout + tcached + write, usd);
-                    crate::savings::turn(app, id, crate::savings::Chat {
+                    crate::savings::turn(app, id, &account, crate::savings::Chat {
                         tin,
                         tout,
                         cached: tcached,

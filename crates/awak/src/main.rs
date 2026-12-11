@@ -47,6 +47,7 @@ mod stats;
 mod term;
 mod trust;
 mod update;
+mod usage_db;
 mod uploads;
 mod web;
 
@@ -572,6 +573,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(crew::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(update::whats_new(app.clone()));
+            rt.spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
             rt.spawn(review::run(app.clone()));
             rt.spawn(pagewatch::run(app.clone()));
             rt.spawn(ext::serve(app.clone()));
@@ -635,6 +637,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(update::whats_new(app.clone()));
+    tokio::task::spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
     tokio::spawn(review::run(app.clone()));
     tokio::spawn(pagewatch::run(app.clone()));
     tokio::spawn(ext::serve(app.clone()));

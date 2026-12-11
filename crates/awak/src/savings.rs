@@ -38,27 +38,9 @@ pub struct Savings {
     pub accounts: BTreeMap<String, Kind>,
     #[serde(default)]
     pub accounts_since: Option<DateTime<Utc>>,
-    /// The same, day by day (local date "2026-12-11"), from the first day
-    /// counted so: what a date range on the Usage page adds up.
-    #[serde(default)]
-    pub days: BTreeMap<String, Day>,
 }
 
-/// One day's counts.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
-pub struct Day {
-    #[serde(default)]
-    pub kinds: BTreeMap<String, Kind>,
-    #[serde(default)]
-    pub estimates: BTreeMap<String, Kind>,
-    #[serde(default)]
-    pub accounts: BTreeMap<String, Kind>,
-    /// Tokens and savings per chat (its id).
-    #[serde(default)]
-    pub chats: BTreeMap<String, Chat>,
-}
-
-/// A chat's tokens on a day, and what compaction and the cheaper model saved.
+/// A turn's tokens, and what compaction and the cheaper model saved in it.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
 pub struct Chat {
     pub tin: u64,
@@ -71,11 +53,6 @@ pub struct Chat {
     pub compact_usd: f64,
     #[serde(default)]
     pub model_usd: f64,
-}
-
-/// Today, as the Usage page's dates are: the local day.
-fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -96,12 +73,13 @@ pub fn avoided(app: &Shared, workspace: &str, kind: &str) {
         .unwrap_or((FLOOR, String::new()));
     let usd = crate::cost::wake_usd(&model, context);
     change(app, |s| {
-        for k in [s.kinds.entry(kind.to_string()).or_default(), s.days.entry(today()).or_default().kinds.entry(kind.to_string()).or_default()] {
-            k.checks += 1;
-            k.tokens += context;
-            k.usd += usd;
-        }
+        let k = s.kinds.entry(kind.to_string()).or_default();
+        k.checks += 1;
+        k.tokens += context;
+        k.usd += usd;
     });
+    let one = crate::usage_db::Add { n: 1, tokens: context, usd, ..Default::default() };
+    crate::usage_db::add(app, workspace, &account_of(app, workspace), &format!("check:{kind}"), one);
 }
 
 /// The most of a file Claude's Read tool takes in at once (in tokens): a
@@ -123,39 +101,42 @@ pub fn search(app: &Shared, workspace: &str, hits: &[crate::rag::Hit], returned:
     let model = app.get(workspace).map(|w| w.last_model).unwrap_or_default();
     let usd = crate::cost::turn_usd(&model, saved, 0, 0, 0);
     change(app, |s| {
-        for k in [s.estimates.entry("search".into()).or_default(), s.days.entry(today()).or_default().estimates.entry("search".into()).or_default()] {
-            k.checks += 1;
-            k.tokens += saved;
-            k.usd += usd;
-        }
+        let k = s.estimates.entry("search".into()).or_default();
+        k.checks += 1;
+        k.tokens += saved;
+        k.usd += usd;
     });
+    let one = crate::usage_db::Add { n: 1, tokens: saved, usd, ..Default::default() };
+    crate::usage_db::add(app, workspace, &account_of(app, workspace), "estimate:search", one);
 }
 
 /// A turn's tokens (and their API price), on the account that ran it.
 pub fn used_by(app: &Shared, account: &str, tokens: u64, usd: f64) {
     change(app, |s| {
         s.accounts_since.get_or_insert_with(Utc::now);
-        for k in [s.accounts.entry(account.to_string()).or_default(), s.days.entry(today()).or_default().accounts.entry(account.to_string()).or_default()] {
-            k.checks += 1;
-            k.tokens += tokens;
-            k.usd += usd;
-        }
+        let k = s.accounts.entry(account.to_string()).or_default();
+        k.checks += 1;
+        k.tokens += tokens;
+        k.usd += usd;
     });
 }
 
-/// A chat's turn, on today's count: its tokens and price, and what
-/// compaction and the cheaper model saved in it.
-pub fn turn(app: &Shared, workspace: &str, t: Chat) {
-    change(app, |s| {
-        let c = s.days.entry(today()).or_default().chats.entry(workspace.to_string()).or_default();
-        c.tin += t.tin;
-        c.tout += t.tout;
-        c.cached += t.cached;
-        c.usd += t.usd;
-        c.compact += t.compact;
-        c.compact_usd += t.compact_usd;
-        c.model_usd += t.model_usd;
-    });
+/// A chat's turn, on today's count (usage.db): its tokens and price on the
+/// account that ran it, and what compaction and the cheaper model saved.
+pub fn turn(app: &Shared, workspace: &str, account: &str, t: Chat) {
+    use crate::usage_db::{Add, add};
+    add(app, workspace, account, "turn", Add { n: 1, tin: t.tin, tout: t.tout, cached: t.cached, tokens: t.tin + t.tout + t.cached, usd: t.usd });
+    if t.compact > 0 {
+        add(app, workspace, account, "compact", Add { tokens: t.compact, usd: t.compact_usd, ..Add::default() });
+    }
+    if t.model_usd > 0.0 {
+        add(app, workspace, account, "model", Add { usd: t.model_usd, ..Add::default() });
+    }
+}
+
+/// The account a chat runs on (the default login: "default").
+fn account_of(app: &Shared, workspace: &str) -> String {
+    app.get(workspace).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into())
 }
 
 fn change(app: &Shared, f: impl FnOnce(&mut Savings)) {
@@ -234,7 +215,7 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
     let all = app.list();
     let s = load(app);
     let in_range = |day: &str| range.as_ref().is_none_or(|(f, t)| day >= f.as_str() && day <= t.as_str());
-    let days: Vec<&Day> = s.days.iter().filter(|(d, _)| in_range(d)).map(|(_, d)| d).collect();
+    let rows = range.as_ref().map(|(f, t)| crate::usage_db::sums(app, f, t)).unwrap_or_default();
     let mut used = Sum::default();
     let (mut compact, mut compact_usd, mut model_usd) = (0u64, 0f64, 0f64);
     let mut by_crew: std::collections::HashMap<String, Sum> = Default::default();
@@ -264,13 +245,18 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
             model_usd += w.saved_model_usd;
         }
     } else {
-        for d in &days {
-            for (id, c) in &d.chats {
-                compact += c.compact;
-                compact_usd += c.compact_usd;
-                model_usd += c.model_usd;
-                let Some(w) = all.iter().find(|w| &w.id == id) else { continue };
-                add(w, Sum { tin: c.tin, tout: c.tout, cached: c.cached, usd: c.usd });
+        for r in &rows {
+            match r.kind.as_str() {
+                "compact" => {
+                    compact += r.add.tokens;
+                    compact_usd += r.add.usd;
+                }
+                "model" => model_usd += r.add.usd,
+                "turn" => {
+                    let Some(w) = all.iter().find(|w| w.id == r.workspace) else { continue };
+                    add(w, Sum { tin: r.add.tin, tout: r.add.tout, cached: r.add.cached, usd: r.add.usd });
+                }
+                _ => {}
             }
         }
     }
@@ -312,22 +298,26 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
         .collect();
     jobs.sort_by(|a, b| b["usd"].as_f64().unwrap_or(0.0).partial_cmp(&a["usd"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
     // Checks without AI, other savings and accounts: all time, or the days.
-    let sum_kinds = |pick: &dyn Fn(&Day) -> &BTreeMap<String, Kind>| {
-        let mut out: BTreeMap<String, Kind> = BTreeMap::new();
-        for d in &days {
-            for (k, v) in pick(d) {
-                let e = out.entry(k.clone()).or_default();
-                e.checks += v.checks;
-                e.tokens += v.tokens;
-                e.usd += v.usd;
-            }
-        }
-        out
-    };
     let (kinds_map, estimates_map, accounts_map) = if range.is_none() {
         (s.kinds.clone(), s.estimates.clone(), s.accounts.clone())
     } else {
-        (sum_kinds(&|d| &d.kinds), sum_kinds(&|d| &d.estimates), sum_kinds(&|d| &d.accounts))
+        let (mut kinds, mut estimates, mut accounts): (BTreeMap<String, Kind>, BTreeMap<String, Kind>, BTreeMap<String, Kind>) = Default::default();
+        for r in &rows {
+            let (map, key) = if let Some(k) = r.kind.strip_prefix("check:") {
+                (&mut kinds, k.to_string())
+            } else if let Some(k) = r.kind.strip_prefix("estimate:") {
+                (&mut estimates, k.to_string())
+            } else if r.kind == "turn" {
+                (&mut accounts, r.account.clone())
+            } else {
+                continue;
+            };
+            let e = map.entry(key).or_default();
+            e.checks += r.add.n;
+            e.tokens += r.add.tokens;
+            e.usd += r.add.usd;
+        }
+        (kinds, estimates, accounts)
     };
     let kinds: Vec<Value> = kinds_map
         .iter()
@@ -360,7 +350,8 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
     };
     json!({
         "range": range.as_ref().map(|(f, t)| json!({"from": f, "to": t})),
-        "days_from": s.days.keys().next(),
+        "days_from": crate::usage_db::first_day(app),
+        "estimated_until": crate::usage_db::estimated_until(app),
         "used": used.json(),
         "accounts": accounts,
         "accounts_since": if range.is_none() { json!(s.accounts_since) } else { since.clone() },
@@ -399,15 +390,13 @@ mod tests {
         let w: crate::app::Workspace = serde_json::from_value(json!({"id": "w1", "name": "c", "cwd": "/tmp", "kind": "chat", "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now, "api_usd": 9.0, "tokens_in": 9000})).unwrap();
         app.insert(w);
         // Today: one turn, one account, one check without AI.
-        turn(&app, "w1", Chat { tin: 100, tout: 10, cached: 1000, usd: 0.5, ..Chat::default() });
+        turn(&app, "w1", "work", Chat { tin: 100, tout: 10, cached: 1000, usd: 0.5, ..Chat::default() });
         used_by(&app, "work", 1110, 0.5);
         app.update("w1", |w| w.context_tokens = 30_000);
         avoided(&app, "w1", "pr");
         // An earlier day, written as it would have been.
-        change(&app, |s| {
-            s.days.entry("2026-01-02".into()).or_default().chats.insert("w1".into(), Chat { tin: 1, tout: 1, cached: 1, usd: 2.0, ..Chat::default() });
-        });
-        let today = today();
+        crate::usage_db::add_on(&app, "2026-01-02", "w1", "default", "turn", crate::usage_db::Add { n: 1, tin: 1, tout: 1, cached: 1, tokens: 3, usd: 2.0 });
+        let today = crate::usage_db::today();
         let r = report_in(&app, Some((today.clone(), today.clone())));
         assert_eq!(r["used"]["tokens"].as_u64(), Some(1110), "today's turn only: {}", r["used"]);
         assert!((r["used"]["usd"].as_f64().unwrap() - 0.5).abs() < 1e-9);
