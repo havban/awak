@@ -33,8 +33,8 @@ pub fn greeting_from(replies: &[crate::replies::Reply], reviews: &[crate::review
     if replies > 0 {
         lines.push(format!("{replies} {} for your OK in Replies.", if replies == 1 { "reply waits" } else { "replies wait" }));
     }
-    let held = reviews.iter().filter(|r| r.hold.is_some() && !r.dismissed && r.state != crate::review::State::WaitingFix).count();
-    let watched = reviews.iter().filter(|r| !r.dismissed && matches!(r.state, crate::review::State::WaitingFix | crate::review::State::Reviewing)).count();
+    let held = reviews.iter().filter(|r| r.hold.is_some() && !r.dismissed && !matches!(r.state, crate::review::State::WaitingFix | crate::review::State::Waiting)).count();
+    let watched = reviews.iter().filter(|r| !r.dismissed && matches!(r.state, crate::review::State::WaitingFix | crate::review::State::Waiting | crate::review::State::Reviewing)).count();
     if held > 0 {
         lines.push(format!("{held} {} your OK to approve.", if held == 1 { "review needs" } else { "reviews need" }));
     }

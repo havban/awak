@@ -25,7 +25,7 @@
 
   // Open reviews on the list; finished ones (approved, commented, closed)
   // under History, newest first, their chats archived once done.
-  const open = (r: Review) => r.state === 'reviewing' || r.state === 'waiting_fix'
+  const open = (r: Review) => r.state === 'reviewing' || r.state === 'waiting_fix' || r.state === 'waiting'
   const shownReviews = $derived(s.reviews.filter((r) => !r.dismissed).slice().sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)))
   const currentReviews = $derived(shownReviews.filter(open))
   const oldReviews = $derived(shownReviews.filter((r) => !open(r)))
@@ -78,7 +78,8 @@
    * resolved, or not waiting for fixes): it waits for the user's OK. */
   const needsOk = (r: Review) => !!r.hold && !r.dismissed && (r.state === 'reviewing' || r.state === 'commented' || (r.state === 'waiting_fix' && !!r.blockers && r.blockers[0] === 0 && r.blockers[1] > 0))
   const reviewLabel = (r: Review) => {
-    const base = r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open` : REVIEW_STATE[r.state][1]
+    const base = r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open`
+      : r.state === 'waiting' ? `waiting for ${r.waiting_for || 'CI'}` : REVIEW_STATE[r.state][1]
     // Blocking comments still open: the author first, the user after.
     if (needsOk(r)) return 'needs your OK'
     if (r.hold) return `${base} · then your OK`
@@ -87,6 +88,7 @@
   const REVIEW_STATE: Record<Review['state'], [string, string]> = {
     reviewing: ['●', 'reviewing'],
     waiting_fix: ['◌', 'monitoring'],
+    waiting: ['◌', 'waiting'],
     approved: ['✓', 'approved'],
     commented: ['✎', 'commented'],
     closed: ['×', 'closed'],
@@ -284,7 +286,7 @@
           <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
           <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }))}>Don't approve</button>
         {/if}
-        {#if r.state === 'reviewing' || r.state === 'waiting_fix'}
+        {#if open(r)}
           {#if r.paused}
             <button class="ghost small x" title="Resume: watched again, and a review under way goes on" onclick={() => run(api('POST', '/api/reviews/resume', { url: r.url }))}>▶</button>
           {:else}
@@ -292,7 +294,7 @@
           {/if}
           <button class="ghost small x" title="Stop: not wanted. Its chat stops, nothing more is done, and it goes to History" onclick={() => { if (confirm('Stop this review? Its chat stops and nothing more is done for it.')) run(api('POST', '/api/reviews/stop', { url: r.url })) }}>■</button>
         {/if}
-        {#if r.state !== 'reviewing' && r.state !== 'waiting_fix'}
+        {#if !open(r)}
           <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url })); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
         {/if}
         <button class="ghost small x" title="Take off the list (its rounds still go in the log)" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }))}>×</button>
@@ -800,7 +802,7 @@
   .reviewrow .x { opacity: 0.5; }
   .reviewrow:hover .x { opacity: 1; }
   .rmark.reviewing, .rstate.reviewing { color: var(--blue, #7fb5ff); }
-  .rmark.waiting_fix, .rstate.waiting_fix { color: var(--orange, #f0a04b); }
+  .rmark.waiting_fix, .rstate.waiting_fix, .rmark.waiting, .rstate.waiting { color: var(--orange, #f0a04b); }
   .rmark.approved, .rstate.approved { color: var(--green, #6fcf8e); }
   .rmark.asks, .rstate.asks { color: var(--orange, #f0a04b); }
   .rstate { font-size: 11.5px; color: var(--muted); white-space: nowrap; }

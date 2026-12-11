@@ -274,7 +274,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             match need("do")? {
                 "start" => Ok(serde_json::to_value(crate::review::start(app, url()?, s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.id)).await?)?),
                 "result" => Ok(serde_json::to_value(
-                    crate::review::result(app, url()?, need("verdict")?, req["findings"].as_u64().unwrap_or(0) as u32, s(req, "summary").unwrap_or("")).await?,
+                    crate::review::result(app, url()?, need("verdict")?, req["findings"].as_u64().unwrap_or(0) as u32, s(req, "summary").unwrap_or(""), s(req, "until")).await?,
                 )?),
                 "list" => Ok(serde_json::to_value(crate::review::load(app))?),
                 "open" => Ok(serde_json::to_value(crate::review::open(app, url()?, s(req, "reply_to").map(str::to_string)).await?)?),
@@ -283,6 +283,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 "report" => Ok(json!(crate::review::report(app))),
                 "work" => Ok(json!(crate::review::work_report(app))),
                 "hold" => Ok(json!(crate::review::hold(app, url()?, s(req, "reason").unwrap_or(""))?)),
+                "unhold" => Ok(json!(crate::review::unhold(app, url()?)?)),
                 "stop" => Ok(json!(crate::review::stop(app, url()?)?)),
                 "pause" => Ok(json!(crate::review::pause(app, url()?)?)),
                 "resume" => Ok(json!(crate::review::resume(app, url()?).await?)),

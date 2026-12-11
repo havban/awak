@@ -498,11 +498,12 @@ impl Gui {
         // under History, newest first, their chats archived once done.
         let mut shown: Vec<&crate::review::Review> = self.reviews.iter().filter(|r| !r.dismissed).collect();
         shown.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
-        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix));
+        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting));
         let line = |r: &crate::review::Review| -> Element<'_, Msg> {
             let (mark, label, color) = match r.state {
                 R::Reviewing => ("●", "reviewing", BLUE),
                 R::WaitingFix => ("◌", "monitoring", ORANGE),
+                R::Waiting => ("◌", "waiting", ORANGE),
                 R::Approved => ("✓", "approved", GREEN),
                 R::Commented => ("✎", "commented", MUTED),
                 R::Closed => ("×", "closed", MUTED),
@@ -518,8 +519,10 @@ impl Gui {
                 // Blocking comments still open: the author first, the user after.
                 (R::WaitingFix, Some((open, total)), Some(_)) if total > 0 => (format!("monitoring · {open}/{total} open · then your OK"), color),
                 (R::WaitingFix, _, Some(_)) => ("monitoring · then your OK".to_string(), color),
+                (R::Waiting, _, Some(_)) => (format!("waiting for {} · then your OK", r.waiting_for.as_deref().unwrap_or("CI")), color),
                 (_, _, Some(_)) => ("needs your OK".to_string(), ORANGE),
                 (R::WaitingFix, Some((open, total)), _) if total > 0 => (format!("monitoring · {open}/{total} open"), color),
+                (R::Waiting, _, _) => (format!("waiting for {}", r.waiting_for.as_deref().unwrap_or("CI")), color),
                 _ => (label.to_string(), color),
             };
             // The review's chat: waiting on you (a permission, a question)
@@ -589,7 +592,7 @@ impl Gui {
                 ].spacing(4));
             }
             // Under way: pause (or resume) and stop, for one not wanted.
-            if matches!(r.state, R::Reviewing | R::WaitingFix) {
+            if matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting) {
                 // To the right, over the main area: the sidebar's left has no room.
                 let tip = |b: button::Button<'static, Msg>, t: &'static str| {
                     iced::widget::tooltip(b, container(text(t).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Right).gap(6)
@@ -605,7 +608,7 @@ impl Gui {
                 ));
             }
             // Finished: can be reviewed again (e.g. after a new push).
-            if !matches!(r.state, R::Reviewing | R::WaitingFix) {
+            if !matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting) {
                 actions = actions.push(iced::widget::tooltip(
                     button(muted("↻").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewAgain(r.url.clone())),
                     container(text("Review again: back on the list, reviewed in its chat").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),

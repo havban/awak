@@ -333,7 +333,9 @@ export interface Review {
   title: string
   author: string
   workspace: string | null
-  state: 'reviewing' | 'waiting_fix' | 'approved' | 'commented' | 'closed'
+  state: 'reviewing' | 'waiting_fix' | 'waiting' | 'approved' | 'commented' | 'closed'
+  waiting_for?: string | null
+  checks?: string | null
   updated_at: string
   dismissed: boolean
   reply_to: string | null

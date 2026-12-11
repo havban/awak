@@ -151,8 +151,8 @@
     const lines: string[] = []
     const replies = s.replies.filter((r) => r.state === 'pending').length
     if (replies) lines.push(`${n(replies, 'reply waits', 'replies wait')} for your OK in Replies.`)
-    const held = s.reviews.filter((r) => r.hold && !r.dismissed && r.state !== 'waiting_fix').length
-    const watched = s.reviews.filter((r) => !r.dismissed && (r.state === 'waiting_fix' || r.state === 'reviewing')).length
+    const held = s.reviews.filter((r) => r.hold && !r.dismissed && r.state !== 'waiting_fix' && r.state !== 'waiting').length
+    const watched = s.reviews.filter((r) => !r.dismissed && (r.state === 'waiting_fix' || r.state === 'waiting' || r.state === 'reviewing')).length
     if (held) lines.push(`${n(held, 'review needs', 'reviews need')} your OK to approve.`)
     if (watched) lines.push(`${n(watched, 'review is', 'reviews are')} under way or watched for fixes.`)
     const doing = s.jobs.filter((j) => j.column === 'doing').length

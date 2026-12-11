@@ -25,6 +25,9 @@ pub enum State {
     Reviewing,
     /// Blocking findings posted: awak watches for the author's fixes.
     WaitingFix,
+    /// Not approvable yet for something other than review comments (CI,
+    /// another PR): awak looks again on a new push or when the checks pass.
+    Waiting,
     Approved,
     /// Reviewed without approving (the user's own PR, or comments only).
     Commented,
@@ -36,7 +39,7 @@ pub enum State {
 pub struct Round {
     pub id: String,
     pub at: DateTime<Utc>,
-    /// approved, changes, commented or own.
+    /// approved, changes, waiting, commented or own.
     pub verdict: String,
     pub findings: u32,
     pub summary: String,
@@ -92,6 +95,12 @@ pub struct Review {
     /// watch the PR (fixes, replies, approvals) until it is resumed.
     #[serde(default)]
     pub paused: bool,
+    /// What a Waiting review waits for (`--until`), e.g. "CI green".
+    #[serde(default)]
+    pub waiting_for: Option<String>,
+    /// The PR's checks at the last look (passing, failing, pending, none).
+    #[serde(default)]
+    pub checks: Option<String>,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -122,6 +131,8 @@ pub fn needs_ok(r: &Review) -> bool {
         State::WaitingFix => matches!(r.blockers, Some((0, total)) if total > 0),
         State::Approved | State::Closed => false,
         State::Reviewing | State::Commented => true,
+        // Something else first (CI, another PR): the user is asked after.
+        State::Waiting => false,
     }
 }
 
@@ -147,6 +158,51 @@ async fn pr_view(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Value>
         bail!("gh pr view {repo}#{number}: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+/// The PR's state, head commit and checks.
+async fn pr_checks(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Value> {
+    let out = tokio::process::Command::new("gh")
+        .args(["pr", "view", &number.to_string(), "-R", repo, "--json", "headRefOid,state,statusCheckRollup"])
+        .env("PATH", &app.path)
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), out).await??;
+    if !out.status.success() {
+        bail!("gh pr view {repo}#{number}: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+/// The PR's checks in a word: passing, failing, pending or none.
+pub fn checks_of(pr: &Value) -> &'static str {
+    let list = pr["statusCheckRollup"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return "none";
+    }
+    // A check run has status and conclusion; a commit status has state.
+    let word = |c: &Value| c["conclusion"].as_str().filter(|s| !s.is_empty()).or(c["state"].as_str()).unwrap_or("").to_ascii_uppercase();
+    if list.iter().any(|c| c["status"].as_str().is_some_and(|s| s != "COMPLETED") || matches!(word(c).as_str(), "" | "PENDING" | "EXPECTED")) {
+        return "pending";
+    }
+    if list.iter().all(|c| matches!(word(c).as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED")) { "passing" } else { "failing" }
+}
+
+/// Why a Waiting review is looked at again: a new push, or its checks
+/// just passed. None: still waiting.
+pub fn waiting_news(r: &Review, head: Option<&str>, checks: &str) -> Option<String> {
+    if head.is_some() && r.head.is_some() && head != r.head.as_deref() {
+        return Some("the author pushed new commits".into());
+    }
+    (checks == "passing" && r.checks.as_deref() != Some("passing")).then(|| "its checks pass now".into())
+}
+
+/// A review's approve offer taken back (its chat changed its mind): no
+/// "needs your OK" any more, and nothing else changes.
+pub fn unhold(app: &Shared, url: &str) -> anyhow::Result<()> {
+    let r = find(app, url)?;
+    update(app, &r.url, |x| x.hold = None);
+    Ok(())
 }
 
 /// A review starts (or starts again): the PR is registered, with the chat
@@ -191,6 +247,8 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 blockers: None,
                 asked: vec![],
                 hold: None,
+                waiting_for: None,
+                checks: None,
             };
             list.push(r.clone());
             r
@@ -305,6 +363,10 @@ if the user's instructions say to only comment) with each blocking finding as it
 about, and nits only in the review's body, never as inline comments: awak counts the inline comments. Then run \
 `awak review result {url} --verdict changes --findings <n> --summary \"<one line>\"`. awak watches those comments and \
 tells you when the author has resolved all of them, for a last look; do not wait or poll.\n\
+- Nothing of yours blocks, but it is not ready to approve for another reason (CI failing or still running, another PR \
+it needs first): run `awak review result {url} --verdict waiting --until \"<what: e.g. CI green, #9 merged>\" \
+--summary \"<one line>\"`. It stays on the list; awak tells you when the author pushes or the checks pass, so do not \
+set a watch or wait yourself. `commented` is only for a review that is over (comments only, or the user's own PR).\n\
 Never approve with a blocking finding open, or a PR you could not review fully.\n\
 Blocking findings always go to the author first, as above, even when the user must look later: never ask the user \
 to approve while something blocks. Only when nothing blocks any more (now, or at the last look after the fixes) and \
@@ -318,7 +380,8 @@ crypto, permissions, insecure defaults). Then do not approve: run `awak review h
 and where>\"`, reply to the user with what you found and why it needs them, and stop; post nothing in a thread that says \
 it is approved. With blocking findings posted, you may still run `awak review hold` so the user is asked once they are \
 fixed. awak tells the user; you approve only once they say \
-so. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
+so. To take back an offer to approve (the user asks, or it is not ready after all), run `awak review unhold {url}`; \
+`awak review list` shows which reviews wait for the user's OK. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
     )
 }
 
@@ -410,15 +473,19 @@ pub fn stop(app: &Shared, url: &str) -> anyhow::Result<()> {
 
 /// A review round's outcome. `changes` leaves the PR watched for the
 /// author's fixes (from its current head commit).
-pub async fn result(app: &Shared, url: &str, verdict: &str, findings: u32, summary: &str) -> anyhow::Result<Review> {
+/// `waiting` (with `until`: what for) stays on the list and is looked at
+/// again on a new push or when the PR's checks pass.
+pub async fn result(app: &Shared, url: &str, verdict: &str, findings: u32, summary: &str, until: Option<&str>) -> anyhow::Result<Review> {
     let (repo, number) = parse_pr(url).ok_or_else(|| anyhow!("not a GitHub pull request link: {url}"))?;
     let state = match verdict {
         "approved" => State::Approved,
         "changes" => State::WaitingFix,
+        "waiting" => State::Waiting,
         "commented" | "own" => State::Commented,
-        v => bail!("verdict {v:?}: approved, changes, commented or own"),
+        v => bail!("verdict {v:?}: approved, changes, waiting, commented or own"),
     };
-    let head = if state == State::WaitingFix { pr_view(app, &repo, number).await.ok().and_then(|f| f["headRefOid"].as_str().map(str::to_string)) } else { None };
+    let pr = if matches!(state, State::WaitingFix | State::Waiting) { pr_checks(app, &repo, number).await.ok() } else { None };
+    let head = pr.as_ref().and_then(|f| f["headRefOid"].as_str().map(str::to_string));
     let canonical = format!("https://github.com/{repo}/pull/{number}");
     let mut list = load(app);
     let now = Utc::now();
@@ -432,6 +499,8 @@ pub async fn result(app: &Shared, url: &str, verdict: &str, findings: u32, summa
     if state == State::Approved {
         r.hold = None;
     }
+    r.waiting_for = (state == State::Waiting).then(|| until.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("CI and the PRs it depends on").to_string());
+    r.checks = pr.as_ref().filter(|_| state == State::Waiting).map(|p| checks_of(p).to_string());
     r.updated_at = now;
     if head.is_some() {
         r.head = head;
@@ -462,6 +531,7 @@ pub fn report(app: &Shared) -> Option<String> {
             let verdict = match round.verdict.as_str() {
                 "approved" => "approved",
                 "changes" => "changes asked",
+                "waiting" => "waiting (CI or another PR)",
                 "own" => "own PR, commented",
                 _ => "commented",
             };
@@ -566,6 +636,7 @@ pub async fn run(app: Shared) {
 }
 
 pub async fn check(app: &Shared) {
+    check_waiting(app).await;
     // Not a dismissed or paused one: nothing is done for it (no final look,
     // no approval) until it is resumed or reviewed again.
     let waiting: Vec<Review> = load(app).into_iter().filter(|r| r.state == State::WaitingFix && !r.dismissed && !r.paused).collect();
@@ -629,6 +700,65 @@ pub async fn check(app: &Shared) {
         if let Err(e) = final_look(app, &r).await {
             tracing::warn!("final look {}: {e:#}", r.url);
             app.notify(r.workspace.as_deref(), "Could not finish the review".into(), format!("{}: {e:#}", r.url));
+        }
+    }
+}
+
+/// Waiting reviews (CI, another PR): on a new push, or once the checks
+/// pass, the review's chat looks again. Closed or merged: Closed.
+async fn check_waiting(app: &Shared) {
+    let waiting: Vec<Review> = load(app).into_iter().filter(|r| r.state == State::Waiting && !r.dismissed && !r.paused).collect();
+    for r in waiting {
+        let pr = match pr_checks(app, &r.repo, r.number).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("review watch {}: {e:#}", r.url);
+                continue;
+            }
+        };
+        let state = pr["state"].as_str().unwrap_or("");
+        if state == "MERGED" || state == "CLOSED" {
+            update(app, &r.url, |x| x.state = State::Closed);
+            app.notify(r.workspace.as_deref(), "Review closed".into(), format!("{} was {} before approval", r.url, state.to_lowercase()));
+            continue;
+        }
+        let head = pr["headRefOid"].as_str();
+        let checks = checks_of(&pr);
+        let Some(why) = waiting_news(&r, head, checks) else {
+            if r.checks.as_deref() != Some(checks) {
+                update(app, &r.url, |x| x.checks = Some(checks.to_string()));
+            }
+            if let Some(ws) = r.workspace.as_deref() {
+                crate::savings::avoided(app, ws, "review");
+            }
+            continue;
+        };
+        let Some(ws) = r.workspace.as_deref().and_then(|w| app.get(w)) else {
+            update(app, &r.url, |x| x.checks = Some(checks.to_string()));
+            app.notify(None, "Review needs you".into(), format!("{}: {why}, but its review chat is gone: review it again", r.url));
+            continue;
+        };
+        if ws.busy() || ws.moving_to.is_some() {
+            continue;
+        }
+        if ws.archived {
+            crate::ops::archive(app, &ws.id, false);
+        }
+        update(app, &r.url, |x| {
+            x.state = State::Reviewing;
+            x.checks = Some(checks.to_string());
+            x.head = head.map(str::to_string).or(x.head.take());
+        });
+        let text = format!(
+            "{url}: {why} (checks: {checks}). You were waiting for: {what}. Look again with the same rules as your review \
+(`gh pr checks {url}`, `gh pr diff {url}`) and record the outcome with `awak review result {url} --verdict ...`: \
+approved, changes, or waiting again with `--until \"<what>\"` if it still is not ready.{held}",
+            url = r.url,
+            what = r.waiting_for.as_deref().unwrap_or("CI"),
+            held = r.hold.as_deref().map(|h| format!(" Approving needs the user's OK ({h}): if nothing blocks, do not approve; tell the user it is ready for their OK.")).unwrap_or_default(),
+        );
+        if let Err(e) = crate::ops::deliver(app, &ws.id, &text, Some("awak review")).await {
+            tracing::warn!("review waiting {}: {e:#}", r.url);
         }
     }
 }
@@ -752,7 +882,7 @@ async fn watch_threads(app: &Shared) {
         for r in load(app) {
             let Some(ws) = r.workspace.as_deref() else { continue };
             match r.reply_to.as_deref() {
-                Some(link) if every > 0 && !r.dismissed && !r.paused && r.state == State::WaitingFix => crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+                Some(link) if every > 0 && !r.dismissed && !r.paused && matches!(r.state, State::WaitingFix | State::Waiting) => crate::pagewatch::set(app, crate::pagewatch::PageWatch {
                     id: crate::pagewatch::new_id(),
                     workspace: ws.to_string(),
                     name: REVIEW_THREAD.into(),
@@ -1427,6 +1557,27 @@ mod tests {
         assert_eq!(blockers(&json!({"viewer": "me", "reviewThreads": {"nodes": []}})), (0, 0));
     }
 
+    /// A waiting review's checks in a word, and when its chat looks again:
+    /// a new push, or the checks passing (once).
+    #[test]
+    fn waiting_reviews_look_again_on_a_push_or_green_checks() {
+        let pr = |checks: Value| json!({"headRefOid": "abc", "statusCheckRollup": checks});
+        assert_eq!(checks_of(&pr(json!([]))), "none");
+        assert_eq!(checks_of(&pr(json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"state": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "SKIPPED"}]))), "passing");
+        assert_eq!(checks_of(&pr(json!([{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": "IN_PROGRESS", "conclusion": ""}]))), "pending");
+        assert_eq!(checks_of(&pr(json!([{"state": "PENDING"}]))), "pending");
+        assert_eq!(checks_of(&pr(json!([{"status": "COMPLETED", "conclusion": "FAILURE"}, {"state": "SUCCESS"}]))), "failing");
+        let now = Utc::now();
+        let mut r: Review = serde_json::from_value(json!({"url": "u", "repo": "a/b", "number": 7, "state": "waiting", "head": "abc",
+            "checks": "failing", "started_at": now, "updated_at": now})).unwrap();
+        assert_eq!(waiting_news(&r, Some("abc"), "failing"), None);
+        assert_eq!(waiting_news(&r, Some("abc"), "pending"), None);
+        assert!(waiting_news(&r, Some("abc"), "passing").is_some_and(|w| w.contains("checks pass")));
+        assert!(waiting_news(&r, Some("def"), "pending").is_some_and(|w| w.contains("pushed")));
+        r.checks = Some("passing".into());
+        assert_eq!(waiting_news(&r, Some("abc"), "passing"), None, "told once");
+    }
+
     /// Rounds go into the report until a ticket logs them; a skipped day's
     /// go into the next report; logged ones never again.
     #[tokio::test(flavor = "multi_thread")]
@@ -1440,20 +1591,20 @@ mod tests {
         assert!(std::path::Path::new(&chat_dir(&app).unwrap()).starts_with(&dir));
         assert!(report(&app).is_none(), "nothing yet");
         start(&app, "https://github.com/a/b/pull/7/changes", Some("w1".into())).await.unwrap();
-        result(&app, "https://github.com/a/b/pull/7", "changes", 2, "Null check missing in parse()").await.unwrap();
+        result(&app, "https://github.com/a/b/pull/7", "changes", 2, "Null check missing in parse()", None).await.unwrap();
         let r = &load(&app)[0];
         assert_eq!((r.state, r.workspace.as_deref(), r.rounds.len()), (State::WaitingFix, Some("w1"), 1));
 
         // The day's log is skipped; the next day the fix is approved.
-        result(&app, "https://github.com/a/b/pull/7", "approved", 0, "Fixed; approved").await.unwrap();
-        result(&app, "https://github.com/a/c/pull/9", "approved", 0, "Clean").await.unwrap();
+        result(&app, "https://github.com/a/b/pull/7", "approved", 0, "Fixed; approved", None).await.unwrap();
+        result(&app, "https://github.com/a/c/pull/9", "approved", 0, "Clean", None).await.unwrap();
         let rep = report(&app).unwrap();
         assert!(rep.starts_with("3 review rounds on 2 pull requests"), "{rep}");
         let ids: Vec<String> = rep.lines().last().unwrap().trim_start_matches("Round ids: ").split(',').map(str::to_string).collect();
         assert_eq!(ids.len(), 3, "the skipped day's round too");
         assert_eq!(logged(&app, "PROJ-1", &ids).unwrap(), 3);
         assert!(report(&app).is_none(), "logged: not again");
-        result(&app, "https://github.com/a/c/pull/10", "own", 1, "My own PR").await.unwrap();
+        result(&app, "https://github.com/a/c/pull/10", "own", 1, "My own PR", None).await.unwrap();
         assert!(report(&app).unwrap().starts_with("1 review rounds on 1 pull requests"));
 
         // A review asked of the user that awak already has (even approved):
@@ -1473,8 +1624,20 @@ mod tests {
         let r7 = load(&app).into_iter().find(|r| r.url == "https://github.com/a/b/pull/7").unwrap();
         assert!(r7.hold.is_none() && r7.state == State::Commented, "Don't approve: to History, not approved");
         hold(&app, "https://github.com/a/b/pull/7", "writes tokens to the log").unwrap();
-        result(&app, "https://github.com/a/b/pull/7", "approved", 0, "the user OKed it").await.unwrap();
+        result(&app, "https://github.com/a/b/pull/7", "approved", 0, "the user OKed it", None).await.unwrap();
         assert!(!held_approval(&app, "rev7", "gh pr review https://github.com/a/b/pull/7 --approve"));
+
+        // Waiting on CI: still under way (not History), no OK asked yet,
+        // and an approve offer can be taken back without a new round.
+        result(&app, "https://github.com/a/c/pull/11", "waiting", 0, "CI red", Some("CI green")).await.unwrap();
+        hold(&app, "https://github.com/a/c/pull/11", "security change").unwrap();
+        let r11 = load(&app).into_iter().find(|r| r.number == 11).unwrap();
+        assert_eq!((r11.state, r11.waiting_for.as_deref()), (State::Waiting, Some("CI green")));
+        assert!(!needs_ok(&r11), "not ready: the user is asked after");
+        unhold(&app, "https://github.com/a/c/pull/11").unwrap();
+        let r11 = load(&app).into_iter().find(|r| r.number == 11).unwrap();
+        assert!(r11.hold.is_none() && r11.state == State::Waiting && r11.rounds.len() == 1);
+        assert!(result(&app, "https://github.com/a/c/pull/11", "maybe", 0, "", None).await.is_err());
 
         // Auto review on, without the background browser: nothing looks
         // (a Claude turn every few minutes would cost tokens).
@@ -1563,7 +1726,7 @@ mod tests {
         save(&app, &[Review {
             url: url.into(), repo: "a/b".into(), number: 9, title: String::new(), author: String::new(),
             workspace: None, state: State::WaitingFix, head: None, reply_to: None,
-            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None, waiting_for: None, checks: None,
         }]).unwrap();
         let watched = |app: &Shared| load(app).into_iter().filter(|r| r.state == State::WaitingFix && !r.dismissed && !r.paused).count();
         assert_eq!(watched(&app), 1);
@@ -1585,7 +1748,7 @@ mod tests {
         let mut r = Review {
             url: "https://github.com/a/b/pull/1".into(), repo: "a/b".into(), number: 1, title: String::new(), author: String::new(),
             workspace: None, state: State::Approved, head: None, reply_to: Some("https://teams.microsoft.com/l/message/1".into()),
-            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None, waiting_for: None, checks: None,
         };
         assert!(again_wanted(&r, "https://teams.microsoft.com/l/message/2"), "a new message asking again");
         assert!(!again_wanted(&r, "https://teams.microsoft.com/l/message/1"), "the first request is not a second one");

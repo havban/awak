@@ -334,7 +334,9 @@ enum ReviewCmd {
     /// Register a pull request being reviewed by this chat.
     Start { url: String },
     /// Record a round: approved, changes (awak then watches the blocking
-    /// review comments and approves once the author resolves them all), commented, own.
+    /// review comments and approves once the author resolves them all),
+    /// waiting (not ready for another reason, e.g. CI; awak looks again on a
+    /// new push or when the checks pass), commented, own.
     Result {
         url: String,
         #[arg(long)]
@@ -343,6 +345,9 @@ enum ReviewCmd {
         findings: u32,
         #[arg(long, default_value = "")]
         summary: String,
+        /// With --verdict waiting: what it waits for ("CI green", "#9 merged").
+        #[arg(long)]
+        until: Option<String>,
     },
     /// Start reviewing a PR someone asked you to review, like "+ Review"
     /// (skipped if awak already has it). --reply-to: the Slack or Teams
@@ -373,6 +378,8 @@ enum ReviewCmd {
         #[arg(long, default_value = "")]
         reason: String,
     },
+    /// Take back an offer to approve: the review no longer waits for the user's OK.
+    Unhold { url: String },
     /// Stop reviews for good (ones the user does not want): their chats stop,
     /// nothing more is done, and they go to History. One or more PR links.
     Stop { urls: Vec<String> },
@@ -938,9 +945,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 let r = call(json!({"op": "review", "do": "start", "url": url, "workspace": me()})).await?;
                 println!("Reviewing {} ({}, by {}).", r["url"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["author"].as_str().unwrap_or("?"));
             }
-            ReviewCmd::Result { url, verdict, findings, summary } => {
-                let r = call(json!({"op": "review", "do": "result", "url": url, "verdict": verdict, "findings": findings, "summary": summary})).await?;
+            ReviewCmd::Result { url, verdict, findings, summary, until } => {
+                let r = call(json!({"op": "review", "do": "result", "url": url, "verdict": verdict, "findings": findings, "summary": summary, "until": until})).await?;
                 match r["state"].as_str() {
+                    Some("waiting") => println!("Recorded. {} stays on the list, waiting for {}; awak tells you when the author pushes or the checks pass. Do not watch or wait yourself.", r["url"].as_str().unwrap_or(""), r["waiting_for"].as_str().unwrap_or("CI")),
                     Some("waiting_fix") => println!("Recorded. awak watches the blocking comments on {} and approves the PR once the author has resolved them all; no review again.", r["url"].as_str().unwrap_or("")),
                     _ => println!("Recorded."),
                 }
@@ -968,12 +976,25 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                             r["rounds"].as_array().map_or(0, |a| a.len()),
                             r["updated_at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ")
                         );
+                        if let Some(w) = r["waiting_for"].as_str().filter(|_| r["state"] == "waiting") {
+                            println!("            waiting for: {w} (checks: {})", r["checks"].as_str().unwrap_or("?"));
+                        }
+                        if let Some(h) = r["hold"].as_str() {
+                            println!("            needs the user's OK to approve: {h}");
+                        }
+                        if r["paused"] == true || r["dismissed"] == true {
+                            println!("            {}", if r["dismissed"] == true { "taken off the list" } else { "paused" });
+                        }
                     }
                 }
             }
             ReviewCmd::Hold { url, reason } => {
                 call(json!({"op": "review", "do": "hold", "url": url, "reason": reason})).await?;
                 println!("Held: {url} waits for the user's OK before it is approved. Tell the user what needs their look, then stop.");
+            }
+            ReviewCmd::Unhold { url } => {
+                call(json!({"op": "review", "do": "unhold", "url": url})).await?;
+                println!("No longer waiting for the user's OK: {url}.");
             }
             ReviewCmd::Report => {
                 let r = call(json!({"op": "review", "do": "report"})).await?;
