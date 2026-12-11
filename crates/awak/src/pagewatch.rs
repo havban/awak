@@ -857,8 +857,9 @@ mod tests {
         assert!(mine().is_some_and(|x| x.next.is_some()) && !got.exists(), "still building: nothing told");
         std::fs::write(&status, "{\"building\":false,\"result\":\"SUCCESS\"}").unwrap();
         look(&app, &mine().unwrap()).await;
+        // The whole message: it arrives a line at a time.
         for _ in 0..200 {
-            if got.exists() {
+            if std::fs::read_to_string(&got).is_ok_and(|s| s.contains("Summarize build #4.")) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;

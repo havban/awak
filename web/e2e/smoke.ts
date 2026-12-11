@@ -39,13 +39,18 @@ async function noSideScroll(page: Page, what: string) {
 writeFileSync(join(data, 'pagewatches.json'), JSON.stringify([{ id: 'w1', workspace: 'inbox', name: 'Teams Activity', url: 'https://teams.microsoft.com/v2/', prompt: 'Handle it.', every: 5, next: null, seen: [], started: true, waiting: [], problem: 'Teams does not finish loading (last run)', last: '2026-12-01T10:00:00Z', checking: false }]))
 const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
 try {
-  for (let i = 0; i < 50; i++) {
-    if (await fetch(base).then(() => true, () => false)) break
-    await Bun.sleep(100)
+  // Up and answering (a slow CI machine can take several seconds).
+  let token = ''
+  let st: any = null
+  for (let i = 0; i < 300 && !st?.settings; i++) {
+    if (await fetch(base).then(() => true, () => false)) {
+      token ||= spawnSync(bin, ['token'], { env }).stdout.toString().trim()
+      st = await api(token, 'POST', '/api/state', {})
+    }
+    if (!st?.settings) await Bun.sleep(100)
   }
-  const token = spawnSync(bin, ['token'], { env }).stdout.toString().trim()
+  if (!st?.settings) throw new Error(`awak serve did not answer on ${base}`)
   // Settings worth seeing: a second account, the background browser, auto review.
-  const st = await api(token, 'POST', '/api/state', {})
   await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }], background_browser: true })
   // A job request from Teams, waiting on the Replies page.
   // Two job requests from Teams, waiting on the Replies page (the desktop
