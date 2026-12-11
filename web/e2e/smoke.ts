@@ -77,7 +77,7 @@ try {
     await page.goto(base + '/settings')
     await page.waitForSelector('h3', { timeout: 10000 })
     // One tab at a time: each shows its own section.
-    for (const [t, h] of [['Accounts', 'Claude accounts'], ['Speed and tokens', 'Speed and tokens'], ['Jira', 'Jira'], ['Slack and Teams', 'Slack and Teams']]) {
+    for (const [t, h] of [['Accounts', 'Codex accounts'], ['Speed and tokens', 'Speed and tokens'], ['Jira', 'Jira'], ['Slack and Teams', 'Slack and Teams']]) {
       await page.locator('.tabs .tab', { hasText: t }).click()
       const heads = await page.locator('h3').allInnerTexts()
       check(heads.includes(h) && !heads.includes('Sidebar'), `Settings (${name}): the ${t} tab`)
@@ -134,7 +134,22 @@ try {
       check(await page.locator('.sitem.hit', { hasText: '#1 failed' }).count() === 1, 'Search: the newest match outlined')
       await page.press('.searchbar input', 'Enter')
       check(await page.locator('.searchbar', { hasText: '1 of 2' }).count() === 1 && (await page.locator('.sitem.hit', { hasText: 'Build the shop' }).count()) === 1, 'Search: Enter goes to the one before')
-      // A file the chat wrote opens from Outputs; one it did not write does not.
+      // The Agent menu: Claude now; Codex switches the chat (awak adds a
+      // Codex account for Codex's own login), and back.
+      const agent = page.locator('header select.agent')
+      check(await agent.inputValue() === 'claude' && (await agent.locator('option').allInnerTexts()).join() === 'Claude,Codex', 'Chat: the Agent menu, on Claude')
+      await agent.selectOption('codex')
+      await page.waitForSelector('header .sub >> text=(Codex)', { timeout: 5000 }).catch(() => {})
+      const cx = await api(token, 'POST', '/api/state', {})
+      check(cx.workspaces.find((x: any) => x.id === w.id)?.account === 'codex' && cx.accounts.some((a: any) => a.agent === 'codex'), 'Chat: switched to Codex, on a Codex account')
+      check(await page.locator('header select.agent').inputValue() === 'codex', 'Chat: the Agent menu shows Codex')
+      await page.locator('header select.agent').selectOption('claude')
+      // On the Claude account with the most plan left (Default or work here).
+      const onClaude = (x: any) => ['default', 'work'].includes(x?.account ?? 'default')
+      let home: any = null
+      for (let i = 0; i < 30 && !onClaude(home = (await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id)); i++) await Bun.sleep(100)
+      check(onClaude(home), `Chat: back on Claude (${home?.account ?? 'default'})`)
+            // A file the chat wrote opens from Outputs; one it did not write does not.
       writeFileSync(join(data, 'notes.txt'), 'hello')
       writeFileSync(join(data, 'logs', `${w.id}.jsonl`), [...ev, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: join(data, 'notes.txt'), content: 'hello' } }] } }].map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
       const got = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'notes.txt') }) })

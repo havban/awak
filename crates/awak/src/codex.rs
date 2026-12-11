@@ -567,7 +567,7 @@ impl Codex {
                     _ => "error_during_execution",
                 };
                 let mut r = json!({"type": "result", "subtype": subtype, "result": text, "is_error": is_error,
-                    "usage": used.claude(), "duration_ms": t["durationMs"], "num_turns": 1});
+                    "usage": used.claude(), "duration_ms": t["durationMs"], "num_turns": 1, "context": self.last.input + self.last.output});
                 if !kind.is_empty() {
                     r["error"] = json!(kind);
                 }
@@ -1199,7 +1199,7 @@ mod tests {
     fn a_sandbox_failure_is_explained_once() {
         let mut c = ready(None);
         let warn = json!({"method": "configWarning", "params": {"summary": "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", "details": null}});
-        let o = feed(&mut c, &[warn.clone()]);
+        let o = feed(&mut c, std::slice::from_ref(&warn));
         assert_eq!(o.events.len(), 1);
         assert!(o.events[0]["text"].as_str().unwrap().contains("kernel.apparmor_restrict_unprivileged_userns=0"));
         assert!(feed(&mut c, &[warn]).events.is_empty(), "once");
@@ -1241,7 +1241,8 @@ finish() {
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9]*\),"method".*/\1/p')
   case "$line" in
-    *'"method":"initialize"'*) echo '{"id":'$id',"result":{"userAgent":"fake"}}' ;;
+    *'"method":"initialize"'*) echo '{"id":'$id',"result":{"userAgent":"fake"}}'
+      echo '{"method":"configWarning","params":{"summary":"Codex sandbox uses bubblewrap and needs access to create user namespaces."}}' ;;
     *'"method":"thread/start"'*) echo '{"id":'$id',"result":{"thread":{"id":"th-1"},"model":"gpt-test"}}' ;;
     *'"method":"thread/resume"'*) tid=$(field "$line" threadId); echo '{"id":'$id',"result":{"thread":{"id":"'$tid'"},"model":"gpt-test"}}' ;;
     *'"method":"turn/start"'*)
@@ -1310,6 +1311,9 @@ done
         assert_eq!((x.status, x.session_id.as_deref(), x.last_model.as_str()), (Status::Idle, Some("th-1"), "gpt-test"));
         assert!(x.tokens_in > 0 && x.tokens_cached == 600 && x.tokens_out == 10 && x.api_usd > 0.0, "{} {} {}", x.tokens_in, x.tokens_cached, x.tokens_out);
         assert!(app.events(&w.id, 200).iter().any(|e| e["type"] == "awak_taken"), "the message was taken");
+        assert_eq!(x.context_tokens, 1010, "its last call's context");
+        let sandbox = || app.events(&w.id, 200).iter().filter(|e| e["type"] == "awak_note" && e["text"].as_str().is_some_and(|t| t.contains("bubblewrap"))).count();
+        assert_eq!(sandbox(), 1, "the sandbox explained in the chat");
         // The plan's one 30-day window, on that account only.
         assert_eq!(app.used("cx-a"), (0.0, 0.25));
         assert_eq!(app.used("cx-b"), (0.0, 0.0));
@@ -1330,6 +1334,7 @@ done
         crate::chat::send(&app, &get(), "still there?", None).unwrap();
         wait_for("the resumed reply", || results().len() == 3).await;
         assert!(results()[2]["result"].as_str().unwrap().ends_with("thread=th-1"), "resumed, not new");
+        assert_eq!(sandbox(), 1, "once per chat, not per process");
         // To another Codex account: a fresh thread there, with a brief.
         ops::set_account(&app, &w.id, "cx-b").unwrap();
         let x = get();

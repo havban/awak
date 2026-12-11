@@ -1431,7 +1431,14 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 }
             }
         }
+        // What a translated agent's backend tells the user (codex.rs).
+        "awak_note" => app.record(id, v),
         "result" => {
+            // Its context after the turn, when the agent says it apart
+            // (Codex: its last call's tokens; Claude's is in its messages).
+            if let Some(c) = v["context"].as_u64().filter(|c| *c > 0) {
+                app.update(id, |w| w.context_tokens = c);
+            }
             // Its turn is over: the Teams tab is free for the next one.
             crate::ext::release(id);
             for u in read_in_turn(app, id) {

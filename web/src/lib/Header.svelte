@@ -21,6 +21,11 @@
     const to = el.value
     el.value = agent
     await run(api('PATCH', `/api/workspaces/${ws.id}`, { agent: to }))
+    // A first switch to Codex adds a Codex account: the list is read again.
+    if (!s.accounts.some((a) => (a.agent ?? 'claude') === to)) {
+      const st = await api('POST', '/api/state')
+      if (st?.accounts) s.accounts = st.accounts
+    }
   }
 
   function setMode(e: Event) {
