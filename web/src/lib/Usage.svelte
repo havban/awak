@@ -7,7 +7,9 @@
   type Report = {
     used: Sum
     crew: (Sum & { name: string; active: boolean })[]
-    jobs: (Sum & { title: string; crew: string; column: string })[]
+    jobs: (Sum & { title: string; crew: string; column: string; updated?: string })[]
+    range?: { from: string; to: string } | null
+    days_from?: string | null
     accounts?: { id: string; name: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number }[]
     accounts_since?: string | null
     compare: { since: string | null; cli_usd: number; awak_usd: number }
@@ -15,13 +17,44 @@
   }
 
   let r = $state<Report | null>(null)
+  // The dates: a preset, or a range (local days, both ends included).
+  let preset = $state<'all' | 'today' | '7' | '30' | 'month' | 'custom'>('all')
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const back = (n: number) => iso(new Date(Date.now() - n * 86_400_000))
+  let from = $state(back(6))
+  let to = $state(back(0))
+  function dates(): { from?: string; to?: string } {
+    const now = new Date()
+    if (preset === 'today') return { from: back(0), to: back(0) }
+    if (preset === '7') return { from: back(6), to: back(0) }
+    if (preset === '30') return { from: back(29), to: back(0) }
+    if (preset === 'month') return { from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), to: back(0) }
+    if (preset === 'custom') return { from: from || undefined, to: to || undefined }
+    return {}
+  }
   async function refresh() {
-    r = (await run(api<Report>('POST', '/api/usage'))) ?? null
+    r = (await run(api<Report>('POST', '/api/usage', dates()))) ?? null
   }
   onMount(refresh)
+  const short = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
   // Dollars and savings are counted from the same day (awak 0.2.59, or the
-  // first check); token totals from the first run.
-  const since = $derived(r?.compare.since ? ` since ${new Date(r.compare.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : '')
+  // first check); token totals from the first run. A range: its days.
+  const since = $derived(
+    r?.range
+      ? r.range.from === r.range.to
+        ? ` on ${short(r.range.from)}`
+        : r.range.from.startsWith('0000')
+          ? ` until ${short(r.range.to)}`
+          : r.range.to.startsWith('9999')
+            ? ` since ${short(r.range.from)}`
+            : `, ${short(r.range.from)} – ${short(r.range.to)}`
+      : r?.compare.since
+        ? ` since ${new Date(r.compare.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+        : '',
+  )
+  // Day-by-day counts start on their first day; earlier ones are only in All time.
+  const early = $derived(!!r?.range && (!r.days_from || r.range.from < r.days_from))
+  const PRESETS: [typeof preset, string][] = [['all', 'All time'], ['today', 'Today'], ['7', '7 days'], ['30', '30 days'], ['month', 'This month'], ['custom', 'Range…']]
   const usd = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
 </script>
 
@@ -31,11 +64,20 @@
     {#if !r}
       <p class="muted">Counting…</p>
     {:else}
+      <div class="row dates">
+        {#each PRESETS as [k, label] (k)}<button class="small" class:ghost={preset !== k} onclick={() => { preset = k; refresh() }}>{label}</button>{/each}
+        {#if preset === 'custom'}
+          <input type="date" bind:value={from} onchange={refresh} aria-label="From" />
+          <span class="muted small">to</span>
+          <input type="date" bind:value={to} onchange={refresh} aria-label="To" />
+        {/if}
+      </div>
+      {#if early}<p class="muted small">Usage by date is counted from {r.days_from ? short(r.days_from) : 'today'} on; All time has everything before.</p>{/if}
       <div class="totals">
         <section class="card total">
           <span class="muted small">Used</span>
           <b class="big">{usd(r.used.usd)}</b>
-          <span class="small">at API prices{since} · {kTokens(r.used.tokens)} tokens all time</span>
+          <span class="small">at API prices{since} · {kTokens(r.used.tokens)} tokens{r.range ? '' : ' all time'}</span>
         </section>
         <section class="card total saved">
           <span class="muted small">Saved by awak</span>
@@ -100,6 +142,7 @@
       {#if r.jobs.length}
         <section class="card">
           <h3>Recent jobs</h3>
+          <p class="muted small">The costliest first{r.range ? ': jobs last updated in these days, with all they used' : ''}.</p>
           {#each r.jobs as j}
             <div class="line row"><span class="grow">{j.title} <span class="muted small">· {j.crew}</span></span><span class="num">{kTokens(j.tokens)}</span><span class="num">{usd(j.usd)}</span></div>
           {/each}
@@ -110,6 +153,12 @@
 </div>
 
 <style>
+  .dates {
+    gap: 4px;
+  }
+  .dates input {
+    width: auto;
+  }
   section {
     display: flex;
     flex-direction: column;

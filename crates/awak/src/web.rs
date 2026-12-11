@@ -1116,9 +1116,17 @@ async fn ws_permission(Path(id): Path<String>, Json(b): Json<Permission>) -> Res
     Ok(Json(Value::Null))
 }
 
-/// Tokens used (at API prices, to compare) and what awak saved.
-async fn usage(State(web): State<Web>) -> Json<Value> {
-    Json(crate::savings::report(&web.app))
+/// Tokens used (at API prices, to compare) and what awak saved: all time,
+/// or the local days `from` to `to` ("2026-12-01", both included; an end
+/// left out is open).
+async fn usage(State(web): State<Web>, body: Option<Json<Value>>) -> Json<Value> {
+    let b = body.map(|Json(v)| v).unwrap_or_default();
+    let day = |k: &str| b[k].as_str().and_then(|d| chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d").ok()).map(|d| d.to_string());
+    let range = match (day("from"), day("to")) {
+        (None, None) => None,
+        (f, t) => Some((f.unwrap_or_else(|| "0000-01-01".into()), t.unwrap_or_else(|| "9999-12-31".into()))),
+    };
+    Json(crate::savings::report_in(&web.app, range))
 }
 
 /// A plugin's page: its blocks (plugins::page).

@@ -38,6 +38,44 @@ pub struct Savings {
     pub accounts: BTreeMap<String, Kind>,
     #[serde(default)]
     pub accounts_since: Option<DateTime<Utc>>,
+    /// The same, day by day (local date "2026-12-11"), from the first day
+    /// counted so: what a date range on the Usage page adds up.
+    #[serde(default)]
+    pub days: BTreeMap<String, Day>,
+}
+
+/// One day's counts.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct Day {
+    #[serde(default)]
+    pub kinds: BTreeMap<String, Kind>,
+    #[serde(default)]
+    pub estimates: BTreeMap<String, Kind>,
+    #[serde(default)]
+    pub accounts: BTreeMap<String, Kind>,
+    /// Tokens and savings per chat (its id).
+    #[serde(default)]
+    pub chats: BTreeMap<String, Chat>,
+}
+
+/// A chat's tokens on a day, and what compaction and the cheaper model saved.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+pub struct Chat {
+    pub tin: u64,
+    pub tout: u64,
+    pub cached: u64,
+    pub usd: f64,
+    #[serde(default)]
+    pub compact: u64,
+    #[serde(default)]
+    pub compact_usd: f64,
+    #[serde(default)]
+    pub model_usd: f64,
+}
+
+/// Today, as the Usage page's dates are: the local day.
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -56,11 +94,13 @@ pub fn avoided(app: &Shared, workspace: &str, kind: &str) {
         .get(workspace)
         .map(|w| (if w.context_tokens > 0 { w.context_tokens } else { FLOOR }, w.last_model))
         .unwrap_or((FLOOR, String::new()));
+    let usd = crate::cost::wake_usd(&model, context);
     change(app, |s| {
-        let k = s.kinds.entry(kind.to_string()).or_default();
-        k.checks += 1;
-        k.tokens += context;
-        k.usd += crate::cost::wake_usd(&model, context);
+        for k in [s.kinds.entry(kind.to_string()).or_default(), s.days.entry(today()).or_default().kinds.entry(kind.to_string()).or_default()] {
+            k.checks += 1;
+            k.tokens += context;
+            k.usd += usd;
+        }
     });
 }
 
@@ -81,11 +121,13 @@ pub fn search(app: &Shared, workspace: &str, hits: &[crate::rag::Hit], returned:
         return;
     }
     let model = app.get(workspace).map(|w| w.last_model).unwrap_or_default();
+    let usd = crate::cost::turn_usd(&model, saved, 0, 0, 0);
     change(app, |s| {
-        let k = s.estimates.entry("search".into()).or_default();
-        k.checks += 1;
-        k.tokens += saved;
-        k.usd += crate::cost::turn_usd(&model, saved, 0, 0, 0);
+        for k in [s.estimates.entry("search".into()).or_default(), s.days.entry(today()).or_default().estimates.entry("search".into()).or_default()] {
+            k.checks += 1;
+            k.tokens += saved;
+            k.usd += usd;
+        }
     });
 }
 
@@ -93,10 +135,26 @@ pub fn search(app: &Shared, workspace: &str, hits: &[crate::rag::Hit], returned:
 pub fn used_by(app: &Shared, account: &str, tokens: u64, usd: f64) {
     change(app, |s| {
         s.accounts_since.get_or_insert_with(Utc::now);
-        let k = s.accounts.entry(account.to_string()).or_default();
-        k.checks += 1;
-        k.tokens += tokens;
-        k.usd += usd;
+        for k in [s.accounts.entry(account.to_string()).or_default(), s.days.entry(today()).or_default().accounts.entry(account.to_string()).or_default()] {
+            k.checks += 1;
+            k.tokens += tokens;
+            k.usd += usd;
+        }
+    });
+}
+
+/// A chat's turn, on today's count: its tokens and price, and what
+/// compaction and the cheaper model saved in it.
+pub fn turn(app: &Shared, workspace: &str, t: Chat) {
+    change(app, |s| {
+        let c = s.days.entry(today()).or_default().chats.entry(workspace.to_string()).or_default();
+        c.tin += t.tin;
+        c.tout += t.tout;
+        c.cached += t.cached;
+        c.usd += t.usd;
+        c.compact += t.compact;
+        c.compact_usd += t.compact_usd;
+        c.model_usd += t.model_usd;
     });
 }
 
@@ -166,82 +224,151 @@ impl Sum {
 /// same work in bare Claude CLI sessions: used + saved). One pass over the
 /// chats, only when the page opens: nothing runs in the background.
 pub fn report(app: &Shared) -> Value {
+    report_in(app, None)
+}
+
+/// The report for local days `from` to `to` (both included, "2026-12-11"),
+/// from the day-by-day counts; None: all time. Recent jobs are the ones
+/// last updated in that range; jobs are listed the costliest first.
+pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
     let all = app.list();
+    let s = load(app);
+    let in_range = |day: &str| range.as_ref().is_none_or(|(f, t)| day >= f.as_str() && day <= t.as_str());
+    let days: Vec<&Day> = s.days.iter().filter(|(d, _)| in_range(d)).map(|(_, d)| d).collect();
     let mut used = Sum::default();
     let (mut compact, mut compact_usd, mut model_usd) = (0u64, 0f64, 0f64);
-    let mut by_crew: std::collections::HashMap<&str, Sum> = Default::default();
-    let mut by_job: std::collections::HashMap<&str, Sum> = Default::default();
-    for w in &all {
-        used.add(w);
-        compact += w.saved_compact;
-        compact_usd += w.saved_compact_usd;
-        model_usd += w.saved_model_usd;
-        if let Some(c) = w.crew.as_deref() {
-            by_crew.entry(c).or_default().add(w);
+    let mut by_crew: std::collections::HashMap<String, Sum> = Default::default();
+    let mut by_job: std::collections::HashMap<String, Sum> = Default::default();
+    let mut add = |w: &crate::app::Workspace, sum: Sum| {
+        used.tin += sum.tin;
+        used.tout += sum.tout;
+        used.cached += sum.cached;
+        used.usd += sum.usd;
+        for (map, key) in [(&mut by_crew, w.crew.clone()), (&mut by_job, w.job.clone())] {
+            if let Some(k) = key {
+                let e = map.entry(k).or_default();
+                e.tin += sum.tin;
+                e.tout += sum.tout;
+                e.cached += sum.cached;
+                e.usd += sum.usd;
+            }
         }
-        if let Some(j) = w.job.as_deref() {
-            by_job.entry(j).or_default().add(w);
+    };
+    if range.is_none() {
+        for w in &all {
+            let mut one = Sum::default();
+            one.add(w);
+            add(w, one);
+            compact += w.saved_compact;
+            compact_usd += w.saved_compact_usd;
+            model_usd += w.saved_model_usd;
+        }
+    } else {
+        for d in &days {
+            for (id, c) in &d.chats {
+                compact += c.compact;
+                compact_usd += c.compact_usd;
+                model_usd += c.model_usd;
+                let Some(w) = all.iter().find(|w| &w.id == id) else { continue };
+                add(w, Sum { tin: c.tin, tout: c.tout, cached: c.cached, usd: c.usd });
+            }
         }
     }
     let crews = app.crews.lock().unwrap().clone();
     let crew: Vec<Value> = crews
         .iter()
         .filter_map(|c| {
-            let s = by_crew.get(c.id.as_str()).filter(|s| s.tokens() > 0)?;
+            let s = by_crew.get(&c.id).filter(|s| s.tokens() > 0)?;
             let mut v = s.json();
             v["name"] = json!(c.name);
             v["active"] = json!(c.active());
             Some(v)
         })
         .collect();
+    // Jobs: all time, the 30 last updated; in a range, the ones last
+    // updated in it, with all they used. The costliest first.
+    let mut whole: std::collections::HashMap<&str, Sum> = Default::default();
+    for w in &all {
+        if let Some(j) = w.job.as_deref() {
+            whole.entry(j).or_default().add(w);
+        }
+    }
     let mut jobs = app.jobs.lock().unwrap().clone();
-    jobs.sort_by_key(|j| std::cmp::Reverse(j.finished_at.or(j.started_at).unwrap_or(j.created_at)));
-    let jobs: Vec<Value> = jobs
+    let updated = |j: &crate::crew::Job| j.finished_at.or(j.started_at).unwrap_or(j.created_at);
+    jobs.sort_by_key(|j| std::cmp::Reverse(updated(j)));
+    let mut jobs: Vec<Value> = jobs
         .iter()
+        .filter(|j| in_range(&updated(j).with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()))
         .filter_map(|j| {
-            let s = by_job.get(j.id.as_str()).filter(|s| s.tokens() > 0)?;
+            let s = whole.get(j.id.as_str()).filter(|s| s.tokens() > 0)?;
             let mut v = s.json();
             v["title"] = json!(j.title);
             v["crew"] = json!(crews.iter().find(|c| c.id == j.crew).map(|c| c.name.clone()).unwrap_or_default());
             v["column"] = json!(j.column);
+            v["updated"] = json!(updated(j));
             Some(v)
         })
-        .take(30)
+        .take(if range.is_none() { 30 } else { 200 })
         .collect();
-    let s = load(app);
-    let kinds: Vec<Value> = s
-        .kinds
+    jobs.sort_by(|a, b| b["usd"].as_f64().unwrap_or(0.0).partial_cmp(&a["usd"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+    // Checks without AI, other savings and accounts: all time, or the days.
+    let sum_kinds = |pick: &dyn Fn(&Day) -> &BTreeMap<String, Kind>| {
+        let mut out: BTreeMap<String, Kind> = BTreeMap::new();
+        for d in &days {
+            for (k, v) in pick(d) {
+                let e = out.entry(k.clone()).or_default();
+                e.checks += v.checks;
+                e.tokens += v.tokens;
+                e.usd += v.usd;
+            }
+        }
+        out
+    };
+    let (kinds_map, estimates_map, accounts_map) = if range.is_none() {
+        (s.kinds.clone(), s.estimates.clone(), s.accounts.clone())
+    } else {
+        (sum_kinds(&|d| &d.kinds), sum_kinds(&|d| &d.estimates), sum_kinds(&|d| &d.accounts))
+    };
+    let kinds: Vec<Value> = kinds_map
         .iter()
         .map(|(k, v)| json!({"kind": k, "label": label(k), "checks": v.checks, "tokens": v.tokens, "usd": v.usd}))
         .collect();
     // Other savings, estimated each by its own rule (docs/usage-and-tokens.md);
     // not in the comparison, which counts only checks done without AI.
-    let search = s.estimates.get("search").cloned().unwrap_or_default();
+    let search = estimates_map.get("search").cloned().unwrap_or_default();
     let estimates = json!([
         {"kind": "search", "label": label("search"), "checks": search.checks, "tokens": search.tokens, "usd": search.usd},
         {"kind": "compact", "label": label("compact"), "tokens": compact, "usd": compact_usd},
         {"kind": "model", "label": label("model"), "tokens": 0, "usd": model_usd},
     ]);
-    let (saved_tokens, saved_usd) = (s.kinds.values().map(|k| k.tokens).sum::<u64>(), s.kinds.values().map(|k| k.usd).sum::<f64>());
+    let (saved_tokens, saved_usd) = (kinds_map.values().map(|k| k.tokens).sum::<u64>(), kinds_map.values().map(|k| k.usd).sum::<f64>());
     // Per account: what it ran (since counting began), and its plan windows now.
     let accounts: Vec<Value> = app
         .accounts()
         .into_iter()
         .map(|a| {
-            let k = s.accounts.get(&a.id).cloned().unwrap_or_default();
+            let k = accounts_map.get(&a.id).cloned().unwrap_or_default();
             let (five, week) = app.used(&a.id);
-            json!({"id": a.id, "name": a.name, "turns": k.checks, "tokens": k.tokens, "usd": k.usd, "five_hour": five, "week": week, "cap": app.cap(&a.id)})
+            json!({"id": a.id, "name": a.name, "turns": k.checks, "tokens": k.tokens, "usd": k.usd, "five_hour": five, "week": week, "cap": app.cap(&a.id), "week_cap": app.week_cap(&a.id)})
         })
         .collect();
+    // Where the numbers start: all time, or the range (day-by-day counts
+    // begin on their first day).
+    let since = match &range {
+        None => json!(s.since),
+        Some((f, _)) => json!(f),
+    };
     json!({
+        "range": range.as_ref().map(|(f, t)| json!({"from": f, "to": t})),
+        "days_from": s.days.keys().next(),
         "used": used.json(),
         "accounts": accounts,
-        "accounts_since": s.accounts_since,
+        "accounts_since": if range.is_none() { json!(s.accounts_since) } else { since.clone() },
         "crew": crew,
         "jobs": jobs,
         "saved": {
-            "since": s.since,
-            "checks": s.kinds.values().map(|k| k.checks).sum::<u64>(),
+            "since": since,
+            "checks": kinds_map.values().map(|k| k.checks).sum::<u64>(),
             "tokens": saved_tokens,
             "usd": saved_usd,
             "kinds": kinds,
@@ -252,7 +379,7 @@ pub fn report(app: &Shared) -> Value {
         // go back to the first run; and dollars weigh tokens fairly (a
         // cache read is a fraction of new input, output several times it).
         "compare": {
-            "since": s.since,
+            "since": since,
             "cli_usd": used.usd + saved_usd,
             "awak_usd": used.usd,
         },
@@ -262,6 +389,37 @@ pub fn report(app: &Shared) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_by_date() {
+        let dir = crate::test_dir().join(format!("awak-usedate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: crate::app::Workspace = serde_json::from_value(json!({"id": "w1", "name": "c", "cwd": "/tmp", "kind": "chat", "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now, "api_usd": 9.0, "tokens_in": 9000})).unwrap();
+        app.insert(w);
+        // Today: one turn, one account, one check without AI.
+        turn(&app, "w1", Chat { tin: 100, tout: 10, cached: 1000, usd: 0.5, ..Chat::default() });
+        used_by(&app, "work", 1110, 0.5);
+        app.update("w1", |w| w.context_tokens = 30_000);
+        avoided(&app, "w1", "pr");
+        // An earlier day, written as it would have been.
+        change(&app, |s| {
+            s.days.entry("2026-01-02".into()).or_default().chats.insert("w1".into(), Chat { tin: 1, tout: 1, cached: 1, usd: 2.0, ..Chat::default() });
+        });
+        let today = today();
+        let r = report_in(&app, Some((today.clone(), today.clone())));
+        assert_eq!(r["used"]["tokens"].as_u64(), Some(1110), "today's turn only: {}", r["used"]);
+        assert!((r["used"]["usd"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert_eq!(r["saved"]["checks"].as_u64(), Some(1));
+        assert_eq!(r["accounts"].as_array().unwrap().iter().find(|a| a["id"] == "work").map(|a| a["tokens"].as_u64()), None, "no such account in settings: not listed");
+        let jan = report_in(&app, Some(("2026-01-01".into(), "2026-01-31".into())));
+        assert!((jan["used"]["usd"].as_f64().unwrap() - 2.0).abs() < 1e-9 && jan["saved"]["checks"].as_u64() == Some(0));
+        assert_eq!(jan["days_from"].as_str(), Some("2026-01-02"));
+        // All time: the chats' own totals, as before.
+        assert!((report(&app)["used"]["usd"].as_f64().unwrap() - 9.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn usage_is_kept_per_account() {

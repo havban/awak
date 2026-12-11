@@ -3129,11 +3129,49 @@ impl Gui {
         let (used, saved) = (&r["used"], &r["saved"]);
         // Dollars and savings are counted from the same day (awak 0.2.59, or
         // the first check); token totals from the first run.
-        let since = r["compare"]["since"]
-            .as_str()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| format!(" since {}", t.with_timezone(&chrono::Local).format("%-d %b")))
-            .unwrap_or_default();
+        let short = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+        let ranged = r["range"].is_object();
+        let since = if ranged {
+            let (f, t) = (short(r["range"]["from"].as_str().unwrap_or("")), short(r["range"]["to"].as_str().unwrap_or("")));
+            match (f.is_empty(), t.is_empty()) {
+                (false, false) if f == t => format!(" on {f}"),
+                (false, false) => format!(", {f} – {t}"),
+                (false, true) => format!(" since {f}"),
+                (true, false) => format!(" until {t}"),
+                _ => String::new(),
+            }
+        } else {
+            r["compare"]["since"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| format!(" since {}", t.with_timezone(&chrono::Local).format("%-d %b")))
+                .unwrap_or_default()
+        };
+        // The dates: presets, or a range typed as 2026-12-01.
+        let preset = |label: &'static str, key: &'static str| small(label, if self.usage_preset == key { "" } else { "ghost" }, Msg::UsagePreset(key));
+        let mut dates = row![
+            preset("All time", "all"),
+            preset("Today", "today"),
+            preset("7 days", "7"),
+            preset("30 days", "30"),
+            preset("This month", "month"),
+            preset("Range…", "custom"),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        if self.usage_preset == "custom" {
+            dates = dates
+                .push(text_input("2026-12-01", &self.usage_from).on_input(Msg::UsageFrom).size(13).width(110).style(input_style))
+                .push(muted("to").size(12))
+                .push(text_input("2026-12-11", &self.usage_to).on_input(Msg::UsageTo).size(13).width(110).style(input_style));
+        }
+        // Day-by-day counts start on their first day; earlier ones are only
+        // in All time.
+        let first = r["days_from"].as_str().unwrap_or("");
+        let early = ranged && (first.is_empty() || r["range"]["from"].as_str().is_some_and(|f| f < first));
+        let early_note = early.then(|| {
+            muted(if first.is_empty() { "Usage by date is counted from today on; All time has everything before.".to_string() } else { format!("Usage by date is counted from {} on; All time has everything before.", short(first)) }).size(12)
+        });
         let line = |name: String, extra: String, tokens: String, dollars: String| {
             row![
                 text(name).size(13.5).width(Length::Fill),
@@ -3147,15 +3185,21 @@ impl Gui {
         let mut col = column![
             row![small("‹ Back", "ghost", Msg::Back), text("Usage").font(BOLD).size(20), space().width(Length::Fill), small("Refresh", "ghost", Msg::UsageRefresh)].spacing(8).align_y(Alignment::Center),
             muted("awak runs Claude on your plan. The dollars show what the same tokens would cost through the API, to compare.").size(13),
+            dates,
+        ]
+        .spacing(12)
+        .max_width(820);
+        if let Some(n) = early_note {
+            col = col.push(n);
+        }
+        col = col.push(
             row![
-                tile("Used", usd(&used["usd"]), format!("at API prices{since} · {} tokens all time", k(&used["tokens"])), false),
+                tile("Used", usd(&used["usd"]), format!("at API prices{since} · {} tokens{}", k(&used["tokens"]), if ranged { "" } else { " all time" }), false),
                 tile("Saved by awak", usd(&saved["usd"]), format!("at API prices{since} · {} tokens", k(&saved["tokens"])), true),
                 tile("Checks without AI", saved["checks"].as_u64().unwrap_or(0).to_string(), "Claude turns not needed".into(), false),
             ]
             .spacing(10),
-        ]
-        .spacing(12)
-        .max_width(820);
+        );
         // The same work in bare Claude CLI sessions: what awak used plus
         // every turn it saved, in dollars (counted over the same time).
         let cmp = &r["compare"];
@@ -3235,7 +3279,9 @@ impl Gui {
             }
         }
         if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
-            col = col.push(rule::horizontal(1)).push(text("Recent jobs").font(BOLD).size(16));
+            col = col.push(rule::horizontal(1)).push(text("Recent jobs").font(BOLD).size(16)).push(
+                muted(if ranged { "The costliest first: jobs last updated in these days, with all they used." } else { "The costliest first." }).size(12.5),
+            );
             for j in jobs {
                 col = col.push(line(j["title"].as_str().unwrap_or("").into(), j["crew"].as_str().unwrap_or("").into(), k(&j["tokens"]), usd(&j["usd"])));
             }

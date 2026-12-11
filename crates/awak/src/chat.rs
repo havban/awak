@@ -1445,6 +1445,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     let desk = crate::crew::of_workspace(app, &w.id)?.desk;
                     app.get(&desk).map(|d| d.last_model).filter(|m| !m.is_empty() && *m != w.last_model)
                 });
+                let compacted = app.get(id).map_or(0, |w| w.compacted_away);
                 app.update(id, |w| {
                     if w.compacted_away > 0 {
                         w.saved_compact += w.compacted_away;
@@ -1463,10 +1464,21 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     w.tokens_cache_write += write;
                     w.api_usd += crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout);
                 });
-                // On the account that ran it (Usage → Accounts).
+                // On the account that ran it (Usage → Accounts), and on today's
+                // count for this chat (a date range on the Usage page).
                 if let Some(w) = app.get(id) {
                     let account = app.procs.lock().unwrap().get(id).and_then(|p| p.account.clone()).or(w.account.clone()).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-                    crate::savings::used_by(app, &account, tin + tout + tcached + write, crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout));
+                    let usd = crate::cost::turn_usd(&w.last_model, n("input_tokens"), write, tcached, tout);
+                    crate::savings::used_by(app, &account, tin + tout + tcached + write, usd);
+                    crate::savings::turn(app, id, crate::savings::Chat {
+                        tin,
+                        tout,
+                        cached: tcached,
+                        usd,
+                        compact: compacted,
+                        compact_usd: crate::cost::turn_usd(&w.last_model, 0, 0, compacted, 0),
+                        model_usd: base.as_ref().map_or(0.0, |b| (crate::cost::turn_usd(b, n("input_tokens"), write, tcached, tout) - usd).max(0.0)),
+                    });
                 }
             }
             // The end of a /compact (compact()), not of a reply: no "finished",

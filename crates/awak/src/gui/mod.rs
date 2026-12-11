@@ -222,6 +222,11 @@ pub enum Msg {
     ToggleWeb,
     RetryWeb,
     UsageRefresh,
+    /// The Usage page's dates: a preset (all, today, 7, 30, month, custom),
+    /// or the custom range's ends ("2026-12-01"), then Apply.
+    UsagePreset(&'static str),
+    UsageFrom(String),
+    UsageTo(String),
     KnowledgeAdd(String),
     KnowledgeAddSave,
     KnowledgeRemove(usize),
@@ -733,6 +738,10 @@ pub struct Gui {
     pub knowledge: KnowledgeForm,
     /// The Usage page's numbers (savings::report), read when it opens.
     pub usage_report: Option<serde_json::Value>,
+    /// The Usage page's dates: preset, and a custom range's ends.
+    pub usage_preset: &'static str,
+    pub usage_from: String,
+    pub usage_to: String,
     /// The Settings page's tab (general, accounts, speed, chat, jira, backup, plugins).
     pub settings_tab: &'static str,
     /// Reasons typed for denying permission requests, by request id.
@@ -946,6 +955,9 @@ impl Gui {
             account_status: HashMap::new(),
             knowledge: KnowledgeForm::default(),
             usage_report: None,
+            usage_preset: "all",
+            usage_from: String::new(),
+            usage_to: String::new(),
             settings_tab: "general",
             deny_reason: HashMap::new(),
             follow: true,
@@ -1136,6 +1148,22 @@ impl Gui {
                 self.new.error = None;
             }
             Err(e) => self.new.error = Some(format!("{path}: {e}")),
+        }
+    }
+
+    /// The Usage page's dates (local days, both ends included); None: all time.
+    /// A custom end that is not a date yet ("2026-12-") leaves that end open.
+    fn usage_dates(&self) -> Option<(String, String)> {
+        let today = chrono::Local::now().date_naive();
+        let back = |n: u64| (today - chrono::Days::new(n)).to_string();
+        let day = |s: &str| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok().map(|d| d.to_string());
+        match self.usage_preset {
+            "today" => Some((back(0), back(0))),
+            "7" => Some((back(6), back(0))),
+            "30" => Some((back(29), back(0))),
+            "month" => Some((chrono::Datelike::with_day(&today, 1).unwrap_or(today).to_string(), back(0))),
+            "custom" => Some((day(&self.usage_from).unwrap_or_else(|| "0000-01-01".into()), day(&self.usage_to).unwrap_or_else(|| "9999-12-31".into()))),
+            _ => None,
         }
     }
 
@@ -1611,9 +1639,26 @@ impl Gui {
             Msg::ShowUsage => {
                 self.menu = false;
                 self.page = Page::Usage;
-                self.usage_report = Some(crate::savings::report(&self.app));
+                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
             }
-            Msg::UsageRefresh => self.usage_report = Some(crate::savings::report(&self.app)),
+            Msg::UsageRefresh => self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates())),
+            Msg::UsagePreset(p) => {
+                self.usage_preset = p;
+                if p == "custom" && self.usage_from.is_empty() {
+                    let today = chrono::Local::now().date_naive();
+                    self.usage_from = (today - chrono::Days::new(6)).to_string();
+                    self.usage_to = today.to_string();
+                }
+                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+            }
+            Msg::UsageFrom(v) => {
+                self.usage_from = v;
+                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+            }
+            Msg::UsageTo(v) => {
+                self.usage_to = v;
+                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+            }
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
             Msg::ShowSkills => {
@@ -4478,6 +4523,10 @@ mod tests {
         }
         let _ = gui.update(Msg::ShowUsage);
         shot_sized(&gui, &out, "usage", 1000.0);
+        // A range of days: the custom one, typed.
+        let _ = gui.update(Msg::UsagePreset("custom"));
+        shot_sized(&gui, &out, "usage-range", 1000.0);
+        let _ = gui.update(Msg::UsagePreset("all"));
         // A job's chat: what it used, under the message box.
         let _ = gui.update(Msg::OpenJob("g7".into()));
         shot(&gui, &out, "status-line");
