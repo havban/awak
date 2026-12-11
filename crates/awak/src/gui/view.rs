@@ -648,8 +648,12 @@ impl Gui {
     /// with what awak's own looking (no AI) is doing for them.
     fn awak_chats(&self) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(3);
-        // The chats under Reviews that are not one review's: the daily log.
-        for w in self.workspaces.iter().filter(|w| w.review && !w.archived && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)) {
+        // The chat under Reviews that is not one review's: the daily log. A
+        // review's chat whose review is gone (taken off for good) is not
+        // listed here.
+        for w in self.workspaces.iter().filter(|w| {
+            w.review && !w.archived && w.name == crate::review::LOG_CHAT && !self.reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)
+        }) {
             col = col.push(self.ws_card(w));
             // What awak's own looking (no AI) is doing for it, and Check now.
             if let Some((line, state)) = crate::pagewatch::status_of(&self.watches, &w.id) {
