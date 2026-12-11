@@ -693,6 +693,7 @@ pub enum SettingsField {
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
+    ProjectBrief(bool),
     CrewLimit(u8),
 }
 
@@ -1974,6 +1975,7 @@ impl Gui {
                     SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
+                    SettingsField::ProjectBrief(on) => s.project_brief = on,
                 }
             }
             Msg::SaveSettings => {

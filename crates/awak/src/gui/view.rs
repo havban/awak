@@ -3049,7 +3049,9 @@ impl Gui {
             check(s.auto_approve_readonly, "Allow read-only commands without asking", SettingsField::AutoReadonly),
             note("ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks."),
             check(s.rag, "Search tool for agents", SettingsField::Rag),
-            note("Over their folder and your knowledge folders, so they read less to find things."),
+            note("Over their folder and your knowledge folders, so they read less to find things. With it, a map of the project (find a function, a file's outline, who uses what), built without AI."),
+            check(s.project_brief, "Project brief at chat start", SettingsField::ProjectBrief),
+            note("A short summary of the repository (commands, main folders, recent changes), made without AI, so agents do not explore it again in every chat."),
             check(s.remote_control, "Remote Control for terminal workspaces", SettingsField::RemoteControl),
             note("They show in the Claude app (Code) on your phone and at claude.ai/code."),
             small("Knowledge folders…", "", Msg::ShowKnowledge),
@@ -3345,6 +3347,18 @@ impl Gui {
                 let cap = a["cap"].as_f64().filter(|c| *c < 1.0).map(|c| format!(" (cap {:.0}%)", c * 100.0)).unwrap_or_default();
                 let windows = format!("5 h {}{cap} · week {}", pct(&a["five_hour"]), pct(&a["week"]));
                 col = col.push(line(a["name"].as_str().unwrap_or("").into(), windows, k(&a["tokens"]), usd(&a["usd"])));
+            }
+        }
+        // The project map: input per turn in each repository, before and since.
+        if let Some(maps) = r["maps"].as_array().filter(|m| !m.is_empty()) {
+            col = col.push(rule::horizontal(1)).push(text("Project map").font(BOLD).size(16)).push(
+                muted("Input tokens of an average turn (new and read from cache) in each repository's chats, before awak first mapped it and since. All time.").size(12.5),
+            );
+            for m in maps {
+                let built = m["built"].as_str().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+                let turns = format!("mapped {built} · {} turns before, {} since", m["before"]["turns"], m["after"]["turns"]);
+                let change = m["change_pct"].as_f64().map(|c| format!("{c:+.0}%")).unwrap_or_else(|| "—".into());
+                col = col.push(line(m["name"].as_str().unwrap_or("").into(), turns, format!("{} → {}", k(&m["before"]["input_per_turn"]), k(&m["after"]["input_per_turn"])), change));
             }
         }
         if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
