@@ -581,7 +581,10 @@ impl Gui {
             }
             // Under way: pause (or resume) and stop, for one not wanted.
             if matches!(r.state, R::Reviewing | R::WaitingFix) {
-                let tip = |b: button::Button<'static, Msg>, t: &'static str| iced::widget::tooltip(b, container(text(t).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+                // To the right, over the main area: the sidebar's left has no room.
+                let tip = |b: button::Button<'static, Msg>, t: &'static str| {
+                    iced::widget::tooltip(b, container(text(t).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Right).gap(6)
+                };
                 actions = actions.push(if r.paused {
                     tip(button(muted("▶").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewResume(r.url.clone())), "Resume: watched again, and a review under way goes on")
                 } else {
@@ -596,9 +599,9 @@ impl Gui {
             if !matches!(r.state, R::Reviewing | R::WaitingFix) {
                 actions = actions.push(iced::widget::tooltip(
                     button(muted("↻").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewAgain(r.url.clone())),
-                    container(text("Review again: back on the list, reviewed in its chat").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
-                    iced::widget::tooltip::Position::Left,
-                ));
+                    container(text("Review again: back on the list, reviewed in its chat").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Right,
+                ).gap(6));
             }
             actions.push(button(muted("×").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewDismiss(r.url.clone()))).into()
         };
