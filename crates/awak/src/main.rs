@@ -452,6 +452,17 @@ enum JobCmd {
         #[arg(long)]
         crew: Option<String>,
     },
+    /// Make an existing chat a crew member's job (one started as a plain
+    /// chat by mistake): on their board, keeping its conversation.
+    Adopt {
+        /// The chat (its name or id, as `awak list` shows it).
+        chat: String,
+        #[arg(long)]
+        crew: Option<String>,
+        /// The job's title (default: the chat's name).
+        #[arg(long)]
+        title: Option<String>,
+    },
 }
 
 pub fn data_dir() -> PathBuf {
@@ -827,6 +838,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     c["memory"].as_str().unwrap_or(""),
                 );
             }
+        }
+        Cmd::Job { cmd: JobCmd::Adopt { chat, crew, title } } => {
+            let j = call(json!({"op": "job_adopt", "crew": crew, "from": me(), "chat": chat, "title": title})).await?;
+            println!("{} is now job {} ({}) on the crew board", chat, j["id"].as_str().unwrap_or(""), j["column"].as_str().unwrap_or(""));
         }
         Cmd::Job { cmd: JobCmd::Add { title, prompt, crew } } => {
             let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" ")})).await?;

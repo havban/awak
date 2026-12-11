@@ -826,6 +826,46 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
     Ok(j)
 }
 
+/// An existing chat made a crew member's job (one started as a plain chat
+/// by mistake): on their board, in progress while it works, done with its
+/// last reply when it has finished. It keeps its conversation.
+pub fn adopt(app: &Shared, chat: &str, crew: &str, title: Option<&str>) -> anyhow::Result<Job> {
+    let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
+    let w = app.resolve(chat).ok_or_else(|| anyhow!("no chat named {chat}"))?;
+    if w.kind != Kind::Chat || w.job.is_some() || w.id == c.desk {
+        bail!("{} cannot become a job (a terminal, a job already, or a crew member's own chat)", w.name);
+    }
+    let busy = matches!(w.status, Status::Working | Status::Waiting);
+    let now = Utc::now();
+    let j = Job {
+        id: new_id(),
+        crew: c.id.clone(),
+        title: title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&w.name).to_string(),
+        prompt: app.prompts(&w.id).first().map(|(t, _)| t.clone()).unwrap_or_else(|| w.name.clone()),
+        column: if busy { Column::Doing } else { Column::Done },
+        failed: false,
+        worker: Some(w.id.clone()),
+        result: if busy { String::new() } else { w.preview.clone() },
+        feedback: vec![],
+        notes: vec![],
+        created_at: now,
+        started_at: Some(now),
+        finished_at: (!busy).then_some(now),
+        account: w.account.clone(),
+        pinned: false,
+        error_seen: true,
+        jira: None,
+    };
+    app.update(&w.id, |x| {
+        x.crew = Some(c.id.clone());
+        x.job = Some(j.id.clone());
+        x.oneshot = true;
+    });
+    app.jobs.lock().unwrap().push(j.clone());
+    broadcast(app);
+    Ok(j)
+}
+
 fn jira_of(app: &Shared, asked: Option<String>) -> Option<String> {
     let s = app.settings();
     let key = match asked {
@@ -1700,6 +1740,34 @@ esac
         assert!(app.get("desk1").unwrap().team_stale, "the idle crew chat hears it before its next message");
         assert!(!app.get("plain").unwrap().team_stale, "not a crew chat");
         assert!(team_note(&app).contains("TEAM.md") && team_note(&app).contains("read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `awak new` from a crew member's job becomes a job on their board (not
+    /// a chat outside the crew); a chat started outside it can be adopted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_work_from_the_crew_stays_on_the_board() {
+        let dir = crate::test_dir().join(format!("awak-crewnew-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let other = dir.join("other").display().to_string();
+        let r = crate::ipc::handle(&app, &json!({"op": "new", "name": "ui-main-remove-axios", "cwd": other, "prompt": "Raise a PR that removes axios", "from": c.desk})).await.unwrap();
+        assert!(r["name"].as_str().unwrap().contains("on the crew board"), "{r}");
+        let jobs = jobs_of(&app, &c.id);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].title, "ui main remove axios");
+        assert!(jobs[0].prompt.starts_with(&format!("Work in {other}.")) && jobs[0].prompt.contains("removes axios"));
+        assert!(!app.list().iter().any(|w| w.name == "ui-main-remove-axios"), "no chat outside the crew");
+        // From a chat outside the crew, `awak new` is a chat as before; it can be adopted.
+        let plain = ops::create(&app, crate::ops::NewWs { name: Some("stray".into()), cwd: other.clone(), ..Default::default() }).await.unwrap();
+        let j = adopt(&app, "stray", "Haruka", Some("Remove axios")).unwrap();
+        let w = app.get(&plain.id).unwrap();
+        assert_eq!((w.crew.as_deref(), w.job.as_deref(), j.worker.as_deref(), j.title.as_str()), (Some(c.id.as_str()), Some(j.id.as_str()), Some(plain.id.as_str()), "Remove axios"));
+        assert!(jobs_of(&app, &c.id).iter().any(|x| x.id == j.id));
+        assert!(adopt(&app, "stray", "Haruka", None).is_err(), "a job already");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

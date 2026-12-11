@@ -1232,7 +1232,9 @@ The `awak` command lets you coordinate with them:\n\
 - `awak send <name> \"message\"` sends a message to another agent (it arrives as a user turn). \
 Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\
-- `awak new --name <name> --cwd <dir> \"prompt\"` starts a new agent.\n\
+- `awak new --name <name> --cwd <dir> \"prompt\"` starts a new agent. Only for a chat the user asks for. A job, or work for \
+a crew member, always goes through `awak job add \"<title>\" \"<full instructions>\"`: on your own board (a crew member's chat \
+or job), or `--crew <name>` for a teammate's. `awak new` from a crew member's chat or job becomes such a job anyway. `awak job adopt <chat> --crew <name>` puts a chat started outside the crew on that member's board.\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
 - Reviews in awak's sidebar: `awak review list` shows them; `awak review stop <PR link>...` takes ones the user does not \
 want off for good (their chats stop, nothing more is done); `awak review pause <PR link>...` and `awak review resume \

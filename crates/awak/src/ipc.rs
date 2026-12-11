@@ -95,6 +95,18 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             req["n"].as_u64().unwrap_or(1) as usize,
             req["screen"].as_bool().unwrap_or(false),
         ),
+        // A crew member (their chat or one of their jobs) starting new work:
+        // a job on their board, not a chat outside the crew (which no board,
+        // memory or rule would follow).
+        "new" if s(req, "from").and_then(|f| app.resolve(f)).and_then(|w| crate::crew::of_workspace(app, &w.id)).is_some() => {
+            let crew = s(req, "from").and_then(|f| app.resolve(f)).and_then(|w| crate::crew::of_workspace(app, &w.id)).ok_or_else(|| anyhow::anyhow!("no crew member"))?;
+            let cwd = need("cwd")?;
+            let prompt = s(req, "prompt").unwrap_or("");
+            let title = s(req, "name").map(|n| n.replace(['-', '_'], " ")).unwrap_or_else(|| crate::app::shorten(prompt, 60));
+            let prompt = if std::fs::canonicalize(cwd).ok() != std::fs::canonicalize(crate::ops::expand(&crew.cwd)).ok() { format!("Work in {cwd}.\n\n{prompt}") } else { prompt.to_string() };
+            let j = crate::crew::add_job(app, &crew.id, &title, &prompt, s(req, "account").map(str::to_string), None)?;
+            Ok(json!({"name": format!("{}'s job \"{}\" (on the crew board, not a separate chat)", crew.name, j.title), "id": j.id}))
+        }
         "new" => {
             let b = NewWs {
                 name: s(req, "name").map(str::to_string),
@@ -213,6 +225,11 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "job_add" => {
             let crew = crew_of(app, req)?;
             let j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
+            Ok(serde_json::to_value(j)?)
+        }
+        "job_adopt" => {
+            let crew = crew_of(app, req)?;
+            let j = crate::crew::adopt(app, need("chat")?, &crew.id, s(req, "title"))?;
             Ok(serde_json::to_value(j)?)
         }
         "usage" => Ok(crate::savings::report(app)),
