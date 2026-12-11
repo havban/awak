@@ -350,10 +350,20 @@ pub fn dismiss(app: &Shared, url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The review of a PR link (any form of it: its /files page, a comment).
+fn find(app: &Shared, url: &str) -> anyhow::Result<Review> {
+    let want = parse_pr(url);
+    load(app)
+        .into_iter()
+        .find(|r| r.url == url || (want.is_some() && parse_pr(&r.url) == want))
+        .ok_or_else(|| anyhow::anyhow!("no review of {url} (awak review list shows them)"))
+}
+
 /// Pauses a review: its chat's turn stops, and awak stops watching the PR
 /// (fixes, replies, its thread) until it is resumed.
 pub fn pause(app: &Shared, url: &str) -> anyhow::Result<()> {
-    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    let r = find(app, url)?;
+    let url = r.url.as_str();
     update(app, url, |x| x.paused = true);
     if let Some(ws) = r.workspace.as_deref() {
         if app.get(ws).is_some_and(|w| w.busy()) {
@@ -368,7 +378,8 @@ pub fn pause(app: &Shared, url: &str) -> anyhow::Result<()> {
 /// Resumes a paused review: watched again, and a review that was under way
 /// goes on in its chat.
 pub async fn resume(app: &Shared, url: &str) -> anyhow::Result<()> {
-    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    let r = find(app, url)?;
+    let url = r.url.as_str();
     update(app, url, |x| {
         x.paused = false;
         x.dismissed = false;
@@ -385,7 +396,8 @@ pub async fn resume(app: &Shared, url: &str) -> anyhow::Result<()> {
 /// Stops a review for good (one not wanted): its chat stops, awak watches
 /// nothing of it, and it goes to History. Review again brings it back.
 pub fn stop(app: &Shared, url: &str) -> anyhow::Result<()> {
-    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    let r = find(app, url)?;
+    let url = r.url.as_str();
     update(app, url, |x| x.paused = false);
     dismiss(app, url)?;
     if let Some(ws) = r.workspace.as_deref() {
@@ -1555,7 +1567,8 @@ mod tests {
         }]).unwrap();
         let watched = |app: &Shared| load(app).into_iter().filter(|r| r.state == State::WaitingFix && !r.dismissed && !r.paused).count();
         assert_eq!(watched(&app), 1);
-        pause(&app, url).unwrap();
+        // Any form of the PR's link (an agent may give its /files page).
+        pause(&app, "https://github.com/a/b/pull/9/files").unwrap();
         assert!(load(&app)[0].paused && watched(&app) == 0, "paused: not watched");
         resume(&app, url).await.unwrap();
         assert!(!load(&app)[0].paused && watched(&app) == 1, "resumed: watched again");

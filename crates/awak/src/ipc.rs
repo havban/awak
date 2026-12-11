@@ -273,6 +273,9 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 "report" => Ok(json!(crate::review::report(app))),
                 "work" => Ok(json!(crate::review::work_report(app))),
                 "hold" => Ok(json!(crate::review::hold(app, url()?, s(req, "reason").unwrap_or(""))?)),
+                "stop" => Ok(json!(crate::review::stop(app, url()?)?)),
+                "pause" => Ok(json!(crate::review::pause(app, url()?)?)),
+                "resume" => Ok(json!(crate::review::resume(app, url()?).await?)),
                 "logged" => {
                     let ids: Vec<String> = req["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
                     Ok(json!(crate::review::logged(app, need("ticket")?, &ids)?))

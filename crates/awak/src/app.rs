@@ -1234,6 +1234,11 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\
 - `awak new --name <name> --cwd <dir> \"prompt\"` starts a new agent.\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
+- Reviews in awak's sidebar: `awak review list` shows them; `awak review stop <PR link>...` takes ones the user does not \
+want off for good (their chats stop, nothing more is done); `awak review pause <PR link>...` and `awak review resume \
+<PR link>...` pause and resume them. Never edit awak's own files (its data folder: reviews.json, schedules.json, \
+workspaces.json and the rest): the running app does not see the change, shows the old state and may write it back; use \
+its commands.\n\
 - `awak wait \"<what>\"`: run it right before you end a turn to wait for something that will message you (a build a \
 plugin reports, a review, another agent's reply), e.g. `awak wait \"PR-423 build #15\"`. Your work then shows as waiting \
 for it, not done (a crew job stays in progress), until a message arrives. Do not use it for your own background tasks. \

@@ -372,6 +372,13 @@ enum ReviewCmd {
         #[arg(long, default_value = "")]
         reason: String,
     },
+    /// Stop reviews for good (ones the user does not want): their chats stop,
+    /// nothing more is done, and they go to History. One or more PR links.
+    Stop { urls: Vec<String> },
+    /// Pause reviews: their chats stop, the PRs are not watched until resumed.
+    Pause { urls: Vec<String> },
+    /// Resume paused reviews.
+    Resume { urls: Vec<String> },
     /// Mark rounds as logged in a Jira ticket: `awak review logged PROJ-1 id1,id2`.
     Logged {
         ticket: String,
@@ -958,6 +965,27 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             ReviewCmd::Work => {
                 let r = call(json!({"op": "review", "do": "work"})).await?;
                 println!("{}", r.as_str().unwrap_or("Nothing since the last log: no jobs, replies, posts or chats."));
+            }
+            ReviewCmd::Stop { urls } | ReviewCmd::Pause { urls } | ReviewCmd::Resume { urls } if urls.is_empty() => {
+                anyhow::bail!("give the pull request links (as `awak review list` shows them)");
+            }
+            ReviewCmd::Stop { urls } => {
+                for u in urls {
+                    call(json!({"op": "review", "do": "stop", "url": u})).await?;
+                    println!("Stopped: {u} (to History; nothing more is done for it).");
+                }
+            }
+            ReviewCmd::Pause { urls } => {
+                for u in urls {
+                    call(json!({"op": "review", "do": "pause", "url": u})).await?;
+                    println!("Paused: {u} (not watched until resumed).");
+                }
+            }
+            ReviewCmd::Resume { urls } => {
+                for u in urls {
+                    call(json!({"op": "review", "do": "resume", "url": u})).await?;
+                    println!("Resumed: {u}.");
+                }
             }
             ReviewCmd::Logged { ticket, ids } => {
                 let n = call(json!({"op": "review", "do": "logged", "ticket": ticket, "ids": ids})).await?;
