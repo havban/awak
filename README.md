@@ -191,8 +191,8 @@ A server-only binary (no window, no GUI libraries) builds with
 awak                               # open the app (returns to the terminal at once)
 awak list                          # chats, status, last reply
 awak ask "why does the build fail?" # one-time prompt here, prints the reply
-awak new --cwd ~/proj --name api "fix the failing test"
-awak new --terminal --cwd ~/proj   # Claude's TUI in tmux
+awak new --cwd ~/proj --name fix-test "fix the failing test"   # a job for the least busy crew member
+awak new --crew Haruka "update the changelog"                  # on Haruka's board
 awak send api "also update the changelog"
 awak send reviewer --wait "review the diff in ~/proj"   # prints the reply
 awak read api -n 3                 # last 3 replies

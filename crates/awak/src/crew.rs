@@ -826,6 +826,28 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
     Ok(j)
 }
 
+/// `awak new`: always a job on a crew board. Whose: `crew` if named, else
+/// the crew member the caller (`from`, their chat or job) belongs to, else
+/// the least busy one (fewest jobs in progress or waiting). Work in another
+/// folder than the member's says where. A plain chat is the awak window's.
+pub fn new_job(app: &Shared, from: Option<&str>, crew: Option<&str>, cwd: &str, name: Option<&str>, prompt: &str, account: Option<String>) -> anyhow::Result<(Crew, Job)> {
+    let c = match crew {
+        Some(n) => resolve(app, n).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {n}"))?,
+        None => match from.and_then(|f| app.resolve(f)).and_then(|w| of_workspace(app, &w.id)).filter(|c| c.active()) {
+            Some(c) => c,
+            None => {
+                let busy = |c: &Crew| app.jobs.lock().unwrap().iter().filter(|j| j.crew == c.id && matches!(j.column, Column::Doing | Column::Backlog)).count();
+                let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
+                crews.into_iter().min_by_key(busy).ok_or_else(|| anyhow!("`awak new` adds a job for the crew, and there is no crew yet: hire a crew member first, or use the awak window for a plain chat"))?
+            }
+        },
+    };
+    let title = name.map(|n| n.replace(['-', '_'], " ")).unwrap_or_else(|| crate::app::shorten(prompt, 60));
+    let prompt = if std::fs::canonicalize(cwd).ok() != std::fs::canonicalize(crate::ops::expand(&c.cwd)).ok() { format!("Work in {cwd}.\n\n{prompt}") } else { prompt.to_string() };
+    let j = add_job(app, &c.id, &title, &prompt, account, None)?;
+    Ok((c, j))
+}
+
 /// An existing chat made a crew member's job (one started as a plain chat
 /// by mistake): on their board, in progress while it works, done with its
 /// last reply when it has finished. It keeps its conversation.
@@ -1754,20 +1776,42 @@ esac
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
         let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
         let other = dir.join("other").display().to_string();
-        let r = crate::ipc::handle(&app, &json!({"op": "new", "name": "ui-main-remove-axios", "cwd": other, "prompt": "Raise a PR that removes axios", "from": c.desk})).await.unwrap();
-        assert!(r["name"].as_str().unwrap().contains("on the crew board"), "{r}");
+        let r = crate::ipc::handle(&app, &json!({"op": "new_job", "name": "ui-main-remove-axios", "cwd": other, "prompt": "Raise a PR that removes axios", "from": c.desk})).await.unwrap();
+        assert!(r["board"] == "Haruka", "{r}");
         let jobs = jobs_of(&app, &c.id);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].title, "ui main remove axios");
         assert!(jobs[0].prompt.starts_with(&format!("Work in {other}.")) && jobs[0].prompt.contains("removes axios"));
         assert!(!app.list().iter().any(|w| w.name == "ui-main-remove-axios"), "no chat outside the crew");
-        // From a chat outside the crew, `awak new` is a chat as before; it can be adopted.
+        // Without a crew member calling: the least busy one; `--crew` wins.
+        let k = hire(&app, Hire { name: "Kenji".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
+        let r = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": other, "prompt": "Bump the lockfile"})).await.unwrap();
+        assert_eq!(r["board"], "Kenji", "{r}");
+        let r = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": other, "prompt": "Tidy the docs", "crew": "Haruka", "from": k.desk})).await.unwrap();
+        assert_eq!(r["board"], "Haruka", "{r}");
+        // The window's and other tools' `new` is still a plain chat.
+        let r = crate::ipc::handle(&app, &json!({"op": "new", "name": "plain-one", "cwd": other, "from": c.desk})).await.unwrap();
+        assert!(app.list().iter().any(|w| w.name == "plain-one" && w.crew.is_none()), "{r}");
+        // A chat started outside the crew can be adopted.
         let plain = ops::create(&app, crate::ops::NewWs { name: Some("stray".into()), cwd: other.clone(), ..Default::default() }).await.unwrap();
         let j = adopt(&app, "stray", "Haruka", Some("Remove axios")).unwrap();
         let w = app.get(&plain.id).unwrap();
         assert_eq!((w.crew.as_deref(), w.job.as_deref(), j.worker.as_deref(), j.title.as_str()), (Some(c.id.as_str()), Some(j.id.as_str()), Some(plain.id.as_str()), "Remove axios"));
         assert!(jobs_of(&app, &c.id).iter().any(|x| x.id == j.id));
         assert!(adopt(&app, "stray", "Haruka", None).is_err(), "a job already");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `awak new` with no crew at all: says so, nothing is made.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn new_job_needs_a_crew() {
+        let dir = crate::test_dir().join(format!("awak-nocrew-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        let e = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": dir.display().to_string(), "prompt": "x"})).await.unwrap_err();
+        assert!(e.to_string().contains("hire a crew member first"), "{e}");
+        assert!(app.list().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -136,19 +136,18 @@ enum Cmd {
         #[arg(long)]
         screen: bool,
     },
-    /// Create a workspace, optionally with a first prompt.
+    /// Add a job to a crew member's board (the same as `awak job add`): the
+    /// one named with --crew, else the calling crew member, else the least
+    /// busy one. Plain chats are started in the awak window.
     New {
+        /// The job's title.
         #[arg(long)]
         name: Option<String>,
         #[arg(long, default_value = ".")]
         cwd: String,
-        /// Run Claude's terminal interface instead of chat mode.
+        /// The crew member whose board gets the job.
         #[arg(long)]
-        terminal: bool,
-        #[arg(long)]
-        model: Option<String>,
-        #[arg(long)]
-        mode: Option<String>,
+        crew: Option<String>,
         prompt: Vec<String>,
     },
     /// Run a one-time prompt and print the reply (no workspace is kept open).
@@ -805,13 +804,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 eprintln!("({} is {})", r["workspace"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""));
             }
         }
-        Cmd::New { name, cwd, terminal, model, mode, prompt } => {
+        Cmd::New { name, cwd, crew, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
-            let prompt = prompt.join(" ");
-            let r = call(json!({"op": "new", "name": name, "cwd": cwd, "terminal": terminal, "model": model,
-                                "mode": mode, "prompt": (!prompt.is_empty()).then_some(prompt), "from": me()}))
-            .await?;
-            println!("created {} ({})", r["name"].as_str().unwrap_or(""), r["id"].as_str().unwrap_or(""));
+            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me()})).await?;
+            println!("Job {} \"{}\" on {}'s board", r["id"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["board"].as_str().unwrap_or(""));
         }
         Cmd::Ask { cwd, model, mode, timeout, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
