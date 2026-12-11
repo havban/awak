@@ -192,7 +192,15 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
     };
     // A fresh conversation after an account move: what was said here first.
     let text = crate::ops::with_brief(app, w, text);
-    ok(&["set-buffer", "-b", &buf, "--", &text])?;
+    // The text goes in on tmux's stdin, never on its command line.
+    {
+        use std::io::Write;
+        let mut child = tmux().args(["load-buffer", "-b", &buf, "-"]).stdin(std::process::Stdio::piped()).spawn()?;
+        child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin for tmux"))?.write_all(text.as_bytes())?;
+        if !child.wait()?.success() {
+            anyhow::bail!("{}'s terminal is gone (tmux load-buffer): the message was not delivered", w.name);
+        }
+    }
     ok(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", &s])?;
     std::thread::sleep(std::time::Duration::from_millis(300));
     ok(&["send-keys", "-t", &s, "Enter"])?;
