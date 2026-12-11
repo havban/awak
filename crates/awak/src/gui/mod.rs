@@ -105,6 +105,10 @@ pub enum Msg {
     ReviewReply(String),
     ReviewOpen,
     ReviewDismiss(String),
+    /// Pause, resume or stop a review (its chat and awak's watching).
+    ReviewPause(String),
+    ReviewResume(String),
+    ReviewStop(String),
     ReviewAgain(String),
     ReviewOk(String),
     ReviewSkip(String),
@@ -2957,6 +2961,20 @@ impl Gui {
                     return Task::done(Msg::Toast(e.to_string()));
                 }
             }
+            Msg::ReviewPause(url) => {
+                if let Err(e) = crate::review::pause(&self.app, &url) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::ReviewStop(url) => {
+                if let Err(e) = crate::review::stop(&self.app, &url) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::ReviewResume(url) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review::resume(&app, &url).await.map_err(|e| e.to_string()) }, Msg::Done);
+            }
             Msg::JobMenu(j) => {
                 self.menu_at = self.pointer;
                 self.job_menu = j;
@@ -3225,7 +3243,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,

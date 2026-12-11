@@ -88,6 +88,10 @@ pub struct Review {
     /// sensitive data, security): set with `awak review hold`.
     #[serde(default)]
     pub hold: Option<String>,
+    /// Paused by the user: its chat's turn was stopped, and awak does not
+    /// watch the PR (fixes, replies, approvals) until it is resumed.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -158,6 +162,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
             r.state = State::Reviewing;
             r.updated_at = now;
             r.dismissed = false;
+            r.paused = false;
             // A new round decides again.
             r.hold = None;
             if workspace.is_some() {
@@ -179,6 +184,7 @@ pub async fn start(app: &Shared, url: &str, workspace: Option<String>) -> anyhow
                 updated_at: now,
                 rounds: vec![],
                 dismissed: false,
+                paused: false,
                 thread_checked: None,
                 replies_seen: None,
                 reply_to: None,
@@ -344,6 +350,52 @@ pub fn dismiss(app: &Shared, url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Pauses a review: its chat's turn stops, and awak stops watching the PR
+/// (fixes, replies, its thread) until it is resumed.
+pub fn pause(app: &Shared, url: &str) -> anyhow::Result<()> {
+    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    update(app, url, |x| x.paused = true);
+    if let Some(ws) = r.workspace.as_deref() {
+        if app.get(ws).is_some_and(|w| w.busy()) {
+            crate::ops::interrupt(app, ws);
+        }
+        crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
+        app.record(ws, serde_json::json!({"type": "awak_note", "text": format!("Review paused: {url} is not watched until it is resumed.")}));
+    }
+    Ok(())
+}
+
+/// Resumes a paused review: watched again, and a review that was under way
+/// goes on in its chat.
+pub async fn resume(app: &Shared, url: &str) -> anyhow::Result<()> {
+    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    update(app, url, |x| {
+        x.paused = false;
+        x.dismissed = false;
+    });
+    if let Some(ws) = r.workspace.as_deref() {
+        app.record(ws, serde_json::json!({"type": "awak_note", "text": format!("Review resumed: {url} is watched again.")}));
+        if r.state == State::Reviewing && app.get(ws).is_some_and(|w| !w.busy()) {
+            crate::ops::deliver(app, ws, &format!("Go on with the review of {url} where you left off (it was paused)."), Some("awak review")).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Stops a review for good (one not wanted): its chat stops, awak watches
+/// nothing of it, and it goes to History. Review again brings it back.
+pub fn stop(app: &Shared, url: &str) -> anyhow::Result<()> {
+    let r = load(app).into_iter().find(|r| r.url == url).ok_or_else(|| anyhow::anyhow!("no review of {url}"))?;
+    update(app, url, |x| x.paused = false);
+    dismiss(app, url)?;
+    if let Some(ws) = r.workspace.as_deref() {
+        crate::ops::stop(app, ws);
+        crate::pagewatch::remove(app, ws, |n| n == REVIEW_THREAD);
+        app.record(ws, serde_json::json!({"type": "awak_note", "text": format!("Review stopped: nothing more is done for {url}.")}));
+    }
+    Ok(())
+}
+
 /// A review round's outcome. `changes` leaves the PR watched for the
 /// author's fixes (from its current head commit).
 pub async fn result(app: &Shared, url: &str, verdict: &str, findings: u32, summary: &str) -> anyhow::Result<Review> {
@@ -502,7 +554,9 @@ pub async fn run(app: Shared) {
 }
 
 pub async fn check(app: &Shared) {
-    let waiting: Vec<Review> = load(app).into_iter().filter(|r| r.state == State::WaitingFix).collect();
+    // Not a dismissed or paused one: nothing is done for it (no final look,
+    // no approval) until it is resumed or reviewed again.
+    let waiting: Vec<Review> = load(app).into_iter().filter(|r| r.state == State::WaitingFix && !r.dismissed && !r.paused).collect();
     for r in waiting {
         let pr = match threads(app, &r.repo, r.number).await {
             Ok(v) => v,
@@ -572,7 +626,7 @@ pub async fn check(app: &Shared) {
 /// back on the list and are reviewed again. Only PRs approved in the last
 /// two weeks, and still open.
 async fn recheck_approved(app: &Shared) {
-    let recent = |r: &Review| r.state == State::Approved && !r.dismissed && Utc::now() - r.updated_at < chrono::Duration::days(14);
+    let recent = |r: &Review| r.state == State::Approved && !r.dismissed && !r.paused && Utc::now() - r.updated_at < chrono::Duration::days(14);
     let approved: Vec<Review> = load(app).into_iter().filter(recent).collect();
     for r in approved {
         let pr = match threads(app, &r.repo, r.number).await {
@@ -686,7 +740,7 @@ async fn watch_threads(app: &Shared) {
         for r in load(app) {
             let Some(ws) = r.workspace.as_deref() else { continue };
             match r.reply_to.as_deref() {
-                Some(link) if every > 0 && !r.dismissed && r.state == State::WaitingFix => crate::pagewatch::set(app, crate::pagewatch::PageWatch {
+                Some(link) if every > 0 && !r.dismissed && !r.paused && r.state == State::WaitingFix => crate::pagewatch::set(app, crate::pagewatch::PageWatch {
                     id: crate::pagewatch::new_id(),
                     workspace: ws.to_string(),
                     name: REVIEW_THREAD.into(),
@@ -1485,13 +1539,40 @@ mod tests {
     }
 
 
+    /// A review can be paused, resumed and stopped; a paused or stopped one
+    /// is not watched (no final look, no approval).
+    #[tokio::test]
+    async fn a_review_pauses_resumes_and_stops() {
+        let dir = crate::test_dir().join(format!("awak-revctl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = Utc::now();
+        let url = "https://github.com/a/b/pull/9";
+        save(&app, &[Review {
+            url: url.into(), repo: "a/b".into(), number: 9, title: String::new(), author: String::new(),
+            workspace: None, state: State::WaitingFix, head: None, reply_to: None,
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
+        }]).unwrap();
+        let watched = |app: &Shared| load(app).into_iter().filter(|r| r.state == State::WaitingFix && !r.dismissed && !r.paused).count();
+        assert_eq!(watched(&app), 1);
+        pause(&app, url).unwrap();
+        assert!(load(&app)[0].paused && watched(&app) == 0, "paused: not watched");
+        resume(&app, url).await.unwrap();
+        assert!(!load(&app)[0].paused && watched(&app) == 1, "resumed: watched again");
+        stop(&app, url).unwrap();
+        let r = &load(&app)[0];
+        assert!(r.dismissed && !r.paused && watched(&app) == 0, "stopped: to History, not watched");
+        assert!(pause(&app, "https://github.com/a/b/pull/404").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn asked_again_once_per_message() {
         let now = Utc::now();
         let mut r = Review {
             url: "https://github.com/a/b/pull/1".into(), repo: "a/b".into(), number: 1, title: String::new(), author: String::new(),
             workspace: None, state: State::Approved, head: None, reply_to: Some("https://teams.microsoft.com/l/message/1".into()),
-            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
+            blockers: None, started_at: now, updated_at: now, rounds: vec![], dismissed: false, paused: false, thread_checked: None, replies_seen: None, asked: vec![], hold: None,
         };
         assert!(again_wanted(&r, "https://teams.microsoft.com/l/message/2"), "a new message asking again");
         assert!(!again_wanted(&r, "https://teams.microsoft.com/l/message/1"), "the first request is not a second one");

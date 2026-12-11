@@ -97,6 +97,11 @@ pub struct Workspace {
     /// changed meanwhile, and the chat shows the steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving_to: Option<String>,
+    /// The chat's recent messages as awak has them, for the fresh
+    /// conversation it goes on in after an account move found only an
+    /// older copy of its own: sent with its next message, then cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     /// Claude in Chrome for this chat (`claude --chrome`): review chats, to
     /// post where no Slack/Teams tool is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -284,6 +284,9 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/again", post(review_again))
         .route("/api/reviews/ok", post(review_ok))
         .route("/api/reviews/skip", post(review_skip))
+        .route("/api/reviews/pause", post(review_pause))
+        .route("/api/reviews/resume", post(review_resume))
+        .route("/api/reviews/stop", post(review_stop))
         .route("/api/usage", post(usage))
         .route("/api/update", post(update_status))
         .route("/api/plugins/install", post(plugin_install))
@@ -1045,6 +1048,21 @@ async fn review_ok(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Jso
 
 async fn review_skip(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     crate::review::skip_approval(&web.app, &b.url).map_err(bad)?;
+    Ok(Json(Value::Null))
+}
+
+async fn review_pause(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review::pause(&web.app, &b.url).map_err(bad)?;
+    Ok(Json(Value::Null))
+}
+
+async fn review_resume(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review::resume(&web.app, &b.url).await.map_err(bad)?;
+    Ok(Json(Value::Null))
+}
+
+async fn review_stop(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review::stop(&web.app, &b.url).map_err(bad)?;
     Ok(Json(Value::Null))
 }
 

@@ -147,7 +147,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -426,19 +426,32 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
         chat::stop(app, id);
     }
     // Where Claude on the new account looks for it (fetch_session).
-    let moved = w.session_id.as_deref().is_some_and(|sid| {
-        fetch_session(app, &to, sid, &w.cwd).is_some() || config_dir(app, &to).join("projects").join(project_slug(&w.cwd)).join(format!("{sid}.jsonl")).is_file()
-    });
+    let file = w.session_id.as_deref().map(|sid| config_dir(app, &to).join("projects").join(project_slug(&w.cwd)).join(format!("{sid}.jsonl")));
+    let found = w.session_id.as_deref().is_some_and(|sid| fetch_session(app, &to, sid, &w.cwd).is_some()) || file.as_ref().is_some_and(|f| f.is_file());
+    // Only the conversation awak has: a copy older than the chat's last
+    // reply here (one left from an earlier move, the newest on any
+    // account) is not resumed. The chat goes on in a fresh conversation,
+    // told what was said here.
+    let stale = found && file.as_ref().is_some_and(|f| older_than_chat(app, id, f));
+    let moved = found && !stale;
+    let brief = (!moved && w.session_id.is_some()).then(|| brief_of(app, id)).filter(|b| !b.is_empty());
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
         // The old account's limit or sign-in is not this one's.
         x.problem = None;
         if !moved {
             x.session_id = None;
+            x.brief = brief.clone();
         }
     });
     let name = app.accounts().into_iter().find(|a| a.id == to).map(|a| a.name).unwrap_or(to);
-    let note = if moved || w.session_id.is_none() { format!("Account: {name}") } else { format!("Account: {name} (a new conversation: the old one was not found)") };
+    let note = if moved || w.session_id.is_none() {
+        format!("Account: {name}")
+    } else if stale {
+        format!("Account: {name} (a new conversation: {name}'s copy of this one is older than this chat, so it is not resumed; the new one is told this chat's recent messages)")
+    } else {
+        format!("Account: {name} (a new conversation: the old one was not found; it is told this chat's recent messages)")
+    };
     app.record(id, json!({"type": "awak_note", "text": note}));
     // A switch (with its compaction) is done.
     if w.moving_to.is_some() {
@@ -446,6 +459,54 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
         app.notify(Some(id), format!("{} moved to {name}", w.name), "The account switch is done; the chat carries on there.".into());
     }
     Ok(())
+}
+
+/// A message for a chat's fresh conversation after an account move: the
+/// chat's recent messages first (once), so it goes on from what awak has
+/// and nothing older. Otherwise the message as it is.
+pub fn with_brief(app: &Shared, w: &Workspace, text: &str) -> String {
+    let Some(brief) = app.get(&w.id).and_then(|x| x.brief) else { return text.to_string() };
+    app.update(&w.id, |x| x.brief = None);
+    format!(
+        "(From awak: this chat moved to another Claude account and goes on in a new conversation. Here is what was said in it \
+so far, as awak has it; go on from this only, not from anything older you may remember.)\n\n{brief}\n\n---\n\n{text}"
+    )
+}
+
+/// Whether a conversation file is older than the chat's last reply as awak
+/// recorded it (a minute's leeway: Claude writes its file as it goes).
+fn older_than_chat(app: &Shared, id: &str, file: &std::path::Path) -> bool {
+    let Some(written) = std::fs::metadata(file).and_then(|m| m.modified()).ok().map(chrono::DateTime::<Utc>::from) else { return false };
+    let last = app
+        .events(id, 400)
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "assistant" || e["type"] == "result")
+        .find_map(|e| e["ts"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()))
+        .map(|t| t.with_timezone(&Utc));
+    last.is_some_and(|l| written < l - chrono::TimeDelta::minutes(1))
+}
+
+/// The chat's recent messages as awak has them (newest last), for a fresh
+/// conversation to go on from.
+fn brief_of(app: &Shared, id: &str) -> String {
+    let mut lines: Vec<String> = app
+        .events(id, 600)
+        .iter()
+        .filter_map(|e| {
+            let who = match e["type"].as_str()? {
+                "awak_user" => "User",
+                "assistant" if e["parent_tool_use_id"].is_null() => "You",
+                _ => return None,
+            };
+            let text = if who == "User" { e["text"].as_str().unwrap_or("").to_string() } else { chat::text_of(&e["message"]["content"]) };
+            let text = text.trim();
+            (!text.is_empty()).then(|| format!("{who}: {}", shorten(text, 600)))
+        })
+        .collect();
+    let keep = lines.len().saturating_sub(16);
+    lines.drain(..keep);
+    lines.join("\n\n")
 }
 
 /// Claude's config folder for an account: its own, or the default
@@ -1552,6 +1613,39 @@ mod tests {
         assert_eq!(std::fs::read_to_string(pb.join("s1.jsonl.older")).unwrap(), "old\n");
         // Now the newest is here: nothing to fetch.
         assert_eq!(fetch_session(&app, "b", "s1", cwd), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A move that finds only a copy of the conversation older than the
+    /// chat's last reply in awak does not resume it: a new conversation,
+    /// told this chat's recent messages with its next message, once.
+    #[test]
+    fn a_move_does_not_resume_an_older_conversation() {
+        let dir = crate::test_dir().join(format!("awak-stalemove-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("cfg-a"), dir.join("cfg-b"));
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
+        let cwd = dir.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let now = Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "inbox", "cwd": cwd.display().to_string(), "kind": "chat", "permission_mode": "default",
+            "status": "idle", "account": "a", "session_id": "s1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        app.record("w1", json!({"type": "awak_user", "text": "Check Teams for PR-12"}));
+        app.record("w1", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "PR-12 is approved."}]}}));
+        // b has a copy of s1 from days ago, and it is the only one.
+        let pb = b.join("projects").join(project_slug(&cwd.display().to_string()));
+        std::fs::create_dir_all(&pb).unwrap();
+        let f = std::fs::File::create(pb.join("s1.jsonl")).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86_400)).unwrap();
+        move_account(&app, "w1", "b").unwrap();
+        let w = app.get("w1").unwrap();
+        assert_eq!((w.account.as_deref(), w.session_id.as_deref()), (Some("b"), None), "not resumed");
+        let msg = with_brief(&app, &w, "Go on.");
+        assert!(msg.contains("User: Check Teams for PR-12") && msg.contains("You: PR-12 is approved.") && msg.ends_with("Go on."), "{msg}");
+        assert_eq!(with_brief(&app, &app.get("w1").unwrap(), "Next."), "Next.", "told once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -504,6 +504,7 @@ impl Gui {
             // ringed, with the buttons, also before awak's final look runs.
             let needs_ok = crate::review::needs_ok(r);
             let (label, color) = match (r.state, r.blockers, &r.hold) {
+                _ if r.paused => ("paused".to_string(), MUTED),
                 _ if needs_ok => ("needs your OK".to_string(), ORANGE),
                 // Blocking comments still open: the author first, the user after.
                 (R::WaitingFix, Some((open, total)), Some(_)) if total > 0 => (format!("monitoring · {open}/{total} open · then your OK"), color),
@@ -577,6 +578,19 @@ impl Gui {
                     small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
                     small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),
                 ].spacing(4));
+            }
+            // Under way: pause (or resume) and stop, for one not wanted.
+            if matches!(r.state, R::Reviewing | R::WaitingFix) {
+                let tip = |b: button::Button<'static, Msg>, t: &'static str| iced::widget::tooltip(b, container(text(t).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+                actions = actions.push(if r.paused {
+                    tip(button(muted("▶").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewResume(r.url.clone())), "Resume: watched again, and a review under way goes on")
+                } else {
+                    tip(button(muted("⏸").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewPause(r.url.clone())), "Pause: its chat stops, and awak does not watch the PR until resumed")
+                });
+                actions = actions.push(tip(
+                    button(muted("■").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewStop(r.url.clone())),
+                    "Stop: not wanted. Its chat stops, nothing more is done, and it goes to History",
+                ));
             }
             // Finished: can be reviewed again (e.g. after a new push).
             if !matches!(r.state, R::Reviewing | R::WaitingFix) {

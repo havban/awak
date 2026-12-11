@@ -190,7 +190,9 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
         }
         Ok(())
     };
-    ok(&["set-buffer", "-b", &buf, "--", text])?;
+    // A fresh conversation after an account move: what was said here first.
+    let text = crate::ops::with_brief(app, w, text);
+    ok(&["set-buffer", "-b", &buf, "--", &text])?;
     ok(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", &s])?;
     std::thread::sleep(std::time::Duration::from_millis(300));
     ok(&["send-keys", "-t", &s, "Enter"])?;

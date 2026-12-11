@@ -340,6 +340,8 @@ export interface Review {
   /** Blocking comments still unresolved, of how many. */
   blockers: [number, number] | null
   hold?: string | null
+  /** Paused by the user: its chat stopped, the PR not watched until resumed. */
+  paused?: boolean
   rounds: { id: string; verdict: string; findings: number; summary: string; logged_in: string | null }[]
 }
 
