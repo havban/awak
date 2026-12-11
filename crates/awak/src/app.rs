@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::agent::Agent;
 use crate::chat::ChatProc;
 use crate::sched::Schedule;
 
@@ -194,25 +195,60 @@ pub struct Workspace {
     pub updated_at: DateTime<Utc>,
 }
 
-/// How much of the Claude plan's limits is used, as Claude reports it after
-/// each turn. Only subscription logins (Pro/Max) report this.
+/// How much of a plan's limits is used, as the agent reports it after each
+/// turn. Only subscription logins (Claude Pro/Max, a ChatGPT plan for
+/// Codex) report this.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Usage {
-    /// Share of the 5-hour window used, 0.0 to 1.0, and when it resets
-    /// (Unix seconds).
+    /// Share of the short window used, 0.0 to 1.0, and when it resets (Unix
+    /// seconds): Claude's 5 hours.
     pub five_hour: Option<(f64, i64)>,
+    /// The same for the long window: Claude's week.
     pub seven_day: Option<(f64, i64)>,
+    /// The windows' lengths in minutes when they are not 5 hours and a week
+    /// (other plans: Codex's Free plan has one 30-day window, the long one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_mins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_mins: Option<u32>,
 }
 
-/// A Claude login. Each account has its own config folder
-/// (`CLAUDE_CONFIG_DIR`), so several plans can be used side by side.
+impl Usage {
+    /// The short window's name, e.g. "5-hour window".
+    pub fn short_name(&self) -> String {
+        window_name(self.short_mins.unwrap_or(300))
+    }
+
+    /// The long window's name, e.g. "week" or "30-day window".
+    pub fn long_name(&self) -> String {
+        window_name(self.long_mins.unwrap_or(7 * 24 * 60))
+    }
+}
+
+/// A plan window by its length: "5-hour window", "week", "30-day window".
+pub fn window_name(mins: u32) -> String {
+    match mins {
+        10_080 => "week".into(),
+        m if m >= 1440 && m % 1440 == 0 => format!("{}-day window", m / 1440),
+        m if m >= 60 && m % 60 == 0 => format!("{}-hour window", m / 60),
+        m => format!("{m}-minute window"),
+    }
+}
+
+/// A Claude or Codex login. Each account has its own config folder
+/// (`CLAUDE_CONFIG_DIR`, or `CODEX_HOME` for Codex), so several plans can
+/// be used side by side.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Account {
     pub id: String,
     pub name: String,
-    /// Config folder, e.g. ~/.claude-work. Empty: the default (~/.claude).
+    /// Config folder, e.g. ~/.claude-work. Empty: the default (~/.claude,
+    /// or ~/.codex for Codex).
     pub config_dir: String,
+    /// The agent this is a login of: a chat on this account runs on it.
+    #[serde(skip_serializing_if = "Agent::is_claude")]
+    pub agent: Agent,
 }
 
 /// An MCP server's name as people know it: "plugin:slack:slack" is Slack,
@@ -588,6 +624,8 @@ pub struct App {
     pub socket: PathBuf,
     pub bin: PathBuf,
     pub claude: String,
+    /// The Codex command (codex.rs: find).
+    pub codex: String,
     /// PATH for Claude processes: the login shell's PATH, so a GUI started
     /// from Finder or a desktop launcher finds the same tools as a terminal.
     pub path: String,
@@ -651,6 +689,7 @@ impl App {
             socket: crate::ipc::socket_path(&data),
             data,
             bin: std::env::current_exe()?,
+            codex: crate::codex::find(&path),
             claude,
             path,
             tx,
@@ -929,14 +968,31 @@ impl App {
         env
     }
 
-    /// The account's config folder for Claude, if it is not the default.
+    /// The account's config folder for its agent, if it is not the default:
+    /// CLAUDE_CONFIG_DIR for Claude, CODEX_HOME for Codex.
     pub fn account_env(&self, account: Option<&str>) -> Vec<(String, String)> {
         match self.account(account) {
             Some(a) if !a.config_dir.trim().is_empty() => {
-                vec![("CLAUDE_CONFIG_DIR".into(), crate::ops::expand(a.config_dir.trim()))]
+                let var = if a.agent == Agent::Codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" };
+                vec![(var.into(), crate::ops::expand(a.config_dir.trim()))]
             }
             _ => vec![],
         }
+    }
+
+    /// The agent an account is a login of (the default account: Claude).
+    pub fn agent_of(&self, account: Option<&str>) -> Agent {
+        self.account(account).map(|a| a.agent).unwrap_or_default()
+    }
+
+    /// The agent a workspace runs on: its account's.
+    pub fn agent(&self, w: &Workspace) -> Agent {
+        self.agent_of(w.account.as_deref())
+    }
+
+    /// The accounts of one agent, the default first (Claude).
+    pub fn accounts_of(&self, agent: Agent) -> Vec<Account> {
+        self.accounts().into_iter().filter(|a| a.agent == agent).collect()
     }
 
     pub fn account(&self, id: Option<&str>) -> Option<Account> {
@@ -946,7 +1002,7 @@ impl App {
 
     /// All accounts, the default first.
     pub fn accounts(&self) -> Vec<Account> {
-        let mut all = vec![Account { id: DEFAULT_ACCOUNT.into(), name: "Default".into(), config_dir: String::new() }];
+        let mut all = vec![Account { id: DEFAULT_ACCOUNT.into(), name: "Default".into(), config_dir: String::new(), agent: Agent::Claude }];
         all.extend(self.settings.lock().unwrap().accounts.iter().cloned());
         all
     }
@@ -961,9 +1017,18 @@ impl App {
     /// resolve_account for a chat that needs these connectors (needs): with
     /// "auto", only accounts that suit it best (fit) are picked from.
     pub fn resolve_account_for(&self, wanted: &str, needs: &[&str]) -> String {
-        let mut all = self.accounts();
+        self.resolve_account_of(Agent::Claude, wanted, needs)
+    }
+
+    /// resolve_account_for among one agent's accounts ("auto" picks from
+    /// those; a named account is kept, whichever agent it is of).
+    pub fn resolve_account_of(&self, agent: Agent, wanted: &str, needs: &[&str]) -> String {
         if wanted != AUTO_ACCOUNT {
-            return if all.iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
+            return if self.accounts().iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
+        }
+        let mut all = self.accounts_of(agent);
+        if all.is_empty() {
+            return DEFAULT_ACCOUNT.into();
         }
         // Not one at its usage limit, while another is not.
         if all.iter().any(|a| !self.is_limited(&a.id)) {
@@ -980,7 +1045,7 @@ impl App {
             .max_by(|x, y| (x.1, -x.2).partial_cmp(&(y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
             .or_else(|| room.iter().max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal)))
             .map(|x| x.0.clone())
-            .unwrap_or_else(|| DEFAULT_ACCOUNT.into())
+            .unwrap_or_else(|| all.first().map(|a| a.id.clone()).unwrap_or_else(|| DEFAULT_ACCOUNT.into()))
     }
 
     /// The account new work starts on (a new chat, job, quick prompt or
@@ -1031,7 +1096,8 @@ impl App {
         let (five, week) = self.used(account);
         let (c5, cw) = (self.cap(account), self.week_cap(account));
         let pct = |x: f64| format!("{:.0}%", x * 100.0);
-        if cw - week < c5 - five { format!("its week ({} of {})", pct(week), pct(cw)) } else { format!("its 5-hour window ({} of {})", pct(five), pct(c5)) }
+        let u = self.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
+        if cw - week < c5 - five { format!("its {} ({} of {})", u.long_name(), pct(week), pct(cw)) } else { format!("its {} ({} of {})", u.short_name(), pct(five), pct(c5)) }
     }
 
     /// The account reached its cap (below 100%): time to move off it.
@@ -1065,7 +1131,9 @@ impl App {
     pub fn fresh_account_for(&self, from: &str, needs: &[&str]) -> Option<String> {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
-        self.accounts()
+        // Only to another login of the same agent: a move to another agent
+        // is the user's choice (the Agent menu).
+        self.accounts_of(self.agent_of(Some(from)))
             .into_iter()
             .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
             .map(|a| (self.fit(&a.id, needs), self.room(&a.id), self.used(&a.id).1, a.id))
@@ -1081,7 +1149,7 @@ impl App {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
         let why: Vec<String> = self
-            .accounts()
+            .accounts_of(self.agent_of(Some(from)))
             .into_iter()
             .filter(|a| a.id != from)
             .map(|a| {
@@ -1090,7 +1158,8 @@ impl App {
                 if limited.get(&a.id).is_some_and(|until| *until > now) {
                     format!("{} hit its usage limit", a.name)
                 } else if week >= 0.99 {
-                    format!("{} has used its week", a.name)
+                    let u = self.usages.lock().unwrap().get(&a.id).cloned().unwrap_or_default();
+                    format!("{} has used its {}", a.name, u.long_name())
                 } else if self.room(&a.id) <= 0.0 {
                     format!("{} is at its cap in {}", a.name, self.cap_window(&a.id))
                 } else if five >= 0.97 {
@@ -1204,6 +1273,9 @@ impl App {
     }
 
     pub fn system_prompt(&self, w: &Workspace) -> String {
+        // Codex has none of Claude Code's background shells or ToolSearch:
+        // the parts about those are Claude's only.
+        let codex = self.agent(w) == Agent::Codex;
         let crew = if w.persona.is_empty() { String::new() } else { format!("{}\n\n", w.persona) };
         // The inbox: the user also talks to it from their phone (Remote
         // Control) to run the rest of their work from there.
@@ -1270,7 +1342,7 @@ plain `--every` wakes you every time (a Claude turn, tokens): only for what neit
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination.",
             name = w.name,
             id = w.id
-        ) + if self.settings.lock().unwrap().keep_free {
+        ) + if self.settings.lock().unwrap().keep_free && !codex {
             "\n\nThe user can write to you while you work, and must not wait on a long command. So: start every shell \
 command that may take more than about 5 seconds or might hang (builds, tests, installs, deploys, servers, sleep, polling \
 or waiting loops, long scripts, osascript or anything that drives a browser or another app) with the Bash tool's \
@@ -1305,7 +1377,12 @@ Slack MCP tools), never a browser. If a tool says Teams is not signed in or the 
 user."
         } else {
             ""
-        } + if self.settings.lock().unwrap().rag {
+        } + if self.settings.lock().unwrap().rag && codex {
+            "\n\nSearching code and notes: use the `search` tool of the MCP server named awak first. It is a keyword index \
+over this workspace's folder and the user's knowledge folders and returns the best matching chunks with file paths and line \
+numbers. Call it before grep, rg or find when you need to find where something is defined, used or explained, then read \
+only the lines it points to."
+        } else if self.settings.lock().unwrap().rag {
             "\n\nSearching code and notes: use the awak search tool, `mcp__awak__search` (if it is not loaded yet, load it \
 with ToolSearch `select:mcp__awak__search`). It is a keyword index over this workspace's folder and the user's \
 knowledge folders and returns the best matching chunks with file paths and line numbers. Whenever you need to find \

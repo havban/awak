@@ -535,7 +535,7 @@ mod tests {
         std::fs::write(plugin.join("skills/ci-job/SKILL.md"), "---\nname: ci-job\ndescription: Reads a failed job.\n---\n").unwrap();
         std::fs::create_dir_all(cfg.join("plugins")).unwrap();
         std::fs::write(cfg.join("plugins/installed_plugins.json"), json!({"version": 2, "plugins": {"jenkins@acme": [{"scope": "user", "installPath": plugin}]}}).to_string()).unwrap();
-        app.save_settings(crate::app::Settings { accounts: vec![crate::app::Account { id: "work".into(), name: "work".into(), config_dir: cfg.display().to_string() }], ..Default::default() });
+        app.save_settings(crate::app::Settings { accounts: vec![crate::app::Account { id: "work".into(), name: "work".into(), config_dir: cfg.display().to_string(), agent: Default::default() }], ..Default::default() });
         let p = list(&app).into_iter().find(|s| s.name == "ci-job").unwrap();
         assert_eq!((p.place, p.accounts), (Place::Plugin("jenkins@acme".into()), vec!["work".to_string()]));
         assert!(delete(&app, &plugin.join("skills/ci-job/SKILL.md")).unwrap_err().to_string().contains("/plugin"));
@@ -555,7 +555,7 @@ mod tests {
         // An account added later gets it.
         let cfg2 = dir.join("cfg-gdn");
         let mut st = app.settings();
-        st.accounts.push(crate::app::Account { id: "gdn".into(), name: "gdn".into(), config_dir: cfg2.display().to_string() });
+        st.accounts.push(crate::app::Account { id: "gdn".into(), name: "gdn".into(), config_dir: cfg2.display().to_string(), agent: Default::default() });
         app.save_settings(st);
         assert_eq!(list(&app).into_iter().find(|s| s.name == "release-shop" && s.place == Place::Everywhere).unwrap().accounts, ["Default", "work", "gdn"]);
         // Deleted: every link and the copy.

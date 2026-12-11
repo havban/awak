@@ -1,5 +1,6 @@
-//! Chat workspaces: `claude -p` in stream-json mode, kept running between
-//! turns, with permission prompts answered from the browser.
+//! Chat workspaces: an agent kept running between turns (`claude -p` in
+//! stream-json mode, or `codex app-server`, see agent.rs), with permission
+//! prompts answered from the browser.
 
 use std::process::Stdio;
 
@@ -8,10 +9,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::agent::{Agent, Backend, Input, Reply};
 use crate::app::{Kind, Out, Shared, Status, Workspace, shorten};
 
 pub struct ChatProc {
-    stdin: mpsc::UnboundedSender<String>,
+    stdin: mpsc::UnboundedSender<Input>,
     pid: Option<u32>,
     /// Claude repeats its init message every turn; show it once per process.
     started: bool,
@@ -44,7 +46,7 @@ pub struct ChatProc {
     timers: Timers,
     /// Messages waiting for the current turn to end, oldest first (id, the
     /// message): editable until then (`unqueue`), each sent when a turn ends.
-    held: std::collections::VecDeque<(String, Value)>,
+    held: std::collections::VecDeque<(String, Input)>,
     /// The account this Claude was started on: its usage reports are that
     /// account's, even if the chat has moved on since.
     account: Option<String>,
@@ -66,10 +68,10 @@ fn waiting_for(n: usize) -> String {
 /// Longest tool result kept in the transcript.
 const MAX_TOOL_RESULT: usize = 6000;
 
-fn write(app: &Shared, id: &str, msg: Value) -> bool {
+fn write(app: &Shared, id: &str, msg: Input) -> bool {
     let procs = app.procs.lock().unwrap();
     match procs.get(id) {
-        Some(p) => p.stdin.send(msg.to_string()).is_ok(),
+        Some(p) => p.stdin.send(msg).is_ok(),
         None => false,
     }
 }
@@ -83,12 +85,25 @@ fn running(app: &Shared, id: &str) -> bool {
     app.procs.lock().unwrap().contains_key(id)
 }
 
-/// Starts Claude for the workspace if it is not running.
+/// Starts the workspace's agent if it is not running.
 fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if running(app, &w.id) {
         return Ok(());
     }
-    crate::trust::check(app, &w.id);
+    let agent = app.agent(w);
+    let (mut cmd, backend) = match agent {
+        Agent::Claude => {
+            crate::trust::check(app, &w.id);
+            (claude_command(app, w), Box::new(crate::agent::Claude) as Box<dyn Backend>)
+        }
+        Agent::Codex => crate::codex::command(app, w)?,
+    };
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    spawn(app, w, agent, cmd, backend)
+}
+
+/// The `claude -p` command for a chat.
+fn claude_command(app: &Shared, w: &Workspace) -> Command {
     let mut cmd = Command::new(&app.claude);
     cmd.args([
         "-p",
@@ -142,12 +157,15 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             cmd.env_remove(k);
         }
     }
-    cmd.current_dir(&w.cwd)
-        .envs(app.child_env(w))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.current_dir(&w.cwd).envs(app.child_env(w));
+    cmd
+}
+
+/// Runs an agent's process for a chat and wires it up: what awak asks goes
+/// through its backend to its stdin, what it says comes back as awak's
+/// events (handle), and its end is noted (and what it never read is sent
+/// to the next one).
+fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: Box<dyn Backend>) -> anyhow::Result<()> {
     // "Text file busy": the executable is still open for writing (being
     // updated, or another thread's fork has not reached exec yet); it clears
     // in a moment.
@@ -165,14 +183,32 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Input>();
     app.procs.lock().unwrap().insert(w.id.clone(), ChatProc { stdin: tx, pid, started: false, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: w.account.clone() });
     let born = std::time::Instant::now();
 
+    // The backend's own answers to the agent (its requests, a handshake).
+    let backend = std::sync::Arc::new(std::sync::Mutex::new(backend));
+    let (raw, mut raw_rx) = mpsc::unbounded_channel::<String>();
+    for l in backend.lock().unwrap().begin() {
+        let _ = raw.send(l);
+    }
+    let b = backend.clone();
     tokio::spawn(async move {
-        while let Some(line) = rx.recv().await {
-            if stdin.write_all(format!("{line}\n").as_bytes()).await.is_err() {
-                break;
+        loop {
+            let lines = tokio::select! {
+                i = rx.recv() => match i {
+                    Some(i) => b.lock().unwrap().input(i),
+                    // awak let go of it (a one-time chat, a stop): its input
+                    // closes, and it exits.
+                    None => break,
+                },
+                Some(l) = raw_rx.recv() => vec![l],
+            };
+            for line in lines {
+                if stdin.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                    return;
+                }
             }
             let _ = stdin.flush().await;
         }
@@ -191,7 +227,8 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
                 buf.push('\n');
             }
         }
-        if !buf.trim().is_empty() {
+        // Codex logs to stderr as it goes: shown only if it failed.
+        if !buf.trim().is_empty() && agent == Agent::Claude {
             a.record(&id, json!({"type": "awak_stderr", "text": buf}));
         }
         buf
@@ -207,9 +244,12 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             if !is_current(&a, &id, pid) {
                 continue;
             }
-            match serde_json::from_str::<Value>(&l) {
-                Ok(v) => handle(&a, &id, v),
-                Err(_) => tracing::debug!("non-json from claude: {l}"),
+            let out = backend.lock().unwrap().output(&l);
+            for r in out.reply {
+                let _ = raw.send(r);
+            }
+            for v in out.events {
+                handle(&a, &id, v);
             }
         }
         let status = child.wait().await.ok();
@@ -241,11 +281,14 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             w.status = if ok && !cut_off { Status::Stopped } else { Status::Error };
             if !ok && w.problem.is_none() {
                 w.problem = Some(match &detail {
-                    Some(d) => format!("Claude exited with an error ({d})"),
-                    None => "Claude exited with an error".into(),
+                    Some(d) => format!("{agent} exited with an error ({d})"),
+                    None => format!("{agent} exited with an error"),
                 });
             }
         });
+        if !ok && agent != Agent::Claude && !said.trim().is_empty() {
+            a.record(&id, json!({"type": "awak_stderr", "text": said}));
+        }
         a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
         // Watching: an `awak watch` goes on without this Claude; a timer of
         // its own ended with it, and so did that work.
@@ -276,7 +319,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         if keep && !ok && !recovered && passing(&why) && !undelivered(&a, &id).is_empty() {
             let wait = retry_wait(&id);
             let reason = said.lines().map(str::trim).rfind(|l| passing(l)).map(|l| shorten(l, 160)).unwrap_or_else(|| shorten(why.trim(), 160));
-            a.record(&id, json!({"type": "awak_note", "text": format!("Claude could not start ({reason}). awak tries again in {}.", if wait < 60 { format!("{wait} s") } else { format!("{} min", wait / 60) })}));
+            a.record(&id, json!({"type": "awak_note", "text": format!("{agent} could not start ({reason}). awak tries again in {}.", if wait < 60 { format!("{wait} s") } else { format!("{} min", wait / 60) })}));
             let (a, id) = (a.clone(), id.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
@@ -464,7 +507,7 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
         app.record(id, json!({"type": "awak_note", "text": "Usage limit: not moving to another account, because that is off in Settings (Switch account on a usage limit)."}));
         return;
     }
-    if app.accounts().len() < 2 {
+    if app.accounts_of(app.agent_of(Some(&from))).len() < 2 {
         app.record(id, json!({"type": "awak_note", "text": "Usage limit: there is no other account to move to. Add one in Settings → Accounts."}));
         return;
     }
@@ -532,7 +575,8 @@ fn exit_detail(s: std::process::ExitStatus) -> String {
 /// message (Settings: compact_at_tokens).
 fn too_big(app: &Shared, w: &Workspace) -> bool {
     let limit = app.settings().compact_at_tokens;
-    limit > 0 && w.session_id.is_some() && w.context_tokens > limit
+    // Codex compacts its own context when it needs to.
+    limit > 0 && w.session_id.is_some() && w.context_tokens > limit && app.agent(w) == Agent::Claude
 }
 
 /// Whether a chat is compacting (not working on anything).
@@ -544,8 +588,7 @@ pub fn compacting(app: &Shared, id: &str) -> bool {
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
     ensure(app, w)?;
-    let msg = json!({"type": "user", "message": {"role": "user", "content": "/compact"}});
-    if !write(app, &w.id, msg) {
+    if !write(app, &w.id, Input::Compact) {
         anyhow::bail!("claude is not running");
     }
     if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
@@ -612,7 +655,7 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     ensure(app, w)?;
     let uuid = uuid::Uuid::new_v4().to_string();
     // A fresh conversation after an account move: what was said here first.
-    let msg = json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": crate::ops::with_brief(app, w, text)}});
+    let msg = Input::User { uuid: Some(uuid.clone()), text: crate::ops::with_brief(app, w, text) };
     // While Claude is on a turn, the message waits here (so it can still be
     // edited or sent now); it goes when the turn ends.
     // While Claude writes, the message waits here (it can still be edited
@@ -655,7 +698,7 @@ pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
                     Some(u) => p.held.iter().position(|(x, _)| x == u),
                     None => p.held.len().checked_sub(1),
                 };
-                i.and_then(|i| p.held.remove(i)).map(|(u, msg)| (u, msg["message"]["content"].as_str().unwrap_or("").to_string()))
+                i.and_then(|i| p.held.remove(i)).map(|(u, msg)| (u, msg.text().unwrap_or("").to_string()))
             }
             None => None,
         }
@@ -742,7 +785,7 @@ pub fn send_now(app: &Shared, id: &str, uuid: &str) -> bool {
         Some(m) => m,
         None if !with_claude(app, id, uuid) => {
             let Some((_, text, _)) = undelivered(app, id).into_iter().find(|(x, _, _)| x == uuid) else { return false };
-            json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}})
+            Input::User { uuid: Some(uuid.to_string()), text }
         }
         None => return false,
     };
@@ -753,7 +796,7 @@ pub fn send_now(app: &Shared, id: &str, uuid: &str) -> bool {
 /// One of Claude's steps started: every waiting message goes to Claude now,
 /// to be read when the step ends (as early as Claude can).
 fn send_all_held(app: &Shared, id: &str) {
-    let held: Vec<(String, Value)> = {
+    let held: Vec<(String, Input)> = {
         let mut procs = app.procs.lock().unwrap();
         let Some(p) = procs.get_mut(id) else { return };
         p.in_tool = true;
@@ -794,21 +837,11 @@ pub fn interrupt(app: &Shared, id: &str) -> bool {
     if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
         p.interrupted = true;
     }
-    write(
-        app,
-        id,
-        json!({"type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(),
-               "request": {"subtype": "interrupt"}}),
-    )
+    write(app, id, Input::Interrupt)
 }
 
 pub fn set_mode(app: &Shared, id: &str, mode: &str) {
-    write(
-        app,
-        id,
-        json!({"type": "control_request", "request_id": uuid::Uuid::new_v4().to_string(),
-               "request": {"subtype": "set_permission_mode", "mode": mode}}),
-    );
+    write(app, id, Input::SetMode(mode.to_string()));
 }
 
 pub fn stop(app: &Shared, id: &str) {
@@ -857,15 +890,12 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
         });
         return Ok(());
     }
-    let response = match decision {
-        "deny" => json!({"behavior": "deny",
-            "message": message.unwrap_or_else(|| "The user denied this action.".into())}),
+    let reply = match decision {
+        "deny" => Reply::Deny { message: message.unwrap_or_else(|| "The user denied this action.".into()) },
         _ => {
-            let mut r = json!({"behavior": "allow", "updatedInput": input.unwrap_or_else(|| req["input"].clone())});
-            if decision == "always" {
-                if let Some(s) = req.get("permission_suggestions").filter(|s| s.is_array() && !s.as_array().unwrap().is_empty()) {
-                    r["updatedPermissions"] = s.clone();
-                }
+            let always = decision == "always";
+            let permissions = req.get("permission_suggestions").filter(|s| s.is_array() && !s.as_array().unwrap().is_empty()).cloned();
+            if always {
                 // Remembered by awak too: some accounts ignore Claude's own
                 // saved rules.
                 let add: Vec<String> = req["awak_rules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
@@ -880,15 +910,10 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
                     app.record(id, json!({"type": "awak_note", "text": format!("Always allowed here: {}", crate::readonly::describe(&add))}));
                 }
             }
-            r
+            Reply::Allow { input: input.unwrap_or_else(|| req["input"].clone()), always, permissions }
         }
     };
-    let ok = write(
-        app,
-        id,
-        json!({"type": "control_response",
-               "response": {"subtype": "success", "request_id": request_id, "response": response}}),
-    );
+    let ok = write(app, id, Input::Answer { request_id: request_id.to_string(), reply });
     if !ok {
         anyhow::bail!("claude is not running");
     }
@@ -1014,7 +1039,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
         // What waited is sent again when Claude starts on another account
         // (the menu) or with the next message after the reset.
         let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-        let moving = app.settings().auto_switch_account && app.accounts().len() > 1 && app.fresh_account_for(&from, &app.needs(id)).is_some();
+        let moving = app.settings().auto_switch_account && app.accounts_of(app.agent_of(Some(&from))).len() > 1 && app.fresh_account_for(&from, &app.needs(id)).is_some();
         if !moving {
             if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                 p.busy = false;
@@ -1313,7 +1338,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 let w = &v["rate_limit_info"]["unifiedWindows"][k];
                 Some((w["utilization"].as_f64()?, w["resetsAt"].as_i64().unwrap_or(0)))
             };
-            let usage = crate::app::Usage { five_hour: win("five_hour"), seven_day: win("seven_day") };
+            // Another agent's report comes as awak's own usage (any windows).
+            let usage = match serde_json::from_value::<crate::app::Usage>(v["usage"].clone()) {
+                Ok(u) if v["usage"].is_object() => u,
+                _ => crate::app::Usage { five_hour: win("five_hour"), seven_day: win("seven_day"), ..Default::default() },
+            };
             if usage.five_hour.is_some() || usage.seven_day.is_some() {
                 // The account it runs on (a chat that moved away has a new
                 // Claude; a report from the old one is the old account's).
@@ -1352,9 +1381,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     None
                 };
                 if let Some(why) = why {
-                    let response = json!({"behavior": "allow", "updatedInput": r["input"]});
-                    write(app, id, json!({"type": "control_response",
-                        "response": {"subtype": "success", "request_id": v["request_id"], "response": response}}));
+                    let request_id = v["request_id"].as_str().unwrap_or("").to_string();
+                    write(app, id, Input::Answer { request_id, reply: Reply::Allow { input: r["input"].clone(), always: false, permissions: None } });
                     let desc = match tool {
                         "Bash" => r["input"]["command"].as_str().unwrap_or("").to_string(),
                         _ => r["input"]["file_path"].as_str().or(r["input"]["pattern"].as_str()).unwrap_or("").to_string(),
@@ -1805,9 +1833,10 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: false, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         let w = app.get("w1").unwrap();
-        let to_claude = |rx: &mut mpsc::UnboundedReceiver<String>| -> Vec<String> {
+        // What Claude gets, as its stream-json lines.
+        let to_claude = |rx: &mut mpsc::UnboundedReceiver<Input>| -> Vec<String> {
             std::iter::from_fn(|| rx.try_recv().ok()).map(|l| {
-                let v: Value = serde_json::from_str(&l).unwrap();
+                let v: Value = crate::agent::claude_line(&l);
                 v["message"]["content"].as_str().map(str::to_string).unwrap_or_else(|| v["request"]["subtype"].as_str().unwrap_or("?").to_string())
             }).collect()
         };
@@ -1951,12 +1980,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], ..Default::default() });
         // "home" has used more of its window than "work".
         let later = chrono::Utc::now().timestamp() + 3600;
-        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
-        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.2, later)), seven_day: None });
+        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None, ..Default::default() });
+        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.2, later)), seven_day: None, ..Default::default() });
         assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"));
         // A chat that works in Slack: the account where Slack is connected,
         // though it has less room; not yet seen counts over missing.
@@ -2023,7 +2052,7 @@ mod tests {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         let cfg = |id: &str| dir.join(format!("cfg-{id}"));
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: cfg(id).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: cfg(id).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], ..Default::default() });
         // The conversation is only on "home", under another folder name.
         std::fs::create_dir_all(cfg("home").join("projects/-somewhere-else")).unwrap();
@@ -2078,12 +2107,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         // "jobs" is kept for scheduled work: capped at 70%.
         let caps = [("work".to_string(), 90u8), ("jobs".to_string(), 70u8)].into_iter().collect();
         app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("jobs")], account_caps: caps, ..Default::default() });
         let later = chrono::Utc::now().timestamp() + 3600;
-        let usage = |p: f64| crate::app::Usage { five_hour: Some((p, later)), seven_day: None };
+        let usage = |p: f64| crate::app::Usage { five_hour: Some((p, later)), seven_day: None, ..Default::default() };
         app.set_usage(Some("default"), usage(0.5));
         app.set_usage(Some("work"), usage(0.92));
         app.set_usage(Some("jobs"), usage(0.65));
@@ -2104,7 +2133,7 @@ mod tests {
         assert!(app.why_none_fresh("work").contains("JOBS is at its cap in its 5-hour window (71% of 70%)") && app.why_none_fresh("work").contains("is nearly used up (98%)"), "{}", app.why_none_fresh("work"));
         app.set_usage(Some("default"), usage(0.5));
         // A fresh 5-hour window does not hide a used-up week: the cap counts both.
-        let week_out = crate::app::Usage { five_hour: Some((0.0, later)), seven_day: Some((1.0, later + 86_400)) };
+        let week_out = crate::app::Usage { five_hour: Some((0.0, later)), seven_day: Some((1.0, later + 86_400)), ..Default::default() };
         app.set_usage(Some("jobs"), week_out.clone());
         assert!(app.at_cap("jobs"), "jobs used its week");
         assert_eq!(app.resolve_account("auto"), "default", "not jobs, with its empty 5-hour window");
@@ -2115,9 +2144,9 @@ mod tests {
         let mut st = app.settings();
         st.account_week_caps = Some([("jobs".to_string(), 50u8)].into_iter().collect());
         app.save_settings(st);
-        app.set_usage(Some("jobs"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: Some((0.4, later + 86_400)) });
+        app.set_usage(Some("jobs"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: Some((0.4, later + 86_400)), ..Default::default() });
         assert!(!app.at_cap("jobs"), "60% of 70% of 5 hours, 40% of 50% of the week");
-        app.set_usage(Some("jobs"), crate::app::Usage { five_hour: Some((0.1, later)), seven_day: Some((0.55, later + 86_400)) });
+        app.set_usage(Some("jobs"), crate::app::Usage { five_hour: Some((0.1, later)), seven_day: Some((0.55, later + 86_400)), ..Default::default() });
         assert!(app.at_cap("jobs") && app.cap_window("jobs") == "its week (55% of 50%)", "{}", app.cap_window("jobs"));
         let mut st = app.settings();
         st.account_week_caps = None;
@@ -2340,7 +2369,7 @@ mod tests {
         app.insert(w);
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut held = std::collections::VecDeque::new();
-        held.push_back(("u1".to_string(), json!({"type": "user"})));
+        held.push_back(("u1".to_string(), Input::User { uuid: None, text: String::new() }));
         app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held, account: None });
         handle(&app, "w1", json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}}));
         handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "You've hit your 5-hour limit", "is_error": false}));
@@ -2380,7 +2409,7 @@ mod tests {
         assert_eq!(w.status, Status::Idle);
         assert!(w.activity.starts_with(crate::ops::LIMIT_WAIT));
         // A new chat on "auto" leaves out an account at its limit.
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.into(), config_dir: dir.join(id).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.into(), config_dir: dir.join(id).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("work")], ..Default::default() });
         app.mark_limited("default");
         assert_eq!(app.resolve_account("auto"), "work");
@@ -2428,7 +2457,7 @@ mod tests {
         send(&app, &w, "continue", None).unwrap();
         assert!(rx.try_recv().is_err(), "held while compacting");
         handle(&app, "w1", json!({"type": "result", "subtype": "success", "result": "", "is_error": false}));
-        let first: Value = serde_json::from_str(&rx.try_recv().expect("the first one goes when the compaction ends")).unwrap();
+        let first: Value = crate::agent::claude_line(&rx.try_recv().expect("the first one goes when the compaction ends"));
         assert_eq!(first["message"]["content"], "any pending job on this topic?");
         let second = rx.try_recv();
         assert!(second.is_err(), "one at a time: the next when that turn ends: {second:?}");
@@ -2525,10 +2554,10 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         // Mid-turn: a question waits for its answer (a tool step).
         app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: Default::default(), held: Default::default(), account: None });
-        let sent = |rx: &mut mpsc::UnboundedReceiver<String>| {
+        let sent = |rx: &mut mpsc::UnboundedReceiver<Input>| {
             let mut v = vec![];
             while let Ok(m) = rx.try_recv() {
-                let m: Value = serde_json::from_str(m.trim()).unwrap_or(Value::Null);
+                let m: Value = crate::agent::claude_line(&m);
                 v.push(m["message"]["content"].as_str().unwrap_or("").to_string());
             }
             v
@@ -2560,7 +2589,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: true, timers: Default::default(), held: Default::default(), account: None });
         send(&app, &app.get("w1").unwrap(), "232 approved", None).unwrap();
-        let out: Value = serde_json::from_str(rx.try_recv().unwrap().trim()).unwrap();
+        let out: Value = crate::agent::claude_line(&rx.try_recv().unwrap());
         assert_eq!(out["type"], "control_response");
         assert_eq!(out["response"]["response"]["updatedInput"]["answers"]["Which PR is approved?"], "232 approved");
         assert!(rx.try_recv().is_err(), "not also sent as a message");

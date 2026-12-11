@@ -9,11 +9,13 @@
 
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
+mod agent;
 mod app;
 mod avatar;
 mod backup;
 mod browser;
 mod chat;
+mod codex;
 mod concierge;
 mod complete;
 mod control;

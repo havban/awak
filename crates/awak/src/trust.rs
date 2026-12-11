@@ -127,7 +127,7 @@ mod tests {
         // Account a trusts the folder above proj (the user answered there).
         std::fs::write(a.join(".claude.json"), json!({"projects": {dir.display().to_string(): {"hasTrustDialogAccepted": true}}}).to_string()).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
-        let acct = |id: &str, d: &Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        let acct = |id: &str, d: &Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
         let trusts = |cfg: &Path, d: &Path| {
             let c: Value = std::fs::read_to_string(cfg.join(".claude.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
@@ -156,7 +156,7 @@ mod tests {
         std::fs::write(cfg.join(".claude.json"), r#"{"numStartups": 3, "projects": {"/elsewhere": {"hasTrustDialogAccepted": true}}}"#).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         app.save_settings(crate::app::Settings {
-            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string() }],
+            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string(), agent: Default::default() }],
             ..Default::default()
         });
         let now = chrono::Utc::now();

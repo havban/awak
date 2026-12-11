@@ -3348,7 +3348,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.to_path_buf(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now().timestamp();
         *app.usage.lock().unwrap() =
-            Some(crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) });
+            Some(crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)), ..Default::default() });
         // Loading marks everything stopped (no live processes); restore the
         // live-looking state for the pictures.
         for w in list {
@@ -4395,7 +4395,7 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         // Accounts, plan usage per account, speed and tokens.
         let mut s = gui.app.settings();
-        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into() }];
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), agent: Default::default() }];
         s.account = crate::app::AUTO_ACCOUNT.into();
         s.crew_worker_model = "sonnet".into();
         // Work keeps a buffer in each window: 90% of 5 hours, 70% of its week.
@@ -4404,8 +4404,8 @@ mod tests {
         gui.app.save_settings(s);
         let now = chrono::Utc::now().timestamp();
         for (id, u) in [
-            ("default", crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) }),
-            ("work", crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)) }),
+            ("default", crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)), ..Default::default() }),
+            ("work", crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)), ..Default::default() }),
         ] {
             gui.app.set_usage(Some(id), u.clone());
             gui.usages.insert(id.into(), u);
