@@ -1,6 +1,6 @@
 # awak
 
-> awak is a free, open-source (GPL-3.0) native desktop app for macOS and Linux that runs a crew of Claude Code agents from one window, with a web app for phones and tablets. https://github.com/havban/awak
+> awak is a free, open-source (GPL-3.0) native desktop app for macOS and Linux that runs a crew of Claude Code and OpenAI Codex agents from one window, with a web app for phones and tablets. https://github.com/havban/awak
 
 ## Multiple Claude accounts (multi-account switcher)
 
@@ -11,8 +11,16 @@
 - At a usage limit, a chat moves to the account with the most plan left and carries on (Settings: Switch account at a usage limit).
 - Details: https://awak.sh/docs/accounts/
 
+## Claude Code and OpenAI Codex
+
+- A chat or crew job runs on Claude Code or on OpenAI's Codex, whichever account it is on. Codex accounts are added in Settings → Accounts, each with its own CODEX_HOME folder; sign-in is a link and a code (ChatGPT login).
+- Codex chats stream replies, show commands and file changes, ask for approval with Allow / Always allow / Deny buttons, use awak's MCP tools and instructions, resume after a stop, and count on the Usage page.
+- Plan limits and caps work on any window (Codex Free: 30 days). One account menu lists Claude and Codex accounts ("Claude · Work", "Codex · ChatGPT Free").
+- Switching a chat between Claude and Codex carries its conversation over (messages, and tool calls with their output); not the agents' hidden reasoning or images.
+- Details: https://awak.sh/docs/codex/
+
 ## Other features
 
 - Crew of agents with jobs on boards; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
 - Install: curl -fsSL https://awak.sh/install.sh | sh
-- Docs: https://awak.sh/docs/accounts/, https://awak.sh/docs/reviews/, https://awak.sh/docs/plugins/
+- Docs: https://awak.sh/docs/codex/, https://awak.sh/docs/accounts/, https://awak.sh/docs/reviews/, https://awak.sh/docs/plugins/

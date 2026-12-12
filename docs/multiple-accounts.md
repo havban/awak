@@ -94,7 +94,7 @@ agent, after a warning: the conversation goes over, with its messages and the
 commands and tools that ran and their output. What does not: the agent's own
 reasoning, images, and in a very long chat the oldest part, which goes over as
 a short summary. Caps and switching at a limit work on Codex plans too, whatever
-their window (the Free plan's is 30 days). Auto picks among Claude accounts.
+their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in [Claude Code and Codex](https://awak.sh/docs/codex/).
 
 ## Compared with switching by hand
 

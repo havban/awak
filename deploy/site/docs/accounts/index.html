@@ -50,7 +50,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#how-it-works">How it works</a></li><li><a href="#adding-an-account">Adding an account</a></li><li><a href="#choosing-the-account-for-a-chat">Choosing the account for a chat</a></li><li><a href="#usage-per-account">Usage per account</a></li><li><a href="#caps-keep-part-of-a-plan">Caps: keep part of a plan</a></li><li><a href="#switching-at-a-usage-limit">Switching at a usage limit</a></li><li><a href="#skills-on-every-account">Skills on every account</a></li><li><a href="#compared-with-switching-by-hand">Compared with switching by hand</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#how-it-works">How it works</a></li><li><a href="#adding-an-account">Adding an account</a></li><li><a href="#choosing-the-account-for-a-chat">Choosing the account for a chat</a></li><li><a href="#usage-per-account">Usage per account</a></li><li><a href="#caps-keep-part-of-a-plan">Caps: keep part of a plan</a></li><li><a href="#switching-at-a-usage-limit">Switching at a usage limit</a></li><li><a href="#skills-on-every-account">Skills on every account</a></li><li><a href="#codex-accounts">Codex accounts</a></li><li><a href="#compared-with-switching-by-hand">Compared with switching by hand</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/reviews/">Reviews and Jira</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -128,6 +128,18 @@ prefer the accounts where it is connected.</p>
 linked into every account's skills folder, so a chat keeps its skills when
 it moves to another account. Skills from plugins show which accounts have
 them.</p>
+<h2 id="codex-accounts">Codex accounts</h2>
+<p>A chat can also run on OpenAI's Codex: add a Codex account in <strong>Settings →
+Accounts → Codex accounts</strong> (a name and a folder such as <code>~/.codex-work</code>; awak
+runs Codex with that folder as <code>CODEX_HOME</code>). <strong>Sign in</strong> shows a link and a
+code: open the link, sign in with your ChatGPT account, enter the code.</p>
+<p>Every chat's account menu lists both agents' accounts, marked "Claude · …" and
+"Codex · …". Picking an account of the other agent switches the chat to that
+agent, after a warning: the conversation goes over, with its messages and the
+commands and tools that ran and their output. What does not: the agent's own
+reasoning, images, and in a very long chat the oldest part, which goes over as
+a short summary. Caps and switching at a limit work on Codex plans too, whatever
+their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in <a href="https://awak.sh/docs/codex/">Claude Code and Codex</a>.</p>
 <h2 id="compared-with-switching-by-hand">Compared with switching by hand</h2>
 <div class="tbl"><table>
 <thead>

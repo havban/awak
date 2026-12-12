@@ -48,7 +48,8 @@ own `CODEX_HOME`) in Settings → Accounts, and pick one in a chat's account
 menu. Codex chats get the same approvals, awak's tools and instructions, usage
 and caps (any plan window, such as the Free plan's 30 days). Switching a chat
 between Claude and Codex carries the conversation over: its messages, and the
-commands and tools that ran with their output.
+commands and tools that ran with their output. See
+[docs/codex.md](docs/codex.md) or [awak.sh/docs/codex](https://awak.sh/docs/codex/).
 
 One binary: `awak` opens the window; `awak install` adds it to
 Applications or the app menu; `awak <command>` talks to the running

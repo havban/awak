@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Turns docs/plugins.md, docs/control-mcp.md and docs/plugin-api.md into the site's plugin page,
 docs/plugins/index.html, docs/reviews-and-jira.md into docs/reviews/index.html and
-docs/multiple-accounts.md into docs/accounts/index.html (committed, so
+docs/multiple-accounts.md into docs/accounts/index.html and docs/codex.md into
+docs/codex/index.html (committed, so
 the site build needs nothing extra).
 
     python3 deploy/site/docs.py        (from the repository; needs python3-markdown)
@@ -51,3 +52,11 @@ aout = out.parent.parent / "accounts" / "index.html"
 aout.parent.mkdir(parents=True, exist_ok=True)
 aout.write_text(page.replace("__TOC__", atoc2).replace("__BODY__", body))
 print(f"wrote {aout.relative_to(root)}")
+
+
+body, ctoc2 = convert("codex.md", "")
+page = (pathlib.Path(__file__).resolve().parent / "docs" / "codex.template.html").read_text()
+cout = out.parent.parent / "codex" / "index.html"
+cout.parent.mkdir(parents=True, exist_ok=True)
+cout.write_text(page.replace("__TOC__", ctoc2).replace("__BODY__", body))
+print(f"wrote {cout.relative_to(root)}")
