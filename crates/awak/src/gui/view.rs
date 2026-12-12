@@ -1728,8 +1728,12 @@ impl Gui {
     /// builds, artifacts, others) and the files it wrote; each opens.
     fn outputs_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
         use crate::outputs::Kind;
+        // A pull request opened beside the chat: its tab instead.
+        if let Some(url) = &self.pr_tab {
+            return self.pr_panel(url);
+        }
         let o = &log.outputs;
-        let mut col = column![row![text("OUTPUTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleOutputs)].align_y(Alignment::Center)].spacing(10);
+        let mut col = column![self.panel_tabs()].spacing(10);
         if o.is_empty() {
             col = col.push(muted("Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.").size(12.5));
         }
@@ -1738,7 +1742,7 @@ impl Gui {
                 .width(Length::Fill)
                 .padding([3, 6])
                 .style(btn("ghost"))
-                .on_press(Msg::OpenUrl(l.url.clone()))
+                .on_press(Msg::LinkOpen(l.url.clone()))
         };
         // The links you gave, then what the chat made or found.
         if !o.asked.is_empty() {
@@ -1763,7 +1767,7 @@ impl Gui {
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(btn("ghost"))
-                        .on_press(Msg::OpenUrl(l.url.clone())),
+                        .on_press(Msg::LinkOpen(l.url.clone())),
                 );
             }
             col = col.push(group);
@@ -1948,7 +1952,19 @@ impl Gui {
         let mut menu = row![small("Copy text", "", Msg::CopyItem(i)), small("Select text", "", Msg::SelectItem(i))]
             .spacing(6)
             .align_y(Alignment::Center);
-        for url in super::log::links(&log.plain(i)).into_iter().take(6) {
+        // Pull requests: in awak (beside the chat) or in the browser. The one
+        // right-clicked first, else each in the message.
+        let links = super::log::links(&log.plain(i));
+        let prs: Vec<String> = match &self.hover_url {
+            Some(u) if crate::review::parse_pr(u).is_some() => vec![u.clone()],
+            _ => links.iter().filter(|u| u.starts_with("https://github.com/") && crate::review::parse_pr(u).is_some()).take(3).cloned().collect(),
+        };
+        for url in &prs {
+            let name = crate::review::parse_pr(url).map(|(r, n)| format!("{}#{n}", r.rsplit('/').next().unwrap_or(&r))).unwrap_or_default();
+            menu = menu.push(button(text(format!("Open {name} in awak")).size(13)).padding([4, 10]).style(btn("primary")).on_press(Msg::PrShow(url.clone())));
+            menu = menu.push(button(text(format!("Open {name} in the browser")).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::OpenUrl(url.clone())));
+        }
+        for url in links.into_iter().take(6) {
             let label = format!("Copy link  {}", crate::app::shorten(&url, 48));
             menu = menu.push(button(text(label).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::Copy(url)));
         }
@@ -2791,7 +2807,24 @@ impl Gui {
             "accounts" => col.push(self.accounts_section()),
             "speed" | "chat" | "jira" | "backup" => col.push(self.speed_section(self.settings_tab)),
             "plugins" => col.push(self.plugins_settings()),
-            _ => col.push(sidebar).push(rule::horizontal(1)).push(crew).push(rule::horizontal(1)).push(self.web_section()),
+            _ => col
+                .push(sidebar)
+                .push(rule::horizontal(1))
+                .push(crew)
+                .push(rule::horizontal(1))
+                .push(
+                    column![
+                        text("Pull request links").font(BOLD).size(16),
+                        iced::widget::checkbox(s.pr_links_in_browser)
+                            .label("Open them in the browser (off: in awak, beside the chat, with their files and diff)")
+                            .on_toggle(|v| Msg::SetField(F::PrLinksInBrowser(v)))
+                            .text_size(14),
+                        muted("Right-clicking a message offers both.").size(12.5),
+                    ]
+                    .spacing(6),
+                )
+                .push(rule::horizontal(1))
+                .push(self.web_section()),
         };
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));
@@ -3108,7 +3141,9 @@ impl Gui {
             check(s.auto_approve_readonly, "Allow read-only commands without asking", SettingsField::AutoReadonly),
             note("ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks."),
             check(s.rag, "Search tool for agents", SettingsField::Rag),
-            note("Over their folder and your knowledge folders, so they read less to find things."),
+            note("Over their folder and your knowledge folders, so they read less to find things. With it, a map of the project (find a function, a file's outline, who uses what), built without AI."),
+            check(s.project_brief, "Project brief at chat start", SettingsField::ProjectBrief),
+            note("A short summary of the repository (commands, main folders, recent changes), made without AI, so agents do not explore it again in every chat."),
             check(s.remote_control, "Remote Control for terminal workspaces", SettingsField::RemoteControl),
             note("They show in the Claude app (Code) on your phone and at claude.ai/code."),
             small("Knowledge folders…", "", Msg::ShowKnowledge),
@@ -3409,6 +3444,18 @@ impl Gui {
                     format!("{} {}{cap} · {} {}", tag("short", "5 h"), pct(&a["five_hour"]), tag("long", "week"), pct(&a["week"]))
                 };
                 col = col.push(line(a["name"].as_str().unwrap_or("").into(), windows, k(&a["tokens"]), usd(&a["usd"])));
+            }
+        }
+        // The project map: input per turn in each repository, before and since.
+        if let Some(maps) = r["maps"].as_array().filter(|m| !m.is_empty()) {
+            col = col.push(rule::horizontal(1)).push(text("Project map").font(BOLD).size(16)).push(
+                muted("Input tokens of an average turn (new and read from cache) in each repository's chats, before awak first mapped it and since. All time.").size(12.5),
+            );
+            for m in maps {
+                let built = m["built"].as_str().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
+                let turns = format!("mapped {built} · {} turns before, {} since", m["before"]["turns"], m["after"]["turns"]);
+                let change = m["change_pct"].as_f64().map(|c| format!("{c:+.0}%")).unwrap_or_else(|| "—".into());
+                col = col.push(line(m["name"].as_str().unwrap_or("").into(), turns, format!("{} → {}", k(&m["before"]["input_per_turn"]), k(&m["after"]["input_per_turn"])), change));
             }
         }
         if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {

@@ -143,6 +143,7 @@ export interface Settings {
   idle_stop_minutes: number
   sidebar_order?: string[]
   rag: boolean
+  project_brief: boolean
   compact_at_tokens: number
   compact_on_switch: boolean
   keep_free: boolean
@@ -156,6 +157,8 @@ export interface Settings {
   review_log_labels?: string
   review_log_time: string
   review_thread_minutes: number
+  /** A click on a PR link opens it in the browser, not beside the chat. */
+  pr_links_in_browser: boolean
   review_inbox: boolean
   review_inbox_minutes: number
   review_inbox_where: string

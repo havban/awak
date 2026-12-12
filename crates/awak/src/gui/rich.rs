@@ -23,6 +23,12 @@ pub enum Sty {
     /// A link: the index of its URL in `Rich::urls`.
     Link(u16),
     Quote,
+    /// Table text, in a fixed-width font so the columns line up.
+    Cell,
+    CellBold,
+    CellLink(u16),
+    /// A table's lines between columns and under its head.
+    CellRule,
 }
 
 /// Spans per line: byte ranges within the line.
@@ -46,7 +52,7 @@ impl Rich {
         let spans = self.spans.0.get(p.line)?;
         spans.iter().find_map(|(r, s)| match s {
             // A click right after the last letter still counts.
-            Sty::Link(u) if r.start <= p.column && p.column <= r.end => self.urls.get(*u as usize).cloned(),
+            Sty::Link(u) | Sty::CellLink(u) if r.start <= p.column && p.column <= r.end => self.urls.get(*u as usize).cloned(),
             _ => None,
         })
     }
@@ -105,6 +111,10 @@ pub fn format(s: &Sty, _: &Theme) -> highlighter::Format<Font> {
         Sty::Heading => (None, Some(BOLD)),
         Sty::Link(_) => (Some(BLUE), None),
         Sty::Quote => (Some(MUTED), None),
+        Sty::Cell => (None, Some(MONO)),
+        Sty::CellBold => (None, Some(Font { weight: iced::font::Weight::Bold, ..MONO })),
+        Sty::CellLink(_) => (Some(BLUE), Some(MONO)),
+        Sty::CellRule => (Some(MUTED), Some(MONO)),
     };
     highlighter::Format { color, font }
 }
@@ -165,7 +175,9 @@ pub fn render(md: &str) -> (String, Spans, Vec<String>) {
     let mut styles: Vec<Sty> = vec![];
     let mut code_block = false;
     let mut quote = 0usize;
-    let mut table_cell = 0usize;
+    // A table's rows, cells and styled pieces, laid out at its end.
+    let mut table: Option<Vec<Vec<Vec<(String, Sty)>>>> = None;
+    let mut in_head = false;
     let mut link_url: Vec<String> = vec![];
     for ev in Parser::new_ext(md, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
         match ev {
@@ -251,21 +263,36 @@ pub fn render(md: &str) -> (String, Spans, Vec<String>) {
                 styles.pop();
                 link_url.pop();
             }
-            Event::Start(Tag::Table(_)) => out.block(),
-            Event::End(TagEnd::Table) => out.newline(),
-            Event::Start(Tag::TableHead) => styles.push(Sty::Bold),
-            Event::End(TagEnd::TableHead) => {
-                styles.pop();
+            Event::Start(Tag::Table(_)) => {
+                out.block();
+                table = Some(vec![]);
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(rows) = table.take() {
+                    lay_out_table(&mut out, rows);
+                }
                 out.newline();
             }
-            Event::Start(Tag::TableRow) => table_cell = 0,
-            Event::End(TagEnd::TableRow) => out.newline(),
-            Event::Start(Tag::TableCell) => {
-                if table_cell > 0 {
-                    out.push("  │  ", &[Sty::Quote]);
+            Event::Start(Tag::TableHead) => {
+                in_head = true;
+                if let Some(t) = table.as_mut() {
+                    t.push(vec![]);
                 }
-                table_cell += 1;
             }
+            Event::End(TagEnd::TableHead) => in_head = false,
+            Event::Start(Tag::TableRow) => {
+                if let Some(t) = table.as_mut() {
+                    t.push(vec![]);
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                if let Some(row) = table.as_mut().and_then(|t| t.last_mut()) {
+                    row.push(vec![]);
+                }
+            }
+            Event::Text(t) if table.is_some() => cell_push(&mut table, &t, cell_style(&styles, in_head)),
+            Event::Code(t) if table.is_some() => cell_push(&mut table, &t, Sty::Code),
+            Event::SoftBreak | Event::HardBreak if table.is_some() => cell_push(&mut table, " ", Sty::Cell),
             Event::Text(t) => {
                 if code_block {
                     for (n, l) in t.split('\n').enumerate() {
@@ -303,6 +330,143 @@ pub fn render(md: &str) -> (String, Spans, Vec<String>) {
     (text, spans, urls)
 }
 
+/// A table's text style: fixed-width, bold in the head, links kept.
+fn cell_style(styles: &[Sty], head: bool) -> Sty {
+    match styles.last() {
+        Some(Sty::Link(u)) => Sty::CellLink(*u),
+        Some(Sty::Bold | Sty::Heading) => Sty::CellBold,
+        _ if head => Sty::CellBold,
+        _ => Sty::Cell,
+    }
+}
+
+fn cell_push(table: &mut Option<Vec<Vec<Vec<(String, Sty)>>>>, t: &str, sty: Sty) {
+    if let Some(cell) = table.as_mut().and_then(|t| t.last_mut()).and_then(|r| r.last_mut()) {
+        cell.push((t.replace('\n', " "), sty));
+    }
+}
+
+/// Characters a table may take on one line (it is drawn in a fixed-width
+/// font, so wider tables would wrap and lose their columns).
+const TABLE_WIDTH: usize = 92;
+
+/// Column widths: narrow columns keep their width, the rest share what is
+/// left, at least 6 each.
+fn column_widths(natural: &[usize], room: usize) -> Vec<usize> {
+    if natural.iter().sum::<usize>() <= room {
+        return natural.to_vec();
+    }
+    let mut widths = vec![0usize; natural.len()];
+    let mut open: Vec<usize> = (0..natural.len()).collect();
+    let mut left = room;
+    loop {
+        let share = (left / open.len().max(1)).max(6);
+        let fits: Vec<usize> = open.iter().copied().filter(|&i| natural[i] <= share).collect();
+        if fits.is_empty() {
+            for &i in &open {
+                widths[i] = share;
+            }
+            return widths;
+        }
+        for i in fits {
+            widths[i] = natural[i];
+            left = left.saturating_sub(natural[i]);
+            open.retain(|&j| j != i);
+        }
+        if open.is_empty() {
+            return widths;
+        }
+    }
+}
+
+/// A cell's pieces wrapped at word ends into lines of at most `w` characters.
+fn wrap_cell(cell: &[(String, Sty)], w: usize) -> Vec<Vec<(String, Sty)>> {
+    let mut words: Vec<(String, Sty, bool)> = vec![]; // (word, style, space before)
+    let mut space = false;
+    for (t, sty) in cell {
+        let mut first = true;
+        for part in t.split(' ') {
+            if !first {
+                space = true;
+            }
+            first = false;
+            if part.is_empty() {
+                continue;
+            }
+            // A word longer than the column is cut.
+            let chars: Vec<char> = part.chars().collect();
+            for (n, chunk) in chars.chunks(w.max(1)).enumerate() {
+                words.push((chunk.iter().collect(), *sty, space && n == 0));
+                space = false;
+            }
+        }
+    }
+    let mut lines: Vec<Vec<(String, Sty)>> = vec![vec![]];
+    let mut len = 0usize;
+    for (word, sty, sp) in words {
+        let n = word.chars().count();
+        let gap = usize::from(sp && len > 0);
+        if len > 0 && len + gap + n > w {
+            lines.push(vec![]);
+            len = 0;
+        }
+        let line = lines.last_mut().unwrap();
+        if sp && len > 0 {
+            line.push((" ".into(), sty));
+            len += 1;
+        }
+        line.push((word, sty));
+        len += n;
+    }
+    lines
+}
+
+/// The table as aligned columns: cells wrap inside their column, a rule
+/// under the head.
+fn lay_out_table(out: &mut Out, rows: Vec<Vec<Vec<(String, Sty)>>>) {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 {
+        return;
+    }
+    let len = |c: &[(String, Sty)]| c.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
+    let natural: Vec<usize> = (0..cols).map(|i| rows.iter().filter_map(|r| r.get(i)).map(|c| len(c)).max().unwrap_or(0).max(1)).collect();
+    let widths = column_widths(&natural, TABLE_WIDTH.saturating_sub(3 * (cols - 1)));
+    let empty: Vec<(String, Sty)> = vec![];
+    let laid: Vec<Vec<Vec<Vec<(String, Sty)>>>> = rows.iter().map(|row| (0..cols).map(|i| wrap_cell(row.get(i).unwrap_or(&empty), widths[i])).collect()).collect();
+    // Rows that wrap get a faint line between them, so each row reads as one.
+    let wraps = laid.iter().skip(1).any(|r: &Vec<Vec<_>>| r.iter().any(|c| c.len() > 1));
+    let rule = |ch: &str, cross: &str| widths.iter().map(|w| ch.repeat(*w)).collect::<Vec<_>>().join(cross);
+    for (n, wrapped) in laid.iter().enumerate() {
+        if n > 1 && wraps {
+            out.line_start();
+            out.push(&rule("┈", "┈┼┈"), &[Sty::CellRule]);
+        }
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 0..height {
+            out.line_start();
+            for (i, cell) in wrapped.iter().enumerate() {
+                if i > 0 {
+                    out.push(" │ ", &[Sty::CellRule]);
+                }
+                let mut used = 0;
+                for (t, sty) in cell.get(k).into_iter().flatten() {
+                    out.push(t, &[*sty]);
+                    used += t.chars().count();
+                }
+                // Padding in the same font keeps the next column in place;
+                // the last column needs none.
+                if i + 1 < cols && used < widths[i] {
+                    out.push(&" ".repeat(widths[i] - used), &[Sty::Cell]);
+                }
+            }
+        }
+        if n == 0 {
+            out.line_start();
+            out.push(&rule("─", "─┼─"), &[Sty::CellRule]);
+        }
+    }
+}
+
 /// Bare http(s) URLs in the text become links too (Claude often writes
 /// them without markdown), unless already inside a link.
 fn autolink(text: &str, spans: &mut Spans, urls: &mut Vec<String>) {
@@ -319,12 +483,15 @@ fn autolink(text: &str, spans: &mut Spans, urls: &mut Vec<String>) {
             while end > i && line[..end].ends_with(['.', ',', ';', ':', ')', ']', '!', '?', '\'']) {
                 end -= 1;
             }
-            let inside = s.iter().any(|(r, st)| matches!(st, Sty::Link(_)) && r.start < end && i < r.end);
+            let inside = s.iter().any(|(r, st)| matches!(st, Sty::Link(_) | Sty::CellLink(_)) && r.start < end && i < r.end);
             if !inside && end > i + 8 {
                 urls.push(line[i..end].to_string());
-                // The link wins over any other style on those letters.
+                // The link wins over any other style on those letters
+                // (in a table, still in its fixed-width font).
+                let cell = s.iter().any(|(r, st)| matches!(st, Sty::Cell | Sty::CellBold) && r.start < end && i < r.end);
                 s.retain(|(r, _)| r.end <= i || r.start >= end);
-                s.push((i..end, Sty::Link((urls.len() - 1) as u16)));
+                let u = (urls.len() - 1) as u16;
+                s.push((i..end, if cell { Sty::CellLink(u) } else { Sty::Link(u) }));
                 s.sort_by_key(|(r, _)| r.start);
             }
             from = end.max(i + 1);
@@ -652,7 +819,25 @@ mod tests {
     #[test]
     fn tables_and_breaks() {
         let (text, _, _) = render("| a | b |\n|---|---|\n| 1 | 2 |");
-        assert_eq!(text, "a  │  b\n1  │  2");
+        assert_eq!(text, "a │ b\n──┼──\n1 │ 2");
+        // Columns line up; a long cell wraps inside its column; links stay links.
+        let md = "| Repo | PR | Status |\n|---|---|---|\n| rma-core | [rma-core#429](https://x.io/429) | Approved by one reviewer; it needs a second approver or a code owner, and its base branch has moved since, so it needs a rebuild before merge. |\n| cas | cas#137 | Build #8 passed. |";
+        let (text, spans, urls) = render(md);
+        let lines: Vec<&str> = text.lines().collect();
+        let bar = |l: &str| l.char_indices().filter(|(_, c)| *c == '│').map(|(i, _)| l[..i].chars().count()).collect::<Vec<_>>();
+        assert!(lines.iter().all(|l| l.chars().count() <= TABLE_WIDTH), "{text}");
+        let first = bar(lines[0]);
+        assert!(lines.iter().filter(|l| !l.contains('┼')).all(|l| bar(l) == first), "columns line up:\n{text}");
+        assert!(lines.iter().any(|l| l.starts_with('┈')), "a line between wrapped rows:\n{text}");
+        assert!(lines.len() > 4, "the long status wraps:\n{text}");
+        assert_eq!(urls, ["https://x.io/429"]);
+        assert_eq!(styled(&text, &spans, Sty::CellLink(0)), ["rma-core#429"]);
+        assert!(styled(&text, &spans, Sty::CellBold).contains(&"Repo"));
+        // Every letter of a table line is in the fixed-width font.
+        for (l, sp) in text.lines().zip(spans.iter()) {
+            let covered: usize = sp.iter().map(|(r, _)| l[r.clone()].chars().count()).sum();
+            assert_eq!(covered, l.chars().count(), "{l:?}");
+        }
         let (text, _, _) = render("line one\nline two");
         assert_eq!(text, "line one line two");
     }

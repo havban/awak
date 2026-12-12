@@ -283,6 +283,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/dismiss", post(review_dismiss))
         .route("/api/reviews/again", post(review_again))
         .route("/api/reviews/ok", post(review_ok))
+        .route("/api/pr", post(pull_request))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/reviews/pause", post(review_pause))
         .route("/api/reviews/resume", post(review_resume))
@@ -1045,6 +1046,15 @@ async fn review_open(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<J
 async fn review_again(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     let w = crate::review::again(&web.app, &b.url).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
+}
+
+/// A pull request beside a chat: its details and checks, and its files
+/// with their patches (from GitHub, with the user's token).
+async fn pull_request(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let (repo, n) = crate::review::parse_pr(&b.url).ok_or_else(|| bad("not a GitHub pull request link"))?;
+    let pr = crate::prs::pr(&web.app, &repo, n).await.map_err(|e| bad(format!("{e:#}")))?;
+    let files = crate::prs::files(&web.app, &repo, n).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(json!({"pr": pr, "files": files})))
 }
 
 async fn review_ok(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {

@@ -30,9 +30,14 @@ const auth = () => {
   const skype = `localStorage.setItem('tmp.auth.v1.u1.Discover.SKYPE-TOKEN', JSON.stringify({ item: { skypeToken: 'eyJfake.token.sig', regionGtms: { chatService: location.origin + '/api/chatsvc/emea' } } }));`
   const key = 'msal.2|u1.t1|login.microsoftonline.com|accesstoken|app1|t1|https://ic3.teams.office.com//teams.accessasuser.all'
   const msal = scheme === 'bearer' ? `localStorage.setItem(${JSON.stringify(key)}, JSON.stringify({ secret: 'ic3-${loads}', expiresOn: String(Math.floor(Date.now() / 1000) + 3600) }));` : `localStorage.removeItem(${JSON.stringify(key)});`
-  return skype + msal
+  // Microsoft Graph, which Teams also signs in to (the directory, teams).
+  const gkey = 'msal.2|u1.t1|login.microsoftonline.com|accesstoken|app1|t1|https://graph.microsoft.com//user.readbasic.all'
+  const graphTok = `localStorage.setItem(${JSON.stringify(gkey)}, JSON.stringify({ secret: 'graph-1', expiresOn: String(Math.floor(Date.now() / 1000) + 3600) }));`
+  return skype + msal + graphTok
 }
 const page = (body: string) => new Response(body.replace('/*AUTH*/', auth()), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+let graphDown = false
+const graphCalls: string[] = []
 const teams = Bun.serve({
   port: 0,
   hostname: '127.0.0.1',
@@ -40,6 +45,21 @@ const teams = Bun.serve({
   async fetch(req) {
     const u = new URL(req.url)
     if (u.pathname === '/favicon.ico') return new Response('', { status: 404 })
+    // Microsoft Graph (mapped here too): the directory and a team's General channel.
+    if (u.hostname === 'graph.microsoft.com') {
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, consistencylevel', 'access-control-allow-methods': 'GET' }
+      if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors })
+      graphCalls.push(u.pathname + u.search)
+      if (graphDown || req.headers.get('authorization') !== 'Bearer graph-1') return new Response('no', { status: 403, headers: cors })
+      const q = decodeURIComponent(u.searchParams.get('$search') ?? '')
+      if (u.pathname === '/v1.0/users') {
+        const value = q.includes('Ronny Lee') ? [{ id: 'ronny-id', displayName: 'Ronny Lee' }, { id: 'ronny2-id', displayName: 'Ronny Leeson' }]
+          : q.includes('Sam Park') ? [{ id: 'sam1', displayName: 'Sam Park' }, { id: 'sam2', displayName: 'Sam Park' }] : []
+        return Response.json({ value }, { headers: cors })
+      }
+      if (u.pathname === '/v1.0/teams/g-quiet/primaryChannel') return Response.json({ id: '19:quietteam@thread.tacv2' }, { headers: cors })
+      return new Response('not found', { status: 404, headers: cors })
+    }
     // Teams' message service: Bearer alone for current Teams, a skypetoken
     // for the older one; anything else 401.
     if (u.pathname.includes('/api/chatsvc/')) {
@@ -66,6 +86,10 @@ const teams = Bun.serve({
         if (path.endsWith('/conversations/19:ci@thread.tacv2/messages/1796300000000')) return Response.json(m('1796300000000', 'Lee', 'Root post: please review PR 241'))
         // The channel itself: its name and its team.
         if (path.endsWith('/conversations/19:ci@thread.tacv2')) return Response.json({ id: '19:ci@thread.tacv2', threadProperties: { topic: 'ci-builds', spaceThreadTopic: 'Platform', spaceId: '19:team@thread.tacv2' } })
+        // A channel whose details Teams refuses: its name comes from the link.
+        if (path.endsWith('/conversations/19:quiet@thread.tacv2')) return new Response('no', { status: 403 })
+        // A channel Teams gives no name of its own.
+        if (path.endsWith('/conversations/19:plain@thread.tacv2')) return Response.json({ id: '19:plain@thread.tacv2', threadProperties: { spaceThreadTopic: 'Platform', spaceId: '19:team@thread.tacv2' } })
         return new Response('not found', { status: 404 })
       }
       if (u.pathname.includes('nodirect')) return new Response('no', { status: 400 })
@@ -96,7 +120,7 @@ const ctx = await chromium.launchPersistentContext(`${data}/chrome`, {
   executablePath: process.env.AWAK_E2E_CHROME,
   headless: false,
   ignoreHTTPSErrors: true,
-  args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--host-resolver-rules=MAP teams.microsoft.com 127.0.0.1:${teams.port}`, '--ignore-certificate-errors'],
+  args: ['--headless=new', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--host-resolver-rules=MAP teams.microsoft.com 127.0.0.1:${teams.port}, MAP graph.microsoft.com 127.0.0.1:${teams.port}`, '--ignore-certificate-errors'],
 })
 const teamsTab = () => ctx.pages().find((p) => p.url().startsWith('https://teams.microsoft.com'))!
 let sw = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker'))
@@ -212,6 +236,38 @@ const cm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
 check(cm.length === 2 && cm[0]?.mentionType === 'channel' && cm[0]?.mri === '19:ci@thread.tacv2' && cm[0]?.displayName === 'ci-builds' && posts.at(-1)!.body.content.includes('itemid="0">ci-builds</span>')
   && cm[1]?.mentionType === 'team' && cm[1]?.mri === '19:team@thread.tacv2',
   'browser_post: a channel and its team mentioned: ' + chan.slice(0, 100) + ' ' + JSON.stringify(cm))
+// A channel whose details are refused: mentioned by the name in its link,
+// and the answer says why another name was not found.
+const quiet = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aquiet%40thread.tacv2/release-notes?groupId=g', text: 'Hi @[release-notes] and @[Nobody Here], please look.' })
+const qm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(qm.length === 1 && qm[0]?.mentionType === 'channel' && qm[0]?.mri === '19:quiet@thread.tacv2' && qm[0]?.displayName === 'release-notes'
+  && quiet.includes('plain names (no ping): Nobody Here') && quiet.includes('could not be loaded (HTTP 403)'),
+  'browser_post: a channel named by its link when its details are refused: ' + quiet.slice(0, 260) + ' ' + JSON.stringify(qm))
+// Someone who has not written there, found in the directory by their exact
+// name; the team mentioned without its details (Graph, from the link's groupId);
+// two people of one name stay plain, and say so.
+const dir = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aquiet%40thread.tacv2/release-notes?groupId=g-quiet&teamName=Release', text: '@[Ronny Lee] and @[Release], please look. cc @[Sam Park]' })
+const dm = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(dm.length === 2 && dm[0]?.mri === '8:orgid:ronny-id' && dm[0]?.mentionType === 'person' && dm[0]?.displayName === 'Ronny Lee'
+  && dm[1]?.mentionType === 'team' && dm[1]?.mri === '19:quietteam@thread.tacv2' && dm[1]?.displayName === 'Release'
+  && dir.includes('plain names (no ping): Sam Park') && dir.includes('More than one person in the directory is named Sam Park'),
+  'browser_post: a person from the directory, the team via Graph, one name shared by two: ' + dir.slice(0, 300) + ' ' + JSON.stringify(dm))
+// The directory refused: said, with its status.
+graphDown = true
+const noDir = await tool('browser_post', { url: threadLink, text: 'Hi @[Ronny Lee].' })
+graphDown = false
+check(noDir.includes('plain names (no ping): Ronny Lee') && noDir.includes('The directory lookup did not work (HTTP 403)'),
+  'browser_post: the directory refused, and said: ' + noDir.slice(0, 260))
+// A message link's channelName names the channel too, besides its real name.
+const byName = await tool('browser_post', { url: threadLink + '&channelName=ci-builds-old&teamName=Platform', text: 'Hi @[ci-builds-old] and @[Nobody], please look.' })
+const bn = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(bn.length === 1 && bn[0]?.mentionType === 'channel' && bn[0]?.displayName === 'ci-builds' && byName.includes('This channel is named "ci-builds" in Teams.'),
+  'browser_post: the link\'s channelName, and the channel\'s real name said: ' + byName.slice(0, 260) + ' ' + JSON.stringify(bn))
+// No name of its own: the link's name is used, and the answer says Teams gave none.
+const plainCh = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aplain%40thread.tacv2/shr-team-x?groupId=g', text: 'Hi @[shr-team-x] and @[Nobody].' })
+const pc = JSON.parse(posts.at(-1)!.body.properties?.mentions ?? '[]')
+check(pc.length === 1 && pc[0]?.displayName === 'shr-team-x' && plainCh.includes('no name of its own'),
+  'browser_post: a channel with no name of its own, named by its link: ' + plainCh.slice(0, 260) + ' ' + JSON.stringify(pc))
 // A Bearer refused once: read again and tried again, no reload.
 let before = loads
 reject = 1

@@ -200,6 +200,54 @@ impl Sum {
     }
 }
 
+/// The project map's effect, per repository: the input tokens of an
+/// average turn (new and read from cache) in its chats, before the map was
+/// first built and since (its day counts as after). Chats deleted since
+/// are not counted: the day-by-day rows know a chat by its id only.
+pub fn map_compare(app: &Shared) -> Vec<Value> {
+    let maps = crate::map::all(&app.data);
+    if maps.is_empty() {
+        return vec![];
+    }
+    let chats: Vec<(String, std::path::PathBuf)> = app.list().into_iter().filter_map(|w| Some((w.id, std::fs::canonicalize(&w.cwd).ok()?))).collect();
+    let mut out = vec![];
+    for (root, built) in maps {
+        let Ok(t) = chrono::DateTime::parse_from_rfc3339(&built) else { continue };
+        let day = t.with_timezone(&chrono::Local).date_naive();
+        let before_day = (day - chrono::Days::new(1)).format("%Y-%m-%d").to_string();
+        let root_path = std::path::Path::new(&root);
+        let mine: std::collections::HashSet<&str> = chats.iter().filter(|(_, cwd)| cwd.starts_with(root_path)).map(|(id, _)| id.as_str()).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let side = |from: &str, to: &str| {
+            let (mut n, mut tin, mut cached) = (0u64, 0u64, 0u64);
+            for r in crate::usage_db::sums(app, from, to).into_iter().filter(|r| r.kind == "turn" && mine.contains(r.workspace.as_str())) {
+                n += r.add.n;
+                tin += r.add.tin;
+                cached += r.add.cached;
+            }
+            let per = |x: u64| x.checked_div(n).unwrap_or(0);
+            json!({"turns": n, "input_per_turn": per(tin + cached), "new_input_per_turn": per(tin)})
+        };
+        let (before, after) = (side("0000-01-01", &before_day), side(&day.format("%Y-%m-%d").to_string(), "9999-12-31"));
+        if before["turns"] == 0 && after["turns"] == 0 {
+            continue;
+        }
+        let (b, a) = (before["input_per_turn"].as_u64().unwrap_or(0), after["input_per_turn"].as_u64().unwrap_or(0));
+        let change = (b > 0 && a > 0).then(|| ((a as f64 / b as f64 - 1.0) * 100.0).round());
+        out.push(json!({
+            "root": root,
+            "name": root_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            "built": day.format("%Y-%m-%d").to_string(),
+            "before": before,
+            "after": after,
+            "change_pct": change,
+        }));
+    }
+    out
+}
+
 /// Everything the Usage page shows: tokens used (all chats, per crew
 /// member, recent jobs), what awak saved, and the two side by side (the
 /// same work in bare Claude CLI sessions: used + saved). One pass over the
@@ -352,6 +400,8 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
         Some((f, _)) => json!(f),
     };
     json!({
+        // All time, whatever the range: it compares before and after a date.
+        "maps": map_compare(app),
         "range": range.as_ref().map(|(f, t)| json!({"from": f, "to": t})),
         "days_from": crate::usage_db::first_day(app),
         "estimated_until": crate::usage_db::estimated_until(app),
@@ -410,6 +460,36 @@ mod tests {
         assert_eq!(jan["days_from"].as_str(), Some("2026-01-02"));
         // All time: the chats' own totals, as before.
         assert!((report(&app)["used"]["usd"].as_f64().unwrap() - 9.0).abs() < 1e-9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Input per turn in a repository's chats, before its map and after.
+    #[test]
+    fn the_map_before_and_after() {
+        let dir = crate::test_dir().join(format!("awak-mapcmp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let root = crate::map::root_of(&repo).unwrap();
+        crate::map::update(&app.data, &root).unwrap();
+        let now = chrono::Utc::now();
+        for (id, cwd) in [("w1", repo.join("src")), ("w2", dir.clone())] {
+            let w: crate::app::Workspace = serde_json::from_value(json!({"id": id, "name": id, "cwd": cwd, "kind": "chat", "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+            app.insert(w);
+        }
+        let turn = |tin, cached| crate::usage_db::Add { n: 1, tin, cached, ..Default::default() };
+        crate::usage_db::add_on(&app, "2026-01-02", "w1", "default", "turn", turn(1000, 9000));
+        crate::usage_db::add_on(&app, "2026-01-03", "w1", "default", "turn", turn(3000, 7000));
+        crate::usage_db::add_on(&app, &crate::usage_db::today(), "w1", "default", "turn", turn(500, 4500));
+        crate::usage_db::add_on(&app, &crate::usage_db::today(), "w2", "default", "turn", turn(99_999, 0));
+        let m = map_compare(&app);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0]["before"]["turns"].as_u64(), m[0]["before"]["input_per_turn"].as_u64(), m[0]["before"]["new_input_per_turn"].as_u64()), (Some(2), Some(10_000), Some(2000)));
+        assert_eq!((m[0]["after"]["turns"].as_u64(), m[0]["after"]["input_per_turn"].as_u64()), (Some(1), Some(5000)), "the other folder's chat is not counted");
+        assert_eq!(m[0]["change_pct"].as_f64(), Some(-50.0));
+        assert_eq!(report(&app)["maps"].as_array().map(|a| a.len()), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

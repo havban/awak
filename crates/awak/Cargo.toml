@@ -1,6 +1,6 @@
 [package]
 name = "awak"
-version = "0.3.12"
+version = "0.3.13"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Native desktop app for running a crew of Claude Code agents"
@@ -51,6 +51,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+tree-sitter = "0.27"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+streaming-iterator = "0.1"
 
 # Sets the Dock icon at run time (the bare binary has no bundle icon).
 [target.'cfg(target_os = "macos")'.dependencies]

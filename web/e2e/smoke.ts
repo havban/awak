@@ -155,6 +155,20 @@ try {
       const got = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'notes.txt') }) })
       const denied = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'token') }) })
       check(got.status === 200 && (await got.text()) === 'hello' && denied.status === 403, `Outputs: a written file opens, another does not (${got.status}, ${denied.status})`)
+      // A pull request link in a reply: a click opens it beside the chat (a
+      // tab next to Outputs), not in a new tab; right-click offers both.
+      writeFileSync(join(data, 'logs', `${w.id}.jsonl`), [...ev, { type: 'assistant', message: { content: [{ type: 'text', text: 'Draft PR: https://github.com/acme/web/pull/412' }] } }].map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
+      await page.goto(`${base}/w/${w.id}`)
+      await page.waitForSelector('text=Draft PR:', { timeout: 10000 })
+      const pages = page.context().pages().length
+      await page.locator('.md a[href="https://github.com/acme/web/pull/412"]').click()
+      await page.waitForSelector('.outputs.wide >> text=/Reading the pull request|Could not read it/', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.outputs.wide .otab', { hasText: 'web#412' }).count() === 1 && page.context().pages().length === pages, 'PR link: opens beside the chat, in a tab next to Outputs')
+      await page.locator('.md a[href="https://github.com/acme/web/pull/412"]').click({ button: 'right' })
+      check(await page.locator('.prmenu', { hasText: 'Open web#412 in awak' }).count() === 1 && (await page.locator('.prmenu a', { hasText: 'Open in the browser' }).count()) === 1, 'PR link: right-click offers awak or the browser')
+      await page.locator('.prmask').click()
+      const prBad = await fetch(`${base}/api/pr`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/x' }) })
+      check(prBad.status === 400, `PR: only GitHub pull request links (${prBad.status})`)
       // Skills: a chat's draft waits on the Skills page; saved for the project, it is listed.
       writeFileSync(join(data, 'SKILL.md'), '---\nname: release-shop\ndescription: Releases the shop. Use when asked to release.\n---\n\n## Steps\n1. Tag it.\n')
       spawnSync(bin, ['skill', '--file', join(data, 'SKILL.md')], { env: { ...env, AWAK_WORKSPACE: w.id } })

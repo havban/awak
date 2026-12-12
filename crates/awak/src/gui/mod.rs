@@ -5,6 +5,7 @@ mod control;
 mod crew_view;
 mod log;
 mod plugin_view;
+mod pr_view;
 mod rich;
 mod view;
 
@@ -442,7 +443,27 @@ pub enum Msg {
     Pasted(Field, Option<String>),
     Focus(bool),
     Tick,
+    /// A link clicked in a chat or its Outputs: a pull request opens
+    /// beside the chat (unless set to the browser), anything else outside.
+    LinkOpen(String),
+    /// A pull request beside the chat: shown, and read now if not yet.
+    PrShow(String),
+    PrInfo(String, Result<crate::prs::Pr, String>),
+    /// The side panel's tab: Outputs (None) or a pull request.
+    PrTab(Option<String>),
+    PrClose(String),
+    PrRefresh(String),
+    PrFiles(String, Result<Vec<crate::prs::FileDiff>, String>),
+    /// A file's diff folded or unfolded (key: PR key and path).
+    PrFold(String),
+    /// A long file's diff shown whole.
+    PrFull(String),
     Toast(String),
+}
+
+/// A PR's files, by head commit: read again once it moves.
+pub(crate) fn pr_key(p: &crate::prs::Pr) -> String {
+    format!("{}#{}@{}", p.repo, p.number, p.head)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -660,6 +681,7 @@ pub enum SettingsField {
     TeamsExtensionDir(String),
     InboxRemoteControl(bool),
     ServeWeb(bool),
+    PrLinksInBrowser(bool),
     ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
@@ -680,6 +702,7 @@ pub enum SettingsField {
     AutoReadonly(bool),
     RemoteControl(bool),
     Rag(bool),
+    ProjectBrief(bool),
     CrewLimit(u8),
 }
 
@@ -819,6 +842,19 @@ pub struct Gui {
     /// The Skills page: what is on disk (read when it opens), the texts
     /// shown, and the skill waiting for a second click to be deleted.
     pub skills: Vec<crate::skills::Skill>,
+    /// Pull requests open beside the chat (their links), and the one shown
+    /// (None: Outputs).
+    pub pr_tabs: Vec<String>,
+    pub pr_tab: Option<String>,
+    /// Each pull request's details, by link.
+    pub pr_info: HashMap<String, Result<crate::prs::Pr, String>>,
+    /// The PR link under the pointer in a reply (for its right-click menu).
+    pub hover_url: Option<String>,
+    /// Each PR's files, by `repo#number@head`: read once per head commit.
+    pub pr_files: HashMap<String, Result<Vec<crate::prs::FileDiff>, String>>,
+    /// Files folded by the user, or unfolded when large (folded by default).
+    pub pr_toggled: std::collections::HashSet<String>,
+    pub pr_full: std::collections::HashSet<String>,
     pub skill_open: Vec<String>,
     pub skill_delete: Option<std::path::PathBuf>,
     /// Answers typed instead of a job request's job, by reply id.
@@ -1022,6 +1058,13 @@ impl Gui {
             skill_drafts: crate::skills::drafts(&app),
             whats_new_open: false,
             skills: vec![],
+            pr_tabs: vec![],
+            pr_tab: None,
+            pr_info: HashMap::new(),
+            hover_url: None,
+            pr_files: HashMap::new(),
+            pr_toggled: Default::default(),
+            pr_full: Default::default(),
             skill_open: vec![],
             skill_delete: None,
             reply_alts: HashMap::new(),
@@ -1200,6 +1243,11 @@ impl Gui {
     fn select(&mut self, id: String) -> Task<Msg> {
         // Opened: its waiting toast has done its job.
         self.toasts.retain(|t| !(t.sticky && t.ws.as_deref() == Some(id.as_str())));
+        if self.selected.as_deref() != Some(id.as_str()) {
+            // Another chat: its own pull requests, not this one's.
+            self.pr_tabs.clear();
+            self.pr_tab = None;
+        }
         self.page = Page::Workspace;
         self.title_edit = false;
         self.crew_sel = None;
@@ -1965,6 +2013,7 @@ impl Gui {
                     SettingsField::TeamsExtensionDir(v) => s.teams_extension_dir = Some(v),
                     SettingsField::InboxRemoteControl(on) => s.inbox_remote_control = on,
                     SettingsField::ServeWeb(on) => s.serve_web = on,
+                    SettingsField::PrLinksInBrowser(on) => s.pr_links_in_browser = on,
                     SettingsField::ServeBind(b) => s.serve_bind = b,
                     SettingsField::BackupHours(v) => {
                         if let Ok(n) = v.trim().parse() {
@@ -1995,6 +2044,7 @@ impl Gui {
                     SettingsField::AutoReadonly(on) => s.auto_approve_readonly = on,
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
+                    SettingsField::ProjectBrief(on) => s.project_brief = on,
                 }
             }
             Msg::SaveSettings => {
@@ -2532,11 +2582,12 @@ impl Gui {
                     Some(log::Item::Text { rich, .. }) => rich.link_under(p),
                     _ => None,
                 });
-                self.hover_link = over.map(|_| i);
+                self.hover_link = over.as_ref().map(|_| i);
+                self.hover_url = over;
             }
             Msg::RichRelease => {
                 if let Some(url) = self.pending_link.take() {
-                    let _ = open::that_detached(url);
+                    return self.open_link(url);
                 }
             }
             Msg::SelAction(i, a) => {
@@ -3158,7 +3209,73 @@ impl Gui {
                 return self.restart_if_idle();
             }
             Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
+            Msg::LinkOpen(url) => return self.open_link(url),
+            Msg::PrShow(url) => {
+                let Some((repo, n)) = crate::review::parse_pr(&url) else { return Task::none() };
+                let url = format!("https://github.com/{repo}/pull/{n}");
+                if !self.pr_tabs.contains(&url) {
+                    self.pr_tabs.push(url.clone());
+                }
+                self.pr_tab = Some(url.clone());
+                self.outputs_open = true;
+                self.prompts_open = false;
+                self.routine_open = false;
+                if !matches!(self.pr_info.get(&url), Some(Ok(_))) {
+                    return self.pr_read(url);
+                }
+            }
+            Msg::PrInfo(url, r) => {
+                let files = match &r {
+                    Ok(p) if !matches!(self.pr_files.get(&pr_key(p)), Some(Ok(_))) => Some(p.clone()),
+                    _ => None,
+                };
+                self.pr_info.insert(url, r);
+                if let Some(p) = files {
+                    let app = self.app.clone();
+                    let key = pr_key(&p);
+                    self.pr_files.remove(&key);
+                    return Task::perform(async move { crate::prs::files(&app, &p.repo, p.number).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrFiles(key.clone(), r));
+                }
+            }
+            Msg::PrTab(t) => self.pr_tab = t,
+            Msg::PrClose(url) => {
+                self.pr_tabs.retain(|u| *u != url);
+                if self.pr_tab.as_deref() == Some(url.as_str()) {
+                    self.pr_tab = self.pr_tabs.last().cloned();
+                }
+            }
+            Msg::PrRefresh(url) => return self.pr_read(url),
+            Msg::PrFiles(key, r) => {
+                self.pr_files.insert(key, r);
+            }
+            Msg::PrFold(k) => {
+                if !self.pr_toggled.remove(&k) {
+                    self.pr_toggled.insert(k);
+                }
+            }
+            Msg::PrFull(k) => {
+                self.pr_full.insert(k);
+            }
         }
+        Task::none()
+    }
+
+    /// A pull request's details read (again), then its files at that head.
+    fn pr_read(&mut self, url: String) -> Task<Msg> {
+        let Some((repo, n)) = crate::review::parse_pr(&url) else { return Task::none() };
+        self.pr_info.remove(&url);
+        let app = self.app.clone();
+        Task::perform(async move { crate::prs::pr(&app, &repo, n).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrInfo(url.clone(), r))
+    }
+
+    /// A pull request link opens beside the chat (Settings: or in the
+    /// browser); any other link outside awak.
+    fn open_link(&mut self, url: String) -> Task<Msg> {
+        let pr = url.starts_with("https://github.com/") && crate::review::parse_pr(&url).is_some();
+        if pr && !self.app.settings().pr_links_in_browser && self.page == Page::Workspace {
+            return self.update(Msg::PrShow(url));
+        }
+        let _ = open::that_detached(url);
         Task::none()
     }
 
@@ -4260,6 +4377,82 @@ mod tests {
         let choices = gui.account_choices_of(Some(Agent::Codex), false);
         assert_eq!(choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["auto", "free", "team"]);
         assert!(choices[1].1.contains("25% of 30 days"), "{}", choices[1].1);
+    }
+
+    /// A reply with a table: columns line up, long cells wrap in place.
+    #[test]
+    fn table_snapshot() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("table");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-table-snapshot-data"));
+        let md = "All four are open and none are merged yet:\n\n| Repo | PR | Ticket | Status |\n|---|---|---|---|\n| shop-core | [shop-core#429](https://github.com/acme/shop-core/pull/429) | SHOP-5784 | Approved by Dana; needs a 2nd approver or a code owner. Its base branch has moved since, so it needs a rebuild before merge. |\n| content-api | [content-api#856](https://github.com/acme/content-api/pull/856) | SHOP-5782 | Build #12 passed (16m20s, Sonar OK). Dana's approval was dismissed by the new push, so it needs her re-approval. |\n| auth | [auth#137](https://github.com/acme/auth/pull/137) | SHOP-5783 | Build #8 passed. No human review yet. |\n| campaign | [campaign#147](https://github.com/acme/campaign/pull/147) | SHOP-5792 | Build #9 still running after the base-branch merge and the Sonar fix. No human review yet. |\n\nEach ticket is linked to SHOP-5524.";
+        app.record("a1", json!({"type": "awak_user", "text": "Status of the four PRs?"}));
+        app.record("a1", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": md}]}}));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        shot_sized(&gui, &out, "reply-table", 1500.0);
+    }
+
+    /// A pull request link in a reply opens beside the chat (its files and
+    /// diff); right-click offers awak or the browser; set to the browser,
+    /// a click does not open it here. With AWAK_LIVE_PR=<link>, a real one.
+    #[test]
+    fn pr_panel_snapshots() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("prs");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-pr-snapshot-data"));
+        let url = "https://github.com/acme/web/pull/412";
+        app.record("a1", json!({"type": "awak_user", "text": "Remove axios from the web app and use our fetch wrapper. Open a draft PR."}));
+        app.record("a1", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Done: axios is gone; every call goes through `$lib/http`.\n\n- Draft PR: {url}")}]}}));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        let pr = crate::prs::Pr {
+            repo: "acme/web".into(), number: 412, title: "Replace axios with the fetch wrapper".into(), url: url.into(), branch: "chore/remove-axios".into(),
+            base: "main".into(), head: "h412".into(), state: "open".into(), draft: true, additions: 12, deletions: 4, files: 2, checks: Some((6, 0, 1)),
+        };
+        let f = |path: &str, status: &str, a: u64, d: u64, patch: &str| crate::prs::FileDiff { path: path.into(), status: status.into(), additions: a, deletions: d, patch: Some(patch.into()), previous: None };
+        gui.pr_files.insert(pr_key(&pr), Ok(vec![
+            f("package.json", "modified", 0, 1, "@@ -3,7 +3,6 @@\n   \"private\": true,\n   \"dependencies\": {\n-    \"axios\": \"^1.7.2\",\n     \"svelte\": \"^5.1.0\","),
+            f("src/lib/cart.ts", "modified", 2, 3, "@@ -1,6 +1,5 @@\n-import axios from 'axios'\n+import { http } from '$lib/http'\n \n export async function cart(id: string) {\n-  const r = await axios.get(`/api/cart/${id}`)\n-  return r.data\n+  return http.get<Cart>(`/api/cart/${id}`)\n }"),
+        ]));
+        gui.pr_info.insert(url.into(), Ok(pr));
+        // A click on the link: beside the chat, nothing fetched (it is known).
+        let _ = gui.update(Msg::LinkOpen(url.into()));
+        assert!(gui.outputs_open && gui.pr_tab.as_deref() == Some(url) && gui.pr_tabs.len() == 1);
+        shot(&gui, &out, "pr-beside-the-chat");
+        // Back to Outputs, then right-click the reply: awak or the browser.
+        let _ = gui.update(Msg::PrTab(None));
+        gui.hover_url = Some(url.into());
+        let i = gui.logs["a1"].items.len() - 1;
+        let _ = gui.update(Msg::Menu(i));
+        shot(&gui, &out, "pr-right-click");
+        let _ = gui.update(Msg::Menu(i));
+        // Closing its tab goes back to Outputs; another chat has none.
+        let _ = gui.update(Msg::PrShow(url.into()));
+        let _ = gui.update(Msg::PrClose(url.into()));
+        assert!(gui.pr_tab.is_none() && gui.pr_tabs.is_empty());
+        let _ = gui.update(Msg::PrShow(url.into()));
+        let _ = gui.update(Msg::Select("b2".into()));
+        assert!(gui.pr_tabs.is_empty(), "the next chat starts without this one's PRs");
+        // Set to the browser: a click does not open it beside the chat.
+        let mut s = app.settings();
+        s.pr_links_in_browser = true;
+        app.save_settings(s);
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.app.settings().pr_links_in_browser);
+        // A real pull request, read from GitHub.
+        if let Ok(live) = std::env::var("AWAK_LIVE_PR") {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let (repo, n) = crate::review::parse_pr(&live).unwrap();
+            let p = rt.block_on(crate::prs::pr(&app, &repo, n)).unwrap();
+            gui.pr_files.insert(pr_key(&p), rt.block_on(crate::prs::files(&app, &p.repo, p.number)).map_err(|e| e.to_string()));
+            let canon = format!("https://github.com/{repo}/pull/{n}");
+            gui.pr_info.insert(canon, Ok(p));
+            let _ = gui.update(Msg::PrShow(live));
+            shot(&gui, &out, "pr-live");
+        }
     }
 
     #[test]

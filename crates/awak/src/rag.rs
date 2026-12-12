@@ -17,8 +17,8 @@ use serde::Serialize;
 
 const CHUNK_LINES: usize = 50;
 const CHUNK_STEP: usize = 40;
-const MAX_FILE_BYTES: u64 = 256 * 1024;
-const MAX_FILES: usize = 20_000;
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+pub const MAX_FILES: usize = 20_000;
 const MAX_CHUNKS: usize = 80_000;
 /// How long an index is trusted before checking the folder for changes.
 const FRESH: Duration = Duration::from_secs(30);
@@ -125,7 +125,7 @@ pub fn tokens(text: &str) -> Vec<String> {
 /// documents and so on.
 const PRIVATE: &[&str] = &["Library", "Pictures", "Movies", "Music", "Desktop", "Documents", "Downloads", "Applications", "Public", "Sites"];
 
-fn walker(root: &Path) -> ignore::Walk {
+pub fn walker(root: &Path) -> ignore::Walk {
     walker_in(root, std::env::var_os("HOME").map(std::path::PathBuf::from))
 }
 
@@ -141,12 +141,17 @@ fn walker_in(root: &Path, home: Option<std::path::PathBuf>) -> ignore::Walk {
             let private = home.as_deref().is_some_and(|h| e.path().parent() == Some(h) && PRIVATE.contains(&n.as_ref()))
                 || n.ends_with(".photoslibrary")
                 || n.ends_with(".photolibrary");
-            !private && !matches!(n.as_ref(), "node_modules" | "target" | "dist" | "build" | ".git" | "vendor" | "__pycache__" | ".venv")
+            !private && !skip_dir(&n)
         })
         .build()
 }
 
-fn wanted(path: &Path, size: u64) -> bool {
+/// Folders of dependencies and build output, never indexed.
+pub fn skip_dir(name: &str) -> bool {
+    matches!(name, "node_modules" | "target" | "dist" | "build" | ".git" | "vendor" | "__pycache__" | ".venv")
+}
+
+pub fn wanted(path: &Path, size: u64) -> bool {
     if size == 0 || size > MAX_FILE_BYTES {
         return false;
     }

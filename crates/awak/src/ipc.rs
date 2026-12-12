@@ -132,6 +132,10 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let mut tools = vec![];
             if app.settings().rag {
                 tools.push(json!({"name": "search"}));
+                // The project map's tools (map/mod.rs); `awak mcp` has their definitions.
+                for t in crate::map::TOOLS {
+                    tools.push(json!({"name": t}));
+                }
             }
             if app.settings().background_browser {
                 tools.push(json!({"name": "browser_open", "description": "Open a link and return the page's visible text. Teams links open in awak's pinned Teams tab in the user's Chrome (its extension, signed in); other sites in awak's hidden browser.",
@@ -404,6 +408,14 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 crate::savings::search(app, w, &hits, &text);
             }
             Ok(json!({"text": text, "hits": hits}))
+        }
+        // The project map's tools (find_symbol, outline, who_uses, project_map).
+        "map" => {
+            let tool = need("tool")?.to_string();
+            let cwd = s(req, "workspace").and_then(|k| app.resolve(k)).map(|w| w.cwd).or_else(|| s(req, "cwd").map(str::to_string)).unwrap_or_default();
+            let (data, args) = (app.data.clone(), req["arguments"].clone());
+            let text = tokio::task::spawn_blocking(move || crate::map::call(&data, &cwd, &tool, &args)).await??;
+            Ok(json!({"text": text}))
         }
         "hook" => {
             ops::hook(app, need("workspace")?, need("event")?, &req["payload"])?;

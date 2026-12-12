@@ -5,6 +5,7 @@
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
   import Attachment from './Attachment.svelte'
+  import PrPanel from './PrPanel.svelte'
   import { KINDS, outputsOf } from './outputs'
   import { attachable, pickFiles } from './attach'
 
@@ -141,6 +142,52 @@
     promptsOpen = false
     routineOpen = false
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
+  }
+
+  // Pull requests beside the chat: tabs next to Outputs (this chat's only).
+  let prTabs = $state<string[]>([])
+  let prTab = $state<string | null>(null)
+  let prMenu = $state<{ url: string; x: number; y: number } | null>(null)
+  $effect(() => {
+    void ws.id
+    untrack(() => {
+      prTabs = []
+      prTab = null
+    })
+  })
+  /** A GitHub pull request link, as owner/repo#n; null for any other link. */
+  function prOf(href: string): string | null {
+    const m = href.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/)
+    return m ? `https://github.com/${m[1]}/pull/${m[2]}` : null
+  }
+  const prName = (u: string) => u.replace(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+).*/, '$1#$2')
+  function showPr(u: string) {
+    if (!prTabs.includes(u)) prTabs = [...prTabs, u]
+    prTab = u
+    outputsOpen = true
+    promptsOpen = false
+    routineOpen = false
+    prMenu = null
+  }
+  function closePr(u: string) {
+    prTabs = prTabs.filter((x) => x !== u)
+    if (prTab === u) prTab = prTabs.at(-1) ?? null
+  }
+  /** A click on a PR link opens it beside the chat (Settings: or in the
+   * browser); a right-click offers both. */
+  function linkClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    const u = a && prOf(a.href)
+    if (!u || e.button !== 0 || e.metaKey || e.ctrlKey || s.settings?.pr_links_in_browser) return
+    e.preventDefault()
+    showPr(u)
+  }
+  function linkMenu(e: MouseEvent) {
+    const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    const u = a && prOf(a.href)
+    if (!u) return
+    e.preventDefault()
+    prMenu = { url: u, x: e.clientX, y: e.clientY }
   }
 
   /** The Concierge's welcome (as concierge.rs greeting_from). */
@@ -741,7 +788,8 @@
       </div>
     {:else if it.k === 'text'}
       <div class="reply">
-        <div class="md">{@html md(it.text)}</div>
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="md" onclick={linkClick} oncontextmenu={linkMenu}>{@html md(it.text)}</div>
         <button class="copy small ghost" onclick={() => copy(it.text, i)}>{copied === i ? 'Copied' : 'Copy'}</button>
         <!-- Reply drafts it names that wait for you: sent or ignored here. -->
         {#each s.replies.filter((r) => r.state === 'pending' && r.id.length >= 6 && it.text.includes(r.id)) as r (r.id)}
@@ -882,8 +930,18 @@
 {#if outputsOpen}
   <!-- What the chat made: links by kind and the files it wrote; each opens. -->
   <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
-  <div class="outputs" role="complementary" aria-label="Outputs">
-    <div class="ohead"><span>OUTPUTS</span><button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button></div>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+  <div class="outputs" class:wide={!!prTab} role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
+    <div class="ohead">
+      <span class="otabs">
+        <button class="small" class:ghost={!!prTab} onclick={() => (prTab = null)}>Outputs</button>
+        {#each prTabs as u (u)}<span class="otab"><button class="small" class:ghost={prTab !== u} onclick={() => (prTab = u)}>{prName(u)}</button><button class="small ghost x" onclick={() => closePr(u)} aria-label="Close {prName(u)}">✕</button></span>{/each}
+      </span>
+      <button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button>
+    </div>
+    {#if prTab}
+      <PrPanel url={prTab} />
+    {:else}
     {#if !outputs.asked.length && !outputs.links.length && !outputs.files.length}
       <p class="muted small">Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.</p>
     {/if}
@@ -904,6 +962,17 @@
       <h4>Files written</h4>
       {#each outputs.files as f (f)}<button class="out file" title="Open {f}" onclick={() => openWritten(f)}><b>{f.split('/').pop()}</b><span>{f}</span></button>{/each}
     {/if}
+    {/if}
+  </div>
+{/if}
+{#if prMenu}
+  <!-- A PR link right-clicked: in awak, in the browser, or its link copied. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="prmask" onclick={() => (prMenu = null)} oncontextmenu={(e) => { e.preventDefault(); prMenu = null }}></div>
+  <div class="prmenu" role="menu" style="left:{prMenu.x}px;top:{prMenu.y}px">
+    <button role="menuitem" onclick={() => showPr(prMenu!.url)}>Open {prName(prMenu.url)} in awak</button>
+    <a role="menuitem" href={prMenu.url} target="_blank" rel="noopener noreferrer" onclick={() => (prMenu = null)}>Open in the browser</a>
+    <button role="menuitem" onclick={() => { navigator.clipboard?.writeText(prMenu!.url).catch(() => {}); prMenu = null; toast({ ws: null, title: 'Link copied', body: '' }) }}>Copy link</button>
   </div>
 {/if}
 {#if promptsOpen}
@@ -1115,9 +1184,61 @@
   .ohead {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
+    gap: 6px;
     color: var(--muted);
     font-size: 11.5px;
+    margin-bottom: 6px;
+  }
+  .otabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    align-items: center;
+  }
+  .otab {
+    display: inline-flex;
+    align-items: center;
+  }
+  .otab .x {
+    padding: 2px 4px;
+    font-size: 10.5px;
+  }
+  .outputs.wide {
+    width: min(600px, 55vw);
+  }
+  .prmask {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+  }
+  .prmenu {
+    position: fixed;
+    z-index: 31;
+    display: flex;
+    flex-direction: column;
+    min-width: 220px;
+    padding: 4px;
+    background: var(--panel2, #252933);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px #0008;
+  }
+  .prmenu button,
+  .prmenu a {
+    text-align: left;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: var(--fg);
+    font-size: 13px;
+    text-decoration: none;
+  }
+  .prmenu button:hover,
+  .prmenu a:hover {
+    background: var(--accent);
+    color: #1a1206;
   }
   .ogroup {
     margin: 12px 0 2px;

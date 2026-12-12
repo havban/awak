@@ -352,7 +352,8 @@
       <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} />{@render opt('Compact before a chat moves to another account', 'The new account starts from the summary.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.keep_free} />{@render opt('Keep agents free', 'Long or possibly hanging shell work (builds, tests, deploys, waiting) runs in the background or a sub-agent, so they can still answer you.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} />{@render opt('Allow read-only commands without asking', 'ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks.')}</label>
-      <label class="check"><input type="checkbox" bind:checked={f.rag} />{@render opt('Search tool for agents', 'Over their folder and your knowledge folders, so they read less to find things.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.rag} />{@render opt('Search tool for agents', 'Over their folder and your knowledge folders, so they read less to find things. With it, a map of the project (find a function, a file\'s outline, who uses what), built without AI.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.project_brief} />{@render opt('Project brief at chat start', 'A short summary of the repository (commands, main folders, recent changes), made without AI, so agents do not explore it again in every chat.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.remote_control} />{@render opt('Remote Control for terminal workspaces', 'They show in the Claude app (Code) on your phone and at claude.ai/code.')}</label>
       <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>
     </section>
@@ -397,6 +398,10 @@
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
       </div>
+    </section>
+    <section class="card">
+      <h3>Pull request links</h3>
+      <label class="check"><input type="checkbox" bind:checked={f.pr_links_in_browser} />{@render opt('Open them in the browser', 'Off: a click opens the pull request in awak, beside the chat, with its files and diff. Right-clicking a link offers both.')}</label>
     </section>
     {/if}
     {#if tab === 'plugins'}
