@@ -51,6 +51,7 @@ mod sched;
 mod stats;
 mod term;
 mod trust;
+mod transfer;
 mod update;
 mod usage_db;
 mod uploads;

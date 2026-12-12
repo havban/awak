@@ -168,7 +168,7 @@
   {@const from = agentName(agent)}
   <div class="agentwarn" role="alertdialog" aria-label="Switch agent">
     <b>⚠ Switch this chat from {from} to {to} ({s.accounts.find((a) => a.id === switchTo)?.name})?</b>
-    <p>{to} starts a new conversation. It gets a summary of the last 16 messages, so some of what {from} knew is lost: tool output, the files it read, older messages and its own reasoning. {to} may need to look at some files again. This chat's history stays here for you, and switching back later starts a new conversation again.</p>
+    <p>{to} goes on with this conversation: its messages, the commands and tools {from} ran and their output (long output shortened) are carried over. What does not carry over: {from}'s own reasoning, images, and in a very long chat the oldest part, which {to} gets as a short summary. Switching may take a moment.</p>
     <div class="row"><button class="primary small" onclick={confirmSwitch}>Switch to {to}</button><button class="ghost small" onclick={() => (switchTo = null)}>Cancel</button></div>
   </div>
 {/if}

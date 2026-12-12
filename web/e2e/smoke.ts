@@ -142,7 +142,7 @@ try {
       await menu.selectOption('codex')
       // Another agent: a warning first, nothing moves until Switch.
       await page.waitForSelector('.agentwarn', { timeout: 5000 }).catch(() => {})
-      check(await page.locator('.agentwarn', { hasText: 'some of what Claude knew is lost' }).count() === 1 && !(await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id)?.account, 'Chat: switching to Codex warns first, and waits')
+      check(await page.locator('.agentwarn', { hasText: "What does not carry over: Claude's own reasoning" }).count() === 1 && !(await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id)?.account, 'Chat: switching to Codex warns first, and waits')
       await page.locator('.agentwarn button', { hasText: 'Cancel' }).click()
       check(await page.locator('.agentwarn').count() === 0, 'Chat: Cancel keeps the chat on Claude')
       await menu.selectOption('codex')

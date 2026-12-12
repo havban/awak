@@ -2818,6 +2818,12 @@ impl Gui {
                     return Task::none();
                 }
                 self.agent_switch = None;
+                // Between Codex accounts the conversation is carried over
+                // (it asks Codex): off the window's thread, as a switch.
+                if self.app.get(&id).is_some_and(|w| self.app.agent(&w) == crate::agent::Agent::Codex) {
+                    self.agent_switch = Some((id, c.0));
+                    return Task::done(Msg::AgentSwitch(true));
+                }
                 if let Err(e) = ops::set_account(&self.app, &id, &c.0) {
                     return Task::done(Msg::Toast(e.to_string()));
                 }
@@ -2825,9 +2831,21 @@ impl Gui {
             Msg::AgentSwitch(go) => {
                 if let Some((id, account)) = self.agent_switch.take()
                     && go
-                    && let Err(e) = ops::set_account(&self.app, &id, &account)
                 {
-                    return Task::done(Msg::Toast(e.to_string()));
+                    // Carrying the conversation over reads and writes the
+                    // agents' files (and may ask Codex): off the window's thread.
+                    let app = self.app.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || ops::set_account(&app, &id, &account).map_err(|e| e.to_string()))
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string()))
+                        },
+                        |r| match r {
+                            Ok(()) => Msg::Tick,
+                            Err(e) => Msg::Toast(e),
+                        },
+                    );
                 }
             }
             Msg::Archive(id, on) => {

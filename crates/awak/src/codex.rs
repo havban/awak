@@ -87,6 +87,17 @@ pub struct Start {
     pub model: Option<String>,
     /// The thread to resume (the chat's session id).
     pub resume: Option<String>,
+    /// A conversation carried over from another agent or account
+    /// (transfer.rs), put into the new thread before anything else.
+    pub inject: Option<Inject>,
+}
+
+/// A conversation to put into a new thread: Responses API items, and the
+/// brief the chat's next message gets instead if Codex refuses them.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Inject {
+    pub items: Vec<Value>,
+    pub fallback: String,
 }
 
 /// Token counts as Codex reports them.
@@ -125,6 +136,7 @@ impl Tokens {
 enum Call {
     Init,
     Thread { resume: bool },
+    Inject,
     Turn,
     /// A message added to the running turn: if Codex will not take it, it
     /// starts the next turn instead.
@@ -167,6 +179,10 @@ pub struct Codex {
     given: VecDeque<String>,
     /// awak changed the permission mode: each turn says it.
     mode_changed: bool,
+    /// The carried-over conversation is being put in: messages wait.
+    injecting: bool,
+    /// It was refused: the next message carries this brief instead.
+    fallback: Option<String>,
 }
 
 impl Codex {
@@ -189,6 +205,8 @@ impl Codex {
             last: Tokens::default(),
             given: VecDeque::new(),
             mode_changed: false,
+            injecting: false,
+            fallback: None,
         }
     }
 
@@ -242,10 +260,16 @@ impl Codex {
     /// A user message: a new turn, or added to the running one.
     fn message(&mut self, i: Input) -> Vec<String> {
         let Input::User { uuid, text } = i.clone() else { return vec![] };
-        if self.thread.is_none() {
+        if self.thread.is_none() || self.injecting {
             self.waiting.push_back(i);
             return vec![];
         }
+        // The carried-over conversation was refused: its brief goes first.
+        let text = match self.fallback.take() {
+            Some(b) => format!("(From awak: this chat moved here from another agent or account; its conversation could not be carried over, so here is what was said in it so far, as awak has it.)\n\n{b}\n\n---\n\n{text}"),
+            None => text,
+        };
+        let i = Input::User { uuid: uuid.clone(), text: text.clone() };
         match self.turn.clone() {
             Some(turn) => {
                 let thread = self.thread.clone().unwrap_or_default();
@@ -339,6 +363,29 @@ impl Codex {
                 let model = v["result"]["model"].as_str().or(t["model"].as_str()).unwrap_or("").to_string();
                 self.thread = Some(tid.clone());
                 out.events.push(ev::init(&tid, &model, &self.start.cwd, &self.start.mode));
+                // A new thread for a chat that moved here: its conversation
+                // first, then what waits.
+                if !resume && let Some(inj) = self.start.inject.take() {
+                    self.injecting = true;
+                    self.fallback = Some(inj.fallback).filter(|f| !f.trim().is_empty());
+                    let l = self.request("thread/inject_items", json!({"threadId": tid, "items": inj.items}), Call::Inject);
+                    out.reply.push(l);
+                    return;
+                }
+                while let Some(i) = self.waiting.pop_front() {
+                    let lines = self.input(i);
+                    out.reply.extend(lines);
+                }
+            }
+            Call::Inject => {
+                self.injecting = false;
+                match err {
+                    Some(e) => out.events.push(ev::note(&format!(
+                        "Codex did not take the conversation carried over ({}): it gets a brief of the chat's recent messages with the next message instead.",
+                        shorten(e["message"].as_str().unwrap_or("no reason given"), 200)
+                    ))),
+                    None => self.fallback = None,
+                }
                 while let Some(i) = self.waiting.pop_front() {
                     let lines = self.input(i);
                     out.reply.extend(lines);
@@ -647,7 +694,7 @@ impl Backend for Codex {
 
 /// The command a user would recognise: what Codex runs inside its
 /// `bash -lc '…'` (its one parsed action), else the whole line.
-fn inner_command(full: &str, actions: &Value) -> String {
+pub fn inner_command(full: &str, actions: &Value) -> String {
     if let Some([one]) = actions.as_array().map(Vec::as_slice)
         && let Some(c) = one["command"].as_str().filter(|c| !c.trim().is_empty())
     {
@@ -761,8 +808,64 @@ pub fn command(app: &Shared, w: &Workspace) -> anyhow::Result<(tokio::process::C
         config,
         model: w.model.clone(),
         resume: w.session_id.clone(),
+        // A conversation carried over to this chat (ops::move_account): once.
+        inject: crate::transfer::take(app, &w.id),
     };
     Ok((cmd, Box::new(Codex::new(start))))
+}
+
+/// A thread as `thread/read` gives it (its turns and their items), read
+/// with a short-lived app-server on the account that has it. Blocking, for
+/// an account move (ops::move_account), which waits for it.
+pub fn read_thread(app: &Shared, account: &str, thread: &str) -> anyhow::Result<Value> {
+    use std::io::{BufRead, Write};
+    let mut cmd = std::process::Command::new(&app.codex);
+    cmd.arg("app-server")
+        .envs(env(app, Some(account)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if !crate::app::use_api_key() {
+        for k in ["OPENAI_API_KEY", "CODEX_API_KEY"] {
+            cmd.env_remove(k);
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("could not run {}: {e}", app.codex))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for l in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&l)
+                && tx.send(v).is_err()
+            {
+                break;
+            }
+        }
+    });
+    fn call(stdin: &mut std::process::ChildStdin, rx: &std::sync::mpsc::Receiver<Value>, id: u64, method: &str, params: Value) -> anyhow::Result<Value> {
+        writeln!(stdin, "{}", json!({"id": id, "method": method, "params": params}))?;
+        stdin.flush()?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let v = rx.recv_timeout(left).map_err(|_| anyhow::anyhow!("Codex did not answer {method}"))?;
+            if v["id"].as_u64() == Some(id) && v.get("method").is_none() {
+                if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+                    anyhow::bail!("{}", e["message"].as_str().unwrap_or("Codex said no"));
+                }
+                return Ok(v["result"].clone());
+            }
+        }
+    }
+    let result = (|| {
+        call(&mut stdin, &rx, 1, "initialize", json!({"clientInfo": {"name": "awak", "title": "awak", "version": crate::update::CURRENT}, "capabilities": {"experimentalApi": true}}))?;
+        writeln!(stdin, "{}", json!({"method": "initialized"}))?;
+        Ok(call(&mut stdin, &rx, 2, "thread/read", json!({"threadId": thread, "includeTurns": true}))?["thread"].clone())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
 }
 
 /// A short-lived app-server on an account, for its login, sign-in state
@@ -935,6 +1038,7 @@ mod tests {
             config: json!({"mcp_servers": {"awak": {"command": "/bin/awak", "args": ["mcp"]}}}),
             model: None,
             resume: resume.map(str::to_string),
+            inject: None,
         }
     }
 
@@ -1171,6 +1275,43 @@ mod tests {
         assert_eq!(policy("plan"), ("untrusted", "read-only"));
     }
 
+    /// A conversation carried over goes into the new thread before the
+    /// first message; if Codex refuses it, that message carries the brief.
+    #[test]
+    fn a_carried_conversation_goes_in_first() {
+        for ok in [true, false] {
+            let mut st = start(None);
+            st.inject = Some(Inject { items: vec![json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "earlier"}]})], fallback: "User: earlier".into() });
+            let mut c = Codex::new(st);
+            c.begin();
+            let open = sent(&feed(&mut c, &[json!({"id": 1, "result": {}})]).reply)[1].clone();
+            c.input(Input::User { uuid: None, text: "go on".into() });
+            let o = feed(&mut c, &[json!({"id": open["id"], "result": {"thread": {"id": "th-9"}}})]);
+            let inj = sent(&o.reply)[0].clone();
+            assert_eq!((inj["method"].as_str(), inj["params"]["threadId"].as_str()), (Some("thread/inject_items"), Some("th-9")));
+            assert_eq!(inj["params"]["items"][0]["content"][0]["text"], "earlier");
+            assert_eq!(o.reply.len(), 1, "the message waits for it");
+            let answer = if ok { json!({"id": inj["id"], "result": {}}) } else { json!({"id": inj["id"], "error": {"code": -32600, "message": "bad item"}}) };
+            let o = feed(&mut c, &[answer]);
+            let turn = sent(&o.reply)[0].clone();
+            let text = turn["params"]["input"][0]["text"].as_str().unwrap();
+            if ok {
+                assert_eq!(text, "go on");
+                assert!(o.events.is_empty());
+            } else {
+                assert!(text.contains("User: earlier") && text.ends_with("go on"), "{text}");
+                assert!(o.events[0]["text"].as_str().unwrap().contains("did not take the conversation"));
+            }
+        }
+        // A resumed thread has its conversation already: nothing put in.
+        let mut st = start(Some("th-old"));
+        st.inject = Some(Inject::default());
+        let mut c = Codex::new(st);
+        c.begin();
+        let open = sent(&feed(&mut c, &[json!({"id": 1, "result": {}})]).reply)[1].clone();
+        assert!(feed(&mut c, &[json!({"id": open["id"], "result": {"thread": {"id": "th-old"}}})]).reply.is_empty());
+    }
+
     /// Plan windows of any length: Claude's 5 hours and week keep their
     /// names; the Free plan's one 30-day window is the long one.
     #[test]
@@ -1229,11 +1370,12 @@ mod tests {
 [ "$1" = app-server ] || exit 2
 n=0
 tid=th-1
+inj=0
 field() { printf '%s\n' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
 finish() {
   echo '{"method":"item/started","params":{"item":{"type":"agentMessage","id":"m'$n'","text":""}}}'
   echo '{"method":"item/agentMessage/delta","params":{"itemId":"m'$n'","delta":"'"$1"'"}}'
-  echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m'$n'","text":"'"$1"' home='"$CODEX_HOME"' thread='$tid'"}}}'
+  echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m'$n'","text":"'"$1"' home='"$CODEX_HOME"' thread='$tid' injected='$inj'"}}}'
   echo '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":'$((n*1000))',"cachedInputTokens":'$((n*600))',"cacheWriteInputTokens":0,"outputTokens":'$((n*10))'},"last":{"inputTokens":1000,"cachedInputTokens":600,"outputTokens":10}}}}'
   echo '{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":25,"windowDurationMins":43200,"resetsAt":4102444800},"secondary":null}}}'
   echo '{"method":"turn/completed","params":{"threadId":"'$tid'","turn":{"id":"t'$n'","status":"completed","durationMs":5}}}'
@@ -1244,6 +1386,14 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) echo '{"id":'$id',"result":{"userAgent":"fake"}}'
       echo '{"method":"configWarning","params":{"summary":"Codex sandbox uses bubblewrap and needs access to create user namespaces."}}' ;;
     *'"method":"thread/start"'*) echo '{"id":'$id',"result":{"thread":{"id":"th-1"},"model":"gpt-test"}}' ;;
+    *'"method":"thread/inject_items"'*)
+      inj=$(printf '%s\n' "$line" | grep -o '"type":"message"' | wc -l | tr -d ' ')
+      echo '{"id":'$id',"result":{}}' ;;
+    *'"method":"thread/read"'*)
+      r=$(field "$line" threadId)
+      if [ "$r" = gone ]; then echo '{"id":'$id',"error":{"code":-32600,"message":"no rollout found for thread id gone"}}'
+      else echo '{"id":'$id',"result":{"thread":{"id":"'$r'","turns":[{"id":"t1","items":[{"type":"userMessage","id":"u1","content":[{"type":"text","text":"say ok"}]},{"type":"commandExecution","id":"e1","command":"ls","commandActions":[],"status":"completed","aggregatedOutput":"done.txt","exitCode":0},{"type":"agentMessage","id":"m1","text":"ok"}]}]}}}'
+      fi ;;
     *'"method":"thread/resume"'*) tid=$(field "$line" threadId); echo '{"id":'$id',"result":{"thread":{"id":"'$tid'"},"model":"gpt-test"}}' ;;
     *'"method":"turn/start"'*)
       n=$((n+1)); text=$(field "$line" text); cid=$(field "$line" clientUserMessageId)
@@ -1306,7 +1456,7 @@ done
         let results = || app.events(&w.id, 200).into_iter().filter(|e| e["type"] == "result").collect::<Vec<_>>();
         wait_for("the first reply", || results().len() == 1).await;
         let r = &results()[0];
-        assert_eq!(r["result"].as_str().unwrap(), format!("ok home={} thread=th-1", home_a.display()), "on its own CODEX_HOME");
+        assert_eq!(r["result"].as_str().unwrap(), format!("ok home={} thread=th-1 injected=0", home_a.display()), "on its own CODEX_HOME");
         let x = get();
         assert_eq!((x.status, x.session_id.as_deref(), x.last_model.as_str()), (Status::Idle, Some("th-1"), "gpt-test"));
         assert!(x.tokens_in > 0 && x.tokens_cached == 600 && x.tokens_out == 10 && x.api_usd > 0.0, "{} {} {}", x.tokens_in, x.tokens_cached, x.tokens_out);
@@ -1333,21 +1483,50 @@ done
         wait_for("stopped", || !crate::chat::running_pub(&app, &w.id)).await;
         crate::chat::send(&app, &get(), "still there?", None).unwrap();
         wait_for("the resumed reply", || results().len() == 3).await;
-        assert!(results()[2]["result"].as_str().unwrap().ends_with("thread=th-1"), "resumed, not new");
+        assert!(results()[2]["result"].as_str().unwrap().ends_with("thread=th-1 injected=0"), "resumed, not new");
         assert_eq!(sandbox(), 1, "once per chat, not per process");
-        // To another Codex account: a fresh thread there, with a brief.
+        // To another Codex account: the thread read on the old one (the
+        // fake's own copy of it), carried into a new thread there.
         ops::set_account(&app, &w.id, "cx-b").unwrap();
         let x = get();
-        assert_eq!((x.account.as_deref(), x.session_id.as_deref()), (Some("cx-b"), None));
-        assert!(x.brief.as_deref().is_some_and(|b| b.contains("User: please approve a command")));
-        // Back to Claude (its account picked in the account menu): fresh,
-        // with the brief.
-        ops::set_account(&app, &w.id, crate::app::DEFAULT_ACCOUNT).unwrap();
+        assert_eq!((x.account.as_deref(), x.session_id.as_deref(), x.brief.as_deref()), (Some("cx-b"), None, None), "carried, so no brief");
+        let notes = || app.events(&w.id, 300).into_iter().filter(|e| e["type"] == "awak_note").filter_map(|e| e["text"].as_str().map(str::to_string)).collect::<Vec<_>>();
+        assert!(notes().iter().any(|t| t.starts_with("Account: CX-B. It carries over this conversation: 2 messages and 1 tool calls")), "{:?}", notes());
+        crate::chat::send(&app, &get(), "go on", None).unwrap();
+        wait_for("the reply on the new account", || results().len() == 4).await;
+        let r = results()[3]["result"].as_str().unwrap().to_string();
+        assert!(r.contains(&format!("home={}", home_b.display())) && r.ends_with("injected=2"), "a new thread with the conversation in it: {r}");
+        // To Claude (an account of its own here): a Claude session file
+        // written where it resumes from, the chat's session set to it.
+        let cl = dir.join("cfg-cl");
+        let mut s = app.settings();
+        s.accounts.push(crate::app::Account { id: "cl".into(), name: "CL".into(), config_dir: cl.display().to_string(), agent: Agent::Claude });
+        app.save_settings(s);
+        crate::chat::stop(&app, &w.id);
+        ops::set_account(&app, &w.id, "cl").unwrap();
         let x = get();
-        assert_eq!((app.agent(&x), x.account.as_deref(), x.session_id.as_deref()), (Agent::Claude, None, None));
-        let msg = ops::with_brief(&app, &x, "Go on.");
-        assert!(msg.contains("another Claude account") && msg.contains("User: say ok") && msg.contains("You: decision-accept"), "{msg}");
-        assert!(app.events(&w.id, 200).iter().any(|e| e["text"].as_str().is_some_and(|t| t.starts_with("Agent: Claude"))));
+        assert_eq!((app.agent(&x), x.account.as_deref(), x.brief.as_deref()), (Agent::Claude, Some("cl"), None));
+        let sid = x.session_id.clone().expect("a Claude session to resume");
+        let file = cl.join("projects").join(ops::project_slug(&x.cwd)).join(format!("{sid}.jsonl"));
+        let lines: Vec<Value> = std::fs::read_to_string(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["message"]["content"], "say ok");
+        assert_eq!(lines[1]["message"]["content"][0]["name"], "Bash");
+        assert_eq!(lines[2]["message"]["content"][0]["content"], "done.txt");
+        assert!(notes().iter().any(|t| t.starts_with("Agent: Claude (CL account). It carries over this conversation")));
+        // And back to Codex: the Claude file read, into the next thread.
+        ops::set_account(&app, &w.id, "cx-a").unwrap();
+        let inj = crate::transfer::take(&app, &w.id).expect("waiting for the next thread");
+        assert_eq!(inj.items.iter().filter(|i| i["type"] == "message").count(), 2);
+        assert_eq!(inj.items.iter().filter(|i| i["type"] == "function_call").count(), 1);
+        assert!(inj.fallback.contains("User: say ok"), "a brief, if Codex refuses it");
+        // A conversation that cannot be read: today's brief, and the chat
+        // is told why.
+        app.update(&w.id, |x| x.session_id = Some("gone".into()));
+        ops::set_account(&app, &w.id, "cx-b").unwrap();
+        let x = get();
+        assert!(x.brief.as_deref().is_some_and(|b| b.contains("User: say ok")), "the brief instead");
+        assert!(crate::transfer::take(&app, &w.id).is_none(), "nothing half carried");
+        assert!(notes().last().unwrap().contains("could not be carried over (no rollout found"), "{:?}", notes().last());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -456,6 +456,20 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     // Another agent: the chat's messages so far, even if it never started
     // (an agent switched right after a message failed).
     let brief = (!moved && (w.session_id.is_some() || from_agent != to_agent)).then(|| brief_of(app, id)).filter(|b| !b.is_empty());
+    // To another agent, or another Codex account: the whole conversation
+    // carried over (transfer.rs); the brief only if that cannot be done.
+    // One left waiting from an earlier move is not this one's.
+    let _ = crate::transfer::take(app, id);
+    let carried = if !copyable && w.session_id.is_some() { Some(crate::transfer::carry(app, &w, &to, brief.as_deref().unwrap_or(""))) } else { None };
+    let (carried, carry_failed) = match carried {
+        Some(Ok(m)) => (Some(m), None),
+        Some(Err(e)) => {
+            tracing::info!("{}: conversation not carried over: {e:#}", w.name);
+            (None, Some(e.to_string()))
+        }
+        None => (None, None),
+    };
+    let brief = if carried.is_some() { None } else { brief };
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
         // One agent's model names mean nothing to the other.
@@ -465,14 +479,20 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
         // The old account's limit or sign-in is not this one's.
         x.problem = None;
         if !moved {
-            x.session_id = None;
+            x.session_id = carried.as_ref().and_then(|m| m.session.clone());
             x.brief = brief.clone();
         }
     });
     let name = app.accounts().into_iter().find(|a| a.id == to).map(|a| a.name).unwrap_or(to);
-    let note = if from_agent != to_agent {
-        let told = if brief.is_some() { ", told this chat's recent messages" } else { "" };
-        format!("Agent: {to_agent} ({name} account). It starts a new conversation{told}; {from_agent}'s conversation stays here to read.")
+    let failed = carry_failed.map(|e| format!(" The conversation could not be carried over ({}), so it is told this chat's recent messages instead.", shorten(&e, 160))).unwrap_or_default();
+    let note = if let Some(m) = &carried {
+        let what = if from_agent != to_agent { format!("Agent: {to_agent} ({name} account).") } else { format!("Account: {name}.") };
+        format!("{what} {}", m.note)
+    } else if from_agent != to_agent {
+        let told = if brief.is_some() && failed.is_empty() { ", told this chat's recent messages" } else { "" };
+        format!("Agent: {to_agent} ({name} account). It starts a new conversation{told}; {from_agent}'s conversation stays here to read.{failed}")
+    } else if !copyable && w.session_id.is_some() && !failed.is_empty() {
+        format!("Account: {name} (a new conversation).{failed}")
     } else if !copyable && w.session_id.is_some() {
         format!("Account: {name} (a new conversation: {to_agent}'s conversations do not move between accounts; it is told this chat's recent messages)")
     } else if moved || w.session_id.is_none() {

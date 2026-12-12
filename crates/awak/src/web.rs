@@ -588,7 +588,10 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
         ops::set_model(&web.app, &w.id, &m);
     }
     if let Some(a) = p.account {
-        ops::set_account(&web.app, &w.id, &a).map_err(bad)?;
+        // Carrying a conversation to another agent reads and writes files
+        // (and may ask Codex): not on the server's own threads.
+        let (app, id) = (web.app.clone(), w.id.clone());
+        tokio::task::spawn_blocking(move || ops::set_account(&app, &id, &a)).await.map_err(bad)?.map_err(bad)?;
     }
     if let Some(r) = p.remove_rule {
         ops::remove_rule(&web.app, &w.id, &r);
