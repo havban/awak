@@ -38,8 +38,6 @@ pub enum Agent {
 }
 
 impl Agent {
-    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
-
     /// Its name, as the user knows it.
     pub fn name(self) -> &'static str {
         match self {
@@ -52,14 +50,6 @@ impl Agent {
         *self == Agent::Claude
     }
 
-    /// From a name ("claude", "Codex").
-    pub fn parse(s: &str) -> Option<Agent> {
-        match s.trim().to_lowercase().as_str() {
-            "claude" => Some(Agent::Claude),
-            "codex" => Some(Agent::Codex),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for Agent {
@@ -258,7 +248,6 @@ mod tests {
         let out = Claude.output(r#"{"type":"result","result":"ok"}"#);
         assert_eq!((out.events.len(), out.reply.len()), (1, 0));
         assert!(Claude.output("not json").events.is_empty());
-        assert_eq!(Agent::parse(" Codex "), Some(Agent::Codex));
         assert_eq!(serde_json::to_value(Agent::Codex).unwrap(), json!("codex"));
         assert_eq!(serde_json::from_value::<Agent>(json!("claude")).unwrap(), Agent::Claude);
     }

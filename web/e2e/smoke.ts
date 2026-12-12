@@ -50,8 +50,8 @@ try {
     if (!st?.settings) await Bun.sleep(100)
   }
   if (!st?.settings) throw new Error(`awak serve did not answer on ${base}`)
-  // Settings worth seeing: a second account, the background browser, auto review.
-  await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }], background_browser: true })
+  // Settings worth seeing: a second account, a Codex one, the background browser, auto review.
+  await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }, { id: 'codex', name: 'Codex', config_dir: '~/.codex', agent: 'codex' }], background_browser: true })
   // A job request from Teams, waiting on the Replies page.
   // Two job requests from Teams, waiting on the Replies page (the desktop
   // check discards one, the phone check sees the other).
@@ -134,22 +134,21 @@ try {
       check(await page.locator('.sitem.hit', { hasText: '#1 failed' }).count() === 1, 'Search: the newest match outlined')
       await page.press('.searchbar input', 'Enter')
       check(await page.locator('.searchbar', { hasText: '1 of 2' }).count() === 1 && (await page.locator('.sitem.hit', { hasText: 'Build the shop' }).count()) === 1, 'Search: Enter goes to the one before')
-      // The Agent menu: Claude now; Codex switches the chat (awak adds a
-      // Codex account for Codex's own login), and back.
-      const agent = page.locator('header select.agent')
-      check(await agent.inputValue() === 'claude' && (await agent.locator('option').allInnerTexts()).join() === 'Claude,Codex', 'Chat: the Agent menu, on Claude')
-      await agent.selectOption('codex')
+      // The account menu: both agents' accounts, Claude's first, Codex's
+      // marked. Picking the Codex one switches the chat to Codex; a Claude
+      // one brings it back.
+      const menu = page.locator('header select', { has: page.locator('option[value="codex"]') })
+      check((await menu.locator('option').allInnerTexts()).join() === 'Default,work,Codex · Codex', `Chat: the account menu lists both agents (${(await menu.locator('option').allInnerTexts()).join()})`)
+      await menu.selectOption('codex')
       await page.waitForSelector('header .sub >> text=(Codex)', { timeout: 5000 }).catch(() => {})
       const cx = await api(token, 'POST', '/api/state', {})
-      check(cx.workspaces.find((x: any) => x.id === w.id)?.account === 'codex' && cx.accounts.some((a: any) => a.agent === 'codex'), 'Chat: switched to Codex, on a Codex account')
-      check(await page.locator('header select.agent').inputValue() === 'codex', 'Chat: the Agent menu shows Codex')
-      await page.locator('header select.agent').selectOption('claude')
-      // On the Claude account with the most plan left (Default or work here).
-      const onClaude = (x: any) => ['default', 'work'].includes(x?.account ?? 'default')
+      check(cx.workspaces.find((x: any) => x.id === w.id)?.account === 'codex', 'Chat: on the Codex account, switched to Codex')
+      check(await page.locator('header .sub', { hasText: '(Codex)' }).count() === 1, 'Chat: the header says Codex')
+      await menu.selectOption('default')
       let home: any = null
-      for (let i = 0; i < 30 && !onClaude(home = (await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id)); i++) await Bun.sleep(100)
-      check(onClaude(home), `Chat: back on Claude (${home?.account ?? 'default'})`)
-            // A file the chat wrote opens from Outputs; one it did not write does not.
+      for (let i = 0; i < 30 && (home = (await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id))?.account; i++) await Bun.sleep(100)
+      check(!home?.account, `Chat: back on Claude (${home?.account ?? 'default'})`)
+      // A file the chat wrote opens from Outputs; one it did not write does not.
       writeFileSync(join(data, 'notes.txt'), 'hello')
       writeFileSync(join(data, 'logs', `${w.id}.jsonl`), [...ev, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: join(data, 'notes.txt'), content: 'hello' } }] } }].map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
       const got = await fetch(`${base}/api/workspaces/${w.id}/written`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: join(data, 'notes.txt') }) })

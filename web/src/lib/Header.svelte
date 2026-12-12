@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, agentOf, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
+  import { accountLabel, accountName, agentOf, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -13,20 +13,11 @@
     await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
   }
 
-  /** The chat's agent: another one starts fresh, told the chat so far. */
+  /** The chat's agent (its account's). Every account of both agents is in
+   *  its menu, Claude's first: one of the other agent switches the chat to
+   *  it, in a new conversation told this chat's recent messages. */
   const agent = $derived(agentOf(ws.account))
-  const mine = $derived(s.accounts.filter((a) => (a.agent ?? 'claude') === agent))
-  async function setAgent(e: Event) {
-    const el = e.target as HTMLSelectElement
-    const to = el.value
-    el.value = agent
-    await run(api('PATCH', `/api/workspaces/${ws.id}`, { agent: to }))
-    // A first switch to Codex adds a Codex account: the list is read again.
-    if (!s.accounts.some((a) => (a.agent ?? 'claude') === to)) {
-      const st = await api('POST', '/api/state')
-      if (st?.accounts) s.accounts = st.accounts
-    }
-  }
+  const accounts = $derived([...s.accounts].sort((a, b) => Number(a.agent === 'codex') - Number(b.agent === 'codex')))
 
   function setMode(e: Event) {
     api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value })
@@ -116,18 +107,10 @@
       title={st === 'ok' ? 'Connected: open it in the Claude app or at claude.ai/code' : st === 'wait' ? 'Connecting: Claude is starting Remote Control' : 'Not running: it starts again with your next message'}><i class="rcdot"></i>📱 Remote Control</a>
   {/if}
   {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
-  {#if ws.kind === 'chat' && !ws.chat_view}
-    <select class="agent" value={agent} onchange={setAgent} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
-      title={ws.status === 'working' || ws.status === 'waiting' ? 'Change the agent when the chat is idle' : "Agent: another one starts a new conversation, told this chat's recent messages"}
-      aria-label="Agent">
-      <option value="claude">Claude</option>
-      <option value="codex">Codex</option>
-    </select>
-  {/if}
-  {#if (ws.kind === 'chat' || ws.chat_view) && mine.length > 1}
+  {#if (ws.kind === 'chat' || ws.chat_view) && s.accounts.length > 1}
     <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
-      title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Claude account (the conversation moves with it)'}>
-      {#each mine as a}<option value={a.id}>{a.name}</option>{/each}
+      title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Account (the conversation moves with it; one of another agent starts a new one, told this chat)'}>
+      {#each accounts as a}<option value={a.id}>{accountLabel(a)}</option>{/each}
     </select>
   {/if}
   <select value={ws.permission_mode} onchange={setMode} title="Permission mode">

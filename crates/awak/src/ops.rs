@@ -491,35 +491,6 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The id awak gives the Codex account it adds by itself (set_agent).
-pub const CODEX_ACCOUNT: &str = "codex";
-
-/// Switches a chat to another agent (the Agent menu): to that agent's
-/// account with the most plan left, where it starts fresh with the chat's
-/// recent messages as a brief (move_account). Codex with no Codex account
-/// yet: awak adds one for Codex's own login (~/.codex) first.
-pub fn set_agent(app: &Shared, id: &str, agent: Agent) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
-    if app.agent(&w) == agent {
-        return Ok(());
-    }
-    if w.kind != Kind::Chat || w.chat_view {
-        bail!("only chats can change agent; a terminal runs Claude's own interface");
-    }
-    if agent == Agent::Codex && app.accounts_of(Agent::Codex).is_empty() {
-        let mut s = app.settings();
-        s.accounts.push(crate::app::Account { id: CODEX_ACCOUNT.into(), name: "Codex".into(), config_dir: "~/.codex".into(), agent: Agent::Codex });
-        normalize_settings(app, &mut s)?;
-        app.save_settings(s);
-        app.record(id, json!({"type": "awak_note", "text": "Added a Codex account for Codex's own login (~/.codex). Sign in or add more in Settings → Accounts."}));
-    }
-    let to = app.resolve_account_of(agent, crate::app::AUTO_ACCOUNT, &app.needs(id));
-    if app.agent_of(Some(&to)) != agent {
-        bail!("there is no {agent} account: add one in Settings → Accounts");
-    }
-    set_account(app, id, &to)
-}
-
 /// A message for a chat's fresh conversation after an account move: the
 /// chat's recent messages first (once), so it goes on from what awak has
 /// and nothing older. Otherwise the message as it is.

@@ -1101,24 +1101,10 @@ impl Gui {
         // Busy or switching: it can not move now, so no menu (it would only
         // answer with an error).
         let busy = w.moving_to.is_some() || matches!(w.status, Status::Working | Status::Waiting);
-        // The agent: Claude or Codex. Another starts fresh, told the chat so far.
-        if w.kind == Kind::Chat && !w.chat_view {
-            let choices: Vec<Choice> = crate::agent::Agent::ALL.iter().map(|a| Choice(a.name().to_lowercase(), a.name().into())).collect();
-            let selected = choices.iter().find(|c| c.0 == agent.name().to_lowercase()).cloned();
-            if busy {
-                right = right.push(iced::widget::tooltip(
-                    container(muted(agent.name()).size(13)).padding([5, 8]).style(panel(PANEL2, BORDER)),
-                    container(text("Agent: change it when the chat is idle").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
-                    iced::widget::tooltip::Position::Bottom,
-                ));
-            } else {
-                // No tooltip: it would cover the open menu (the switch says
-                // what happens in the chat).
-                right = right.push(pick_list(choices, selected, Msg::SetAgent).text_size(13).padding([5, 8]));
-            }
-        }
-        if (w.kind == Kind::Chat || w.chat_view) && self.app.accounts_of(agent).len() > 1 {
-            let choices = self.account_choices_of(Some(agent), false);
+        // Every account of both agents: one of the other agent switches the
+        // chat to it (a new conversation, told the chat so far).
+        if (w.kind == Kind::Chat || w.chat_view) && self.app.accounts().len() > 1 {
+            let choices = self.account_choices(false);
             let current = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
             let selected = choices.iter().find(|c| c.0 == current).cloned();
             if busy {

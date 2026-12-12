@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { s, windowTags } from './store.svelte'
+  import { accountLabel, s, windowTags } from './store.svelte'
 
   /** An account id, "default", "auto", or "" (use the setting). */
   let { value = $bindable(), inherit = false, label = 'Claude account', inheritLabel = 'From settings' }: { value: string; inherit?: boolean; label?: string; inheritLabel?: string } = $props()
@@ -13,7 +13,8 @@
     const cap = s.settings?.account_caps?.[id]
     return ` · ${pct}% of ${s.usages[id]?.five_hour ? short : long} used${cap && cap < 100 ? ` (cap ${cap}%)` : ''}`
   }
-  const codex = $derived(s.accounts.some((a) => a.agent === 'codex'))
+  // Claude's accounts first, then Codex's (marked, with their plan).
+  const menu = $derived([...s.accounts].sort((a, b) => Number(a.agent === 'codex') - Number(b.agent === 'codex')))
 </script>
 
 {#if s.accounts.length > 1 || value === 'auto'}
@@ -21,7 +22,7 @@
     <select bind:value>
       {#if inherit}<option value="">{inheritLabel}</option>{/if}
       <option value="auto">Auto: the one with the most plan left</option>
-      {#each s.accounts as a}<option value={a.id}>{a.name}{codex ? ` (${a.agent === 'codex' ? 'Codex' : 'Claude'})` : ''}{used(a.id)}</option>{/each}
+      {#each menu as a}<option value={a.id}>{a.agent === 'codex' ? accountLabel(a) : `${a.name}${used(a.id)}`}</option>{/each}
     </select>
   </label>
 {/if}

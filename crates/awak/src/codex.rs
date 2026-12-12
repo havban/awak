@@ -1340,8 +1340,9 @@ done
         let x = get();
         assert_eq!((x.account.as_deref(), x.session_id.as_deref()), (Some("cx-b"), None));
         assert!(x.brief.as_deref().is_some_and(|b| b.contains("User: please approve a command")));
-        // Back to Claude: its default account, fresh, with the brief.
-        ops::set_agent(&app, &w.id, Agent::Claude).unwrap();
+        // Back to Claude (its account picked in the account menu): fresh,
+        // with the brief.
+        ops::set_account(&app, &w.id, crate::app::DEFAULT_ACCOUNT).unwrap();
         let x = get();
         assert_eq!((app.agent(&x), x.account.as_deref(), x.session_id.as_deref()), (Agent::Claude, None, None));
         let msg = ops::with_brief(&app, &x, "Go on.");

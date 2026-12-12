@@ -572,10 +572,9 @@ struct Patch {
     name: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
-    /// Another account (of the chat's agent): an id, "default" or "auto".
+    /// Another account: an id, "default" or "auto" (of the chat's agent).
+    /// One of another agent switches the chat to it (ops::set_account).
     account: Option<String>,
-    /// Another agent ("claude", "codex"): it starts fresh with a brief.
-    agent: Option<String>,
     /// Forget an "Always allow … here" rule.
     remove_rule: Option<String>,
 }
@@ -587,10 +586,6 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
     }
     if let Some(m) = p.model {
         ops::set_model(&web.app, &w.id, &m);
-    }
-    if let Some(a) = p.agent {
-        let agent = crate::agent::Agent::parse(&a).ok_or_else(|| bad(format!("unknown agent {a}")))?;
-        ops::set_agent(&web.app, &w.id, agent).map_err(bad)?;
     }
     if let Some(a) = p.account {
         ops::set_account(&web.app, &w.id, &a).map_err(bad)?;

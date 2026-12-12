@@ -97,11 +97,9 @@ pub enum Msg {
     JobAccount(Choice),
     /// The crew member's account (new jobs, their chat).
     CrewAccount(Choice),
-    /// Move the open chat to another account (of its agent).
+    /// Move the open chat to another account; one of the other agent
+    /// switches it there (fresh, with a brief of the chat).
     SetAccount(Choice),
-    /// Switch the open chat to another agent (Claude, Codex): it starts
-    /// fresh there with a brief of the chat.
-    SetAgent(Choice),
     /// Archive (hide) the open workspace, or bring one back.
     Archive(String, bool),
     /// Reviews section: the PR link box, open a review, take one off, show older ones.
@@ -1154,8 +1152,10 @@ impl Gui {
             v.push(Choice(String::new(), "From Settings".into()));
         }
         v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
-        let codex = self.app.accounts().iter().any(|a| a.agent != crate::agent::Agent::Claude);
-        for a in self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)) {
+        // Claude's accounts as they always showed, then Codex's, marked.
+        let mut all: Vec<crate::app::Account> = self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)).collect();
+        all.sort_by_key(|a| a.agent != crate::agent::Agent::Claude);
+        for a in all {
             // As the sidebar shows it: a window past its reset is empty again.
             let cap = self.app.cap(&a.id);
             let cap = if cap < 1.0 { format!(" (cap {:.0}%)", cap * 100.0) } else { String::new() };
@@ -1165,9 +1165,8 @@ impl Gui {
                 Some(u) if u.seven_day.is_some() => format!(" · {:.0}% of {}", long * 100.0, u.long_tag()),
                 _ => String::new(),
             };
-            // Among both agents' accounts, which is which.
-            let tag = if codex && agent.is_none() { format!(" ({})", a.agent) } else { String::new() };
-            v.push(Choice(a.id, format!("{}{tag}{used}", a.name)));
+            let mark = if a.agent == crate::agent::Agent::Claude { String::new() } else { format!("{} · ", a.agent) };
+            v.push(Choice(a.id, format!("{mark}{}{used}", a.name)));
         }
         v
     }
@@ -2810,12 +2809,6 @@ impl Gui {
                         return Task::done(Msg::Toast(e.to_string()));
                     }
             }
-            Msg::SetAgent(c) => {
-                if let (Some(id), Some(agent)) = (self.selected.clone(), crate::agent::Agent::parse(&c.0))
-                    && let Err(e) = ops::set_agent(&self.app, &id, agent) {
-                        return Task::done(Msg::Toast(e.to_string()));
-                    }
-            }
             Msg::Archive(id, on) => {
                 ops::archive(&self.app, &id, on);
                 self.menu = false;
@@ -4308,10 +4301,11 @@ mod tests {
 
     /// Codex in the desktop app, as PNGs in $AWAK_CODEX_SNAPSHOTS (default
     /// /tmp/awak-codex-snapshots): a Codex chat streaming its reply with an
-    /// approval card, the Agent menu open, and Settings with Codex accounts.
+    /// approval card, its account menu open (both agents' accounts), and
+    /// Settings with Codex accounts.
     #[test]
     fn codex_snapshots() {
-        const AGENT_MENU_X: f32 = 752.0;
+        const ACCOUNT_MENU_X: f32 = 848.0;
         use crate::agent::Agent;
         let out = std::path::PathBuf::from(std::env::var("AWAK_CODEX_SNAPSHOTS").unwrap_or("/tmp/awak-codex-snapshots".into()));
         let _ = std::fs::remove_dir_all(&out);
@@ -4319,6 +4313,7 @@ mod tests {
         let app = sample_app(&crate::test_dir().join("awak-codex-snapshot-data"));
         let mut s = app.settings();
         s.accounts = vec![
+            crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), agent: Agent::Claude },
             crate::app::Account { id: "free".into(), name: "ChatGPT Free".into(), config_dir: "~/.codex".into(), agent: Agent::Codex },
             crate::app::Account { id: "team".into(), name: "Team".into(), config_dir: "~/.codex-team".into(), agent: Agent::Codex },
         ];
@@ -4359,11 +4354,11 @@ mod tests {
         gui.workspaces = gui.app.list();
         shot(&gui, &out, "codex-chat-idle");
         {
-            // The Agent menu: a click on it (left of the account menu).
+            // The account menu, open: both agents' accounts.
             let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
-            sim.point_at(iced::Point::new(AGENT_MENU_X, 37.0));
+            sim.point_at(iced::Point::new(ACCOUNT_MENU_X, 26.0));
             sim.simulate(iced_test::simulator::click());
-            sim.snapshot(&gui.theme).unwrap().matches_image(out.join("codex-agent-menu.png")).unwrap();
+            sim.snapshot(&gui.theme).unwrap().matches_image(out.join("codex-account-menu.png")).unwrap();
         }
         // Settings: Codex accounts, one signed in, one showing its code.
         gui.account_status.insert("free".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("ChatGPT free".into()) }));
@@ -4372,11 +4367,12 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SettingsTab("accounts"));
         shot_sized(&gui, &out, "codex-settings-accounts", 1000.0);
-        // The header after a switch back to Claude would be Claude's: the
-        // menu offers both, and the chat's account list is its agent's.
-        let choices = gui.account_choices_of(Some(Agent::Codex), false);
-        assert_eq!(choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["auto", "free", "team"]);
-        assert!(choices[1].1.contains("25% of 30 days"), "{}", choices[1].1);
+        // The menu: Claude's accounts as before, then Codex's, marked.
+        let choices = gui.account_choices(false);
+        assert_eq!(choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["auto", "default", "work", "free", "team"]);
+        assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Default", "Work"));
+        assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
+        assert_eq!(choices[4].1, "Codex · Team");
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.
