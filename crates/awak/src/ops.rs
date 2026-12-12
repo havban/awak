@@ -1750,6 +1750,8 @@ mod tests {
     /// account has reset.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_chat_at_the_limit_carries_on_after_the_reset() {
+        // Why a chat was not carried on (a warning), shown if the test fails.
+        let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::WARN).try_init();
         let dir = crate::test_dir().join(format!("awak-resume-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
@@ -1789,10 +1791,11 @@ mod tests {
         for id in [&r.id, &e.id] {
             let x = app.get(id).unwrap();
             assert!(!x.limit_paused && x.problem.is_none(), "{}: resumed", x.name);
-            assert!(app.events(id, 10).iter().any(|ev| ev["type"] == "awak_user" && ev["from"] == "awak"), "{}: told to carry on", x.name);
+            // All its events: the agent's own answer can come after awak's line.
+            assert!(app.events(id, 200).iter().any(|ev| ev["type"] == "awak_user" && ev["from"] == "awak"), "{}: told to carry on: {:?}", x.name, app.events(id, 200));
             crate::chat::stop(&app, id);
         }
-        assert!(app.events(&w.id, 10).iter().any(|e| e["type"] == "awak_user" && e["from"] == "awak" && e["text"].as_str().is_some_and(|t| t.contains("usage limit has reset"))));
+        assert!(app.events(&w.id, 200).iter().any(|e| e["type"] == "awak_user" && e["from"] == "awak" && e["text"].as_str().is_some_and(|t| t.contains("usage limit has reset"))));
         crate::chat::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
