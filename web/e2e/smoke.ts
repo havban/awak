@@ -138,7 +138,7 @@ try {
       // marked. Picking the Codex one switches the chat to Codex; a Claude
       // one brings it back.
       const menu = page.locator('header select', { has: page.locator('option[value="codex"]') })
-      check((await menu.locator('option').allInnerTexts()).join() === 'Default,work,Codex · Codex', `Chat: the account menu lists both agents (${(await menu.locator('option').allInnerTexts()).join()})`)
+      check((await menu.locator('option').allInnerTexts()).join() === 'Claude · Default,Claude · work,Codex · Codex', `Chat: the account menu lists both agents (${(await menu.locator('option').allInnerTexts()).join()})`)
       await menu.selectOption('codex')
       await page.waitForSelector('header .sub >> text=(Codex)', { timeout: 5000 }).catch(() => {})
       const cx = await api(token, 'POST', '/api/state', {})

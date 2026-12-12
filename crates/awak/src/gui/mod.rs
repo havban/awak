@@ -1152,7 +1152,7 @@ impl Gui {
             v.push(Choice(String::new(), "From Settings".into()));
         }
         v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
-        // Claude's accounts as they always showed, then Codex's, marked.
+        // Claude's accounts, then Codex's.
         let mut all: Vec<crate::app::Account> = self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)).collect();
         all.sort_by_key(|a| a.agent != crate::agent::Agent::Claude);
         for a in all {
@@ -1165,8 +1165,8 @@ impl Gui {
                 Some(u) if u.seven_day.is_some() => format!(" · {:.0}% of {}", long * 100.0, u.long_tag()),
                 _ => String::new(),
             };
-            let mark = if a.agent == crate::agent::Agent::Claude { String::new() } else { format!("{} · ", a.agent) };
-            v.push(Choice(a.id, format!("{mark}{}{used}", a.name)));
+            // Each marked with its agent: "Claude · Work", "Codex · Team".
+            v.push(Choice(a.id, format!("{} · {}{used}", a.agent, a.name)));
         }
         v
     }
@@ -4367,10 +4367,10 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SettingsTab("accounts"));
         shot_sized(&gui, &out, "codex-settings-accounts", 1000.0);
-        // The menu: Claude's accounts as before, then Codex's, marked.
+        // The menu: Claude's accounts, then Codex's, each marked.
         let choices = gui.account_choices(false);
         assert_eq!(choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["auto", "default", "work", "free", "team"]);
-        assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Default", "Work"));
+        assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
         assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
         assert_eq!(choices[4].1, "Codex · Team");
     }

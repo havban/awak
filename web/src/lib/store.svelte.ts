@@ -381,16 +381,16 @@ export function windowTag(mins: number): string {
   return `${mins} min`
 }
 
-/** An account as account menus show it: Claude's by name, another
- *  agent's marked, with how much of its plan is used ("Codex · Free · 25% of
- *  30 days"). */
+/** An account as account menus show it: marked with its agent, with how
+ *  much of its plan is used ("Claude · Work · 12% of 5 h", "Codex · Free ·
+ *  25% of 30 days"). */
 export function accountLabel(a: Account): string {
-  if ((a.agent ?? 'claude') === 'claude') return a.name
   const u = s.usages[a.id]
   const [short, long] = windowTags(a.id)
   const w = u?.five_hour ?? u?.seven_day
   const pct = w ? (w[1] > 0 && w[1] * 1000 <= Date.now() ? 0 : Math.round(w[0] * 100)) : null
-  return `Codex · ${a.name}${pct === null ? '' : ` · ${pct}% of ${u?.five_hour ? short : long}`}`
+  const agent = (a.agent ?? 'claude') === 'codex' ? 'Codex' : 'Claude'
+  return `${agent} · ${a.name}${pct === null ? '' : ` · ${pct}% of ${u?.five_hour ? short : long}`}`
 }
 
 /** An account's windows' tags: [short, long]. */
