@@ -100,6 +100,9 @@ pub enum Msg {
     /// Move the open chat to another account; one of the other agent
     /// switches it there (fresh, with a brief of the chat).
     SetAccount(Choice),
+    /// A switch to the other agent's account, confirmed (or not) after its
+    /// warning: what does not carry over.
+    AgentSwitch(bool),
     /// Archive (hide) the open workspace, or bring one back.
     Archive(String, bool),
     /// Reviews section: the PR link box, open a review, take one off, show older ones.
@@ -840,6 +843,8 @@ pub struct Gui {
     /// The Skills page: what is on disk (read when it opens), the texts
     /// shown, and the skill waiting for a second click to be deleted.
     pub skills: Vec<crate::skills::Skill>,
+    /// A switch to another agent waiting for the user's OK: (chat, account).
+    pub agent_switch: Option<(String, String)>,
     /// Pull requests open beside the chat (their links), and the one shown
     /// (None: Outputs).
     pub pr_tabs: Vec<String>,
@@ -1056,6 +1061,7 @@ impl Gui {
             skill_drafts: crate::skills::drafts(&app),
             whats_new_open: false,
             skills: vec![],
+            agent_switch: None,
             pr_tabs: vec![],
             pr_tab: None,
             pr_info: HashMap::new(),
@@ -2804,10 +2810,25 @@ impl Gui {
             // set ours again once the window is up.
             Msg::Opened => crate::icon::set_dock_icon(),
             Msg::SetAccount(c) => {
-                if let Some(id) = self.selected.clone()
-                    && let Err(e) = ops::set_account(&self.app, &id, &c.0) {
-                        return Task::done(Msg::Toast(e.to_string()));
-                    }
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                // Another agent: a new conversation, so the user is told first.
+                let other = self.app.get(&id).is_some_and(|w| c.0 != crate::app::AUTO_ACCOUNT && self.app.agent_of(Some(&c.0)) != self.app.agent(&w));
+                if other {
+                    self.agent_switch = Some((id, c.0));
+                    return Task::none();
+                }
+                self.agent_switch = None;
+                if let Err(e) = ops::set_account(&self.app, &id, &c.0) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::AgentSwitch(go) => {
+                if let Some((id, account)) = self.agent_switch.take()
+                    && go
+                    && let Err(e) = ops::set_account(&self.app, &id, &account)
+                {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
             }
             Msg::Archive(id, on) => {
                 ops::archive(&self.app, &id, on);
@@ -4360,6 +4381,15 @@ mod tests {
             sim.simulate(iced_test::simulator::click());
             sim.snapshot(&gui.theme).unwrap().matches_image(out.join("codex-account-menu.png")).unwrap();
         }
+        // Picking a Claude account in this Codex chat: a warning first, and
+        // nothing moves until Switch; Cancel leaves it as it was.
+        let _ = gui.update(Msg::Select("cx1".into()));
+        let _ = gui.update(Msg::SetAccount(Choice("work".into(), String::new())));
+        assert_eq!(gui.agent_switch.as_ref().map(|x| x.1.as_str()), Some("work"));
+        assert_eq!(gui.app.get("cx1").unwrap().account.as_deref(), Some("free"), "not switched yet");
+        shot(&gui, &out, "codex-switch-warning");
+        let _ = gui.update(Msg::AgentSwitch(false));
+        assert!(gui.agent_switch.is_none() && gui.app.get("cx1").unwrap().account.as_deref() == Some("free"));
         // Settings: Codex accounts, one signed in, one showing its code.
         gui.account_status.insert("free".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("ChatGPT free".into()) }));
         gui.account_status.insert("team".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));

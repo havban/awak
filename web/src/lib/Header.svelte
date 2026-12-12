@@ -10,8 +10,25 @@
     const account = el.value
     // Show the current one again until the server says it changed.
     el.value = ws.account || 'default'
+    // Another agent: a new conversation, so the user is told first.
+    if (account !== 'auto' && agentOf(account) !== agent) {
+      switchTo = account
+      return
+    }
     await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
   }
+  /** A switch to the other agent waiting for the user's OK (an account id). */
+  let switchTo = $state<string | null>(null)
+  $effect(() => {
+    void ws.id
+    switchTo = null
+  })
+  async function confirmSwitch() {
+    const account = switchTo
+    switchTo = null
+    if (account) await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
+  }
+  const agentName = (g: string) => (g === 'codex' ? 'Codex' : 'Claude')
 
   /** The chat's agent (its account's). Every account of both agents is in
    *  its menu, Claude's first: one of the other agent switches the chat to
@@ -145,6 +162,16 @@
     {/if}
   </div>
 </header>
+{#if switchTo}
+  <!-- A switch to the other agent: what carries over and what does not, first. -->
+  {@const to = agentName(agentOf(switchTo))}
+  {@const from = agentName(agent)}
+  <div class="agentwarn" role="alertdialog" aria-label="Switch agent">
+    <b>⚠ Switch this chat from {from} to {to} ({s.accounts.find((a) => a.id === switchTo)?.name})?</b>
+    <p>{to} starts a new conversation. It gets a summary of the last 16 messages, so some of what {from} knew is lost: tool output, the files it read, older messages and its own reasoning. {to} may need to look at some files again. This chat's history stays here for you, and switching back later starts a new conversation again.</p>
+    <div class="row"><button class="primary small" onclick={confirmSwitch}>Switch to {to}</button><button class="ghost small" onclick={() => (switchTo = null)}>Cancel</button></div>
+  </div>
+{/if}
 
 <style>
   .concierge {
@@ -281,6 +308,22 @@
   }
   /* A phone: back, title and ⋯ on the first row; the account, mode, Stop
      and Remote Control on the second, sharing its width. */
+  .agentwarn {
+    padding: 10px 16px;
+    background: var(--panel2, #252933);
+    border: 1px solid var(--orange);
+    font-size: 13px;
+  }
+  .agentwarn b {
+    color: var(--orange);
+  }
+  .agentwarn p {
+    margin: 4px 0 8px;
+  }
+  .agentwarn .row {
+    display: flex;
+    gap: 8px;
+  }
   @media (max-width: 640px) {
     header {
       flex-wrap: wrap;

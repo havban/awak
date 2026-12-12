@@ -1405,7 +1405,7 @@ impl Gui {
                 Some(l) if self.routine_open => self.routine_panel(w, l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
@@ -1502,6 +1502,40 @@ impl Gui {
             .spacing(3),
         )
         .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    /// A switch to the other agent, before it happens: what carries over
+    /// and what does not, then Switch or Cancel.
+    fn agent_switch_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let Some((_, account)) = self.agent_switch.as_ref().filter(|(id, _)| *id == w.id) else { return Column::new().into() };
+        let (from, to) = (self.app.agent(w), self.app.agent_of(Some(account)));
+        let name = self.app.account(Some(account)).map(|a| a.name).unwrap_or_default();
+        container(
+            column![
+                text(format!("⚠ Switch this chat from {from} to {to} ({name})?")).size(13.5).font(BOLD).color(ORANGE),
+                text(format!(
+                    "{to} starts a new conversation. It gets a summary of the last 16 messages, so some of what {from} knew is lost: \
+tool output, the files it read, older messages and its own reasoning. {to} may need to look at some files again. \
+This chat's history stays here for you, and switching back later starts a new conversation again."
+                ))
+                .size(12.5),
+                row![
+                    button(text(format!("Switch to {to}")).size(13)).padding([4, 12]).style(btn("primary")).on_press(Msg::AgentSwitch(true)),
+                    button(text("Cancel").size(13)).padding([4, 12]).style(btn("ghost")).on_press(Msg::AgentSwitch(false)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(6),
+        )
+        .padding([10, 16])
         .width(Length::Fill)
         .style(|_| container::Style {
             background: Some(PANEL2.into()),
