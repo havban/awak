@@ -257,7 +257,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         app.save_settings(crate::app::Settings {
-            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string() }],
+            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string(), agent: Default::default() }],
             ..Default::default()
         });
         let now = chrono::Utc::now();
@@ -317,7 +317,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
         app.save_settings(crate::app::Settings {
-            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string() }],
+            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string(), agent: Default::default() }],
             ..Default::default()
         });
         let now = chrono::Utc::now();

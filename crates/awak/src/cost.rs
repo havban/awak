@@ -1,13 +1,17 @@
-//! What tokens would cost at Anthropic's API prices, to compare: awak runs
-//! Claude on the user's plan, which is not billed per token. Prices are
-//! per million tokens, from Anthropic's published table (2026-10); a cache
-//! write is 1.25x the input price (5-minute cache).
+//! What tokens would cost at the API's prices, to compare: awak runs
+//! Claude (and Codex) on the user's plan, which is not billed per token.
+//! Prices are per million tokens, from Anthropic's published table
+//! (2026-10); a cache write is 1.25x the input price (5-minute cache).
+//! Codex's GPT models use OpenAI's published GPT-5 prices, which OpenAI's
+//! later Codex models have kept so far (an estimate until they differ).
 
 /// (input, output, cache read) in dollars per million tokens.
 fn prices(model: &str) -> (f64, f64, f64) {
     let m = model.to_lowercase();
     let has = |s: &str| m.contains(s);
-    if has("fable") || has("mythos") {
+    if has("gpt") || has("codex") || m.starts_with("o3") || m.starts_with("o4") {
+        (1.25, 10.0, 0.125)
+    } else if has("fable") || has("mythos") {
         if has("5-1") { (10.0, 50.0, 0.25) } else { (10.0, 50.0, 1.0) }
     } else if has("opus-5-5") {
         (4.0, 20.0, 0.20)
@@ -54,5 +58,7 @@ mod tests {
         assert!((turn_usd("claude-fable-5-1", 0, 0, 1_000_000, 0) - 0.25).abs() < 1e-9);
         // A wake in a 60k chat on Opus 5.5: 60k cached reads + 200 output.
         assert!((wake_usd("claude-opus-5-5", 60_000) - (0.012 + 0.004)).abs() < 1e-9);
+        // A Codex model: 1M input + 1M cached + 1M output.
+        assert!((turn_usd("gpt-5-codex", 1_000_000, 0, 1_000_000, 1_000_000) - 11.375).abs() < 1e-9);
     }
 }

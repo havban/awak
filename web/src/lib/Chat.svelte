@@ -506,7 +506,7 @@
             out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
             break
           }
-          out.push({ k: 'sys', text: `Claude started${ev.model ? ' · ' + ev.model : ''}` })
+          out.push({ k: 'sys', text: `${ev.agent ?? 'Claude'} started${ev.model ? ' · ' + ev.model : ''}` })
           break
         case 'awak_note':
           out.push({ k: 'sys', text: ev.text ?? '' })

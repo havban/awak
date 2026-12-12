@@ -387,7 +387,10 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
         .map(|a| {
             let k = accounts_map.get(&a.id).cloned().unwrap_or_default();
             let (five, week) = app.used(&a.id);
-            json!({"id": a.id, "name": a.name, "turns": k.checks, "tokens": k.tokens, "usd": k.usd, "five_hour": five, "week": week, "cap": app.cap(&a.id), "week_cap": app.week_cap(&a.id)})
+            // Its windows by name: Claude's 5 hours and week, or another plan's.
+            let u = app.usages.lock().unwrap().get(&a.id).cloned().unwrap_or_default();
+            json!({"id": a.id, "name": a.name, "agent": a.agent, "turns": k.checks, "tokens": k.tokens, "usd": k.usd, "five_hour": five, "week": week, "cap": app.cap(&a.id), "week_cap": app.week_cap(&a.id),
+                "short": u.short_tag(), "long": u.long_tag(), "has_short": u.five_hour.is_some()})
         })
         .collect();
     // Where the numbers start: all time, or the range (day-by-day counts

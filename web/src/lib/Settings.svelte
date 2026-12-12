@@ -5,7 +5,7 @@
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import PluginsSettings from './PluginsSettings.svelte'
-  import { go, type Account } from './store.svelte'
+  import { go, windowTags, type Account } from './store.svelte'
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
 
@@ -20,13 +20,21 @@
   function addAccount() {
     f.accounts = [...f.accounts, { id: '', name: '', config_dir: '' }]
   }
+  /** A Codex account; the first on Codex's own login (~/.codex). */
+  function addCodex() {
+    const first = !f.accounts.some((a) => a.agent === 'codex')
+    f.accounts = [...f.accounts, { id: '', name: first ? 'Codex' : '', config_dir: first ? '~/.codex' : '', agent: 'codex' }]
+  }
+  /** Codex sign-ins waiting for the user: the link and the code. */
+  let codexLogin: Record<string, { url: string; code: string }> = $state({})
   function removeAccount(a: Account) {
     if (confirm(`Remove ${a.name || 'this account'} from awak? Its config folder and login are kept on the server.`))
       f.accounts = f.accounts.filter((x) => x !== a)
   }
   async function signIn(id: string) {
     const w = await run(api('POST', `/api/accounts/${id}/login`))
-    if (w) go({ k: 'ws', id: w.id })
+    if (w?.codex) codexLogin[id] = w.codex
+    else if (w) go({ k: 'ws', id: w.id })
   }
   const pct = (id: string, k: 'five_hour' | 'seven_day') => {
     const u = s.usages[id]?.[k]
@@ -261,7 +269,7 @@
           {@render who(st)}
         </div>
       {/each}
-      {#each f.accounts as a}
+      {#each f.accounts.filter((x) => (x.agent ?? 'claude') === 'claude') as a}
         {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
         {@const st = saved ? status[saved.id] : undefined}
         <div class="acctbox">
@@ -280,13 +288,38 @@
         </div>
       {/each}
       <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
+      <h3 class="sub">Codex accounts</h3>
+      <p class="muted small">A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder on the server (<code>CODEX_HOME</code>).</p>
+      {#each f.accounts.filter((x) => x.agent === 'codex') as a}
+        {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
+        {@const st = saved ? status[saved.id] : undefined}
+        {@const tags = saved ? windowTags(saved.id) : ['', '']}
+        <div class="acctbox">
+          <div class="acct">
+            <input class="name" bind:value={a.name} placeholder="Name, e.g. Codex" />
+            <input class="grow" bind:value={a.config_dir} placeholder={`~/.codex-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
+            <span class="use small">{saved ? [s.usages[saved.id]?.five_hour ? `${pct(saved.id, 'five_hour')} ${tags[0]}` : '', s.usages[saved.id]?.seven_day ? `${pct(saved.id, 'seven_day')} ${tags[1]}` : ''].filter(Boolean).join(' · ') || '–' : ''}</span>
+            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
+            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
+            <span class="act">
+              {#if saved}{#if st && st !== 'checking' && st.logged_in}<button type="button" class="small" onclick={() => check(saved.id)}>Check</button>{:else}<button type="button" class="small primary" onclick={() => signIn(saved.id)}>Sign in</button>{/if}{/if}
+              <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
+            </span>
+          </div>
+          {#if saved}{@render who(st)}{:else}<div class="who small muted">save first</div>{/if}
+          {#if saved && codexLogin[saved.id]}
+            <div class="who small codexlogin">Open <a href={codexLogin[saved.id].url} target="_blank" rel="noopener">{codexLogin[saved.id].url}</a> and enter the code <code class="code">{codexLogin[saved.id].code}</code> (it expires in 15 minutes), then press <button type="button" class="small" onclick={() => { delete codexLogin[saved.id]; check(saved.id) }}>Done</button></div>
+          {/if}
+        </div>
+      {/each}
+      <div class="row"><button type="button" class="small" onclick={addCodex}>+ Add Codex account</button><span class="muted small">Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.</span></div>
       <div class="fields">
         <AccountSelect bind:value={f.account} label="New work and crew" />
         <label class="field">Reviews
           <select bind:value={f.review_account}>
             <option value="">Same as new work</option>
             <option value="auto">Auto</option>
-            {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
+            {#each s.accounts as a}<option value={a.id}>{a.name}{a.agent === 'codex' ? ' (Codex)' : ''}</option>{/each}
           </select>
         </label>
       </div>
@@ -483,6 +516,14 @@
     display: flex;
     gap: 4px;
     justify-content: flex-end;
+  }
+  h3.sub {
+    margin-top: 18px;
+  }
+  .codexlogin .code {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
   }
   .who {
     padding: 2px 0 0 148px;

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::agent::Agent;
 use crate::app::{Kind, Out, Shared, Status, Workspace, git_branch, shorten};
 use crate::sched::{self, Schedule};
 use crate::{chat, term};
@@ -80,6 +81,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     } else {
         (s.model.clone(), s.permission_mode.clone())
     };
+    let settings_model = model.clone();
     if blank(&b.model) && !model.is_empty() {
         b.model = Some(model);
     }
@@ -96,6 +98,12 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         .unwrap_or_else(|| if b.oneshot { s.quick_account.clone() } else { s.account.clone() });
     // At its cap: new work starts where there is room.
     let account = app.account_for_new(&wanted, &[]);
+    let agent = app.agent_of(Some(&account));
+    // Settings' models are Claude's: a Codex chat uses Codex's own default,
+    // unless the caller named one.
+    if agent != Agent::Claude && b.model.as_deref().is_some_and(|m| !m.trim().is_empty() && m.trim() == settings_model.trim()) {
+        b.model = None;
+    }
     let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
         .with_context(|| format!("folder {}", b.cwd))?
         .display()
@@ -109,6 +117,9 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     }
     if kind == Kind::Terminal && !term::available() {
         bail!("terminal workspaces need tmux (macOS: brew install tmux)");
+    }
+    if kind == Kind::Terminal && agent != Agent::Claude {
+        bail!("terminal workspaces run Claude's own interface: pick a Claude account, or make it a chat to use {agent}");
     }
     let mode = b.permission_mode.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into());
     if !MODES.iter().any(|(m, _)| *m == mode) {
@@ -382,7 +393,8 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     if w.kind != Kind::Chat {
         bail!("only chats can change account; a terminal keeps the one it started with");
     }
-    let to = app.resolve_account(wanted.trim());
+    // Auto: the account with the most plan left of the chat's own agent.
+    let to = app.resolve_account_of(app.agent(&w), wanted.trim(), &app.needs(id));
     let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     if to == from {
         return Ok(());
@@ -391,11 +403,13 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         bail!("{} is busy; stop it or wait, then change the account", w.name);
     }
     // A long conversation is compacted on the old account first, so the new
-    // one starts from the summary; the move happens when that is done.
+    // one starts from the summary; the move happens when that is done. Not
+    // when it moves to another agent: that one starts from a brief.
     if w.moving_to.is_some() {
         bail!("{} is already switching account", w.name);
     }
-    if app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
+    let same_agent = app.agent_of(Some(&to)) == app.agent(&w);
+    if same_agent && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
         app.update(id, |x| x.moving_to = Some(to.clone()));
         if let Err(e) = chat::compact(app, &w, Some(to)) {
             app.update(id, |x| x.moving_to = None);
@@ -418,34 +432,70 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
 /// Below this, a conversation moves to another account as it is.
 const COMPACT_BEFORE_MOVE: u64 = 20_000;
 
-/// The move itself (see set_account): `to` is a resolved account id.
+/// The move itself (see set_account): `to` is a resolved account id. To an
+/// account of another agent (Claude ↔ Codex), or between Codex accounts
+/// (Codex keeps no conversation awak can copy), the chat goes on in a fresh
+/// conversation, told this chat's recent messages.
 pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let to = to.to_string();
     if app.procs.lock().unwrap().contains_key(id) {
         chat::stop(app, id);
     }
+    let (from_agent, to_agent) = (app.agent(&w), app.agent_of(Some(&to)));
+    let copyable = from_agent == Agent::Claude && to_agent == Agent::Claude;
     // Where Claude on the new account looks for it (fetch_session).
-    let file = w.session_id.as_deref().map(|sid| config_dir(app, &to).join("projects").join(project_slug(&w.cwd)).join(format!("{sid}.jsonl")));
-    let found = w.session_id.as_deref().is_some_and(|sid| fetch_session(app, &to, sid, &w.cwd).is_some()) || file.as_ref().is_some_and(|f| f.is_file());
+    let file = w.session_id.as_deref().filter(|_| copyable).map(|sid| config_dir(app, &to).join("projects").join(project_slug(&w.cwd)).join(format!("{sid}.jsonl")));
+    let found = copyable && (w.session_id.as_deref().is_some_and(|sid| fetch_session(app, &to, sid, &w.cwd).is_some()) || file.as_ref().is_some_and(|f| f.is_file()));
     // Only the conversation awak has: a copy older than the chat's last
     // reply here (one left from an earlier move, the newest on any
     // account) is not resumed. The chat goes on in a fresh conversation,
     // told what was said here.
     let stale = found && file.as_ref().is_some_and(|f| older_than_chat(app, id, f));
     let moved = found && !stale;
-    let brief = (!moved && w.session_id.is_some()).then(|| brief_of(app, id)).filter(|b| !b.is_empty());
+    // Another agent: the chat's messages so far, even if it never started
+    // (an agent switched right after a message failed).
+    let brief = (!moved && (w.session_id.is_some() || from_agent != to_agent)).then(|| brief_of(app, id)).filter(|b| !b.is_empty());
+    // To another agent, or another Codex account: the whole conversation
+    // carried over (transfer.rs); the brief only if that cannot be done.
+    // One left waiting from an earlier move is not this one's.
+    let _ = crate::transfer::take(app, id);
+    let carried = if !copyable && w.session_id.is_some() { Some(crate::transfer::carry(app, &w, &to, brief.as_deref().unwrap_or(""))) } else { None };
+    let (carried, carry_failed) = match carried {
+        Some(Ok(m)) => (Some(m), None),
+        Some(Err(e)) => {
+            tracing::info!("{}: conversation not carried over: {e:#}", w.name);
+            (None, Some(e.to_string()))
+        }
+        None => (None, None),
+    };
+    let brief = if carried.is_some() { None } else { brief };
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
+        // One agent's model names mean nothing to the other.
+        if from_agent != to_agent {
+            x.model = None;
+        }
         // The old account's limit or sign-in is not this one's.
         x.problem = None;
         if !moved {
-            x.session_id = None;
+            x.session_id = carried.as_ref().and_then(|m| m.session.clone());
             x.brief = brief.clone();
         }
     });
     let name = app.accounts().into_iter().find(|a| a.id == to).map(|a| a.name).unwrap_or(to);
-    let note = if moved || w.session_id.is_none() {
+    let failed = carry_failed.map(|e| format!(" The conversation could not be carried over ({}), so it is told this chat's recent messages instead.", shorten(&e, 160))).unwrap_or_default();
+    let note = if let Some(m) = &carried {
+        let what = if from_agent != to_agent { format!("Agent: {to_agent} ({name} account).") } else { format!("Account: {name}.") };
+        format!("{what} {}", m.note)
+    } else if from_agent != to_agent {
+        let told = if brief.is_some() && failed.is_empty() { ", told this chat's recent messages" } else { "" };
+        format!("Agent: {to_agent} ({name} account). It starts a new conversation{told}; {from_agent}'s conversation stays here to read.{failed}")
+    } else if !copyable && w.session_id.is_some() && !failed.is_empty() {
+        format!("Account: {name} (a new conversation).{failed}")
+    } else if !copyable && w.session_id.is_some() {
+        format!("Account: {name} (a new conversation: {to_agent}'s conversations do not move between accounts; it is told this chat's recent messages)")
+    } else if moved || w.session_id.is_none() {
         format!("Account: {name}")
     } else if stale {
         format!("Account: {name} (a new conversation: {name}'s copy of this one is older than this chat, so it is not resumed; the new one is told this chat's recent messages)")
@@ -468,8 +518,9 @@ pub fn with_brief(app: &Shared, w: &Workspace, text: &str) -> String {
     let Some(brief) = app.get(&w.id).and_then(|x| x.brief) else { return text.to_string() };
     app.update(&w.id, |x| x.brief = None);
     format!(
-        "(From awak: this chat moved to another Claude account and goes on in a new conversation. Here is what was said in it \
-so far, as awak has it; go on from this only, not from anything older you may remember.)\n\n{brief}\n\n---\n\n{text}"
+        "(From awak: this chat moved to another {} account and goes on in a new conversation. Here is what was said in it \
+so far, as awak has it; go on from this only, not from anything older you may remember.)\n\n{brief}\n\n---\n\n{text}",
+        app.agent(w)
     )
 }
 
@@ -540,7 +591,7 @@ pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<Str
     // The newest copy on any account: the conversation as it went on last
     // (one left on this account from an earlier move is older).
     let mut newest: Option<(std::time::SystemTime, String, std::path::PathBuf)> = None;
-    for a in app.accounts().into_iter().map(|a| a.id).filter(|a| a != to) {
+    for a in app.accounts_of(Agent::Claude).into_iter().map(|a| a.id).filter(|a| a != to) {
         let Ok(dirs) = std::fs::read_dir(config_dir(app, &a).join("projects")) else { continue };
         for d in dirs.flatten() {
             let src = d.path().join(&file);
@@ -601,6 +652,9 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
 /// interactive Claude, which Remote Control needs.
 pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    if app.agent(&w) != Agent::Claude {
+        bail!("Remote Control is Claude's: switch this chat's agent to Claude to continue on the phone");
+    }
     // At work: a turn cannot move between processes, so it is cut short here
     // and Claude is told to go on there (its conversation has everything so
     // far). Background sub-agents stop with it; Claude starts what it needs.
@@ -1449,7 +1503,10 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("pick another name than {}", a.name);
         }
         if a.config_dir.trim().is_empty() {
-            a.config_dir = format!("~/.claude-{}", a.id);
+            a.config_dir = match a.agent {
+                Agent::Claude => format!("~/.claude-{}", a.id),
+                Agent::Codex => format!("~/.codex-{}", a.id),
+            };
         }
         let dir = expand(a.config_dir.trim());
         // In the home folder, and nowhere odd: a settings change cannot
@@ -1460,6 +1517,9 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
         }
         if dir == expand("~/.claude") {
             bail!("~/.claude is the default account; give {} its own folder", a.name);
+        }
+        if a.agent == Agent::Claude && dir == expand("~/.codex") {
+            bail!("~/.codex is Codex's folder; give {} its own folder", a.name);
         }
         std::fs::create_dir_all(&dir).with_context(|| a.config_dir.clone())?;
         use std::os::unix::fs::PermissionsExt;
@@ -1489,6 +1549,9 @@ pub struct AccountStatus {
 pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
     if !app.accounts().iter().any(|a| a.id == id) {
         bail!("no such account");
+    }
+    if app.agent_of(Some(id)) == Agent::Codex {
+        return crate::codex::status(app, id).await;
     }
     let mut cmd = tokio::process::Command::new(&app.claude);
     cmd.args(["auth", "status", "--json"]).envs(app.account_env(Some(id))).env("PATH", &app.path).kill_on_drop(true);
@@ -1566,6 +1629,9 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
     if !app.accounts().iter().any(|a| a.id == id) {
         bail!("no such account");
     }
+    if app.agent_of(Some(id)) == Agent::Codex {
+        bail!("a Codex account signs in with a code (codex::login_start)");
+    }
     if !term::available() {
         bail!("it opens Claude's sign-in in a terminal, which needs tmux: install it (brew install tmux) and press Sign in again");
     }
@@ -1599,7 +1665,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (a, b) = (dir.join("cfg-a"), dir.join("cfg-b"));
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
-        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
         let cwd = "/work/shop";
         let (pa, pb) = (a.join("projects").join(project_slug(cwd)), b.join("projects").join(project_slug(cwd)));
@@ -1625,7 +1691,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (a, b) = (dir.join("cfg-a"), dir.join("cfg-b"));
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
-        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string() };
+        let acct = |id: &str, d: &std::path::Path| crate::app::Account { id: id.into(), name: id.into(), config_dir: d.display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("a", &a), acct("b", &b)], ..Default::default() });
         let cwd = dir.join("work");
         std::fs::create_dir_all(&cwd).unwrap();

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pluginColor, pluginsInOrder, api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
+  import { pluginColor, pluginsInOrder, api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, windowTags, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
   import Avatar from './Avatar.svelte'
   import Update from './Update.svelte'
 
@@ -394,11 +394,18 @@
         {#each s.accounts as a}
           {@const u = s.usages[a.id]?.five_hour}
           {@const wk = s.usages[a.id]?.seven_day}
+          {@const tags = windowTags(a.id)}
           <div class="acct-usage">
-            <div class="line"><span class="who">{a.name} · 5 h</span><span>{u ? `${pct(u)}%${resets(u) ? ' · ' + resets(u) : ''}` : '–'}</span></div>
-            <div class="bar"><i class={level(pct(u))} style="width: {pct(u) ?? 0}%"></i></div>
-            <div class="line small"><span>week</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
-            <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
+            {#if !u && wk && a.agent === 'codex'}
+              <!-- One long window only (Codex's Free plan). -->
+              <div class="line"><span class="who">{a.name} · {tags[1]}</span><span>{`${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}`}</span></div>
+              <div class="bar"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
+            {:else}
+              <div class="line"><span class="who">{a.name} · {tags[0]}</span><span>{u ? `${pct(u)}%${resets(u) ? ' · ' + resets(u) : ''}` : '–'}</span></div>
+              <div class="bar"><i class={level(pct(u))} style="width: {pct(u) ?? 0}%"></i></div>
+              <div class="line small"><span>{tags[1]}</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
+              <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
+            {/if}
           </div>
         {/each}
       </div>

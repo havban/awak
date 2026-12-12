@@ -572,7 +572,8 @@ struct Patch {
     name: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
-    /// Another Claude account: an id, "default" or "auto".
+    /// Another account: an id, "default" or "auto" (of the chat's agent).
+    /// One of another agent switches the chat to it (ops::set_account).
     account: Option<String>,
     /// Forget an "Always allow … here" rule.
     remove_rule: Option<String>,
@@ -587,7 +588,10 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
         ops::set_model(&web.app, &w.id, &m);
     }
     if let Some(a) = p.account {
-        ops::set_account(&web.app, &w.id, &a).map_err(bad)?;
+        // Carrying a conversation to another agent reads and writes files
+        // (and may ask Codex): not on the server's own threads.
+        let (app, id) = (web.app.clone(), w.id.clone());
+        tokio::task::spawn_blocking(move || ops::set_account(&app, &id, &a)).await.map_err(bad)?.map_err(bad)?;
     }
     if let Some(r) = p.remove_rule {
         ops::remove_rule(&web.app, &w.id, &r);
@@ -1523,6 +1527,18 @@ async fn account_status(State(web): State<Web>, Path(id): Path<String>) -> Res<J
 }
 
 async fn account_login(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    // Codex: a device code. The link and code go back to the page; the
+    // sign-in finishes in the background once the user enters it.
+    if web.app.agent_of(Some(&id)) == crate::agent::Agent::Codex {
+        let login = crate::codex::login_start(&web.app, &id).await.map_err(bad)?;
+        let (app, id) = (web.app.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = crate::codex::login_wait(&app, &id).await {
+                tracing::info!("codex sign-in for {id}: {e}");
+            }
+        });
+        return Ok(Json(json!({"codex": login})));
+    }
     let w = ops::account_login(&web.app, &id).await.map_err(bad)?;
     Ok(Json(serde_json::to_value(w).unwrap_or_default()))
 }

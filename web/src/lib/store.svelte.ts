@@ -354,11 +354,49 @@ export interface Account {
   id: string
   name: string
   config_dir: string
+  /** The agent it is a login of; absent: Claude. */
+  agent?: 'claude' | 'codex'
 }
 
 export interface Usage {
+  /** The short window (Claude's 5 hours) and the long one (its week). */
   five_hour: [number, number] | null
   seven_day: [number, number] | null
+  /** Their lengths in minutes when not 5 hours and a week (Codex's plans). */
+  short_mins?: number
+  long_mins?: number
+}
+
+/** The agent an account (an id, or none: the default) is a login of. */
+export function agentOf(account: string | null | undefined): 'claude' | 'codex' {
+  return s.accounts.find((a) => a.id === (account || 'default'))?.agent ?? 'claude'
+}
+
+/** A plan window, short, by its length: "5 h", "week", "30 days". */
+export function windowTag(mins: number): string {
+  if (mins === 10080) return 'week'
+  if (mins === 1440) return 'day'
+  if (mins >= 1440 && mins % 1440 === 0) return `${mins / 1440} days`
+  if (mins >= 60 && mins % 60 === 0) return `${mins / 60} h`
+  return `${mins} min`
+}
+
+/** An account as account menus show it: marked with its agent, with how
+ *  much of its plan is used ("Claude · Work · 12% of 5 h", "Codex · Free ·
+ *  25% of 30 days"). */
+export function accountLabel(a: Account): string {
+  const u = s.usages[a.id]
+  const [short, long] = windowTags(a.id)
+  const w = u?.five_hour ?? u?.seven_day
+  const pct = w ? (w[1] > 0 && w[1] * 1000 <= Date.now() ? 0 : Math.round(w[0] * 100)) : null
+  const agent = (a.agent ?? 'claude') === 'codex' ? 'Codex' : 'Claude'
+  return `${agent} · ${a.name}${pct === null ? '' : ` · ${pct}% of ${u?.five_hour ? short : long}`}`
+}
+
+/** An account's windows' tags: [short, long]. */
+export function windowTags(id: string): [string, string] {
+  const u = s.usages[id]
+  return [windowTag(u?.short_mins ?? 300), windowTag(u?.long_mins ?? 10080)]
 }
 
 /** A plugin (plugins.rs View): its state, what it contributes, its sidebar items and settings (secrets left out). */

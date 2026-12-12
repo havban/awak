@@ -866,7 +866,13 @@ impl Gui {
                     .spacing(2)
                     .into()
                 };
-                col = col.push(column![line(format!("{} · 5 h", a.name), &five, true), line("week".into(), &week, false)].spacing(3));
+                let (short, long) = u.map(|u| (u.short_tag(), u.long_tag())).unwrap_or_else(|| ("5 h".into(), "week".into()));
+                // A plan with one long window (Codex's Free plan): only that.
+                if u.is_some_and(|u| u.five_hour.is_none() && u.seven_day.is_some()) {
+                    col = col.push(line(format!("{} · {long}", a.name), &week, true));
+                } else {
+                    col = col.push(column![line(format!("{} · {short}", a.name), &five, true), line(long, &week, false)].spacing(3));
+                }
             }
             return container(col).padding([6, 12]).into();
         }
@@ -1091,13 +1097,16 @@ impl Gui {
             bar = bar.push(button(text(format!("‹ {}'s board", c.name)).size(13)).padding([4, 8]).style(btn("ghost")).on_press(Msg::OpenCrew(c.id.clone())));
         }
         let mut right = row![title].spacing(8).align_y(Alignment::Center);
+        let agent = self.app.agent(w);
+        // Busy or switching: it can not move now, so no menu (it would only
+        // answer with an error).
+        let busy = w.moving_to.is_some() || matches!(w.status, Status::Working | Status::Waiting);
+        // Every account of both agents: one of the other agent switches the
+        // chat to it (a new conversation, told the chat so far).
         if (w.kind == Kind::Chat || w.chat_view) && self.app.accounts().len() > 1 {
             let choices = self.account_choices(false);
             let current = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
             let selected = choices.iter().find(|c| c.0 == current).cloned();
-            // Busy or switching: it can not move now, so no menu (it would
-            // only answer with an error).
-            let busy = w.moving_to.is_some() || matches!(w.status, Status::Working | Status::Waiting);
             if busy {
                 let why = if w.moving_to.is_some() { "switching account" } else { "change it when the chat is idle" };
                 let label = selected.as_ref().map(|c| c.1.clone()).unwrap_or_default();
@@ -1119,7 +1128,8 @@ impl Gui {
         ));
         // The phone (Claude's Remote Control): to start it on a chat, or
         // where it stands (green: connected, orange: connecting, grey: off).
-        if w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) {
+        // Remote Control is Claude's own.
+        if w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) && agent == crate::agent::Agent::Claude {
             bar = bar.push(iced::widget::tooltip(
                 button(text("📱 Phone").size(12.5)).padding([4, 10]).style(btn("")).on_press(Msg::ToPhone),
                 container(text("Continue on phone: Remote Control in the Claude app. The chat stays here too.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
@@ -1338,7 +1348,13 @@ impl Gui {
         let recall = self.composer.text().trim().is_empty() && log.is_some_and(|l| !l.pending.is_empty());
         let editor = text_editor(&self.composer)
             .id(COMPOSER_ID)
-            .placeholder(if w.status == Status::Working { "Queue a message…" } else { "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)" })
+            .placeholder(if w.status == Status::Working {
+                "Queue a message…"
+            } else if self.app.agent(w) == crate::agent::Agent::Codex {
+                "Message Codex…  (Enter sends, Shift+Enter new line; paste or drop files to attach)"
+            } else {
+                "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)"
+            })
             .on_action(Msg::Composer)
             .height(Length::Shrink)
             .min_height(44)
@@ -1389,7 +1405,7 @@ impl Gui {
                 Some(l) if self.routine_open => self.routine_panel(w, l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
+            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
@@ -1486,6 +1502,40 @@ impl Gui {
             .spacing(3),
         )
         .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    /// A switch to the other agent, before it happens: what carries over
+    /// and what does not, then Switch or Cancel.
+    fn agent_switch_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let Some((_, account)) = self.agent_switch.as_ref().filter(|(id, _)| *id == w.id) else { return Column::new().into() };
+        let (from, to) = (self.app.agent(w), self.app.agent_of(Some(account)));
+        let name = self.app.account(Some(account)).map(|a| a.name).unwrap_or_default();
+        container(
+            column![
+                text(format!("⚠ Switch this chat from {from} to {to} ({name})?")).size(13.5).font(BOLD).color(ORANGE),
+                text(format!(
+                    "{to} goes on with this conversation: its messages, the commands and tools {from} ran and their output \
+(long output shortened) are carried over. What does not carry over: {from}'s own reasoning, images, and in a very long \
+chat the oldest part, which {to} gets as a short summary. Switching may take a moment."
+                ))
+                .size(12.5),
+                row![
+                    button(text(format!("Switch to {to}")).size(13)).padding([4, 12]).style(btn("primary")).on_press(Msg::AgentSwitch(true)),
+                    button(text("Cancel").size(13)).padding([4, 12]).style(btn("ghost")).on_press(Msg::AgentSwitch(false)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(6),
+        )
+        .padding([10, 16])
         .width(Length::Fill)
         .style(|_| container::Style {
             background: Some(PANEL2.into()),
@@ -2932,7 +2982,7 @@ impl Gui {
             .spacing(2),
         );
         let saved = self.app.settings().accounts;
-        for (i, a) in s.accounts.iter().enumerate() {
+        for (i, a) in s.accounts.iter().enumerate().filter(|(_, a)| a.agent == crate::agent::Agent::Claude) {
             let placeholder = format!("~/.claude-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
             let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
             let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
@@ -2957,6 +3007,68 @@ impl Gui {
             );
         }
         col = col.push(row![small("+ Add account", "", Msg::AccountAdd), muted("Sign in opens Claude in a terminal: follow it, open the link, paste the code back.").size(12)].spacing(10).align_y(Alignment::Center));
+        // Codex accounts: each its own CODEX_HOME; its plan's windows, whatever their length.
+        col = col.push(
+            column![
+                text("Codex accounts").font(BOLD).size(16),
+                muted("A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder (CODEX_HOME).").size(12.5),
+            ]
+            .spacing(2),
+        );
+        let codex_usage = |id: &str| -> Element<'_, Msg> {
+            let Some(u) = self.usages.get(id) else { return muted("–").size(13).width(USE).into() };
+            let (short, long) = self.app.used(id);
+            let color = if self.app.at_cap(id) { RED } else if short >= 0.8 || long >= 0.8 { ORANGE } else { FG };
+            let mut parts = vec![];
+            if u.five_hour.is_some() {
+                parts.push(format!("{:.0}% {}", short * 100.0, u.short_tag()));
+            }
+            if u.seven_day.is_some() {
+                parts.push(format!("{:.0}% {}", long * 100.0, u.long_tag()));
+            }
+            text(parts.join(" · ")).size(13).color(color).width(USE).into()
+        };
+        for (i, a) in s.accounts.iter().enumerate().filter(|(_, a)| a.agent == crate::agent::Agent::Codex) {
+            let placeholder = format!("~/.codex-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
+            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
+            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
+            if known {
+                actions = actions.push(if signed_in(&a.id) { small("Check", "", Msg::AccountCheck(a.id.clone())) } else { small("Sign in", "primary", Msg::AccountSignIn(a.id.clone())) });
+            }
+            actions = actions.push(small("✕", "ghost", Msg::AccountRemove(i)));
+            let mut item = column![
+                row![
+                    text_input("Name, e.g. Codex", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(NAME).style(input_style),
+                    text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
+                    if known { codex_usage(&a.id) } else { space().width(USE).into() },
+                    if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
+                    actions,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+            ]
+            .spacing(2);
+            // Signing in: the link to open and the code to enter there.
+            if let Some(l) = self.codex_login.get(&a.id) {
+                item = item.push(
+                    container(
+                        row![
+                            text("Open").size(13),
+                            button(text(l.url.clone()).size(13).color(PURPLE)).padding(0).style(btn("ghost")).on_press(Msg::OpenUrl(l.url.clone())),
+                            text("and enter the code").size(13),
+                            text(l.code.clone()).font(MONO).size(15).color(GREEN),
+                            muted("(15 min)").size(12),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(who),
+                );
+            }
+            col = col.push(item);
+        }
+        col = col.push(row![small("+ Add Codex account", "", Msg::CodexAccountAdd), muted("Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.").size(12)].spacing(10).align_y(Alignment::Center));
         let choices = self.account_choices(false);
         let pick = |cur: &str, f: fn(String) -> SettingsField| {
             let sel = choices.iter().find(|c| c.0 == cur).cloned();
@@ -3345,7 +3457,12 @@ impl Gui {
             for a in accts {
                 let pct = |x: &serde_json::Value| format!("{:.0}%", x.as_f64().unwrap_or(0.0) * 100.0);
                 let cap = a["cap"].as_f64().filter(|c| *c < 1.0).map(|c| format!(" (cap {:.0}%)", c * 100.0)).unwrap_or_default();
-                let windows = format!("5 h {}{cap} · week {}", pct(&a["five_hour"]), pct(&a["week"]));
+                let tag = |k: &str, d: &str| a[k].as_str().unwrap_or(d).to_string();
+                let windows = if a["has_short"] == false && a["agent"] == "codex" {
+                    format!("{} {}", tag("long", "week"), pct(&a["week"]))
+                } else {
+                    format!("{} {}{cap} · {} {}", tag("short", "5 h"), pct(&a["five_hour"]), tag("long", "week"), pct(&a["week"]))
+                };
                 col = col.push(line(a["name"].as_str().unwrap_or("").into(), windows, k(&a["tokens"]), usd(&a["usd"])));
             }
         }

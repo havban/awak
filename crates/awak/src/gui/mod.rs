@@ -97,8 +97,12 @@ pub enum Msg {
     JobAccount(Choice),
     /// The crew member's account (new jobs, their chat).
     CrewAccount(Choice),
-    /// Move the open chat to another Claude account.
+    /// Move the open chat to another account; one of the other agent
+    /// switches it there (fresh, with a brief of the chat).
     SetAccount(Choice),
+    /// A switch to the other agent's account, confirmed (or not) after its
+    /// warning: what does not carry over.
+    AgentSwitch(bool),
     /// Archive (hide) the open workspace, or bring one back.
     Archive(String, bool),
     /// Reviews section: the PR link box, open a review, take one off, show older ones.
@@ -242,6 +246,12 @@ pub enum Msg {
     KnowledgeRefresh,
     KnowledgeIndexes(Vec<crate::rag::Status>),
     AccountAdd,
+    /// A new Codex account (its own CODEX_HOME).
+    CodexAccountAdd,
+    /// A Codex sign-in started: the link and code to show, or why not.
+    CodexLogin(String, Result<crate::codex::Login, String>),
+    /// A Codex sign-in ended (finished in the browser, or ran out).
+    CodexLoginDone(String, Result<(), String>),
     AccountName(usize, String),
     /// An account's cap on its 5-hour window, in percent (empty: none).
     AccountCap(String, String),
@@ -762,6 +772,8 @@ pub struct Gui {
     pub usages: HashMap<String, crate::app::Usage>,
     /// Sign-in state per account; None while it is being checked.
     pub account_status: HashMap<String, Option<ops::AccountStatus>>,
+    /// Codex sign-ins waiting for the user: the link and the code, by account.
+    pub codex_login: HashMap<String, crate::codex::Login>,
     pub knowledge: KnowledgeForm,
     /// The Usage page's numbers (savings::report), read when it opens.
     pub usage_report: Option<serde_json::Value>,
@@ -831,6 +843,8 @@ pub struct Gui {
     /// The Skills page: what is on disk (read when it opens), the texts
     /// shown, and the skill waiting for a second click to be deleted.
     pub skills: Vec<crate::skills::Skill>,
+    /// A switch to another agent waiting for the user's OK: (chat, account).
+    pub agent_switch: Option<(String, String)>,
     /// Pull requests open beside the chat (their links), and the one shown
     /// (None: Outputs).
     pub pr_tabs: Vec<String>,
@@ -993,6 +1007,7 @@ impl Gui {
             usage,
             usages,
             account_status: HashMap::new(),
+            codex_login: HashMap::new(),
             knowledge: KnowledgeForm::default(),
             usage_report: None,
             usage_preset: "all",
@@ -1046,6 +1061,7 @@ impl Gui {
             skill_drafts: crate::skills::drafts(&app),
             whats_new_open: false,
             skills: vec![],
+            agent_switch: None,
             pr_tabs: vec![],
             pr_tab: None,
             pr_info: HashMap::new(),
@@ -1131,17 +1147,32 @@ impl Gui {
     /// Account choices for pick lists. With `inherit`, a first entry keeps
     /// the default from Settings.
     pub fn account_choices(&self, inherit: bool) -> Vec<Choice> {
+        self.account_choices_of(None, inherit)
+    }
+
+    /// The account choices, all or one agent's: with "Auto" (Claude's
+    /// accounts, or the chat's agent's) and how much of its plan each used.
+    pub fn account_choices_of(&self, agent: Option<crate::agent::Agent>, inherit: bool) -> Vec<Choice> {
         let mut v = vec![];
         if inherit {
             v.push(Choice(String::new(), "From Settings".into()));
         }
         v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
-        for a in self.app.accounts() {
+        // Claude's accounts, then Codex's.
+        let mut all: Vec<crate::app::Account> = self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)).collect();
+        all.sort_by_key(|a| a.agent != crate::agent::Agent::Claude);
+        for a in all {
             // As the sidebar shows it: a window past its reset is empty again.
             let cap = self.app.cap(&a.id);
             let cap = if cap < 1.0 { format!(" (cap {:.0}%)", cap * 100.0) } else { String::new() };
-            let used = self.usages.get(&a.id).and_then(|u| u.five_hour).map(|_| format!(" · {:.0}% of 5 h{cap}", self.app.used(&a.id).0 * 100.0)).unwrap_or_default();
-            v.push(Choice(a.id, format!("{}{used}", a.name)));
+            let (short, long) = self.app.used(&a.id);
+            let used = match self.usages.get(&a.id) {
+                Some(u) if u.five_hour.is_some() => format!(" · {:.0}% of {}{cap}", short * 100.0, u.short_tag()),
+                Some(u) if u.seven_day.is_some() => format!(" · {:.0}% of {}", long * 100.0, u.long_tag()),
+                _ => String::new(),
+            };
+            // Each marked with its agent: "Claude · Work", "Codex · Team".
+            v.push(Choice(a.id, format!("{} · {}{used}", a.agent, a.name)));
         }
         v
     }
@@ -1843,6 +1874,38 @@ impl Gui {
             }
             Msg::KnowledgeIndexes(ix) => self.knowledge.indexes = Some(ix),
             Msg::AccountAdd => self.settings.accounts.push(crate::app::Account::default()),
+            Msg::CodexAccountAdd => {
+                // The first one on Codex's own login (~/.codex), if no account has it.
+                let taken = self.settings.accounts.iter().any(|a| a.agent == crate::agent::Agent::Codex && ops::expand(a.config_dir.trim()) == ops::expand("~/.codex"));
+                let first = !self.settings.accounts.iter().any(|a| a.agent == crate::agent::Agent::Codex);
+                self.settings.accounts.push(crate::app::Account {
+                    name: if first { "Codex".into() } else { String::new() },
+                    config_dir: if first && !taken { "~/.codex".into() } else { String::new() },
+                    agent: crate::agent::Agent::Codex,
+                    ..Default::default()
+                });
+            }
+            Msg::CodexLogin(id, r) => match r {
+                Ok(l) => {
+                    self.codex_login.insert(id.clone(), l);
+                    let app = self.app.clone();
+                    return Task::perform(
+                        async move {
+                            let r = crate::codex::login_wait(&app, &id).await.map_err(|e| e.to_string());
+                            (id, r)
+                        },
+                        |(id, r)| Msg::CodexLoginDone(id, r),
+                    );
+                }
+                Err(e) => return Task::done(Msg::Toast(format!("Sign in: {e}"))),
+            },
+            Msg::CodexLoginDone(id, r) => {
+                self.codex_login.remove(&id);
+                if let Err(e) = r {
+                    return Task::batch([Task::done(Msg::Toast(format!("Codex sign-in: {e}"))), Task::done(Msg::AccountCheck(id))]);
+                }
+                return Task::done(Msg::AccountCheck(id));
+            }
             Msg::AccountCap(id, v) => {
                 let v: String = v.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
                 match v.parse::<u8>() {
@@ -1901,6 +1964,17 @@ impl Gui {
                     self.account_status.remove(&id);
                 }
             },
+            Msg::AccountSignIn(id) if self.app.agent_of(Some(&id)) == crate::agent::Agent::Codex => {
+                // A device code: the link and code show in Settings.
+                let app = self.app.clone();
+                return Task::perform(
+                    async move {
+                        let r = crate::codex::login_start(&app, &id).await.map_err(|e| e.to_string());
+                        (id, r)
+                    },
+                    |(id, r)| Msg::CodexLogin(id, r),
+                );
+            }
             Msg::AccountSignIn(id) => {
                 let app = self.app.clone();
                 // In awak's own terminal (tmux), else the system's Terminal;
@@ -2736,10 +2810,43 @@ impl Gui {
             // set ours again once the window is up.
             Msg::Opened => crate::icon::set_dock_icon(),
             Msg::SetAccount(c) => {
-                if let Some(id) = self.selected.clone()
-                    && let Err(e) = ops::set_account(&self.app, &id, &c.0) {
-                        return Task::done(Msg::Toast(e.to_string()));
-                    }
+                let Some(id) = self.selected.clone() else { return Task::none() };
+                // Another agent: a new conversation, so the user is told first.
+                let other = self.app.get(&id).is_some_and(|w| c.0 != crate::app::AUTO_ACCOUNT && self.app.agent_of(Some(&c.0)) != self.app.agent(&w));
+                if other {
+                    self.agent_switch = Some((id, c.0));
+                    return Task::none();
+                }
+                self.agent_switch = None;
+                // Between Codex accounts the conversation is carried over
+                // (it asks Codex): off the window's thread, as a switch.
+                if self.app.get(&id).is_some_and(|w| self.app.agent(&w) == crate::agent::Agent::Codex) {
+                    self.agent_switch = Some((id, c.0));
+                    return Task::done(Msg::AgentSwitch(true));
+                }
+                if let Err(e) = ops::set_account(&self.app, &id, &c.0) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::AgentSwitch(go) => {
+                if let Some((id, account)) = self.agent_switch.take()
+                    && go
+                {
+                    // Carrying the conversation over reads and writes the
+                    // agents' files (and may ask Codex): off the window's thread.
+                    let app = self.app.clone();
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || ops::set_account(&app, &id, &account).map_err(|e| e.to_string()))
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string()))
+                        },
+                        |r| match r {
+                            Ok(()) => Msg::Tick,
+                            Err(e) => Msg::Toast(e),
+                        },
+                    );
+                }
             }
             Msg::Archive(id, on) => {
                 ops::archive(&self.app, &id, on);
@@ -3465,7 +3572,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.to_path_buf(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now().timestamp();
         *app.usage.lock().unwrap() =
-            Some(crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) });
+            Some(crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)), ..Default::default() });
         // Loading marks everything stopped (no live processes); restore the
         // live-looking state for the pictures.
         for w in list {
@@ -4231,6 +4338,91 @@ mod tests {
         assert!(!view::own_review_chat(&ws("r", "review-shop#7"), &[]), "an orphaned review chat");
     }
 
+    /// Codex in the desktop app, as PNGs in $AWAK_CODEX_SNAPSHOTS (default
+    /// /tmp/awak-codex-snapshots): a Codex chat streaming its reply with an
+    /// approval card, its account menu open (both agents' accounts), and
+    /// Settings with Codex accounts.
+    #[test]
+    fn codex_snapshots() {
+        const ACCOUNT_MENU_X: f32 = 848.0;
+        use crate::agent::Agent;
+        let out = std::path::PathBuf::from(std::env::var("AWAK_CODEX_SNAPSHOTS").unwrap_or("/tmp/awak-codex-snapshots".into()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-codex-snapshot-data"));
+        let mut s = app.settings();
+        s.accounts = vec![
+            crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), agent: Agent::Claude },
+            crate::app::Account { id: "free".into(), name: "ChatGPT Free".into(), config_dir: "~/.codex".into(), agent: Agent::Codex },
+            crate::app::Account { id: "team".into(), name: "Team".into(), config_dir: "~/.codex-team".into(), agent: Agent::Codex },
+        ];
+        app.save_settings(s);
+        let now = chrono::Utc::now();
+        // The Free plan: one 30-day window, a quarter used.
+        let free = crate::app::Usage { seven_day: Some((0.25, now.timestamp() + 20 * 86_400)), long_mins: Some(43_200), ..Default::default() };
+        app.set_usage(Some("free"), free.clone());
+        let mut w: Workspace = serde_json::from_value(json!({"id": "cx1", "name": "hello-file", "cwd": "/home/dev/projects/shop", "kind": "chat",
+            "permission_mode": "default", "status": "waiting", "account": "free", "session_id": "th-1", "last_model": "gpt-test",
+            "context_tokens": 11_000, "created_at": now, "updated_at": now})).unwrap();
+        let ask = json!({"request_id": "codex-0", "tool_name": "Bash", "description": null,
+            "input": {"command": "printf 'hi' > hello.txt && cat hello.txt", "cwd": "/home/dev/projects/shop"}, "awak_rules": ["Bash:printf"]});
+        w.pending = vec![ask.clone()];
+        app.insert(w);
+        for e in [
+            json!({"type": "awak_init", "agent": "Codex", "model": "gpt-test", "cwd": "/home/dev/projects/shop", "permission_mode": "default"}),
+            json!({"type": "awak_user", "text": "Write hi into hello.txt, then show it."}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "I'll write the file and print it."}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "exec-1", "name": "Bash", "input": {"command": "printf 'hi' > hello.txt && cat hello.txt"}}]}}),
+            json!({"type": "awak_perm", "request": ask}),
+        ] {
+            app.record("cx1", e);
+        }
+        let (mut gui, _) = Gui::new(app.clone());
+        gui.usages.insert("free".into(), free);
+        let _ = gui.update(Msg::Select("cx1".into()));
+        assert_eq!(gui.app.agent(&gui.app.get("cx1").unwrap()), Agent::Codex);
+        // Its reply streaming in, while it waits on the card.
+        let _ = gui.update(Msg::Bus(Out::Delta { id: "cx1".into(), text: "Running it once you allow it: it writes hello.txt and prints".into() }));
+        shot(&gui, &out, "codex-chat-approval");
+        // Allowed: it writes on, idle again, and the Agent menu opens.
+        let _ = gui.update(Msg::Bus(Out::Delta { id: "cx1".into(), text: " hi.".into() }));
+        gui.app.update("cx1", |x| {
+            x.status = Status::Idle;
+            x.pending.clear();
+        });
+        gui.workspaces = gui.app.list();
+        shot(&gui, &out, "codex-chat-idle");
+        {
+            // The account menu, open: both agents' accounts.
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+            sim.point_at(iced::Point::new(ACCOUNT_MENU_X, 26.0));
+            sim.simulate(iced_test::simulator::click());
+            sim.snapshot(&gui.theme).unwrap().matches_image(out.join("codex-account-menu.png")).unwrap();
+        }
+        // Picking a Claude account in this Codex chat: a warning first, and
+        // nothing moves until Switch; Cancel leaves it as it was.
+        let _ = gui.update(Msg::Select("cx1".into()));
+        let _ = gui.update(Msg::SetAccount(Choice("work".into(), String::new())));
+        assert_eq!(gui.agent_switch.as_ref().map(|x| x.1.as_str()), Some("work"));
+        assert_eq!(gui.app.get("cx1").unwrap().account.as_deref(), Some("free"), "not switched yet");
+        shot(&gui, &out, "codex-switch-warning");
+        let _ = gui.update(Msg::AgentSwitch(false));
+        assert!(gui.agent_switch.is_none() && gui.app.get("cx1").unwrap().account.as_deref() == Some("free"));
+        // Settings: Codex accounts, one signed in, one showing its code.
+        gui.account_status.insert("free".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("ChatGPT free".into()) }));
+        gui.account_status.insert("team".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
+        gui.codex_login.insert("team".into(), crate::codex::Login { url: "https://auth.example.com/codex/device".into(), code: "ABCD-12345".into() });
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("accounts"));
+        shot_sized(&gui, &out, "codex-settings-accounts", 1000.0);
+        // The menu: Claude's accounts, then Codex's, each marked.
+        let choices = gui.account_choices(false);
+        assert_eq!(choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["auto", "default", "work", "free", "team"]);
+        assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
+        assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
+        assert_eq!(choices[4].1, "Codex · Team");
+    }
+
     /// A reply with a table: columns line up, long cells wrap in place.
     #[test]
     fn table_snapshot() {
@@ -4588,7 +4780,7 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         // Accounts, plan usage per account, speed and tokens.
         let mut s = gui.app.settings();
-        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into() }];
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), agent: Default::default() }];
         s.account = crate::app::AUTO_ACCOUNT.into();
         s.crew_worker_model = "sonnet".into();
         // Work keeps a buffer in each window: 90% of 5 hours, 70% of its week.
@@ -4597,8 +4789,8 @@ mod tests {
         gui.app.save_settings(s);
         let now = chrono::Utc::now().timestamp();
         for (id, u) in [
-            ("default", crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)) }),
-            ("work", crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)) }),
+            ("default", crate::app::Usage { five_hour: Some((0.12, now + 7200)), seven_day: Some((0.42, now + 300_000)), ..Default::default() }),
+            ("work", crate::app::Usage { five_hour: Some((0.71, now + 3600)), seven_day: Some((0.2, now + 300_000)), ..Default::default() }),
         ] {
             gui.app.set_usage(Some(id), u.clone());
             gui.usages.insert(id.into(), u);

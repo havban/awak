@@ -702,7 +702,7 @@ impl ChatLog {
             "awak_init" => {
                 self.stop_running();
                 let model = ev["model"].as_str().map(|m| format!(" · {m}")).unwrap_or_default();
-                self.items.push(Item::Sys { text: format!("Claude started{model}"), err: false });
+                self.items.push(Item::Sys { text: format!("{} started{model}", ev["agent"].as_str().unwrap_or("Claude")), err: false });
             }
             "awak_exit" => {
                 self.stop_running();

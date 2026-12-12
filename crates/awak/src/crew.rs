@@ -1584,7 +1584,7 @@ done
         // SAFETY: tests in this module that read LOG run after this point only.
         unsafe { std::env::set_var("LOG", &log) };
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), compacting_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { accounts: vec![acct("work"), acct("home")], compact_at_tokens: 150_000, ..Default::default() });
         let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), account: Some("work".into()), ..NewWs::default() }).await.unwrap();
         let mut bus = app.tx.subscribe();
@@ -1824,12 +1824,12 @@ esac
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
         let later = chrono::Utc::now().timestamp() + 3600;
-        app.set_usage(Some("default"), crate::app::Usage { five_hour: Some((0.9, later)), seven_day: None });
-        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None });
-        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.1, later)), seven_day: None });
+        app.set_usage(Some("default"), crate::app::Usage { five_hour: Some((0.9, later)), seven_day: None, ..Default::default() });
+        app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((0.6, later)), seven_day: None, ..Default::default() });
+        app.set_usage(Some("home"), crate::app::Usage { five_hour: Some((0.1, later)), seven_day: None, ..Default::default() });
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
         assert!(set_account(&app, &c.id, Some("nope".into())).is_err());
@@ -1861,7 +1861,7 @@ esac
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Akira".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
@@ -1889,7 +1889,7 @@ esac
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let claude = fake_claude(&dir);
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), claude, std::env::var("PATH").unwrap()).unwrap());
-        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string() };
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();

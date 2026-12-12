@@ -50,8 +50,8 @@ try {
     if (!st?.settings) await Bun.sleep(100)
   }
   if (!st?.settings) throw new Error(`awak serve did not answer on ${base}`)
-  // Settings worth seeing: a second account, the background browser, auto review.
-  await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }], background_browser: true })
+  // Settings worth seeing: a second account, a Codex one, the background browser, auto review.
+  await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }, { id: 'codex', name: 'Codex', config_dir: '~/.codex', agent: 'codex' }], background_browser: true })
   // A job request from Teams, waiting on the Replies page.
   // Two job requests from Teams, waiting on the Replies page (the desktop
   // check discards one, the phone check sees the other).
@@ -77,7 +77,7 @@ try {
     await page.goto(base + '/settings')
     await page.waitForSelector('h3', { timeout: 10000 })
     // One tab at a time: each shows its own section.
-    for (const [t, h] of [['Accounts', 'Claude accounts'], ['Speed and tokens', 'Speed and tokens'], ['Jira', 'Jira'], ['Slack and Teams', 'Slack and Teams']]) {
+    for (const [t, h] of [['Accounts', 'Codex accounts'], ['Speed and tokens', 'Speed and tokens'], ['Jira', 'Jira'], ['Slack and Teams', 'Slack and Teams']]) {
       await page.locator('.tabs .tab', { hasText: t }).click()
       const heads = await page.locator('h3').allInnerTexts()
       check(heads.includes(h) && !heads.includes('Sidebar'), `Settings (${name}): the ${t} tab`)
@@ -134,6 +134,28 @@ try {
       check(await page.locator('.sitem.hit', { hasText: '#1 failed' }).count() === 1, 'Search: the newest match outlined')
       await page.press('.searchbar input', 'Enter')
       check(await page.locator('.searchbar', { hasText: '1 of 2' }).count() === 1 && (await page.locator('.sitem.hit', { hasText: 'Build the shop' }).count()) === 1, 'Search: Enter goes to the one before')
+      // The account menu: both agents' accounts, Claude's first, Codex's
+      // marked. Picking the Codex one switches the chat to Codex; a Claude
+      // one brings it back.
+      const menu = page.locator('header select', { has: page.locator('option[value="codex"]') })
+      check((await menu.locator('option').allInnerTexts()).join() === 'Claude · Default,Claude · work,Codex · Codex', `Chat: the account menu lists both agents (${(await menu.locator('option').allInnerTexts()).join()})`)
+      await menu.selectOption('codex')
+      // Another agent: a warning first, nothing moves until Switch.
+      await page.waitForSelector('.agentwarn', { timeout: 5000 }).catch(() => {})
+      check(await page.locator('.agentwarn', { hasText: "What does not carry over: Claude's own reasoning" }).count() === 1 && !(await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id)?.account, 'Chat: switching to Codex warns first, and waits')
+      await page.locator('.agentwarn button', { hasText: 'Cancel' }).click()
+      check(await page.locator('.agentwarn').count() === 0, 'Chat: Cancel keeps the chat on Claude')
+      await menu.selectOption('codex')
+      await page.locator('.agentwarn button', { hasText: 'Switch to Codex' }).click()
+      await page.waitForSelector('header .sub >> text=(Codex)', { timeout: 5000 }).catch(() => {})
+      const cx = await api(token, 'POST', '/api/state', {})
+      check(cx.workspaces.find((x: any) => x.id === w.id)?.account === 'codex', 'Chat: on the Codex account, switched to Codex')
+      check(await page.locator('header .sub', { hasText: '(Codex)' }).count() === 1, 'Chat: the header says Codex')
+      await menu.selectOption('default')
+      await page.locator('.agentwarn button', { hasText: 'Switch to Claude' }).click()
+      let home: any = null
+      for (let i = 0; i < 30 && (home = (await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === w.id))?.account; i++) await Bun.sleep(100)
+      check(!home?.account, `Chat: back on Claude (${home?.account ?? 'default'})`)
       // A file the chat wrote opens from Outputs; one it did not write does not.
       writeFileSync(join(data, 'notes.txt'), 'hello')
       writeFileSync(join(data, 'logs', `${w.id}.jsonl`), [...ev, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Write', input: { file_path: join(data, 'notes.txt'), content: 'hello' } }] } }].map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')

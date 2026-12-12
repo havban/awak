@@ -289,7 +289,7 @@ mod tests {
         let data = old.join("awak-data");
         let app = std::sync::Arc::new(crate::app::App::load(data.clone(), "claude".into(), String::new()).unwrap());
         let mut s = app.settings();
-        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: old.join(".claude-work").display().to_string() }];
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: old.join(".claude-work").display().to_string(), agent: Default::default() }];
         app.save_settings(s);
         std::fs::write(data.join("workspaces.json"), format!("[{{\"cwd\": \"{}/projects/shop\"}}]", old.display())).unwrap();
         std::fs::create_dir_all(data.join("crew/rina")).unwrap();

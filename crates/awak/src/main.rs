@@ -9,11 +9,13 @@
 
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
+mod agent;
 mod app;
 mod avatar;
 mod backup;
 mod browser;
 mod chat;
+mod codex;
 mod concierge;
 mod complete;
 mod control;
@@ -49,6 +51,7 @@ mod sched;
 mod stats;
 mod term;
 mod trust;
+mod transfer;
 mod update;
 mod usage_db;
 mod uploads;
