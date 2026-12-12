@@ -42,6 +42,14 @@ one hits its usage limit, conversation and all. See
 [docs/multiple-accounts.md](docs/multiple-accounts.md) or
 [awak.sh/docs/accounts](https://awak.sh/docs/accounts/).
 
+**Claude Code and Codex.** A chat runs on Claude Code or on OpenAI's Codex,
+whichever account it is on: add Codex accounts (ChatGPT logins, each with its
+own `CODEX_HOME`) in Settings → Accounts, and pick one in a chat's account
+menu. Codex chats get the same approvals, awak's tools and instructions, usage
+and caps (any plan window, such as the Free plan's 30 days). Switching a chat
+between Claude and Codex carries the conversation over: its messages, and the
+commands and tools that ran with their output.
+
 One binary: `awak` opens the window; `awak install` adds it to
 Applications or the app menu; `awak <command>` talks to the running
 app through its control socket.

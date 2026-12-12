@@ -81,6 +81,21 @@ linked into every account's skills folder, so a chat keeps its skills when
 it moves to another account. Skills from plugins show which accounts have
 them.
 
+## Codex accounts
+
+A chat can also run on OpenAI's Codex: add a Codex account in **Settings →
+Accounts → Codex accounts** (a name and a folder such as `~/.codex-work`; awak
+runs Codex with that folder as `CODEX_HOME`). **Sign in** shows a link and a
+code: open the link, sign in with your ChatGPT account, enter the code.
+
+Every chat's account menu lists both agents' accounts, marked "Claude · …" and
+"Codex · …". Picking an account of the other agent switches the chat to that
+agent, after a warning: the conversation goes over, with its messages and the
+commands and tools that ran and their output. What does not: the agent's own
+reasoning, images, and in a very long chat the oldest part, which goes over as
+a short summary. Caps and switching at a limit work on Codex plans too, whatever
+their window (the Free plan's is 30 days). Auto picks among Claude accounts.
+
 ## Compared with switching by hand
 
 | | By hand (`/login`, swapping config folders) | awak |
