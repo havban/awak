@@ -134,31 +134,43 @@ pub struct EnvStatus {
     pub from_shell: bool,
 }
 
-/// The variables from a lookup (the process's, or the login shell's).
-pub fn env_from(get: impl Fn(&str) -> Option<String>) -> (Env, EnvStatus) {
-    let first = |names: &[&str]| names.iter().find_map(|n| get(n).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (n.to_string(), v)));
-    let token = first(&TOKEN_VARS);
-    let email = first(&EMAIL_VARS);
-    let url = first(&URL_VARS).map(|(n, v)| (n, norm_site(&v)));
+/// The variable for each part among the JIRA_* ones: the usual names
+/// first, else one whose name says what it is (JIRA_PAT, JIRA_CLOUD_EMAIL,
+/// JIRA_SITE, JIRA_HOST, ...), so whatever the user named them is found.
+fn pick<'a>(vars: &'a std::collections::BTreeMap<String, String>, exact: &[&str], words: &[&str], fits: impl Fn(&str) -> bool) -> Option<(&'a String, &'a String)> {
+    let set = |k: &&String, v: &&String| !v.trim().is_empty() && fits(v.trim()) && k.starts_with("JIRA_");
+    exact
+        .iter()
+        .find_map(|n| vars.get_key_value(*n).filter(|(k, v)| set(k, v)))
+        .or_else(|| vars.iter().find(|(k, v)| set(k, v) && words.iter().any(|w| k.contains(w))))
+}
+
+/// The variables from a lookup of JIRA_* names (the process's, then the
+/// login shell's).
+pub fn env_from(vars: &std::collections::BTreeMap<String, String>) -> (Env, EnvStatus) {
+    let token = pick(vars, &TOKEN_VARS, &["TOKEN", "PAT", "API_KEY", "APIKEY", "SECRET", "PASSWORD"], |_| true);
+    let email = pick(vars, &EMAIL_VARS, &["USER", "EMAIL", "LOGIN", "USERNAME"], |v| v.contains('@'));
+    let url = pick(vars, &URL_VARS, &["URL", "SITE", "HOST", "BASE", "DOMAIN", "SERVER", "INSTANCE"], |v| v.contains('.') && !v.contains(' '));
+    let url = url.map(|(n, v)| (n.clone(), norm_site(v)));
     let st = EnvStatus {
         token_set: token.is_some(),
-        token_var: token.as_ref().map(|t| t.0.clone()).unwrap_or_default(),
-        email_var: email.as_ref().map(|t| t.0.clone()).unwrap_or_default(),
-        email: email.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
+        token_var: token.map(|t| t.0.clone()).unwrap_or_default(),
+        email_var: email.map(|t| t.0.clone()).unwrap_or_default(),
+        email: email.map(|t| t.1.trim().to_string()).unwrap_or_default(),
         url_var: url.as_ref().map(|t| t.0.clone()).unwrap_or_default(),
         url: url.as_ref().map(|t| t.1.clone()).unwrap_or_default(),
         from_shell: false,
     };
-    (Env { token: token.map(|t| t.1), email: st.email.clone(), url: st.url.clone(), from_shell: false }, st)
+    (Env { token: token.map(|t| t.1.trim().to_string()), email: st.email.clone(), url: st.url.clone(), from_shell: false }, st)
 }
 
 static ENV: Mutex<Option<(Env, EnvStatus)>> = Mutex::new(None);
 
-/// The Jira variables: awak's own environment, else (an app started from
+/// The Jira variables: awak's own environment, and (an app started from
 /// the Dock or a launcher has no shell variables) the user's interactive
-/// login shell's, so ones exported in ~/.zshrc or ~/.bashrc count. Read
-/// once; `reload` reads them again. Blocks up to a few seconds the first
-/// time: call it off the UI thread.
+/// login shell's, so ones exported in ~/.zshrc or ~/.bashrc count; awak's
+/// own win. Read once (at start, see `fill_settings`); `reload` reads them
+/// again. Blocks up to a few seconds the first time: call it off the UI thread.
 pub fn env() -> (Env, EnvStatus) {
     if let Some(e) = ENV.lock().unwrap().clone() {
         return e;
@@ -171,28 +183,60 @@ pub fn env_cached() -> Option<(Env, EnvStatus)> {
     ENV.lock().unwrap().clone()
 }
 
-/// Reads the variables again (Settings → Jira → Test).
+/// Reads the variables again (at start, and Settings → Jira → Test).
 pub fn reload() -> (Env, EnvStatus) {
-    let mut e = env_from(|n| std::env::var(n).ok());
-    if e.0.token.is_none()
-        && let Some(vars) = shell_vars()
-    {
-        e = env_from(|n| vars.get(n).cloned());
-        e.0.from_shell = true;
-        e.1.from_shell = true;
-    }
+    let own: std::collections::BTreeMap<String, String> = std::env::vars().filter(|(k, _)| k.starts_with("JIRA_")).collect();
+    let shell = shell_vars().unwrap_or_default();
+    let mut all: std::collections::BTreeMap<String, String> = shell.into_iter().collect();
+    all.extend(own.clone());
+    let mut e = env_from(&all);
+    // From the shell: any part awak's own environment did not give.
+    let from_shell = [&e.1.token_var, &e.1.email_var, &e.1.url_var].iter().any(|n| !n.is_empty() && !own.contains_key(n.as_str()));
+    e.0.from_shell = from_shell;
+    e.1.from_shell = from_shell;
     *ENV.lock().unwrap() = Some(e.clone());
     e
 }
 
-/// The JIRA_* variables of the user's interactive login shell, printed
-/// between markers (a shell's greeting may print too); five seconds at most.
+/// The email from Settings when no variable gives one.
+fn with_settings(e: &mut Env, s: &crate::app::Settings) {
+    if e.email.is_empty() {
+        e.email = s.jira_user.trim().to_string();
+    }
+}
+
+/// At start: reads the variables, then fills Settings → Jira's site and
+/// email with what they give, where those are still empty (the token
+/// stays in the environment: it is never written).
+pub fn fill_settings(app: &Shared) {
+    let (e, _) = reload();
+    fill_from(app, &e);
+}
+
+fn fill_from(app: &Shared, e: &Env) {
+    let mut s = app.settings();
+    let mut changed = false;
+    if s.jira_site.trim().is_empty() && !e.url.is_empty() {
+        s.jira_site = e.url.clone();
+        changed = true;
+    }
+    if s.jira_user.trim().is_empty() && !e.email.is_empty() {
+        s.jira_user = e.email.clone();
+        changed = true;
+    }
+    if changed {
+        app.save_settings(s);
+    }
+}
+
+/// The JIRA_* variables of the user's interactive login shell, whatever
+/// their names, printed between markers (a shell's greeting may print
+/// too); five seconds at most.
 fn shell_vars() -> Option<std::collections::HashMap<String, String>> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let names: Vec<&str> = TOKEN_VARS.iter().chain(&EMAIL_VARS).chain(&URL_VARS).copied().collect();
-    let script = names.iter().map(|n| format!("printf '\\001%s=%s\\002' {n} \"${n}\";")).collect::<String>();
+    let script = "for n in $(env | sed -n 's/^\\(JIRA_[A-Za-z0-9_]*\\)=.*/\\1/p'); do printf '\\001%s=%s\\002' \"$n\" \"$(printenv \"$n\")\"; done";
     let mut child = std::process::Command::new(shell)
-        .args(["-ilc", &script])
+        .args(["-ilc", script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -220,9 +264,11 @@ fn parse_marked(out: &str) -> std::collections::HashMap<String, String> {
     out.split('\u{1}').skip(1).filter_map(|p| p.split('\u{2}').next()?.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect()
 }
 
-/// A site as "scheme://host[/path]", without a trailing slash.
+/// A site as "scheme://host[/path]", without a trailing slash (a bare
+/// host gets https://).
 pub fn norm_site(s: &str) -> String {
-    s.trim().trim_end_matches('/').to_string()
+    let s = s.trim().trim_end_matches('/');
+    if s.is_empty() || s.contains("://") { s.to_string() } else { format!("https://{s}") }
 }
 
 /// How awak signs in to a Jira site.
@@ -270,7 +316,8 @@ fn client() -> reqwest::Client {
 
 /// A ticket from its site, with the user's credentials (Settings → Jira).
 pub async fn ticket(app: &Shared, site: &str, key: &str) -> Result<Ticket, Fail> {
-    let (e, _) = tokio::task::spawn_blocking(env).await.map_err(|e| Fail::Other { message: e.to_string() })?;
+    let (mut e, _) = tokio::task::spawn_blocking(env).await.map_err(|e| Fail::Other { message: e.to_string() })?;
+    with_settings(&mut e, &app.settings());
     ticket_with(&e, &app.settings().jira_site, site, key).await
 }
 
@@ -325,7 +372,8 @@ async fn get(http: &reqwest::Client, auth: &Auth, url: &str) -> Result<Value, Fa
 /// Who the token signs in as (Settings → Jira → Test): "Dana Lee
 /// (dana@example.com)", or why not.
 pub async fn myself(app: &Shared) -> Result<String, String> {
-    let (e, _) = tokio::task::spawn_blocking(reload).await.map_err(|e| e.to_string())?;
+    let (mut e, _) = tokio::task::spawn_blocking(reload).await.map_err(|e| e.to_string())?;
+    with_settings(&mut e, &app.settings());
     myself_with(&e, &app.settings().jira_site).await
 }
 
@@ -670,12 +718,42 @@ mod tests {
         assert_eq!(auth_for("https://acme.atlassian.net", "d@x", None, "https://acme.atlassian.net"), Err(Fail::NoToken { site: "https://acme.atlassian.net".into() }));
     }
 
+    /// At start, Settings' empty site and email take the variables'; ones
+    /// the user set stay, and the token is never written.
+    #[test]
+    fn settings_filled_from_the_variables() {
+        let dir = crate::test_dir().join(format!("awak-jira-fill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let m: std::collections::BTreeMap<String, String> =
+            [("JIRA_SECRET_TOKEN", "s3cret"), ("JIRA_LOGIN", "dana@example.com"), ("JIRA_HOST", "acme.atlassian.net")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let (e, _) = env_from(&m);
+        fill_from(&app, &e);
+        let s = app.settings();
+        assert_eq!((s.jira_site.as_str(), s.jira_user.as_str()), ("https://acme.atlassian.net", "dana@example.com"));
+        assert!(!std::fs::read_to_string(dir.join("settings.json")).unwrap().contains("s3cret"), "the token is not written");
+        let mut s = app.settings();
+        s.jira_user = "lee@example.com".into();
+        app.save_settings(s);
+        fill_from(&app, &e);
+        assert_eq!(app.settings().jira_user, "lee@example.com", "the user's own value stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn credentials_from_the_environment() {
         let vars = |pairs: &[(&str, &str)]| {
-            let m: std::collections::HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            env_from(move |n| m.get(n).cloned())
+            let m: std::collections::BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            env_from(&m)
         };
+        // Named otherwise: found by what their names say.
+        let (e, st) = vars(&[("JIRA_PAT", "p1"), ("JIRA_CLOUD_EMAIL", "dana@example.com"), ("JIRA_SITE", "acme.atlassian.net"), ("JIRA_PROJECT", "PROJ")]);
+        assert_eq!((st.token_var.as_str(), st.email_var.as_str(), st.url_var.as_str()), ("JIRA_PAT", "JIRA_CLOUD_EMAIL", "JIRA_SITE"));
+        assert_eq!((e.token.as_deref(), e.url.as_str()), (Some("p1"), "https://acme.atlassian.net"), "a bare host gets https://");
+        let (_, st) = vars(&[("JIRA_USER_TOKEN", "t"), ("JIRA_HOST", "not a site")]);
+        assert_eq!((st.token_var.as_str(), st.email_var.as_str(), st.url_var.as_str()), ("JIRA_USER_TOKEN", "", ""), "a token is not an email; text is not a site");
+        assert_eq!(vars(&[("OTHER_TOKEN", "x")]).1.token_var, "", "only JIRA_ ones");
         // Nothing set.
         let (e, st) = vars(&[]);
         assert_eq!((e.token, st.token_set, st.url.as_str()), (None, false, ""));

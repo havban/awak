@@ -3292,7 +3292,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            note("Used when JIRA_URL is not set; empty: the Jira Cloud site a chat's links name."),
+            row![
+                muted("Email").size(13),
+                iced::widget::text_input("your Jira login email (Cloud)", &s.jira_user).on_input(|v| Msg::SetField(SettingsField::JiraUser(v))).size(14).padding([4, 8]).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            note("Filled in at start from your shell's JIRA_* variables when empty; used when no variable gives them. Empty site: the Jira Cloud site a chat's links name."),
             text("From the environment (awak stores no Jira secret)").size(13),
             column![
                 row![muted("JIRA_TOKEN").size(13).width(110), found("JIRA_TOKEN", &env.token_var, "set".into())].spacing(8),

@@ -404,6 +404,8 @@
       <h3>Reading tickets</h3>
       <p class="muted small">Ticket keys and Jira links in a chat open beside it, read with your own Jira credentials.</p>
       <div class="row"><span class="muted small">Site</span><input bind:value={f.jira_site} placeholder="JIRA_URL, else e.g. https://acme.atlassian.net" autocomplete="off" /></div>
+      <div class="row"><span class="muted small">Email</span><input bind:value={f.jira_user} placeholder="your Jira login email (Cloud)" autocomplete="off" /></div>
+      <p class="muted small">Filled in at start from your shell's JIRA_* variables when empty; used when no variable gives them.</p>
       <p class="muted small">Used when <code>JIRA_URL</code> is not set; empty: the Jira Cloud site a chat's links name.</p>
       <p class="small">From the environment (awak stores no Jira secret)</p>
       <dl class="jenv small">

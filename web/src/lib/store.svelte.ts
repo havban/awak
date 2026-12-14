@@ -155,6 +155,7 @@ export interface Settings {
   jira_for_jobs: boolean
   /** The Jira site tickets are read from when JIRA_URL is not set. */
   jira_site: string
+  jira_user: string
   review_log: boolean
   review_log_labels?: string
   review_log_time: string

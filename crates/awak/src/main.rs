@@ -635,6 +635,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(update::whats_new(app.clone()));
             rt.spawn(plugin_sync::run(app.clone()));
             rt.spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
+            rt.spawn_blocking({ let a = app.clone(); move || jira::fill_settings(&a) });
             rt.spawn(review::run(app.clone()));
             rt.spawn(pagewatch::run(app.clone()));
             rt.spawn(ext::serve(app.clone()));
@@ -700,6 +701,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(update::whats_new(app.clone()));
     tokio::spawn(plugin_sync::run(app.clone()));
     tokio::task::spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
+    tokio::task::spawn_blocking({ let a = app.clone(); move || jira::fill_settings(&a) });
     tokio::spawn(review::run(app.clone()));
     tokio::spawn(pagewatch::run(app.clone()));
     tokio::spawn(ext::serve(app.clone()));

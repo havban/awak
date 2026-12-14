@@ -420,8 +420,11 @@ pub struct Settings {
     /// The Jira site tickets are read from when JIRA_URL is not set
     /// ("https://acme.atlassian.net"); empty: the one a chat's links name
     /// (Atlassian Cloud only). The credentials are environment variables
-    /// (jira.rs), never settings.
+    /// (jira.rs), never settings. Filled in from them at start when empty.
     pub jira_site: String,
+    /// The Jira login email (Cloud), when no variable gives it; filled in
+    /// from the variables at start when empty.
+    pub jira_user: String,
     /// Log the day's code reviews in a Jira ticket (in `jira_project`).
     pub review_log: bool,
     /// When the daily review log runs on weekdays (HH:MM, local).
@@ -581,6 +584,7 @@ impl Default for Settings {
             jira_project: String::new(),
             jira_for_jobs: false,
             jira_site: String::new(),
+            jira_user: String::new(),
             review_log: false,
             review_log_time: "17:30".into(),
             review_log_labels: "awak-work-log".into(),
