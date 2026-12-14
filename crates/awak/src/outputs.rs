@@ -42,12 +42,14 @@ pub struct Outputs {
     /// Jira sites this chat used ("https://acme.atlassian.net"): bare ticket
     /// keys in its text ("PROJ-5670") become links to them.
     pub jira: Vec<String>,
+    /// The Jira site from Settings, used until the chat names one.
+    pub site: Option<String>,
 }
 
 const MAX: usize = 300;
 
 /// Words shaped like ticket keys that are not tickets.
-const NOT_TICKETS: [&str; 16] = ["UTF", "SHA", "ISO", "RFC", "AES", "PR", "HTTP", "TLS", "SSL", "MD", "CVE", "GPT", "ES", "COVID", "IPV", "X"];
+pub const NOT_TICKETS: [&str; 16] = ["UTF", "SHA", "ISO", "RFC", "AES", "PR", "HTTP", "TLS", "SSL", "MD", "CVE", "GPT", "ES", "COVID", "IPV", "X"];
 
 impl Outputs {
     /// The links in the user's message. Whoever mentioned a link first owns
@@ -94,24 +96,20 @@ impl Outputs {
         }
     }
 
+    /// The Jira site bare keys link to: the chat's first, else Settings'.
+    pub fn jira_site(&self) -> Option<&str> {
+        self.jira.first().or(self.site.as_ref()).map(String::as_str)
+    }
+
     /// Browse links for the bare ticket keys in text ("PROJ-5670"), on the
     /// chat's Jira site; none before one is known.
     fn ticket_links(&self, text: &str) -> Vec<String> {
-        let Some(base) = self.jira.first() else { return vec![] };
+        let Some(base) = self.jira_site() else { return vec![] };
         let mut out = vec![];
-        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '/')) {
-            // Part of a path or link (".../browse/PROJ-1") is not a bare key.
-            if word.contains('/') {
-                continue;
-            }
-            let Some((key, num)) = word.split_once('-') else { continue };
-            let key_ok = key.len() >= 2 && key.len() <= 10 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
-            let num_ok = !num.is_empty() && num.len() <= 7 && num.chars().all(|c| c.is_ascii_digit());
-            if key_ok && num_ok && !NOT_TICKETS.contains(&key) {
-                let url = format!("{base}/browse/{word}");
-                if !out.contains(&url) {
-                    out.push(url);
-                }
+        for (_, key) in ticket_keys(text) {
+            let url = format!("{base}/browse/{key}");
+            if !out.contains(&url) {
+                out.push(url);
             }
         }
         out
@@ -134,6 +132,76 @@ impl Outputs {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Whether a word is a ticket key ("PROJ-5670"): letters (digits after the
+/// first) up to 10, a dash, up to 7 digits; not a look-alike (UTF-8).
+pub fn is_key(word: &str) -> bool {
+    let Some((key, num)) = word.split_once('-') else { return false };
+    let key_ok = key.len() >= 2 && key.len() <= 10 && key.starts_with(|c: char| c.is_ascii_uppercase()) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let num_ok = !num.is_empty() && num.len() <= 7 && num.chars().all(|c| c.is_ascii_digit());
+    key_ok && num_ok && !NOT_TICKETS.contains(&key)
+}
+
+/// The ticket keys in text, where they are: bare words ("PROJ-5670"), not
+/// part of a path or link, not in `code`. A number right after a key, with
+/// as many digits, is shorthand for another in its project: "PROJ-5761 and
+/// 5774", "PROJ-1, 2 and 3" (but not "PROJ-5761 and 2 others").
+pub fn ticket_keys(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    // Links and `code`: no keys inside.
+    let mut skip: Vec<std::ops::Range<usize>> = vec![];
+    let mut from = 0;
+    while let Some(i) = text[from..].find("http").map(|i| i + from) {
+        let end = text[i..].find(char::is_whitespace).map_or(text.len(), |e| i + e);
+        if text[i..].starts_with("https://") || text[i..].starts_with("http://") {
+            skip.push(i..end);
+        }
+        from = end.max(i + 4);
+    }
+    let ticks: Vec<usize> = text.match_indices('`').map(|(i, _)| i).collect();
+    for pair in ticks.chunks(2) {
+        if let [a, b] = pair {
+            skip.push(*a..*b + 1);
+        }
+    }
+    let skipped = |r: &std::ops::Range<usize>| skip.iter().any(|s| s.start < r.end && r.start < s.end);
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '/' || c == '_';
+    let mut out: Vec<(std::ops::Range<usize>, String)> = vec![];
+    let mut i = 0;
+    let b = text.as_bytes();
+    while i < text.len() {
+        if !is_word(text[i..].chars().next().unwrap_or(' ')) {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        let end = text[i..].find(|c: char| !is_word(c)).map_or(text.len(), |e| i + e);
+        let word = &text[i..end];
+        if word.contains('/') || !is_key(word) || skipped(&(i..end)) {
+            i = end;
+            continue;
+        }
+        out.push((i..end, word.to_string()));
+        let (project, num) = word.split_once('-').unwrap_or_default();
+        // Shorthand: ", 5774", " and 5774", " & 5774", ", and 5774".
+        let mut at = end;
+        loop {
+            let rest = &text[at..];
+            let sep = [", and ", ", ", " and ", " & ", " or ", ", or "].iter().find(|s| rest.starts_with(**s));
+            let Some(sep) = sep else { break };
+            let n0 = at + sep.len();
+            let n1 = text[n0..].find(|c: char| !c.is_ascii_digit()).map_or(text.len(), |e| n0 + e);
+            let next = text[n1..].chars().next();
+            // Followed by a letter, a dash or a decimal point: not a key.
+            let clean = next.is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '%' || (c == '.' && b.get(n1 + 1).is_some_and(u8::is_ascii_digit))));
+            if n1 - n0 != num.len() || !clean || skipped(&(n0..n1)) {
+                break;
+            }
+            out.push((n0..n1, format!("{project}-{}", &text[n0..n1])));
+            at = n1;
+        }
+        i = at.max(end);
+    }
+    out
 }
 
 /// The tools that write files, and where their path is.
@@ -363,5 +431,31 @@ mod tests {
         assert_eq!(o.links[0].url, "https://acme.atlassian.net/browse/PROJ-5670");
         o.add_asked("open PROJ-5670 please");
         assert!(o.asked.is_empty(), "the chat made it: still the chat's");
+    }
+
+    /// Ticket keys and their shorthand; look-alikes, links and code left out.
+    #[test]
+    fn ticket_keys_in_text() {
+        let keys = |t: &str| ticket_keys(t).into_iter().map(|(_, k)| k).collect::<Vec<_>>();
+        assert_eq!(keys("Close PROJ-5761 and 5774 / Close PROJ-5514 now"), ["PROJ-5761", "PROJ-5774", "PROJ-5514"]);
+        assert_eq!(keys("PROJ-1, 2 and 3; OPS-10, 11, and 12."), ["PROJ-1", "PROJ-2", "PROJ-3", "OPS-10", "OPS-11", "OPS-12"]);
+        // Not shorthand: another length, a count, a decimal, a version.
+        assert_eq!(keys("PROJ-5761 and 2 others"), ["PROJ-5761"]);
+        assert_eq!(keys("PROJ-12 and 34.5, PROJ-12 and 34%"), ["PROJ-12", "PROJ-12"]);
+        assert_eq!(keys("PROJ-12 and 34-x"), ["PROJ-12"]);
+        // Look-alikes, paths, links, branches, code.
+        assert!(keys("UTF-8, SHA-256, PR-755, X-1, proj-12, A-1").is_empty());
+        assert!(keys("src/PROJ-12/x feature/PROJ-12-fix PROJ-12-fix foo_PROJ-1").is_empty());
+        assert!(keys("see https://acme.atlassian.net/browse/PROJ-7 and https://x.example.com/?k=PROJ-8").is_empty());
+        assert_eq!(keys("run `git log PROJ-9` for PROJ-10"), ["PROJ-10"]);
+        // Where: the shorthand's range is its number only.
+        let t = "Close PROJ-5761 and 5774";
+        assert_eq!(ticket_keys(t).iter().map(|(r, _)| &t[r.clone()]).collect::<Vec<_>>(), ["PROJ-5761", "5774"]);
+        // The site from Settings until the chat names one.
+        let mut o = Outputs { site: Some("https://tickets.example.com".into()), ..Outputs::default() };
+        o.add_text("PROJ-1 and 2");
+        assert_eq!(o.links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["https://tickets.example.com/browse/PROJ-2", "https://tickets.example.com/browse/PROJ-1"], "most recent first");
+        o.add_text("https://acme.atlassian.net/browse/PROJ-3");
+        assert_eq!(o.jira_site(), Some("https://acme.atlassian.net"));
     }
 }

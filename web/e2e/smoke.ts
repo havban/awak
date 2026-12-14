@@ -16,7 +16,10 @@ const bin = process.env.AWAK_BIN ?? resolve(import.meta.dir, '../../target/deplo
 const port = 20000 + Math.floor(Math.random() * 10000)
 // A short path: awak's socket lives in it (Unix sockets allow ~100 chars).
 const data = mkdtempSync(join(tmpdir(), 'awe-'))
-const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}` }
+// Jira credentials for another site (nothing is read from Jira here), and no
+// login shell to look in: the token must never reach the web app.
+const JIRA_SECRET = 'e2e-jira-s3cret-token'
+const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}`, JIRA_TOKEN: JIRA_SECRET, JIRA_USER: 'dana@example.com', JIRA_URL: 'http://127.0.0.1:1', SHELL: '/bin/false' }
 const base = `http://127.0.0.1:${port}`
 let failures = 0
 
@@ -187,6 +190,41 @@ try {
       check(Math.abs(w1 - Math.min(w0 + 200, most)) < 3, `Side panel: dragged wider (${Math.round(w0)} → ${Math.round(w1)})`)
       const prBad = await fetch(`${base}/api/pr`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/x' }) })
       check(prBad.status === 400, `PR: only GitHub pull request links (${prBad.status})`)
+      // Tickets and issues: a Jira key in a reply (on the site the chat
+      // named), "and 5774" shorthand, an issue link and the question card's
+      // tickets open beside the chat; not a key in code.
+      const q = { request_id: 'q9', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Close PROJ-5761 and 5774?', options: [{ label: 'Close both' }, { label: 'Retarget', description: 'Move PROJ-5520 instead' }] }] } }
+      const tev = [...ev, { type: 'awak_user', text: 'Sweep https://acme.atlassian.net/browse/PROJ-5500' }, { type: 'assistant', message: { content: [{ type: 'text', text: 'Done: PROJ-5761 and 5774 are merged; see https://github.com/acme/web/issues/77 and `PROJ-1`.' }] } }, { type: 'awak_perm', request: q }]
+      writeFileSync(join(data, 'logs', `${w.id}.jsonl`), tev.map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
+      await page.goto(`${base}/w/${w.id}`)
+      await page.waitForSelector('text=are merged', { timeout: 10000 })
+      const jira = 'https://acme.atlassian.net/browse/'
+      check(await page.locator(`.md a[href="${jira}PROJ-5761"]`).count() === 1 && (await page.locator(`.md a[href="${jira}PROJ-5774"]`).count()) === 1 && (await page.locator(`.md a[href="${jira}PROJ-1"]`).count()) === 0, 'Tickets: keys in a reply are links (shorthand too), not in code')
+      await page.locator(`.md a[href="${jira}PROJ-5761"]`).click()
+      await page.waitForSelector('.outputs.wide >> text=/JIRA_URL|Reading PROJ-5761/', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.outputs.wide .otab', { hasText: 'PROJ-5761' }).count() === 1 && page.context().pages().length === pages, 'Tickets: a key opens the ticket beside the chat')
+      check(await page.locator('.outputs.wide', { hasText: 'Your Jira token is for http://127.0.0.1:1 (JIRA_URL)' }).count() === 1 && (await page.locator('.outputs.wide button', { hasText: 'Jira settings' }).count()) === 1, 'Tickets: without credentials for its site, the panel says why and links to Settings')
+      await page.locator('.md a[href="https://github.com/acme/web/issues/77"]').click({ button: 'right' })
+      check(await page.locator('.prmenu', { hasText: 'Open web#77 in awak' }).count() === 1, 'Issues: right-click offers awak or the browser')
+      await page.locator('.prmenu button', { hasText: 'Open web#77 in awak' }).click()
+      check(await page.locator('.outputs.wide .otab', { hasText: 'web#77' }).count() === 1, 'Issues: an issue opens beside the chat')
+      check(await page.locator('.perm .tickets a').allInnerTexts().then((t) => t.join()) === 'PROJ-5761,PROJ-5774,PROJ-5520', 'Question card: its tickets as chips')
+      await page.locator('.perm .tickets a', { hasText: 'PROJ-5520' }).click()
+      check(await page.locator('.outputs.wide .otab', { hasText: 'PROJ-5520' }).count() === 1, 'Question card: a ticket chip opens it beside the chat')
+      const issueBad = await fetch(`${base}/api/issue`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://github.com/acme/web/pull/1' }) })
+      check(issueBad.status === 400, `Issues: only GitHub issue links (${issueBad.status})`)
+      // The Jira token: never in the web app's state, its settings or a page.
+      const js = await api(token, 'POST', '/api/state', {})
+      check(!JSON.stringify(js).includes(JIRA_SECRET) && js.jira?.token_set === true && js.jira?.email === 'dana@example.com', 'Jira: the token is set, and not in /api/state')
+      await page.goto(`${base}/w/${w.id}`)
+      await page.locator(`.md a[href="${jira}PROJ-5761"]`).click()
+      await page.locator('.outputs.wide button', { hasText: 'Jira settings' }).click()
+      await page.waitForSelector('h3 >> text=Reading tickets', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.tabs .tab.on', { hasText: 'Jira' }).count() === 1, 'Tickets: "Jira settings" opens Settings on its Jira tab')
+      check(await page.locator('.jenv', { hasText: 'set' }).count() === 1 && (await page.locator('.jenv', { hasText: 'dana@example.com' }).count()) === 1 && !(await page.content()).includes(JIRA_SECRET), 'Settings → Jira: which variables are set, never the token')
+      await page.locator('button.jtest').click()
+      await page.waitForSelector('text=/HTTP|reach|Jira/', { timeout: 15000 }).catch(() => {})
+      check(!(await page.content()).includes(JIRA_SECRET), 'Settings → Jira: Test shows no token')
       // Skills: a chat's draft waits on the Skills page; saved for the project, it is listed.
       writeFileSync(join(data, 'SKILL.md'), '---\nname: release-shop\ndescription: Releases the shop. Use when asked to release.\n---\n\n## Steps\n1. Tag it.\n')
       spawnSync(bin, ['skill', '--file', join(data, 'SKILL.md')], { env: { ...env, AWAK_WORKSPACE: w.id } })

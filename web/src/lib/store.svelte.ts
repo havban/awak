@@ -153,12 +153,14 @@ export interface Settings {
   account_week_caps?: Record<string, number> | null
   jira_project: string
   jira_for_jobs: boolean
+  /** The Jira site tickets are read from when JIRA_URL is not set. */
+  jira_site: string
   review_log: boolean
   review_log_labels?: string
   review_log_time: string
   review_thread_minutes: number
-  /** A click on a PR link opens it in the browser, not beside the chat. */
-  pr_links_in_browser: boolean
+  /** A click on a pull request, issue or ticket link opens it in the browser, not beside the chat. */
+  items_in_browser: boolean
   review_inbox: boolean
   review_inbox_minutes: number
   review_inbox_where: string
@@ -458,11 +460,16 @@ function savedView(): View {
   return { k: 'home' }
 }
 
+/** The Jira credentials found in the server's environment, without the token. */
+export interface JiraEnv { token_set: boolean; token_var: string; email_var: string; email: string; url_var: string; url: string; from_shell: boolean }
+
 export const s = $state({
   authed: false,
   checked: false,
   connected: false,
   home: '',
+  /** The Settings tab to open next (a ticket's "Jira settings"), then cleared. */
+  settingsTab: '',
   host: '',
   version: '',
   terminal: false,
@@ -487,6 +494,8 @@ export const s = $state({
   jobs: [] as Job[],
   settings: null as Settings | null,
   defaults: null as Settings | null,
+  /** Which JIRA_* variables the server has (never the token); null: not read yet. */
+  jira: null as JiraEnv | null,
   usage: null as Usage | null,
   accounts: [] as Account[],
   usages: {} as Record<string, Usage>,
@@ -634,6 +643,7 @@ export async function loadState() {
   s.jobs = st.jobs
   s.settings = st.settings
   s.defaults = st.defaults
+  s.jira = st.jira ?? null
   s.usage = st.usage
   s.accounts = st.accounts
   s.usages = st.usages ?? {}

@@ -123,3 +123,36 @@ this on or off for one job, and can name another project.
 
 From the command line and plugins, `job_add` takes `jira`: a project
 key, `""` for none, or nothing to follow the setting.
+
+## Tickets and issues beside the chat
+
+A Jira link, a bare ticket key or a GitHub issue link in a chat (a reply,
+Outputs, Claude's question and its options) opens in a tab of the side
+panel, next to Outputs, like a pull request. Keys become links once the
+Jira site is known: the one the chat's links name, else `JIRA_URL`, else
+Settings → Jira → Site. "PROJ-5761 and 5774" counts as two keys (a number
+right after a key, with as many digits); keys in code or inside a link do
+not count. Right-click offers awak or the browser; Settings → General can
+send every click to the browser.
+
+A ticket's tab shows its type, status, priority, people, labels, fix
+version, parent, sub-tasks and linked tickets (each opens in a tab of its
+own), the pull requests in its development panel, its description and its
+newest comments. An issue's tab shows its state, labels, people, the pull
+requests that mention it, its body and comments.
+
+Jira is read with your own credentials, from the environment awak runs in
+(nothing is stored by awak, nor shown in the web app or handed to agents):
+
+| Variable | What |
+|---|---|
+| `JIRA_TOKEN` | An API token (Jira Cloud) or a personal access token (Server/Data Center). `JIRA_API_TOKEN` works too. |
+| `JIRA_USER` | Your login email, for Jira Cloud (Basic auth, API v3). Not set: the token is a Server/Data Center PAT (Bearer, API v2). `JIRA_EMAIL` works too. |
+| `JIRA_URL` | The site, e.g. `https://acme.atlassian.net`. `JIRA_BASE_URL` works too. |
+
+Export them in `~/.zshrc` or `~/.bashrc`: awak started from the Dock or a
+launcher reads them from your login shell. The token goes only to
+`JIRA_URL` (else the site in Settings); with neither, only to an Atlassian
+Cloud site over https. Settings → Jira shows which variables were found
+(never the token) and **Test** says who they sign in as. GitHub issues use
+the same GitHub login as pull requests (`gh auth login`, or `GH_TOKEN`).

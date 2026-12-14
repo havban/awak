@@ -28,6 +28,8 @@ mod icon;
 mod install;
 mod follow;
 mod ipc;
+mod items;
+mod jira;
 mod leak;
 mod map;
 mod ops;

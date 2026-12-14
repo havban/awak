@@ -5,6 +5,7 @@ mod control;
 mod crew_view;
 mod log;
 mod plugin_view;
+mod item_view;
 mod pr_view;
 mod rich;
 mod view;
@@ -452,16 +453,29 @@ pub enum Msg {
     Pasted(Field, Option<String>),
     Focus(bool),
     Tick,
-    /// A link clicked in a chat or its Outputs: a pull request opens
-    /// beside the chat (unless set to the browser), anything else outside.
+    /// A link clicked in a chat or its Outputs: a pull request, issue or
+    /// ticket opens beside the chat (unless set to the browser), anything
+    /// else outside.
     LinkOpen(String),
-    /// A pull request beside the chat: shown, and read now if not yet.
-    PrShow(String),
+    /// A pull request, issue or ticket beside the chat: shown, and read now
+    /// if not yet.
+    ItemShow(String),
     PrInfo(String, Result<crate::prs::Pr, String>),
-    /// The side panel's tab: Outputs (None) or a pull request.
-    PrTab(Option<String>),
-    PrClose(String),
-    PrRefresh(String),
+    IssueInfo(String, Result<crate::items::Issue, String>),
+    TicketInfo(String, Result<crate::jira::Ticket, crate::jira::Fail>),
+    /// The side panel's tab: Outputs (None) or an item's link.
+    ItemTab(Option<String>),
+    ItemClose(String),
+    ItemRefresh(String),
+    /// An issue's or ticket's comments shown all (by its link).
+    AllComments(String),
+    /// Settings → Jira: the JIRA_* variables found (read off the UI
+    /// thread); Test.
+    JiraEnv(crate::jira::EnvStatus),
+    JiraTest,
+    JiraTested(Result<String, String>),
+    /// Settings, on its Jira tab (from a ticket without a token).
+    JiraSettings,
     PrFiles(String, Result<Vec<crate::prs::FileDiff>, String>),
     /// A file's diff folded or unfolded (key: PR key and path).
     PrFold(String),
@@ -707,7 +721,7 @@ pub enum SettingsField {
     TeamsExtensionDir(String),
     InboxRemoteControl(bool),
     ServeWeb(bool),
-    PrLinksInBrowser(bool),
+    ItemsInBrowser(bool),
     ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
@@ -717,6 +731,7 @@ pub enum SettingsField {
     KeepFree(bool),
     AutoSwitch(bool),
     JiraProject(String),
+    JiraSite(String),
     JiraForJobs(bool),
     ReviewLog(bool),
     ReviewLogTime(String),
@@ -877,13 +892,21 @@ pub struct Gui {
     win_w: f32,
     /// A switch to another agent waiting for the user's OK: (chat, account).
     pub agent_switch: Option<(String, String)>,
-    /// Pull requests open beside the chat (their links), and the one shown
-    /// (None: Outputs).
-    pub pr_tabs: Vec<String>,
-    pub pr_tab: Option<String>,
-    /// Each pull request's details, by link.
+    /// Pull requests, issues and tickets open beside the chat (their
+    /// links), and the one shown (None: Outputs).
+    pub item_tabs: Vec<String>,
+    pub item_tab: Option<String>,
+    /// Each pull request's, issue's and ticket's details, by link.
     pub pr_info: HashMap<String, Result<crate::prs::Pr, String>>,
-    /// The PR link under the pointer in a reply (for its right-click menu).
+    pub issue_info: HashMap<String, Result<crate::items::Issue, String>>,
+    pub ticket_info: HashMap<String, Result<crate::jira::Ticket, crate::jira::Fail>>,
+    /// Issues and tickets with all their comments shown (by link).
+    pub all_comments: std::collections::HashSet<String>,
+    /// Settings → Jira: the JIRA_* variables found (None: not read yet);
+    /// what Test said.
+    pub jira_env: Option<crate::jira::EnvStatus>,
+    pub jira_test: Option<Result<String, String>>,
+    /// The link under the pointer in a reply (for its right-click menu).
     pub hover_url: Option<String>,
     /// Each PR's files, by `repo#number@head`: read once per head commit.
     pub pr_files: HashMap<String, Result<Vec<crate::prs::FileDiff>, String>>,
@@ -1098,9 +1121,14 @@ impl Gui {
             panel_drag: None,
             win_w: 1280.0,
             agent_switch: None,
-            pr_tabs: vec![],
-            pr_tab: None,
+            item_tabs: vec![],
+            item_tab: None,
             pr_info: HashMap::new(),
+            issue_info: HashMap::new(),
+            ticket_info: HashMap::new(),
+            all_comments: Default::default(),
+            jira_env: crate::jira::env_cached().map(|e| e.1),
+            jira_test: None,
             hover_url: None,
             pr_files: HashMap::new(),
             pr_toggled: Default::default(),
@@ -1154,7 +1182,9 @@ impl Gui {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
         };
-        (g, Task::batch([task, Task::done(Msg::CheckUpdate)]))
+        // The JIRA_* variables: maybe from the login shell, so off this thread.
+        let jira = Task::perform(async { tokio::task::spawn_blocking(crate::jira::env).await.map(|e| e.1).unwrap_or_default() }, Msg::JiraEnv);
+        (g, Task::batch([task, Task::done(Msg::CheckUpdate), jira]))
     }
 
     fn title(&self) -> String {
@@ -1286,8 +1316,8 @@ impl Gui {
         self.toasts.retain(|t| !(t.sticky && t.ws.as_deref() == Some(id.as_str())));
         if self.selected.as_deref() != Some(id.as_str()) {
             // Another chat: its own pull requests, not this one's.
-            self.pr_tabs.clear();
-            self.pr_tab = None;
+            self.item_tabs.clear();
+            self.item_tab = None;
         }
         self.page = Page::Workspace;
         self.title_edit = false;
@@ -1305,7 +1335,7 @@ impl Gui {
         match w.kind {
             // Opened: at its end, with the message box focused to type at once.
             Kind::Chat => {
-                let log = ChatLog::from_events(&self.app.events(&id, 600));
+                let log = ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site());
                 self.prompts = self.app.prompts(&id);
                 self.logs.insert(id, log);
                 self.follow = true;
@@ -1314,7 +1344,7 @@ impl Gui {
             Kind::Terminal => {
                 // Remote Control with the chat view: its log too.
                 if w.chat_view {
-                    self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
+                    self.logs.insert(id.clone(), ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site()));
                     self.prompts = self.app.prompts(&id);
                     self.follow = true;
                     // Its terminal widget only while the terminal is shown:
@@ -1488,7 +1518,7 @@ impl Gui {
             }
             Out::Reload { id } => {
                 if self.logs.contains_key(&id) {
-                    self.logs.insert(id.clone(), ChatLog::from_events(&self.app.events(&id, 600)));
+                    self.logs.insert(id.clone(), ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site()));
                 }
             }
             Out::Usage { usage } => self.usage = Some(usage),
@@ -1510,6 +1540,16 @@ impl Gui {
             Out::Done { .. } => {}
         }
         Task::none()
+    }
+
+    /// The Jira site from the environment (JIRA_URL), else Settings', if any.
+    fn settings_jira_site(&self) -> Option<String> {
+        let url = self.jira_env.as_ref().map(|e| e.url.clone()).unwrap_or_default();
+        Some(if url.is_empty() { crate::jira::norm_site(&self.app.settings().jira_site) } else { url }).filter(|s| !s.is_empty())
+    }
+
+    fn current_log(&self) -> Option<&ChatLog> {
+        self.logs.get(self.selected.as_ref()?)
     }
 
     fn current_log_mut(&mut self) -> Option<&mut ChatLog> {
@@ -2044,6 +2084,7 @@ impl Gui {
                     SettingsField::KeepFree(on) => s.keep_free = on,
                     SettingsField::AutoSwitch(on) => s.auto_switch_account = on,
                     SettingsField::JiraProject(v) => s.jira_project = v.trim().to_uppercase(),
+                    SettingsField::JiraSite(v) => s.jira_site = v,
                     SettingsField::JiraForJobs(on) => s.jira_for_jobs = on,
                     SettingsField::ReviewLog(on) => s.review_log = on,
                     SettingsField::ReviewLogTime(v) => s.review_log_time = v,
@@ -2054,7 +2095,7 @@ impl Gui {
                     SettingsField::TeamsExtensionDir(v) => s.teams_extension_dir = Some(v),
                     SettingsField::InboxRemoteControl(on) => s.inbox_remote_control = on,
                     SettingsField::ServeWeb(on) => s.serve_web = on,
-                    SettingsField::PrLinksInBrowser(on) => s.pr_links_in_browser = on,
+                    SettingsField::ItemsInBrowser(on) => s.items_in_browser = on,
                     SettingsField::ServeBind(b) => s.serve_bind = b,
                     SettingsField::BackupHours(v) => {
                         if let Ok(n) = v.trim().parse() {
@@ -2283,7 +2324,7 @@ impl Gui {
                     Some(i) => Some(i),
                     None => {
                         // Older than what is loaded: load back to it.
-                        let log = ChatLog::from_events(&self.app.events_from(&id, seq, 20));
+                        let log = ChatLog::from_events_on(&self.app.events_from(&id, seq, 20), self.settings_jira_site());
                         let at = find(&log);
                         self.logs.insert(id, log);
                         self.follow = false;
@@ -2429,7 +2470,7 @@ impl Gui {
             Msg::SearchOpen => {
                 // The whole chat, not only what is loaded.
                 if let Some(id) = self.selected.clone() {
-                    let all = ChatLog::from_events(&self.app.events(&id, usize::MAX));
+                    let all = ChatLog::from_events_on(&self.app.events(&id, usize::MAX), self.settings_jira_site());
                     if all.items.len() > self.logs.get(&id).map_or(0, |l| l.items.len()) {
                         self.logs.insert(id, all);
                     }
@@ -3177,12 +3218,12 @@ impl Gui {
                 self.job_menu = j;
             }
             Msg::Pointer(p) => self.pointer = p,
-            Msg::PanelGrab => self.panel_drag = Some((None, if self.pr_tab.is_some() { self.pr_w } else { self.panel_w })),
+            Msg::PanelGrab => self.panel_drag = Some((None, if self.item_tab.is_some() { self.pr_w } else { self.panel_w })),
             Msg::PanelMove(x) => {
                 if let Some((start, w0)) = self.panel_drag.as_mut() {
                     let x0 = *start.get_or_insert(x);
                     let w = panel_width(*w0 + (x0 - x), *w0, self.win_w);
-                    if self.pr_tab.is_some() { self.pr_w = w } else { self.panel_w = w }
+                    if self.item_tab.is_some() { self.pr_w = w } else { self.panel_w = w }
                 }
             }
             Msg::PanelDrop => {
@@ -3295,19 +3336,50 @@ impl Gui {
             }
             Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
             Msg::LinkOpen(url) => return self.open_link(url),
-            Msg::PrShow(url) => {
-                let Some((repo, n)) = crate::review::parse_pr(&url) else { return Task::none() };
-                let url = format!("https://github.com/{repo}/pull/{n}");
-                if !self.pr_tabs.contains(&url) {
-                    self.pr_tabs.push(url.clone());
+            Msg::ItemShow(url) => {
+                let Some(item) = crate::items::Item::parse(&url, &self.jira_sites()) else { return Task::none() };
+                let url = item.url();
+                if !self.item_tabs.contains(&url) {
+                    self.item_tabs.push(url.clone());
                 }
-                self.pr_tab = Some(url.clone());
+                self.item_tab = Some(url.clone());
                 self.outputs_open = true;
                 self.prompts_open = false;
                 self.routine_open = false;
-                if !matches!(self.pr_info.get(&url), Some(Ok(_))) {
-                    return self.pr_read(url);
+                let read = match item {
+                    crate::items::Item::Pr { .. } => !matches!(self.pr_info.get(&url), Some(Ok(_))),
+                    crate::items::Item::Issue { .. } => !matches!(self.issue_info.get(&url), Some(Ok(_))),
+                    crate::items::Item::Ticket { .. } => !matches!(self.ticket_info.get(&url), Some(Ok(_))),
+                };
+                if read {
+                    return self.item_read(url);
                 }
+            }
+            Msg::IssueInfo(url, r) => {
+                self.issue_info.insert(url, r);
+            }
+            Msg::TicketInfo(url, r) => {
+                self.ticket_info.insert(url, r);
+            }
+            Msg::AllComments(url) => {
+                self.all_comments.insert(url);
+            }
+            Msg::JiraEnv(st) => self.jira_env = Some(st),
+            Msg::JiraTest => {
+                self.jira_test = Some(Ok("Testing…".into()));
+                let app = self.app.clone();
+                return Task::perform(async move { crate::jira::myself(&app).await }, Msg::JiraTested);
+            }
+            Msg::JiraTested(r) => {
+                self.jira_test = Some(r);
+                self.jira_env = crate::jira::env_cached().map(|e| e.1);
+                // Tickets that could not be read: read again when shown.
+                self.ticket_info.retain(|_, r| r.is_ok());
+            }
+            Msg::JiraSettings => {
+                let t = self.update(Msg::ShowSettings);
+                self.settings_tab = "jira";
+                return t;
             }
             Msg::PrInfo(url, r) => {
                 let files = match &r {
@@ -3322,14 +3394,17 @@ impl Gui {
                     return Task::perform(async move { crate::prs::files(&app, &p.repo, p.number).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrFiles(key.clone(), r));
                 }
             }
-            Msg::PrTab(t) => self.pr_tab = t,
-            Msg::PrClose(url) => {
-                self.pr_tabs.retain(|u| *u != url);
-                if self.pr_tab.as_deref() == Some(url.as_str()) {
-                    self.pr_tab = self.pr_tabs.last().cloned();
+            Msg::ItemTab(t) => self.item_tab = t,
+            Msg::ItemClose(url) => {
+                self.item_tabs.retain(|u| *u != url);
+                if self.item_tab.as_deref() == Some(url.as_str()) {
+                    self.item_tab = self.item_tabs.last().cloned();
                 }
             }
-            Msg::PrRefresh(url) => return self.pr_read(url),
+            Msg::ItemRefresh(url) => {
+                self.all_comments.remove(&url);
+                return self.item_read(url);
+            }
             Msg::PrFiles(key, r) => {
                 self.pr_files.insert(key, r);
             }
@@ -3345,20 +3420,46 @@ impl Gui {
         Task::none()
     }
 
-    /// A pull request's details read (again), then its files at that head.
-    fn pr_read(&mut self, url: String) -> Task<Msg> {
-        let Some((repo, n)) = crate::review::parse_pr(&url) else { return Task::none() };
-        self.pr_info.remove(&url);
+    /// An item read (again): a pull request (then its files at that
+    /// head), an issue, a ticket.
+    fn item_read(&mut self, url: String) -> Task<Msg> {
+        use crate::items::Item;
         let app = self.app.clone();
-        Task::perform(async move { crate::prs::pr(&app, &repo, n).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrInfo(url.clone(), r))
+        match Item::parse(&url, &self.jira_sites()) {
+            Some(Item::Pr { repo, number }) => {
+                self.pr_info.remove(&url);
+                Task::perform(async move { crate::prs::pr(&app, &repo, number).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrInfo(url.clone(), r))
+            }
+            Some(Item::Issue { repo, number }) => {
+                self.issue_info.remove(&url);
+                Task::perform(async move { crate::items::issue(&app, &repo, number).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::IssueInfo(url.clone(), r))
+            }
+            Some(Item::Ticket { site, key }) => {
+                self.ticket_info.remove(&url);
+                Task::perform(async move { crate::jira::ticket(&app, &site, &key).await }, move |r| Msg::TicketInfo(url.clone(), r))
+            }
+            None => Task::none(),
+        }
     }
 
-    /// A pull request link opens beside the chat (Settings: or in the
-    /// browser); any other link outside awak.
+    /// The Jira sites links may be on: the chat's, and the one in Settings.
+    pub(crate) fn jira_sites(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.current_log().map(|l| l.outputs.jira.clone()).unwrap_or_default();
+        out.extend(self.settings_jira_site());
+        out
+    }
+
+    /// The site bare ticket keys link to: the chat's, else Settings'.
+    pub(crate) fn jira_site(&self) -> Option<String> {
+        self.jira_sites().into_iter().next()
+    }
+
+    /// A pull request, issue or ticket link opens beside the chat
+    /// (Settings: or in the browser); any other link outside awak.
     fn open_link(&mut self, url: String) -> Task<Msg> {
-        let pr = url.starts_with("https://github.com/") && crate::review::parse_pr(&url).is_some();
-        if pr && !self.app.settings().pr_links_in_browser && self.page == Page::Workspace {
-            return self.update(Msg::PrShow(url));
+        let item = crate::items::Item::parse(&url, &self.jira_sites()).is_some();
+        if item && !self.app.settings().items_in_browser && self.page == Page::Workspace {
+            return self.update(Msg::ItemShow(url));
         }
         let _ = open::that_detached(url);
         Task::none()
@@ -4526,7 +4627,7 @@ mod tests {
         gui.pr_info.insert(url.into(), Ok(pr));
         // A click on the link: beside the chat, nothing fetched (it is known).
         let _ = gui.update(Msg::LinkOpen(url.into()));
-        assert!(gui.outputs_open && gui.pr_tab.as_deref() == Some(url) && gui.pr_tabs.len() == 1);
+        assert!(gui.outputs_open && gui.item_tab.as_deref() == Some(url) && gui.item_tabs.len() == 1);
         shot(&gui, &out, "pr-beside-the-chat");
         // Its edge dragged 300 to the left: 300 wider, kept within the window.
         gui.win_w = 2000.0;
@@ -4549,25 +4650,25 @@ mod tests {
         shot(&gui, &out, "pr-panel-wider");
         gui.pr_w = w0;
         // Back to Outputs, then right-click the reply: awak or the browser.
-        let _ = gui.update(Msg::PrTab(None));
+        let _ = gui.update(Msg::ItemTab(None));
         gui.hover_url = Some(url.into());
         let i = gui.logs["a1"].items.len() - 1;
         let _ = gui.update(Msg::Menu(i));
         shot(&gui, &out, "pr-right-click");
         let _ = gui.update(Msg::Menu(i));
         // Closing its tab goes back to Outputs; another chat has none.
-        let _ = gui.update(Msg::PrShow(url.into()));
-        let _ = gui.update(Msg::PrClose(url.into()));
-        assert!(gui.pr_tab.is_none() && gui.pr_tabs.is_empty());
-        let _ = gui.update(Msg::PrShow(url.into()));
+        let _ = gui.update(Msg::ItemShow(url.into()));
+        let _ = gui.update(Msg::ItemClose(url.into()));
+        assert!(gui.item_tab.is_none() && gui.item_tabs.is_empty());
+        let _ = gui.update(Msg::ItemShow(url.into()));
         let _ = gui.update(Msg::Select("b2".into()));
-        assert!(gui.pr_tabs.is_empty(), "the next chat starts without this one's PRs");
+        assert!(gui.item_tabs.is_empty(), "the next chat starts without this one's PRs");
         // Set to the browser: a click does not open it beside the chat.
         let mut s = app.settings();
-        s.pr_links_in_browser = true;
+        s.items_in_browser = true;
         app.save_settings(s);
         let _ = gui.update(Msg::Select("a1".into()));
-        assert!(gui.app.settings().pr_links_in_browser);
+        assert!(gui.app.settings().items_in_browser);
         // A real pull request, read from GitHub.
         if let Ok(live) = std::env::var("AWAK_LIVE_PR") {
             let rt = tokio::runtime::Runtime::new().unwrap();
@@ -4576,8 +4677,111 @@ mod tests {
             gui.pr_files.insert(pr_key(&p), rt.block_on(crate::prs::files(&app, &p.repo, p.number)).map_err(|e| e.to_string()));
             let canon = format!("https://github.com/{repo}/pull/{n}");
             gui.pr_info.insert(canon, Ok(p));
-            let _ = gui.update(Msg::PrShow(live));
+            let _ = gui.update(Msg::ItemShow(live));
             shot(&gui, &out, "pr-live");
+        }
+    }
+
+    /// Tickets and issues beside the chat: keys in a reply and in a
+    /// question card (chips) open a Jira ticket's tab; a GitHub issue's
+    /// tab; no credentials; Settings → Jira. With AWAK_LIVE_JIRA=<png>, a
+    /// real ticket of yours (JIRA_* set), written only there.
+    #[test]
+    fn ticket_panel_snapshots() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("tickets");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-ticket-snapshot-data"));
+        let site = "https://acme.atlassian.net";
+        let issue_url = "https://github.com/acme/web/issues/77";
+        app.record("a1", json!({"type": "awak_user", "text": format!("Sweep the code reviews of epic {site}/browse/PROJ-5500")}));
+        app.record("a1", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("Code Review sweep result: of the 16 tickets, 2 have all their PRs merged: **PROJ-5761** and PROJ-5774. PROJ-5514 waits on {issue_url}.")}]}}));
+        let question = json!({"request_id": "q9", "tool_name": "AskUserQuestion", "description": "",
+            "input": {"questions": [{"question": "Close PROJ-5761 and 5774 now that their PRs are merged?", "options": [
+                {"label": "Close PROJ-5761 and 5774"}, {"label": "Close PROJ-5514 now", "description": "Its last PR merged on Friday"},
+                {"label": "Retarget the October PRs", "description": "PROJ-5520, 5521"}]}]}, "permission_suggestions": []});
+        app.record("a1", json!({"type": "awak_perm", "request": question.clone()}));
+        app.update("a1", |w| {
+            w.pending = vec![question.clone()];
+            w.status = Status::Waiting;
+        });
+        let (mut gui, _) = Gui::new(app.clone());
+        gui.jira_env = Some(crate::jira::EnvStatus::default());
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert_eq!(gui.jira_site().as_deref(), Some(site), "learned from the chat");
+        shot_sized(&gui, &out, "question-with-ticket-chips", 1100.0);
+        // A ticket key in the reply: under the pointer, a link to its page.
+        let i = gui.logs["a1"].items.iter().rposition(|it| matches!(it, log::Item::Text { .. })).unwrap();
+        let log::Item::Text { rich, .. } = &gui.logs["a1"].items[i] else { unreachable!() };
+        assert!(rich.urls.contains(&format!("{site}/browse/PROJ-5761")) && rich.urls.contains(&issue_url.to_string()));
+        // No credentials: the panel says which variables to set.
+        let url = format!("{site}/browse/PROJ-5761");
+        let _ = gui.update(Msg::LinkOpen(url.clone()));
+        assert!(gui.outputs_open && gui.item_tab.as_deref() == Some(url.as_str()));
+        let _ = gui.update(Msg::TicketInfo(url.clone(), Err(crate::jira::Fail::NoToken { site: site.into() })));
+        shot(&gui, &out, "ticket-no-credentials");
+        // The ticket, read.
+        let mut t = crate::jira::parse_ticket(site, &serde_json::from_str(include_str!("testdata/jira-issue.json")).unwrap());
+        t.prs = vec![crate::jira::DevPr { url: "https://github.com/acme/web/pull/412".into(), name: "Use the new pricing API".into(), status: "OPEN".into() }];
+        gui.ticket_info.insert(url.clone(), Ok(t));
+        shot_sized(&gui, &out, "ticket-in-the-panel", 1400.0);
+        // A chip: PROJ-5774 opens in a new tab; a sub-task too.
+        let _ = gui.update(Msg::LinkOpen(format!("{site}/browse/PROJ-5774")));
+        let _ = gui.update(Msg::ItemShow(format!("{site}/browse/PROJ-5762")));
+        assert_eq!(gui.item_tabs.len(), 3);
+        let _ = gui.update(Msg::ItemClose(format!("{site}/browse/PROJ-5762")));
+        let _ = gui.update(Msg::ItemClose(format!("{site}/browse/PROJ-5774")));
+        // A GitHub issue.
+        let comments: Vec<serde_json::Value> = (1..=12).map(|n| json!({"user": {"login": if n % 2 == 0 { "dana" } else { "sam" }}, "created_at": format!("2026-12-{:02}T10:00:00Z", n), "body": format!("Comment {n}: checked the **cart** total with `round()`.")})).collect();
+        let mut issue = crate::items::parse_issue("acme/web", &json!({"number": 77, "title": "Cart total is off by a cent", "html_url": issue_url, "state": "open", "state_reason": null,
+            "labels": [{"name": "bug", "color": "d73a4a"}, {"name": "checkout", "color": "0e8a16"}], "assignees": [{"login": "dana"}], "user": {"login": "sam"},
+            "created_at": "2026-12-01T08:00:00Z", "updated_at": "2026-12-12T09:30:00Z", "body": "Steps:\n\n1. Add two items at $0.10 and $0.20\n2. The total says $0.31\n\nRelated: PROJ-5514", "comments": 12}), &comments);
+        issue.prs = vec!["https://github.com/acme/web/pull/80".into()];
+        gui.issue_info.insert(issue_url.into(), Ok(issue));
+        let _ = gui.update(Msg::LinkOpen(issue_url.into()));
+        assert_eq!(gui.item_tab.as_deref(), Some(issue_url));
+        shot_sized(&gui, &out, "issue-in-the-panel", 1400.0);
+        let _ = gui.update(Msg::AllComments(issue_url.into()));
+        assert!(gui.all_comments.contains(issue_url));
+        // Right-click the reply: each item in awak or the browser.
+        let _ = gui.update(Msg::ItemTab(None));
+        gui.hover_url = None;
+        let _ = gui.update(Msg::Menu(i));
+        shot(&gui, &out, "ticket-right-click");
+        let _ = gui.update(Msg::Menu(i));
+        // Another chat starts without these tabs.
+        let _ = gui.update(Msg::Select("b2".into()));
+        assert!(gui.item_tabs.is_empty());
+        // Set to the browser: not beside the chat.
+        let mut st = app.settings();
+        st.items_in_browser = true;
+        app.save_settings(st);
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.app.settings().items_in_browser);
+        // Settings → Jira: what the environment has, never the token.
+        gui.jira_env = Some(crate::jira::EnvStatus { token_set: true, token_var: "JIRA_TOKEN".into(), email_var: "JIRA_USER".into(), email: "dana@example.com".into(), url_var: "JIRA_URL".into(), url: site.into(), from_shell: true });
+        gui.jira_test = Some(Ok("Signed in as Dana Lee (dana@example.com)".into()));
+        let _ = gui.update(Msg::JiraSettings);
+        assert_eq!((gui.page, gui.settings_tab), (Page::Settings, "jira"));
+        shot_sized(&gui, &out, "settings-jira", 1100.0);
+        // A real ticket of yours.
+        if let Ok(png) = std::env::var("AWAK_LIVE_JIRA") {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let (e, _) = crate::jira::env();
+            let auth = crate::jira::auth_for(&e.url, &e.email, e.token.clone(), &e.url).unwrap();
+            let key = rt.block_on(crate::jira::first_of_mine(&auth)).unwrap();
+            let t = rt.block_on(crate::jira::ticket(&app, &e.url, &key)).unwrap();
+            let _ = gui.update(Msg::Select("a1".into()));
+            gui.ticket_info.insert(t.url.clone(), Ok(t.clone()));
+            let mut st = app.settings();
+            st.items_in_browser = false;
+            app.save_settings(st);
+            let _ = gui.update(Msg::ItemShow(t.url.clone()));
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 1400.0), gui.view());
+            let snap = sim.snapshot(&gui.theme).unwrap();
+            let p = std::path::PathBuf::from(png);
+            let _ = std::fs::remove_file(&p);
+            snap.matches_image(&p).unwrap();
         }
     }
 

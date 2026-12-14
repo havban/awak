@@ -284,6 +284,9 @@ pub fn router(web: Web) -> Router {
         .route("/api/reviews/again", post(review_again))
         .route("/api/reviews/ok", post(review_ok))
         .route("/api/pr", post(pull_request))
+        .route("/api/issue", post(github_issue))
+        .route("/api/jira/ticket", post(jira_ticket))
+        .route("/api/jira/test", post(jira_test))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/reviews/pause", post(review_pause))
         .route("/api/reviews/resume", post(review_resume))
@@ -513,12 +516,24 @@ async fn state(State(web): State<Web>) -> Json<Value> {
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
         "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
-        "settings": app.settings(), "defaults": Settings::default(), "home": std::env::var("HOME").unwrap_or_default(),
+        "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),
         "accounts": app.accounts(), "usages": app.usages.lock().unwrap().clone(),
     }))
+}
+
+/// Which JIRA_* variables were found (no secret), read once off the
+/// request's thread: null until then.
+fn jira_status() -> Value {
+    match crate::jira::env_cached() {
+        Some((_, st)) => serde_json::to_value(st).unwrap_or_default(),
+        None => {
+            tokio::task::spawn_blocking(crate::jira::env);
+            Value::Null
+        }
+    }
 }
 
 fn hostname() -> String {
@@ -1053,6 +1068,34 @@ async fn pull_request(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<
     let pr = crate::prs::pr(&web.app, &repo, n).await.map_err(|e| bad(format!("{e:#}")))?;
     let files = crate::prs::files(&web.app, &repo, n).await.map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(json!({"pr": pr, "files": files})))
+}
+
+/// A GitHub issue beside a chat: its facts, body, newest comments and the
+/// pull requests that mention it.
+async fn github_issue(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let Some(crate::items::Item::Issue { repo, number }) = crate::items::Item::parse(&b.url, &[]) else { return Err(bad("not a GitHub issue link")) };
+    let i = crate::items::issue(&web.app, &repo, number).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(json!({"issue": i})))
+}
+
+/// A Jira ticket beside a chat (with the JIRA_* credentials), or why not
+/// ({fail}: no credentials, another site, Jira's error), for the panel to say.
+async fn jira_ticket(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    let Some(crate::items::Item::Ticket { site, key }) = crate::items::Item::parse(&b.url, &[b.url.split("/browse/").next().unwrap_or("").to_string()]) else { return Err(bad("not a Jira ticket link")) };
+    Ok(Json(match crate::jira::ticket(&web.app, &site, &key).await {
+        Ok(t) => json!({"ticket": t}),
+        Err(f) => json!({"fail": f, "message": f.to_string()}),
+    }))
+}
+
+/// Settings → Jira → Test: who the JIRA_* credentials sign in as (read again).
+async fn jira_test(State(web): State<Web>) -> Json<Value> {
+    let r = crate::jira::myself(&web.app).await;
+    let env = crate::jira::env_cached().map(|e| e.1).unwrap_or_default();
+    Json(match r {
+        Ok(m) => json!({"ok": m, "jira": env}),
+        Err(e) => json!({"error": e, "jira": env}),
+    })
 }
 
 async fn review_ok(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {

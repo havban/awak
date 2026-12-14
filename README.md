@@ -145,7 +145,15 @@ app through its control socket.
   window is in the background, when an agent finishes or needs permission.
 - **Scheduled prompts**: cron expressions send a prompt to a chat.
 - **Claude's questions**: pick options (several where Claude allows it), or
-  type your own answer.
+  type your own answer. Tickets named in a question or its options show as
+  chips under it.
+- **Pull requests, issues and tickets beside the chat**: a click on a GitHub
+  pull request or issue link, a Jira link or a bare ticket key ("PROJ-5761
+  and 5774") opens it in a tab of the side panel: a PR's checks and diff; an
+  issue's or ticket's state, people, labels, linked tickets and PRs,
+  description and comments. Jira is read with your own `JIRA_TOKEN`,
+  `JIRA_USER` and `JIRA_URL` from the environment; awak stores no Jira
+  secret. See [docs/reviews-and-jira.md](docs/reviews-and-jira.md).
 - **Settings**: accounts and their caps, speed and tokens, Slack and Teams,
   Jira, backup. Ctrl/Cmd+, opens the page.
 - **Copy and select**: right-click a message for Copy text, Select text and

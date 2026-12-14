@@ -43,8 +43,27 @@
   }
 
   let f: Settings = $state({ ...s.settings! })
+  // Settings → Jira: the JIRA_* variables the server found (no token), and Test.
+  let jenv = $state(s.jira)
+  let jiraTesting = $state(false)
+  let jiraResult = $state<{ ok: boolean; text: string } | null>(null)
+  async function jiraTest() {
+    jiraTesting = true
+    jiraResult = null
+    try {
+      const r: any = await api('POST', '/api/jira/test')
+      jiraResult = r.ok ? { ok: true, text: r.ok } : { ok: false, text: r.error }
+      if (r.jira) jenv = s.jira = r.jira
+    } catch (e: any) {
+      jiraResult = { ok: false, text: e?.message ?? String(e) }
+    } finally {
+      jiraTesting = false
+    }
+  }
   const TABS: [string, string][] = [['general', 'General'], ['accounts', 'Accounts'], ['speed', 'Speed and tokens'], ['chat', 'Slack and Teams'], ['jira', 'Jira'], ['backup', 'Backup'], ['plugins', 'Plugins']]
-  let tab = $state('general')
+  // Another page may open a tab (a ticket's "Jira settings").
+  let tab = $state(s.settingsTab || 'general')
+  s.settingsTab = ''
   // As opened (or last saved): a change is what differs.
   let base = $state(JSON.stringify(s.settings))
   const dirty = $derived(JSON.stringify(f) !== base)
@@ -382,6 +401,20 @@
 
     {#if tab === 'jira'}
     <section class="card">
+      <h3>Reading tickets</h3>
+      <p class="muted small">Ticket keys and Jira links in a chat open beside it, read with your own Jira credentials.</p>
+      <div class="row"><span class="muted small">Site</span><input bind:value={f.jira_site} placeholder="JIRA_URL, else e.g. https://acme.atlassian.net" autocomplete="off" /></div>
+      <p class="muted small">Used when <code>JIRA_URL</code> is not set; empty: the Jira Cloud site a chat's links name.</p>
+      <p class="small">From the environment (awak stores no Jira secret)</p>
+      <dl class="jenv small">
+        {#each [['JIRA_TOKEN', jenv?.token_var, jenv?.token_set ? 'set' : ''], ['JIRA_USER', jenv?.email_var, jenv?.email], ['JIRA_URL', jenv?.url_var, jenv?.url]] as [name, v, shown] (name)}
+          <dt>{name}</dt><dd>{#if v}<span class="ok">{shown}</span>{#if v !== name} <span class="muted">(from {v})</span>{/if}{:else}<span class="muted">not set</span>{/if}</dd>
+        {/each}
+      </dl>
+      <p class="muted small">{#if !jenv}Reading them…{:else if jenv.from_shell}Found in your login shell's environment.{:else}<code>JIRA_USER</code> (your login email) makes it Jira Cloud (API token); without it, <code>JIRA_TOKEN</code> is a Server/Data Center personal access token. Export them in ~/.zshrc or ~/.bashrc; awak reads them from your login shell too.{/if}</p>
+      <div class="row"><button type="button" class="small jtest" onclick={jiraTest} disabled={jiraTesting}>Test</button>{#if jiraResult}<span class="small" class:ok={jiraResult.ok} class:bad={!jiraResult.ok}>{jiraResult.text}</span>{/if}</div>
+    </section>
+    <section class="card">
       <h3>Jira</h3>
       <p class="muted small">Tickets for crew jobs and the daily review log.</p>
       <div class="row"><span class="muted small">Project key</span><input class="key" bind:value={f.jira_project} placeholder="e.g. PROJ" autocomplete="off" /></div>
@@ -400,8 +433,8 @@
       </div>
     </section>
     <section class="card">
-      <h3>Pull request links</h3>
-      <label class="check"><input type="checkbox" bind:checked={f.pr_links_in_browser} />{@render opt('Open them in the browser', 'Off: a click opens the pull request in awak, beside the chat, with its files and diff. Right-clicking a link offers both.')}</label>
+      <h3>Pull requests, issues and tickets</h3>
+      <label class="check"><input type="checkbox" bind:checked={f.items_in_browser} />{@render opt('Open pull requests, issues and tickets in the browser', 'Off: a click opens them in awak, beside the chat. Right-clicking a link offers both.')}</label>
     </section>
     {/if}
     {#if tab === 'plugins'}
@@ -434,6 +467,8 @@
 </div>
 
 <style>
+  .jenv { display: grid; grid-template-columns: 110px 1fr; gap: 3px 8px; margin: 0 0 0 4px; }
+  .jenv dd { margin: 0; }
   .tabs {
     display: flex;
     flex-wrap: wrap;

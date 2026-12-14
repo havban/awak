@@ -417,6 +417,11 @@ pub struct Settings {
     /// Every new crew job finds (or creates) its Jira ticket, unless the
     /// job says otherwise.
     pub jira_for_jobs: bool,
+    /// The Jira site tickets are read from when JIRA_URL is not set
+    /// ("https://acme.atlassian.net"); empty: the one a chat's links name
+    /// (Atlassian Cloud only). The credentials are environment variables
+    /// (jira.rs), never settings.
+    pub jira_site: String,
     /// Log the day's code reviews in a Jira ticket (in `jira_project`).
     pub review_log: bool,
     /// When the daily review log runs on weekdays (HH:MM, local).
@@ -429,10 +434,11 @@ pub struct Settings {
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
-    /// A click on a pull request link in a chat opens it in the browser;
-    /// off: in awak, beside the chat (its files and diff). Right-click
-    /// offers both either way.
-    pub pr_links_in_browser: bool,
+    /// A click on a pull request, issue or ticket link in a chat opens it
+    /// in the browser; off: in awak, beside the chat. Right-click offers
+    /// both either way. (Was `pr_links_in_browser`.)
+    #[serde(alias = "pr_links_in_browser")]
+    pub items_in_browser: bool,
     /// Look in Slack and Teams for PR reviews asked of the user, and start
     /// each as a review (review::ensure_inbox).
     pub review_inbox: bool,
@@ -574,6 +580,7 @@ impl Default for Settings {
             account_week_caps: None,
             jira_project: String::new(),
             jira_for_jobs: false,
+            jira_site: String::new(),
             review_log: false,
             review_log_time: "17:30".into(),
             review_log_labels: "awak-work-log".into(),
@@ -581,7 +588,7 @@ impl Default for Settings {
             chrome_in_chats: false,
             background_browser: false,
             review_thread_minutes: 30,
-            pr_links_in_browser: false,
+            items_in_browser: false,
             review_inbox: false,
             review_inbox_minutes: 5,
             review_inbox_where: String::new(),

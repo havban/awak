@@ -20,23 +20,21 @@ fn plus_minus<'a>(a: u64, d: u64, size: f32) -> Element<'a, Msg> {
     row![text(format!("+{a}")).size(size).color(GREEN), text(format!("−{d}")).size(size).color(RED)].spacing(5).into()
 }
 
-/// "web#412" for a pull request link.
-fn short(url: &str) -> String {
-    crate::review::parse_pr(url).map(|(r, n)| format!("{}#{n}", r.rsplit('/').next().unwrap_or(&r))).unwrap_or_else(|| url.to_string())
-}
-
 impl Gui {
-    /// The side panel's tabs: Outputs, then each pull request opened, and ✕
-    /// to close the panel.
+    /// The side panel's tabs: Outputs, then each pull request, issue and
+    /// ticket opened ("web#412", "web#77", "PROJ-5761"), and ✕ to close the
+    /// panel.
     pub(super) fn panel_tabs(&self) -> Element<'_, Msg> {
         let tab = |label: String, on: bool, m: Msg| button(text(label).size(12.5)).padding([3, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
-        let mut r = row![tab("Outputs".into(), self.pr_tab.is_none(), Msg::PrTab(None))].spacing(2).align_y(Alignment::Center);
-        for u in &self.pr_tabs {
-            let on = self.pr_tab.as_deref() == Some(u.as_str());
+        let mut r = row![tab("Outputs".into(), self.item_tab.is_none(), Msg::ItemTab(None))].spacing(2).align_y(Alignment::Center);
+        let sites = self.jira_sites();
+        let short = |u: &str| crate::items::Item::parse(u, &sites).map(|i| i.short()).unwrap_or_else(|| u.to_string());
+        for u in &self.item_tabs {
+            let on = self.item_tab.as_deref() == Some(u.as_str());
             r = r.push(
                 row![
-                    tab(short(u), on, Msg::PrTab(Some(u.clone()))),
-                    button(text("✕").size(10.5).color(MUTED)).padding([2, 4]).style(btn("ghost")).on_press(Msg::PrClose(u.clone())),
+                    tab(short(u.as_str()), on, Msg::ItemTab(Some(u.clone()))),
+                    button(text("✕").size(10.5).color(MUTED)).padding([2, 4]).style(btn("ghost")).on_press(Msg::ItemClose(u.clone())),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -51,7 +49,7 @@ impl Gui {
             self.panel_tabs(),
             row![
                 space().width(Length::Fill),
-                small("↻ Refresh", "ghost", Msg::PrRefresh(url.to_string())),
+                small("↻ Refresh", "ghost", Msg::ItemRefresh(url.to_string())),
                 small("Open in browser ↗", "ghost", Msg::OpenUrl(url.to_string())),
             ]
             .spacing(4)

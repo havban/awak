@@ -6,6 +6,9 @@
   import Perm from './Perm.svelte'
   import Attachment from './Attachment.svelte'
   import PrPanel from './PrPanel.svelte'
+  import IssuePanel from './IssuePanel.svelte'
+  import TicketPanel from './TicketPanel.svelte'
+  import { itemOf as linkItem } from './items'
   import { KINDS, outputsOf } from './outputs'
   import { attachable, pickFiles } from './attach'
 
@@ -135,7 +138,11 @@
   })
 
   /** The Outputs panel: what the chat made (open or not, kept in this browser). */
-  const outputs = $derived(outputsOf(s.events[ws.id] ?? []))
+  const outputs = $derived(outputsOf(s.events[ws.id] ?? [], s.jira?.url || s.settings?.jira_site || null))
+  /** The Jira sites links may be on (the chat's, JIRA_URL, Settings'), and
+   * the one bare ticket keys link to. */
+  const jiraSites = $derived(outputs.jira)
+  const jiraSite = $derived(outputs.jira[0] ?? null)
   let outputsOpen = $state((() => { try { return localStorage.getItem('awak.outputs') === '1' } catch { return false } })())
   function toggleOutputs() {
     outputsOpen = !outputsOpen
@@ -152,7 +159,7 @@
   function grabEdge(e: PointerEvent) {
     e.preventDefault()
     const x0 = e.clientX
-    const pr = !!prTab && outputsOpen
+    const pr = !!itemTab && outputsOpen
     const w0 = pr ? prW : panelW
     // The chat keeps room (the window less the sidebar, the tabs and 320),
     // but a drag never makes the panel narrower than it was by itself.
@@ -171,43 +178,40 @@
     window.addEventListener('pointerup', up)
   }
 
-  // Pull requests beside the chat: tabs next to Outputs (this chat's only).
-  let prTabs = $state<string[]>([])
-  let prTab = $state<string | null>(null)
+  // Pull requests, issues and tickets beside the chat: tabs next to Outputs (this chat's only).
+  let itemTabs = $state<string[]>([])
+  let itemTab = $state<string | null>(null)
   let prMenu = $state<{ url: string; x: number; y: number } | null>(null)
   $effect(() => {
     void ws.id
     untrack(() => {
-      prTabs = []
-      prTab = null
+      itemTabs = []
+      itemTab = null
     })
   })
-  /** A GitHub pull request link, as owner/repo#n; null for any other link. */
-  function prOf(href: string): string | null {
-    const m = href.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/)
-    return m ? `https://github.com/${m[1]}/pull/${m[2]}` : null
-  }
-  const prName = (u: string) => u.replace(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+).*/, '$1#$2')
-  function showPr(u: string) {
-    if (!prTabs.includes(u)) prTabs = [...prTabs, u]
-    prTab = u
+  /** A pull request, issue or ticket link in one form; null for any other link. */
+  const prOf = (href: string): string | null => linkItem(href, jiraSites)?.url ?? null
+  const itemName = (u: string) => linkItem(u, jiraSites)?.short ?? u
+  function showItem(u: string) {
+    if (!itemTabs.includes(u)) itemTabs = [...itemTabs, u]
+    itemTab = u
     outputsOpen = true
     promptsOpen = false
     routineOpen = false
     prMenu = null
   }
-  function closePr(u: string) {
-    prTabs = prTabs.filter((x) => x !== u)
-    if (prTab === u) prTab = prTabs.at(-1) ?? null
+  function closeItem(u: string) {
+    itemTabs = itemTabs.filter((x) => x !== u)
+    if (itemTab === u) itemTab = itemTabs.at(-1) ?? null
   }
-  /** A click on a PR link opens it beside the chat (Settings: or in the
-   * browser); a right-click offers both. */
+  /** A click on a pull request, issue or ticket link opens it beside the
+   * chat (Settings: or in the browser); a right-click offers both. */
   function linkClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    const a = (e.target as HTMLElement | null)?.closest?.('a[href]:not([data-browser])') as HTMLAnchorElement | null
     const u = a && prOf(a.href)
-    if (!u || e.button !== 0 || e.metaKey || e.ctrlKey || s.settings?.pr_links_in_browser) return
+    if (!u || e.button !== 0 || e.metaKey || e.ctrlKey || s.settings?.items_in_browser) return
     e.preventDefault()
-    showPr(u)
+    showItem(u)
   }
   function linkMenu(e: MouseEvent) {
     const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
@@ -816,7 +820,7 @@
     {:else if it.k === 'text'}
       <div class="reply">
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-        <div class="md" onclick={linkClick} oncontextmenu={linkMenu}>{@html md(it.text)}</div>
+        <div class="md" onclick={linkClick} oncontextmenu={linkMenu}>{@html md(it.text, jiraSite)}</div>
         <button class="copy small ghost" onclick={() => copy(it.text, i)}>{copied === i ? 'Copied' : 'Copy'}</button>
         <!-- Reply drafts it names that wait for you: sent or ignored here. -->
         {#each s.replies.filter((r) => r.state === 'pending' && r.id.length >= 6 && it.text.includes(r.id)) as r (r.id)}
@@ -858,7 +862,8 @@
         {/if}
       </details>
     {:else if it.k === 'perm'}
-      <Perm {ws} req={it.req} open={pendingIds.has(it.req.request_id)} decision={it.decision} />
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div onclick={linkClick} oncontextmenu={linkMenu}><Perm {ws} req={it.req} open={pendingIds.has(it.req.request_id)} decision={it.decision} site={jiraSite} /></div>
     {:else if it.k === 'result'}
       <div class="result" class:err={it.ev.is_error}>
         {it.ev.is_error
@@ -960,16 +965,17 @@
   <!-- What the chat made: links by kind and the files it wrote; each opens. -->
   <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div class="outputs" class:wide={!!prTab} style="width:{prTab ? prW : panelW}px" role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
+  <div class="outputs" class:wide={!!itemTab} style="width:{itemTab ? prW : panelW}px" role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
     <div class="ohead">
       <span class="otabs">
-        <button class="small" class:ghost={!!prTab} onclick={() => (prTab = null)}>Outputs</button>
-        {#each prTabs as u (u)}<span class="otab"><button class="small" class:ghost={prTab !== u} onclick={() => (prTab = u)}>{prName(u)}</button><button class="small ghost x" onclick={() => closePr(u)} aria-label="Close {prName(u)}">✕</button></span>{/each}
+        <button class="small" class:ghost={!!itemTab} onclick={() => (itemTab = null)}>Outputs</button>
+        {#each itemTabs as u (u)}<span class="otab"><button class="small" class:ghost={itemTab !== u} onclick={() => (itemTab = u)}>{itemName(u)}</button><button class="small ghost x" onclick={() => closeItem(u)} aria-label="Close {itemName(u)}">✕</button></span>{/each}
       </span>
       <button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button>
     </div>
-    {#if prTab}
-      <PrPanel url={prTab} />
+    {#if itemTab}
+      {@const kind = linkItem(itemTab, jiraSites)?.kind}
+      {#if kind === 'issue'}<IssuePanel url={itemTab} site={jiraSite} />{:else if kind === 'ticket'}<TicketPanel url={itemTab} />{:else}<PrPanel url={itemTab} />{/if}
     {:else}
     {#if !outputs.asked.length && !outputs.links.length && !outputs.files.length}
       <p class="muted small">Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.</p>
@@ -999,7 +1005,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="prmask" onclick={() => (prMenu = null)} oncontextmenu={(e) => { e.preventDefault(); prMenu = null }}></div>
   <div class="prmenu" role="menu" style="left:{prMenu.x}px;top:{prMenu.y}px">
-    <button role="menuitem" onclick={() => showPr(prMenu!.url)}>Open {prName(prMenu.url)} in awak</button>
+    <button role="menuitem" onclick={() => showItem(prMenu!.url)}>Open {itemName(prMenu.url)} in awak</button>
     <a role="menuitem" href={prMenu.url} target="_blank" rel="noopener noreferrer" onclick={() => (prMenu = null)}>Open in the browser</a>
     <button role="menuitem" onclick={() => { navigator.clipboard?.writeText(prMenu!.url).catch(() => {}); prMenu = null; toast({ ws: null, title: 'Link copied', body: '' }) }}>Copy link</button>
   </div>
