@@ -91,7 +91,7 @@ pub fn lines(patch: &str) -> Vec<Line> {
 }
 
 /// The GitHub token: GH_TOKEN, GITHUB_TOKEN, else the GitHub CLI's.
-async fn token(app: &Shared) -> anyhow::Result<String> {
+pub(crate) async fn token(app: &Shared) -> anyhow::Result<String> {
     for k in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Ok(t) = std::env::var(k)
             && !t.trim().is_empty()
@@ -108,7 +108,7 @@ async fn token(app: &Shared) -> anyhow::Result<String> {
     Ok(t)
 }
 
-fn client() -> reqwest::Client {
+pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().user_agent(concat!("awak/", env!("CARGO_PKG_VERSION"))).timeout(std::time::Duration::from_secs(60)).build().unwrap_or_default()
 }
 
@@ -163,7 +163,7 @@ pub fn checks(c: &Value) -> (u32, u32, u32) {
     n
 }
 
-fn valid_repo(repo: &str) -> anyhow::Result<()> {
+pub(crate) fn valid_repo(repo: &str) -> anyhow::Result<()> {
     if repo.matches('/').count() != 1 || !repo.split('/').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))) {
         bail!("not a repository: {repo}");
     }

@@ -56,7 +56,7 @@
 <div class="pr">
   <div class="tools">
     <button class="small ghost" onclick={load}>↻ Refresh</button>
-    <a class="btnlink small" href={url} target="_blank" rel="noopener noreferrer">Open in browser ↗</a>
+    <a class="btnlink small" href={url} target="_blank" rel="noopener noreferrer" data-browser>Open in browser ↗</a>
   </div>
   {#if error}
     <p class="err small">Could not read it from GitHub: {error}</p>

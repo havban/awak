@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
+import { ticketKeys } from './outputs'
 
 marked.setOptions({ gfm: true, breaks: false })
 
@@ -52,21 +53,64 @@ export function findings(text: string): string {
   })
 }
 
-export function md(text: string): string {
-  return DOMPurify.sanitize(marked.parse(findings(text), { async: false }) as string)
+/** Markdown as safe HTML; with a Jira `site`, bare ticket keys ("PROJ-5761
+ *  and 5774") link to its pages, but not in code or inside another link. */
+export function md(text: string, site?: string | null): string {
+  const html = DOMPurify.sanitize(marked.parse(findings(text), { async: false }) as string)
+  return site ? linkTickets(html, site) : html
+}
+
+function linkTickets(html: string, site: string): string {
+  if (typeof document === 'undefined') return html
+  const t = document.createElement('template')
+  t.innerHTML = html
+  const walk = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (!(n.parentElement?.closest('a, code, pre'))) nodes.push(n as Text)
+  for (const n of nodes) {
+    const text = n.data
+    const keys = ticketKeys(text)
+    if (!keys.length) continue
+    const frag = document.createDocumentFragment()
+    let at = 0
+    for (const k of keys) {
+      frag.append(text.slice(at, k.start))
+      const a = document.createElement('a')
+      a.href = `${site}/browse/${k.key}`
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      a.textContent = text.slice(k.start, k.end)
+      frag.append(a)
+      at = k.end
+    }
+    frag.append(text.slice(at))
+    n.replaceWith(frag)
+  }
+  return t.innerHTML
 }
 
 /** A question's text as HTML: links, [text](url), and pull requests named
  * repo#123 / owner/repo#123 linked (from `known`, the chat's links, else
  * built on github.com when the owner is given). As gui/rich.rs does. */
-export function questionHtml(text: string, known: string[]): string {
+export function questionHtml(text: string, known: string[], site?: string | null): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
   const a = (href: string, label: string) => `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`
+  // Ticket keys in the plain parts, on the chat's Jira site.
+  const plain = (t: string) => {
+    if (!site) return esc(t)
+    let out = ''
+    let at = 0
+    for (const k of ticketKeys(t)) {
+      out += esc(t.slice(at, k.start)) + a(`${site}/browse/${k.key}`, t.slice(k.start, k.end))
+      at = k.end
+    }
+    return out + esc(t.slice(at))
+  }
   const re = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"']+)|(?<![\w\/.-])((?:[\w.-]+\/)?[\w.-]*[A-Za-z][\w.-]*)#(\d+)/g
   let out = ''
   let at = 0
   for (const m of text.matchAll(re)) {
-    out += esc(text.slice(at, m.index))
+    out += plain(text.slice(at, m.index))
     at = m.index! + m[0].length
     if (m[1]) out += a(m[2], m[1])
     else if (m[3]) {
@@ -88,7 +132,7 @@ export function questionHtml(text: string, known: string[]): string {
       out += url ? a(url, m[0]) : esc(m[0])
     }
   }
-  return out + esc(text.slice(at))
+  return out + plain(text.slice(at))
 }
 
 /** One-line description of a tool call. */

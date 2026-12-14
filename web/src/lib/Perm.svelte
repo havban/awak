@@ -1,8 +1,17 @@
 <script lang="ts">
   import { api, s, toast, type Ws } from './store.svelte'
   import { md, questionHtml, toolSummary } from './format'
+  import { ticketKeys } from './outputs'
 
-  let { ws, req, open, decision }: { ws: Ws; req: any; open: boolean; decision?: string } = $props()
+  // site: the chat's Jira site, for ticket keys in a question.
+  let { ws, req, open, decision, site = null }: { ws: Ws; req: any; open: boolean; decision?: string; site?: string | null } = $props()
+  /** The tickets in a question and its options (an option is a button, not
+   * a link): shown as chips that open them. */
+  function ticketsOf(q: any): string[] {
+    if (!site) return []
+    const texts = [q.question ?? '', ...(q.options ?? []).flatMap((o: any) => [o.label ?? '', o.description ?? ''])]
+    return [...new Set(texts.flatMap((t: string) => ticketKeys(t).map((k) => k.key)))]
+  }
   let busy = $state(false)
   let denying = $state(false)
   let reason = $state('')
@@ -80,7 +89,10 @@
     {#each questions as q}
       <div class="q">
         {#if q.header}<span class="chip">{q.header}</span>{/if}
-        <div class="qt">{@html questionHtml(q.question ?? '', known)}</div>
+        <div class="qt">{@html questionHtml(q.question ?? '', known, site)}</div>
+        {#if ticketsOf(q).length}
+          <div class="tickets"><span class="muted">Tickets</span>{#each ticketsOf(q) as k, n (k)}{#if n}<span class="muted">·</span>{/if}<a class="tchip" href="{site}/browse/{k}" target="_blank" rel="noopener noreferrer">{k}</a>{/each}</div>
+        {/if}
         {#if q.multiSelect}<div class="hint">Pick any that apply.</div>{/if}
         <div class="opts">
           {#each q.options ?? [] as o}
@@ -124,6 +136,9 @@
 </div>
 
 <style>
+  .tickets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; margin: 2px 0 6px; }
+  .tchip { color: var(--blue, #7fb5ff); text-decoration: none; }
+  .tchip:hover { text-decoration: underline; }
   .perm {
     border: 1px solid var(--border);
     border-radius: 10px;

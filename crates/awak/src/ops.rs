@@ -1484,6 +1484,11 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
     for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
         *f = f.trim().to_string();
     }
+    // The Jira site: its address without a trailing slash, http(s) only.
+    s.jira_site = crate::jira::norm_site(&s.jira_site);
+    if !s.jira_site.is_empty() && !(s.jira_site.starts_with("https://") || s.jira_site.starts_with("http://")) {
+        bail!("the Jira site is an address like https://acme.atlassian.net");
+    }
     // The extension's folder: absolute (after ~), and awak's or empty.
     s.teams_extension_dir = s.teams_extension_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string);
     if let Some(d) = &s.teams_extension_dir {

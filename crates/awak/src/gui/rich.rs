@@ -41,8 +41,14 @@ pub struct Rich {
 }
 
 impl Rich {
+    #[cfg(test)]
     pub fn new(md: &str) -> Self {
-        let (text, spans, urls) = render(md);
+        Self::with_site(md, None)
+    }
+
+    /// With bare ticket keys ("PROJ-5761") linked to a Jira site's pages.
+    pub fn with_site(md: &str, site: Option<&str>) -> Self {
+        let (text, spans, urls) = render_with(md, site);
         Rich { content: text_editor::Content::with_text(&text), spans: Settings(Arc::new(spans)), urls }
     }
 
@@ -167,7 +173,13 @@ pub fn findings(md: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Markdown → (text, spans per line, link URLs).
+#[cfg(test)]
 pub fn render(md: &str) -> (String, Spans, Vec<String>) {
+    render_with(md, None)
+}
+
+/// As `render`, and bare ticket keys linked to `site`'s pages.
+pub fn render_with(md: &str, site: Option<&str>) -> (String, Spans, Vec<String>) {
     let md = &*findings(md);
     let mut out = Out::default();
     let mut urls: Vec<String> = vec![];
@@ -327,7 +339,74 @@ pub fn render(md: &str) -> (String, Spans, Vec<String>) {
     }
     let (text, mut spans) = out.finish();
     autolink(&text, &mut spans, &mut urls);
+    if let Some(site) = site {
+        link_tickets(&text, &mut spans, &mut urls, site);
+    }
     (text, spans, urls)
+}
+
+/// Bare ticket keys become links to their page on the Jira site, but not
+/// in code or inside another link (outputs::ticket_keys).
+fn link_tickets(text: &str, spans: &mut Spans, urls: &mut Vec<String>, site: &str) {
+    for (line, s) in text.split('\n').zip(spans.iter_mut()) {
+        for (r, key) in crate::outputs::ticket_keys(line) {
+            let over = |st: &Sty| matches!(st, Sty::Code | Sty::Link(_) | Sty::CellLink(_));
+            if s.iter().any(|(x, st)| over(st) && x.start < r.end && r.start < x.end) {
+                continue;
+            }
+            urls.push(format!("{site}/browse/{key}"));
+            let u = (urls.len() - 1) as u16;
+            let cell = s.iter().any(|(x, st)| matches!(st, Sty::Cell | Sty::CellBold) && x.start < r.end && r.start < x.end);
+            // Split a span the key sits in (bold text, a table cell).
+            let mut kept = vec![];
+            for (x, st) in s.drain(..) {
+                if x.end <= r.start || x.start >= r.end {
+                    kept.push((x, st));
+                    continue;
+                }
+                if x.start < r.start {
+                    kept.push((x.start..r.start, st));
+                }
+                if x.end > r.end {
+                    kept.push((r.end..x.end, st));
+                }
+            }
+            kept.push((r, if cell { Sty::CellLink(u) } else { Sty::Link(u) }));
+            kept.sort_by_key(|(x, _)| x.start);
+            *s = kept;
+        }
+    }
+}
+
+/// Markdown in pieces for a rich_text (the side panel's descriptions and
+/// comments): (text, style, link).
+pub fn pieces(md: &str, site: Option<&str>) -> Vec<(String, Option<Sty>, Option<String>)> {
+    let (text, spans, urls) = render_with(md, site);
+    let mut out = vec![];
+    for (n, (line, sp)) in text.split('\n').zip(spans).enumerate() {
+        if n > 0 {
+            out.push(("\n".to_string(), None, None));
+        }
+        let mut at = 0;
+        for (r, st) in sp {
+            if r.start < at || r.end > line.len() {
+                continue;
+            }
+            if r.start > at {
+                out.push((line[at..r.start].to_string(), None, None));
+            }
+            let link = match st {
+                Sty::Link(u) | Sty::CellLink(u) => urls.get(u as usize).cloned(),
+                _ => None,
+            };
+            out.push((line[r.clone()].to_string(), Some(st), link));
+            at = r.end;
+        }
+        if at < line.len() {
+            out.push((line[at..].to_string(), None, None));
+        }
+    }
+    out
 }
 
 /// A table's text style: fixed-width, bold in the head, links kept.
@@ -595,8 +674,10 @@ impl Out {
 /// A question's text in pieces, each with the link it opens (if any): a
 /// URL, a [text](url) link, or a pull request named `repo#123` /
 /// `owner/repo#123` (its link among `known`, the chat's links, else built
-/// on github.com when the owner is given).
-pub fn question_spans(text: &str, known: &[String]) -> Vec<(String, Option<String>)> {
+/// on github.com when the owner is given), and bare ticket keys on the
+/// chat's Jira `site` ("PROJ-5761 and 5774": both).
+pub fn question_spans(text: &str, known: &[String], site: Option<&str>) -> Vec<(String, Option<String>)> {
+    let keys = site.map(|_| crate::outputs::ticket_keys(text)).unwrap_or_default();
     let mut out: Vec<(String, Option<String>)> = vec![];
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut Vec<(String, Option<String>)>| {
@@ -628,6 +709,12 @@ pub fn question_spans(text: &str, known: &[String]) -> Vec<(String, Option<Strin
             flush(&mut plain, &mut out);
             out.push((link.to_string(), Some(link.to_string())));
             i += link.len();
+            continue;
+        }
+        if let (Some(site), Some((r, key))) = (site, keys.iter().find(|(r, _)| r.start == i)) {
+            flush(&mut plain, &mut out);
+            out.push((text[r.clone()].to_string(), Some(format!("{site}/browse/{key}"))));
+            i = r.end;
             continue;
         }
         // repo#123 or owner/repo#123
@@ -752,7 +839,7 @@ mod tests {
     #[test]
     fn pull_requests_in_a_question_open() {
         let known = vec!["https://github.com/acme/ci-automation/pull/660".to_string(), "https://github.com/acme/ci-jobs/pull/276/files".to_string()];
-        let s = question_spans("My ci-automation#660 (tests green), my ci-jobs#276, Lee's acme/lib#173 and other#9. See [the build](https://ci.example.com/7) or https://x.dev/a.", &known);
+        let s = question_spans("My ci-automation#660 (tests green), my ci-jobs#276, Lee's acme/lib#173 and other#9. See [the build](https://ci.example.com/7) or https://x.dev/a.", &known, None);
         let links: Vec<(&str, &str)> = s.iter().filter_map(|(t, u)| u.as_deref().map(|u| (t.as_str(), u))).collect();
         assert_eq!(links, [
             ("ci-automation#660", "https://github.com/acme/ci-automation/pull/660"),
@@ -840,6 +927,26 @@ mod tests {
         }
         let (text, _, _) = render("line one\nline two");
         assert_eq!(text, "line one line two");
+    }
+
+    /// Ticket keys link to their page on the chat's Jira site, but not in
+    /// code or inside a link; "PROJ-5761 and 5774": both.
+    #[test]
+    fn ticket_keys_are_links() {
+        let site = Some("https://acme.atlassian.net");
+        let (text, spans, urls) = render_with("Close **PROJ-5761 and 5774**, not `PROJ-1` or [PROJ-2](https://x.example.com/PROJ-2).\n\n| Ticket |\n|---|\n| OPS-9 |", site);
+        let links: Vec<&str> = spans.iter().zip(text.split('\n')).flat_map(|(s, l)| s.iter().filter(|(_, st)| matches!(st, Sty::Link(_) | Sty::CellLink(_))).map(move |(r, _)| &l[r.clone()])).collect();
+        assert_eq!(links, ["PROJ-5761", "5774", "PROJ-2", "OPS-9"]);
+        assert!(urls.contains(&"https://acme.atlassian.net/browse/PROJ-5774".to_string()) && !urls.iter().any(|u| u.ends_with("/PROJ-1")));
+        assert_eq!(styled(&text, &spans, Sty::Bold), [" and "], "the bold around them stays");
+        assert!(render_with("PROJ-5761", None).2.is_empty(), "no site: no links");
+        let q = question_spans("Close PROJ-5761 and 5774?", &[], site);
+        assert_eq!(q.iter().filter_map(|(t, u)| u.as_ref().map(|u| (t.as_str(), u.as_str()))).collect::<Vec<_>>(), [
+            ("PROJ-5761", "https://acme.atlassian.net/browse/PROJ-5761"),
+            ("5774", "https://acme.atlassian.net/browse/PROJ-5774"),
+        ]);
+        let p = pieces("See PROJ-1.", site);
+        assert_eq!(p[1], ("PROJ-1".to_string(), Some(Sty::Link(0)), Some("https://acme.atlassian.net/browse/PROJ-1".to_string())));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 export type Kind = 'pr' | 'ticket' | 'build' | 'artifact' | 'web'
 export type Link = { url: string; kind: Kind; label: string }
 /** `asked`: the links the user gave; `links`, `files`: what the chat made or found. */
-export type Outputs = { asked: Link[]; links: Link[]; files: string[] }
+export type Outputs = { asked: Link[]; links: Link[]; files: string[]; jira: string[] }
 
 export const KINDS: [Kind, string][] = [
   ['pr', 'Pull requests and issues'],
@@ -18,6 +18,48 @@ export const KINDS: [Kind, string][] = [
 
 /** Words shaped like ticket keys that are not tickets. */
 const NOT_TICKETS = ['UTF', 'SHA', 'ISO', 'RFC', 'AES', 'PR', 'HTTP', 'TLS', 'SSL', 'MD', 'CVE', 'GPT', 'ES', 'COVID', 'IPV', 'X']
+
+/** Whether a word is a ticket key ("PROJ-5670"); not a look-alike (UTF-8). */
+export function isKey(w: string): boolean {
+  const m = /^([A-Z][A-Z0-9]{1,9})-(\d{1,7})$/.exec(w)
+  return !!m && !NOT_TICKETS.includes(m[1])
+}
+
+/** The ticket keys in text, where they are: bare words, not part of a path
+ *  or link, not in `code`. A number right after a key, with as many digits,
+ *  is shorthand for another in its project ("PROJ-5761 and 5774"). As
+ *  outputs.rs ticket_keys. */
+export function ticketKeys(text: string): { start: number; end: number; key: string }[] {
+  const skip: [number, number][] = []
+  for (const m of text.matchAll(/https?:\/\/\S+/g)) skip.push([m.index!, m.index! + m[0].length])
+  const ticks = [...text.matchAll(/`/g)].map((m) => m.index!)
+  for (let i = 0; i + 1 < ticks.length; i += 2) skip.push([ticks[i], ticks[i + 1] + 1])
+  const skipped = (a: number, b: number) => skip.some(([s, e]) => s < b && a < e)
+  const out: { start: number; end: number; key: string }[] = []
+  const word = /[A-Za-z0-9\-/_]+/g
+  let m: RegExpExecArray | null
+  while ((m = word.exec(text))) {
+    const w = m[0]
+    const start = m.index
+    let end = start + w.length
+    if (w.includes('/') || !isKey(w) || skipped(start, end)) continue
+    out.push({ start, end, key: w })
+    const [project, num] = w.split('-')
+    for (;;) {
+      const sm = /^(, and |, | and | & | or |, or )(\d+)/.exec(text.slice(end))
+      if (!sm) break
+      const n0 = end + sm[1].length
+      const n1 = n0 + sm[2].length
+      const next = text.slice(n1, n1 + 2)
+      const clean = !/^[\p{L}\p{N}\-%]/u.test(next) && !/^\.\d/.test(next)
+      if (sm[2].length !== num.length || !clean || skipped(n0, n1)) break
+      out.push({ start: n0, end: n1, key: `${project}-${sm[2]}` })
+      end = n1
+    }
+    word.lastIndex = end
+  }
+  return out
+}
 
 /** The http(s) links in text, each in one form (a PR's /files page or a
  *  ticket's tracking query is the PR, the ticket), leaving out noise: API
@@ -105,8 +147,9 @@ export function label(url: string): [Kind, string] {
   return ['web', tail ? `${host} · ${tail}` : host]
 }
 
-/** The outputs of a chat's events, most recent first, each once. */
-export function outputsOf(events: any[]): Outputs {
+/** The outputs of a chat's events, most recent first, each once; `site`:
+ *  the Jira site bare keys link to until the chat names one. */
+export function outputsOf(events: any[], site?: string | null): Outputs {
   const asked: Link[] = []
   const links: Link[] = []
   const files: string[] = []
@@ -122,14 +165,12 @@ export function outputsOf(events: any[]): Outputs {
     }
   }
   const tickets = (t: string): string[] => {
-    if (!jira.length) return []
+    const base = jira[0] ?? site
+    if (!base) return []
     const out: string[] = []
-    for (const w of t.split(/[^A-Za-z0-9\-/]/)) {
-      const m = /^([A-Z][A-Z0-9]{1,9})-(\d{1,7})$/.exec(w)
-      if (m && !NOT_TICKETS.includes(m[1])) {
-        const url = `${jira[0]}/browse/${w}`
-        if (!out.includes(url)) out.push(url)
-      }
+    for (const { key } of ticketKeys(t)) {
+      const url = `${base}/browse/${key}`
+      if (!out.includes(url)) out.push(url)
     }
     return out
   }
@@ -172,5 +213,6 @@ export function outputsOf(events: any[]): Outputs {
         addText(typeof b.content === 'string' ? b.content : (b.content ?? []).map((p: any) => p.text ?? '').join('\n'))
     }
   }
-  return { asked: asked.slice(0, 300), links: links.slice(0, 300), files: files.slice(0, 300) }
+  if (site && !jira.includes(site)) jira.push(site)
+  return { asked: asked.slice(0, 300), links: links.slice(0, 300), files: files.slice(0, 300), jira }
 }

@@ -390,8 +390,16 @@ impl ChatLog {
         self.menu = None;
     }
 
+    #[cfg(test)]
     pub fn from_events(evs: &[Value]) -> Self {
+        Self::from_events_on(evs, None)
+    }
+
+    /// With the Jira site from Settings, for bare ticket keys until the
+    /// chat names its own.
+    pub fn from_events_on(evs: &[Value], jira_site: Option<String>) -> Self {
         let mut log = ChatLog::default();
+        log.outputs.site = jira_site;
         for e in evs {
             log.push(e);
         }
@@ -503,7 +511,7 @@ impl ChatLog {
                                 continue;
                             }
                             self.outputs.add_text(t);
-                            Item::Text { raw: t.to_string(), rich: super::rich::Rich::new(t) }
+                            Item::Text { raw: t.to_string(), rich: super::rich::Rich::with_site(t, self.outputs.jira_site()) }
                         }
                         "thinking" => {
                             let t = b["thinking"].as_str().unwrap_or("");

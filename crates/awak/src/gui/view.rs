@@ -1757,9 +1757,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// builds, artifacts, others) and the files it wrote; each opens.
     fn outputs_panel<'a>(&'a self, log: &'a ChatLog) -> Element<'a, Msg> {
         use crate::outputs::Kind;
-        // A pull request opened beside the chat: its tab instead.
-        if let Some(url) = &self.pr_tab {
-            return self.pr_panel(url);
+        // A pull request, issue or ticket opened beside the chat: its tab instead.
+        if let Some(url) = &self.item_tab {
+            return self.item_panel(url);
         }
         let o = &log.outputs;
         let mut col = column![self.panel_tabs()].spacing(10);
@@ -1981,16 +1981,27 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let mut menu = row![small("Copy text", "", Msg::CopyItem(i)), small("Select text", "", Msg::SelectItem(i))]
             .spacing(6)
             .align_y(Alignment::Center);
-        // Pull requests: in awak (beside the chat) or in the browser. The one
-        // right-clicked first, else each in the message.
-        let links = super::log::links(&log.plain(i));
+        // Pull requests, issues and tickets: in awak (beside the chat) or in
+        // the browser. The one right-clicked first, else each in the message.
+        let sites = self.jira_sites();
+        let item = |u: &str| crate::items::Item::parse(u, &sites);
+        let plain = log.plain(i);
+        let mut links = super::log::links(&plain);
+        if let Some(site) = log.outputs.jira_site() {
+            for (_, k) in crate::outputs::ticket_keys(&plain) {
+                let u = format!("{site}/browse/{k}");
+                if !links.contains(&u) {
+                    links.push(u);
+                }
+            }
+        }
         let prs: Vec<String> = match &self.hover_url {
-            Some(u) if crate::review::parse_pr(u).is_some() => vec![u.clone()],
-            _ => links.iter().filter(|u| u.starts_with("https://github.com/") && crate::review::parse_pr(u).is_some()).take(3).cloned().collect(),
+            Some(u) if item(u).is_some() => vec![u.clone()],
+            _ => links.iter().filter(|u| item(u).is_some()).take(3).cloned().collect(),
         };
         for url in &prs {
-            let name = crate::review::parse_pr(url).map(|(r, n)| format!("{}#{n}", r.rsplit('/').next().unwrap_or(&r))).unwrap_or_default();
-            menu = menu.push(button(text(format!("Open {name} in awak")).size(13)).padding([4, 10]).style(btn("primary")).on_press(Msg::PrShow(url.clone())));
+            let name = item(url).map(|x| x.short()).unwrap_or_default();
+            menu = menu.push(button(text(format!("Open {name} in awak")).size(13)).padding([4, 10]).style(btn("primary")).on_press(Msg::ItemShow(url.clone())));
             menu = menu.push(button(text(format!("Open {name} in the browser")).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::OpenUrl(url.clone())));
         }
         for url in links.into_iter().take(6) {
@@ -2304,9 +2315,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                         iced::widget::tooltip(b, container(text(desc).size(12.5)).padding(8).max_width(360).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
                     });
                 }
-                // Pull requests and links in the question open in the browser.
+                // Pull requests, tickets and links in the question: as in a
+                // reply (beside the chat, or in the browser).
                 let known: Vec<String> = log.outputs.links.iter().chain(log.outputs.asked.iter()).map(|l| l.url.clone()).collect();
-                let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::question_spans(qt, &known)
+                let site = log.outputs.jira_site();
+                let spans: Vec<iced::widget::text::Span<'_, String>> = super::rich::question_spans(qt, &known, site)
                     .into_iter()
                     .map(|(t, url)| match url {
                         Some(u) => iced::widget::span(t).color(BLUE).underline(true).link(u),
@@ -2314,10 +2327,34 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     })
                     .collect();
                 let mut block = column![
-                    row![iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14).width(Length::Fill), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
-                    opts.wrap()
+                    row![iced::widget::rich_text(spans).on_link_click(Msg::LinkOpen).size(14).width(Length::Fill), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
                 ]
                 .spacing(6);
+                // The tickets in the question and its options (an option is
+                // a button, not a link): chips that open them.
+                if let Some(site) = site {
+                    let mut keys: Vec<String> = vec![];
+                    let texts = std::iter::once(qt).chain(q["options"].as_array().into_iter().flatten().flat_map(|o| [o["label"].as_str().unwrap_or(""), o["description"].as_str().unwrap_or("")]));
+                    for t in texts {
+                        for (_, k) in crate::outputs::ticket_keys(t) {
+                            if !keys.contains(&k) {
+                                keys.push(k);
+                            }
+                        }
+                    }
+                    if !keys.is_empty() {
+                        let mut chips = row![muted("Tickets").size(11.5)].spacing(4).align_y(Alignment::Center);
+                        for (n, k) in keys.into_iter().enumerate() {
+                            if n > 0 {
+                                chips = chips.push(muted("·").size(11.5));
+                            }
+                            let url = format!("{site}/browse/{k}");
+                            chips = chips.push(button(text(k).size(12).color(BLUE)).padding([1, 6]).style(btn("ghost")).on_press(Msg::LinkOpen(url)));
+                        }
+                        block = block.push(chips.wrap());
+                    }
+                }
+                block = block.push(opts.wrap());
                 if open {
                     let (r, qq) = (rid.clone(), qt.to_string());
                     let typed = answer.map(|a| a.typed.as_str()).unwrap_or("");
@@ -2843,10 +2880,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .push(rule::horizontal(1))
                 .push(
                     column![
-                        text("Pull request links").font(BOLD).size(16),
-                        iced::widget::checkbox(s.pr_links_in_browser)
-                            .label("Open them in the browser (off: in awak, beside the chat, with their files and diff)")
-                            .on_toggle(|v| Msg::SetField(F::PrLinksInBrowser(v)))
+                        text("Pull requests, issues and tickets").font(BOLD).size(16),
+                        iced::widget::checkbox(s.items_in_browser)
+                            .label("Open pull requests, issues and tickets in the browser (off: in awak, beside the chat)")
+                            .on_toggle(|v| Msg::SetField(F::ItemsInBrowser(v)))
                             .text_size(14),
                         muted("Right-clicking a message offers both.").size(12.5),
                     ]
@@ -3238,7 +3275,60 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             note("Browser control in your own Chrome (with its extension). Review chats always have it."),
         ]
         .spacing(8);
+        let env = self.jira_env.clone().unwrap_or_default();
+        // A value found, and the variable it came from when another name.
+        let found = |name: &str, var: &str, shown: String| -> Element<'_, Msg> {
+            if var.is_empty() {
+                return muted("not set").size(13).into();
+            }
+            let from = if var == name { String::new() } else { format!("(from {var})") };
+            row![text(shown).size(13).color(GREEN), muted(from).size(12)].spacing(6).into()
+        };
+        let jira_read = column![
+            head("Reading tickets", "Ticket keys and Jira links in a chat open beside it, read with your own Jira credentials"),
+            row![
+                muted("Site").size(13),
+                iced::widget::text_input("JIRA_URL, else e.g. https://acme.atlassian.net", &s.jira_site).on_input(|v| Msg::SetField(SettingsField::JiraSite(v))).size(14).padding([4, 8]).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                muted("Email").size(13),
+                iced::widget::text_input("your Jira login email (Cloud)", &s.jira_user).on_input(|v| Msg::SetField(SettingsField::JiraUser(v))).size(14).padding([4, 8]).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            note("Filled in at start from your shell's JIRA_* variables when empty; used when no variable gives them. Empty site: the Jira Cloud site a chat's links name."),
+            text("From the environment (awak stores no Jira secret)").size(13),
+            column![
+                row![muted("JIRA_TOKEN").size(13).width(110), found("JIRA_TOKEN", &env.token_var, "set".into())].spacing(8),
+                row![muted("JIRA_USER").size(13).width(110), found("JIRA_USER", &env.email_var, env.email.clone())].spacing(8),
+                row![muted("JIRA_URL").size(13).width(110), found("JIRA_URL", &env.url_var, env.url.clone())].spacing(8),
+            ]
+            .spacing(4)
+            .padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 26.0 }),
+            note(if self.jira_env.is_none() {
+                "Reading them…"
+            } else if env.from_shell {
+                "Found in your login shell's environment."
+            } else {
+                "JIRA_USER (your login email) makes it Jira Cloud (API token); without it, JIRA_TOKEN is a Server/Data Center personal access token. Export them in ~/.zshrc or ~/.bashrc; awak reads them from your login shell too."
+            }),
+            row![
+                small("Test", "", Msg::JiraTest),
+                match &self.jira_test {
+                    None => muted("").size(12.5),
+                    Some(Ok(m)) => text(m.clone()).size(12.5).color(GREEN),
+                    Some(Err(e)) => text(e.clone()).size(12.5).color(RED),
+                },
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
         let jira = column![
+            jira_read,
+            rule::horizontal(1),
             head("Jira", "Tickets for crew jobs and the daily review log"),
             row![
                 muted("Project key").size(13),
