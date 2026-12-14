@@ -15,8 +15,6 @@ use crate::prs::Kind;
 const BIG: u64 = 400;
 /// Lines shown before "Show all".
 const SHOWN: usize = 600;
-/// The panel's width with a pull request shown (Outputs keeps its own).
-const WIDE: f32 = 600.0;
 
 fn plus_minus<'a>(a: u64, d: u64, size: f32) -> Element<'a, Msg> {
     row![text(format!("+{a}")).size(size).color(GREEN), text(format!("−{d}")).size(size).color(RED)].spacing(5).into()
@@ -130,7 +128,7 @@ impl Gui {
             }
         }
         container(scrollable(container(col).padding([12, 12])).height(Length::Fill))
-            .width(WIDE)
+            .width(self.side_w(true))
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(PANEL.into()),

@@ -1405,7 +1405,16 @@ impl Gui {
                 Some(l) if self.routine_open => self.routine_panel(w, l),
                 _ => Column::new().into(),
             };
-            column![row![log_view, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
+            // Its edge, to drag it wider or narrower (always there, so the
+            // row keeps its shape; no width while the panel is closed).
+            let open = log.is_some() && (self.outputs_open || self.prompts_open || self.routine_open);
+            let edge = mouse_area(container(Column::new()).width(if open { 6 } else { 0 }).height(Length::Fill).style(|_| container::Style {
+                background: Some(BORDER.into()),
+                ..container::Style::default()
+            }))
+            .on_press(Msg::PanelGrab)
+            .interaction(iced::mouse::Interaction::ResizingHorizontally);
+            column![row![log_view, edge, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
@@ -1679,7 +1688,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             );
         }
         container(column![head, scrollable(list).height(Length::Fill)].spacing(8))
-            .width(320)
+            .width(self.side_w(false))
             .height(Length::Fill)
             .padding([10, 10])
             .style(|_| container::Style {
@@ -1733,7 +1742,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             iced::widget::tooltip::Position::Top,
         );
         container(column![head, filter, scrollable(list).height(Length::Fill), rule::horizontal(1), make].spacing(8))
-            .width(320)
+            .width(self.side_w(false))
             .height(Length::Fill)
             .padding([10, 10])
             .style(|_| container::Style {
@@ -1807,7 +1816,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             col = col.push(group);
         }
         container(scrollable(container(col).padding([12, 12])).height(Length::Fill))
-            .width(320)
+            .width(self.side_w(false))
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(PANEL.into()),

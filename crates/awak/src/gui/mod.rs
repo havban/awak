@@ -165,6 +165,13 @@ pub enum Msg {
     JobMenu(Option<String>),
     /// Where the pointer is over the sidebar (where a job's menu opens).
     Pointer(iced::Point),
+    /// The side panel's edge grabbed, the pointer moved while it is held
+    /// (its x), and let go: the panel is as wide as it was dragged.
+    PanelGrab,
+    PanelMove(f32),
+    PanelDrop,
+    /// The window's width (to keep the chat beside the panel readable).
+    Resized(f32),
     /// Rename a job from that menu: its chat opens with the title to edit.
     RenameJobChat(String),
     /// A crew member's board (a pinned queued job in the sidebar).
@@ -436,7 +443,8 @@ pub enum Msg {
     SuggPick(usize),
     SuggClose,
     /// The window is up (macOS has finished launching the app).
-    Opened,
+    /// The window opened, this wide.
+    Opened(f32),
     /// A file dropped on the window: its path goes in the open message box.
     Dropped(PathBuf),
     /// Cmd/Ctrl+V in a message box: copied files attach, anything else pastes.
@@ -460,6 +468,23 @@ pub enum Msg {
     /// A long file's diff shown whole.
     PrFull(String),
     Toast(String),
+}
+
+/// A side panel's width as dragged from `was`: at least 240, and the chat
+/// beside it keeps 320 of the window (less the sidebar and the tabs), but a
+/// drag never makes it narrower than it was by itself.
+pub(crate) fn panel_width(w: f32, was: f32, window: f32) -> f32 {
+    let most = (window - 300.0 - 44.0 - 320.0).max(240.0).max(was);
+    w.clamp(240.0, most)
+}
+
+impl Gui {
+    /// The side panel's width as drawn: as dragged, but the chat keeps 320
+    /// of a window made smaller since.
+    pub(crate) fn side_w(&self, pr: bool) -> f32 {
+        let w = if pr { self.pr_w } else { self.panel_w };
+        w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
+    }
 }
 
 /// A PR's files, by head commit: read again once it moves.
@@ -843,6 +868,13 @@ pub struct Gui {
     /// The Skills page: what is on disk (read when it opens), the texts
     /// shown, and the skill waiting for a second click to be deleted.
     pub skills: Vec<crate::skills::Skill>,
+    /// The side panel's widths (dragged by its edge, kept): Outputs and the
+    /// other lists, and a pull request.
+    pub panel_w: f32,
+    pub pr_w: f32,
+    /// A drag of the panel's edge: (pointer x when it started, width then).
+    panel_drag: Option<(Option<f32>, f32)>,
+    win_w: f32,
     /// A switch to another agent waiting for the user's OK: (chat, account).
     pub agent_switch: Option<(String, String)>,
     /// Pull requests open beside the chat (their links), and the one shown
@@ -1061,6 +1093,10 @@ impl Gui {
             skill_drafts: crate::skills::drafts(&app),
             whats_new_open: false,
             skills: vec![],
+            panel_w: ui["panel_w"].as_f64().map(|v| v as f32).unwrap_or(320.0),
+            pr_w: ui["pr_w"].as_f64().map(|v| v as f32).unwrap_or(600.0),
+            panel_drag: None,
+            win_w: 1280.0,
             agent_switch: None,
             pr_tabs: vec![],
             pr_tab: None,
@@ -1192,7 +1228,7 @@ impl Gui {
                 drafts.insert(id.clone(), t);
             }
         }
-        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default(), "drafts": drafts});
+        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default(), "drafts": drafts, "panel_w": self.panel_w, "pr_w": self.pr_w});
         let _ = std::fs::write(ui_state_path(&self.app), v.to_string());
     }
 
@@ -2808,7 +2844,10 @@ impl Gui {
             // macOS gives a binary outside an app bundle the generic "exec"
             // icon when it finishes launching, which happens after `new`:
             // set ours again once the window is up.
-            Msg::Opened => crate::icon::set_dock_icon(),
+            Msg::Opened(w) => {
+                self.win_w = w;
+                crate::icon::set_dock_icon();
+            }
             Msg::SetAccount(c) => {
                 let Some(id) = self.selected.clone() else { return Task::none() };
                 // Another agent: a new conversation, so the user is told first.
@@ -3138,6 +3177,20 @@ impl Gui {
                 self.job_menu = j;
             }
             Msg::Pointer(p) => self.pointer = p,
+            Msg::PanelGrab => self.panel_drag = Some((None, if self.pr_tab.is_some() { self.pr_w } else { self.panel_w })),
+            Msg::PanelMove(x) => {
+                if let Some((start, w0)) = self.panel_drag.as_mut() {
+                    let x0 = *start.get_or_insert(x);
+                    let w = panel_width(*w0 + (x0 - x), *w0, self.win_w);
+                    if self.pr_tab.is_some() { self.pr_w = w } else { self.panel_w = w }
+                }
+            }
+            Msg::PanelDrop => {
+                if self.panel_drag.take().is_some() {
+                    self.save_ui();
+                }
+            }
+            Msg::Resized(w) => self.win_w = w,
             Msg::RenameJobChat(w) => {
                 self.job_menu = None;
                 return self.select(w).chain(Task::done(Msg::EditTitle(true)));
@@ -3385,10 +3438,19 @@ impl Gui {
                 iced::Event::Window(window::Event::Focused) => Some(Msg::Focus(true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
                 iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
-                iced::Event::Window(window::Event::Opened { .. }) => Some(Msg::Opened),
+                iced::Event::Window(window::Event::Opened { size, .. }) => Some(Msg::Opened(size.width)),
+                iced::Event::Window(window::Event::Resized(size)) => Some(Msg::Resized(size.width)),
                 _ => None,
             }),
         ];
+        // Dragging the side panel's edge: the pointer, wherever it goes.
+        if self.panel_drag.is_some() {
+            subs.push(event::listen_with(|e, _, _| match e {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Msg::PanelMove(position.x)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Msg::PanelDrop),
+                _ => None,
+            }));
+        }
         subs.push(iced::time::every(Duration::from_secs(3600)).map(|_| Msg::CheckUpdate));
         // Plan usage windows reset on the clock: redrawn each minute, so a
         // passed reset shows as 0% without waiting for something to happen.
@@ -4466,6 +4528,26 @@ mod tests {
         let _ = gui.update(Msg::LinkOpen(url.into()));
         assert!(gui.outputs_open && gui.pr_tab.as_deref() == Some(url) && gui.pr_tabs.len() == 1);
         shot(&gui, &out, "pr-beside-the-chat");
+        // Its edge dragged 300 to the left: 300 wider, kept within the window.
+        gui.win_w = 2000.0;
+        let w0 = gui.pr_w;
+        let _ = gui.update(Msg::PanelGrab);
+        let _ = gui.update(Msg::PanelMove(900.0));
+        let _ = gui.update(Msg::PanelMove(600.0));
+        let _ = gui.update(Msg::PanelDrop);
+        assert_eq!(gui.pr_w, w0 + 300.0);
+        let _ = gui.update(Msg::PanelGrab);
+        let _ = gui.update(Msg::PanelMove(600.0));
+        let _ = gui.update(Msg::PanelMove(-2000.0));
+        let _ = gui.update(Msg::PanelDrop);
+        assert_eq!(gui.pr_w, 2000.0 - 664.0, "the chat keeps its room");
+        assert_eq!(panel_width(100.0, 600.0, 1600.0), 240.0);
+        assert_eq!(panel_width(900.0, 600.0, 1000.0), 600.0, "a narrow window: not wider, and never narrower than it was");
+        // Drawn in a 1280 window: as wide as leaves the chat its 320.
+        gui.win_w = 1280.0;
+        assert_eq!(gui.side_w(true), 616.0);
+        shot(&gui, &out, "pr-panel-wider");
+        gui.pr_w = w0;
         // Back to Outputs, then right-click the reply: awak or the browser.
         let _ = gui.update(Msg::PrTab(None));
         gui.hover_url = Some(url.into());

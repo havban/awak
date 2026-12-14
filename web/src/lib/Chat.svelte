@@ -144,6 +144,33 @@
     try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
+  // The side panel's widths (dragged by its edge; kept in this browser):
+  // Outputs and the other lists, and a pull request.
+  const savedW = (k: string, d: number) => { try { return Number(localStorage.getItem(k)) || d } catch { return d } }
+  let panelW = $state(savedW('awak.panelW', 320))
+  let prW = $state(savedW('awak.prW', 600))
+  function grabEdge(e: PointerEvent) {
+    e.preventDefault()
+    const x0 = e.clientX
+    const pr = !!prTab && outputsOpen
+    const w0 = pr ? prW : panelW
+    // The chat keeps room (the window less the sidebar, the tabs and 320),
+    // but a drag never makes the panel narrower than it was by itself.
+    const most = Math.max(240, w0, window.innerWidth - (window.innerWidth > 900 ? 300 : 0) - 44 - 320)
+    const move = (m: PointerEvent) => {
+      const w = Math.min(most, Math.max(240, w0 + (x0 - m.clientX)))
+      if (pr) prW = w
+      else panelW = w
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      try { localStorage.setItem('awak.panelW', String(panelW)); localStorage.setItem('awak.prW', String(prW)) } catch { /* private mode */ }
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
   // Pull requests beside the chat: tabs next to Outputs (this chat's only).
   let prTabs = $state<string[]>([])
   let prTab = $state<string | null>(null)
@@ -928,10 +955,12 @@
   {#if !stick}<button class="tolatest" title="Go to the latest message" aria-label="Go to the latest message" onclick={() => { stick = true; scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }}>↓</button>{/if}
 </div>
 {#if outputsOpen}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
   <!-- What the chat made: links by kind and the files it wrote; each opens. -->
   <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div class="outputs" class:wide={!!prTab} role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
+  <div class="outputs" class:wide={!!prTab} style="width:{prTab ? prW : panelW}px" role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
     <div class="ohead">
       <span class="otabs">
         <button class="small" class:ghost={!!prTab} onclick={() => (prTab = null)}>Outputs</button>
@@ -976,7 +1005,9 @@
   </div>
 {/if}
 {#if promptsOpen}
-  <div class="outputs" role="complementary" aria-label="Your prompts">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
+  <div class="outputs" style="width:{panelW}px" role="complementary" aria-label="Your prompts">
     <div class="ohead"><span>YOUR PROMPTS</span><button class="small ghost" onclick={togglePrompts} aria-label="Close">✕</button></div>
     <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" autocomplete="off" />
     {#each shownPrompts as p (p.k)}
@@ -993,8 +1024,10 @@
   </div>
 {/if}
 {#if routineOpen}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
   <!-- Routine checks on this chat (schedules, watches) and their recent runs; quiet ones are listed here, not in the chat. -->
-  <div class="outputs" role="complementary" aria-label="Routine checks">
+  <div class="outputs" style="width:{panelW}px" role="complementary" aria-label="Routine checks">
     <div class="ohead"><span>ROUTINE CHECKS</span><button class="small ghost" onclick={toggleRoutine} aria-label="Close">✕</button></div>
     {#each mySchedules as x (x.id)}
       <div class="rcheck"><div class="rline"><span class="rdot" class:bad={!!x.last_error}>●</span><b>{x.name}</b><span class="grow"></span><span class="muted small">{cronWords(x.cron)}</span></div>
@@ -1204,8 +1237,15 @@
     padding: 2px 4px;
     font-size: 10.5px;
   }
-  .outputs.wide {
-    width: min(600px, 55vw);
+  .pedge {
+    width: 5px;
+    flex: none;
+    cursor: col-resize;
+    background: var(--border);
+    touch-action: none;
+  }
+  .pedge:hover {
+    background: var(--accent);
   }
   .prmask {
     position: fixed;
@@ -1358,8 +1398,12 @@
     .outputs {
       position: absolute;
       inset: 0 26px 0 0;
-      width: auto;
+      /* Over its dragged width: here it covers the chat. */
+      width: auto !important;
       z-index: 5;
+    }
+    .pedge {
+      display: none;
     }
     .sidetabs {
       width: 26px;

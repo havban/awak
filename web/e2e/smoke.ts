@@ -174,6 +174,17 @@ try {
       await page.locator('.md a[href="https://github.com/acme/web/pull/412"]').click({ button: 'right' })
       check(await page.locator('.prmenu', { hasText: 'Open web#412 in awak' }).count() === 1 && (await page.locator('.prmenu a', { hasText: 'Open in the browser' }).count()) === 1, 'PR link: right-click offers awak or the browser')
       await page.locator('.prmask').click()
+      // The panel's edge dragged 200 to the left: 200 wider, kept on reload.
+      const w0 = await page.locator('.outputs').evaluate((e) => e.getBoundingClientRect().width)
+      const edge = await page.locator('.pedge').boundingBox()
+      await page.mouse.move(edge!.x + 2, edge!.y + 50)
+      await page.mouse.down()
+      await page.mouse.move(edge!.x - 198, edge!.y + 50, { steps: 4 })
+      await page.mouse.up()
+      const w1 = await page.locator('.outputs').evaluate((e) => e.getBoundingClientRect().width)
+      // As wide as dragged, or as the window allows; never narrower.
+      const most = Math.max(w0, (await page.evaluate(() => window.innerWidth)) - 300 - 44 - 320)
+      check(Math.abs(w1 - Math.min(w0 + 200, most)) < 3, `Side panel: dragged wider (${Math.round(w0)} → ${Math.round(w1)})`)
       const prBad = await fetch(`${base}/api/pr`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/x' }) })
       check(prBad.status === 400, `PR: only GitHub pull request links (${prBad.status})`)
       // Skills: a chat's draft waits on the Skills page; saved for the project, it is listed.
