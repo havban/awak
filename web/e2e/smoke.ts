@@ -201,7 +201,8 @@ try {
       const jira = 'https://acme.atlassian.net/browse/'
       check(await page.locator(`.md a[href="${jira}PROJ-5761"]`).count() === 1 && (await page.locator(`.md a[href="${jira}PROJ-5774"]`).count()) === 1 && (await page.locator(`.md a[href="${jira}PROJ-1"]`).count()) === 0, 'Tickets: keys in a reply are links (shorthand too), not in code')
       await page.locator(`.md a[href="${jira}PROJ-5761"]`).click()
-      await page.waitForSelector('.outputs.wide >> text=/JIRA_URL|Reading PROJ-5761/', { timeout: 10000 }).catch(() => {})
+      // Its answer, after reading the variables (the login shell too: slow on CI).
+      await page.waitForSelector('.outputs.wide >> text=Your Jira token is for', { timeout: 20000 }).catch(() => {})
       check(await page.locator('.outputs.wide .otab', { hasText: 'PROJ-5761' }).count() === 1 && page.context().pages().length === pages, 'Tickets: a key opens the ticket beside the chat')
       check(await page.locator('.outputs.wide', { hasText: 'Your Jira token is for http://127.0.0.1:1 (JIRA_URL)' }).count() === 1 && (await page.locator('.outputs.wide button', { hasText: 'Jira settings' }).count()) === 1, 'Tickets: without credentials for its site, the panel says why and links to Settings')
       await page.locator('.md a[href="https://github.com/acme/web/issues/77"]').click({ button: 'right' })
