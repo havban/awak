@@ -1132,6 +1132,17 @@ pub fn move_job(app: &Shared, job: &str, to: &str) -> anyhow::Result<Job> {
 }
 
 /// Keeps a job in the sidebar (or not) after it is done.
+/// A job by its id (or the start of it), else by its title: the newest of
+/// that title, any case.
+pub fn find_job(app: &Shared, key: &str) -> Option<Job> {
+    let key = key.trim();
+    let jobs = app.jobs.lock().unwrap();
+    jobs.iter()
+        .find(|j| j.id == key || (key.len() >= 6 && j.id.starts_with(key)))
+        .or_else(|| jobs.iter().filter(|j| j.title.eq_ignore_ascii_case(key)).max_by_key(|j| j.created_at))
+        .cloned()
+}
+
 pub fn set_pinned(app: &Shared, job: &str, pinned: bool) -> anyhow::Result<()> {
     update_job(app, job, |j| j.pinned = pinned).ok_or_else(|| anyhow!("no such job"))?;
     broadcast(app);
@@ -1789,6 +1800,18 @@ esac
         assert_eq!(r["board"], "Kenji", "{r}");
         let r = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": other, "prompt": "Tidy the docs", "crew": "Haruka", "from": k.desk})).await.unwrap();
         assert_eq!(r["board"], "Haruka", "{r}");
+        // Pinned to the sidebar when asked: at once (--pin), or later by
+        // its id or title.
+        let r = crate::ipc::handle(&app, &json!({"op": "job_add", "crew": "Kenji", "title": "Measure the boot time", "pin": true})).await.unwrap();
+        assert_eq!(r["pinned"], true);
+        assert!(find_job(&app, r["id"].as_str().unwrap()).unwrap().pinned);
+        let r = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": other, "prompt": "Explore SSR", "name": "explore-ssr", "pin": true})).await.unwrap();
+        assert!(find_job(&app, r["id"].as_str().unwrap()).unwrap().pinned, "awak new --pin");
+        crate::ipc::handle(&app, &json!({"op": "job_pin", "job": "bump the LOCKFILE"})).await.unwrap();
+        assert!(find_job(&app, "Bump the lockfile").unwrap().pinned, "by its title, any case");
+        crate::ipc::handle(&app, &json!({"op": "job_pin", "job": "Bump the lockfile", "pinned": false})).await.unwrap();
+        assert!(!find_job(&app, "Bump the lockfile").unwrap().pinned, "--off");
+        assert!(crate::ipc::handle(&app, &json!({"op": "job_pin", "job": "no such job"})).await.is_err());
         // The window's and other tools' `new` is still a plain chat.
         let r = crate::ipc::handle(&app, &json!({"op": "new", "name": "plain-one", "cwd": other, "from": c.desk})).await.unwrap();
         assert!(app.list().iter().any(|w| w.name == "plain-one" && w.crew.is_none()), "{r}");

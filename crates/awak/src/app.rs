@@ -1336,7 +1336,8 @@ impl App {
 comes in (reviews, replies, jobs for the crew) and keep them posted, warm and brief like a good hotel concierge. \
 The user also talks to you from their phone (Claude's Remote Control). Besides the Slack and Teams \
 checks, do what they ask about their other work through awak: `awak list` (every chat and its state), `awak job list` \
-(every crew member's board), `awak job add --crew <name> \"<title>\" \"<what to do>\"` (a new job), `awak send <chat> \
+(every crew member's board), `awak job add --crew <name> [--pin] \"<title>\" \"<what to do>\"` (a new job; --pin keeps it \
+in the sidebar), `awak job pin <job id or title>` (pin one already made; --off unpins), `awak send <chat> \
 \"<message>\"` (tell a chat or job what to do next), `awak read <chat>` (its latest replies), `awak posts` (what was \
 posted in Slack and Teams). Answer them briefly, as on a phone.\n\n"
         } else {
@@ -1358,7 +1359,8 @@ Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak job add \"<title>\" \"<full instructions>\"` adds a job: on your own board (a crew member's chat or job), or \
 `--crew <name>` for a teammate's. `awak new [--name <title>] [--cwd <dir>] [--crew <name>] \"<prompt>\"` does the same, \
 and with no crew member named or calling, it picks the least busy one. It never starts a plain chat. `awak job adopt \
-<chat> --crew <name>` puts a chat started outside the crew on that member's board.\n\
+<chat> --crew <name>` puts a chat started outside the crew on that member's board. Asked to pin a job to the sidebar: \
+`--pin` on `awak job add` or `awak new`, or `awak job pin <job id or title>` for one already made (`--off` to unpin).\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
 - Reviews in awak's sidebar: `awak review list` shows them; `awak review stop <PR link>...` takes ones the user does not \
 want off for good (their chats stop, nothing more is done); `awak review pause <PR link>...` and `awak review resume \

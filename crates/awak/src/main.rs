@@ -163,6 +163,9 @@ enum Cmd {
         /// The crew member whose board gets the job.
         #[arg(long)]
         crew: Option<String>,
+        /// Pin it to the sidebar (it stays there when done).
+        #[arg(long)]
+        pin: bool,
         prompt: Vec<String>,
     },
     /// Run a one-time prompt and print the reply (no workspace is kept open).
@@ -491,6 +494,16 @@ enum JobCmd {
         prompt: Vec<String>,
         #[arg(long)]
         crew: Option<String>,
+        /// Pin it to the sidebar (it stays there when done).
+        #[arg(long)]
+        pin: bool,
+    },
+    /// Pin a job to the sidebar, or unpin it with --off. The job: its id, or
+    /// its title (the newest job of that title).
+    Pin {
+        job: String,
+        #[arg(long)]
+        off: bool,
     },
     /// Show a crew member's board.
     List {
@@ -851,10 +864,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 eprintln!("({} is {})", r["workspace"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""));
             }
         }
-        Cmd::New { name, cwd, crew, prompt } => {
+        Cmd::New { name, cwd, crew, pin, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
-            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me()})).await?;
-            println!("Job {} \"{}\" on {}'s board", r["id"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["board"].as_str().unwrap_or(""));
+            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me(), "pin": pin})).await?;
+            println!("Job {} \"{}\" on {}'s board{}", r["id"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["board"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Ask { cwd, model, mode, timeout, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
@@ -886,9 +899,13 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let j = call(json!({"op": "job_adopt", "crew": crew, "from": me(), "chat": chat, "title": title})).await?;
             println!("{} is now job {} ({}) on the crew board", chat, j["id"].as_str().unwrap_or(""), j["column"].as_str().unwrap_or(""));
         }
-        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew } } => {
-            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" ")})).await?;
-            println!("added job {} to the backlog", j["id"].as_str().unwrap_or(""));
+        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin } } => {
+            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin})).await?;
+            println!("added job {} to the backlog{}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
+        }
+        Cmd::Job { cmd: JobCmd::Pin { job, off } } => {
+            let j = call(json!({"op": "job_pin", "job": job, "pinned": !off})).await?;
+            println!("{} \"{}\" {}", j["id"].as_str().unwrap_or(""), j["title"].as_str().unwrap_or(""), if off { "is no longer pinned" } else { "is pinned to the sidebar" });
         }
         Cmd::Usage => {
             let r = call(json!({"op": "usage"})).await?;
