@@ -5,7 +5,7 @@
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import PluginsSettings from './PluginsSettings.svelte'
-  import { go, windowTags, type Account } from './store.svelte'
+  import { go, windowTags, budgetInput, parseBudget, shortOfReset, usd, type Account } from './store.svelte'
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
 
@@ -59,6 +59,14 @@
     } finally {
       jiraTesting = false
     }
+  }
+  // The day budget as typed ("$10", "20M"): kept in dollars as it is typed.
+  let dayText = $state(budgetInput(s.settings?.day_budget))
+  const dayParsed = $derived(parseBudget(dayText, s.forecasts?.rate ?? 0.7e-6))
+  function dayInput(v: string) {
+    dayText = v
+    const b = parseBudget(v, s.forecasts?.rate ?? 0.7e-6)
+    if (!(b instanceof Error)) f.day_budget = b ?? 0
   }
   const TABS: [string, string][] = [['general', 'General'], ['accounts', 'Accounts'], ['speed', 'Speed and tokens'], ['chat', 'Slack and Teams'], ['jira', 'Jira'], ['backup', 'Backup'], ['plugins', 'Plugins']]
   // Another page may open a tab (a ticket's "Jira settings").
@@ -149,7 +157,11 @@
 
   async function save(e?: Event) {
     e?.preventDefault()
-    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens), backup_hours: Number(f.backup_hours) }))
+    if (dayParsed instanceof Error) {
+      toast({ ws: null, title: 'Day budget', body: dayParsed.message })
+      return
+    }
+    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens), backup_hours: Number(f.backup_hours), forecast_warn_hours: Number(f.forecast_warn_hours) }))
     if (r) {
       // Accounts got ids and folders on the server; reload them.
       const st = await api('POST', '/api/state')
@@ -271,6 +283,11 @@
       {/snippet}
       <p class="muted small">Each signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side.</p>
       <div class="acct head muted small"><span class="name">Account</span><span class="grow">Config folder</span><span class="use">Use 5 h · week</span><span class="capcol">5-hour cap</span><span class="capcol">Week cap</span><span class="act"></span></div>
+      {#snippet outlook(id: string)}
+        <!-- Where its windows are headed at the current pace. -->
+        {@const ws = (s.forecasts?.accounts.find((a) => a.id === id)?.windows ?? []).filter((w) => w.text)}
+        {#if ws.length}<div class="who small forecast" class:warn={ws.some(shortOfReset)}>Forecast: {ws.map((w) => w.text).join(' · ')}</div>{/if}
+      {/snippet}
       {#snippet who(st: any)}
         <div class="who small">{#if st === 'checking'}<span class="muted">checking…</span>{:else if st}<span class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}</div>
       {/snippet}
@@ -286,6 +303,7 @@
             <span class="act">{#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}</span>
           </div>
           {@render who(st)}
+          {@render outlook(a.id)}
         </div>
       {/each}
       {#each f.accounts.filter((x) => (x.agent ?? 'claude') === 'claude') as a}
@@ -303,7 +321,7 @@
               <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
             </span>
           </div>
-          {#if saved}{@render who(st)}{:else}<div class="who small muted">save first</div>{/if}
+          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">save first</div>{/if}
         </div>
       {/each}
       <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
@@ -325,7 +343,7 @@
               <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
             </span>
           </div>
-          {#if saved}{@render who(st)}{:else}<div class="who small muted">save first</div>{/if}
+          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">save first</div>{/if}
           {#if saved && codexLogin[saved.id]}
             <div class="who small codexlogin">Open <a href={codexLogin[saved.id].url} target="_blank" rel="noopener">{codexLogin[saved.id].url}</a> and enter the code <code class="code">{codexLogin[saved.id].code}</code> (it expires in 15 minutes), then press <button type="button" class="small" onclick={() => { delete codexLogin[saved.id]; check(saved.id) }}>Done</button></div>
           {/if}
@@ -367,6 +385,14 @@
           </select>
         </label>
       </div>
+      <label class="field daybudget">Budget for all of awak in a day
+        <span class="row"><input value={dayText} oninput={(e) => dayInput(e.currentTarget.value)} placeholder="none" aria-label="Day budget" /><span class="muted small">{dayParsed instanceof Error ? 'say $10, or 20M tokens' : dayParsed == null ? 'none' : `${usd(dayParsed)} (≈ ${Math.round(dayParsed / (s.forecasts?.rate ?? 0.7e-6) / 1e5) / 10}M tokens)`}</span></span>
+      </label>
+      <p class="muted small">At API prices ($10) or in tokens (20M). Reached, work pauses instead of going over: a turn under way finishes, nothing new starts until you raise it or let it go on. Jobs and crew members have budgets of their own.</p>
+      <label class="check"><input type="checkbox" bind:checked={f.budget_resume_next_day} />{@render opt('Go on at midnight', 'Work paused by a day budget goes on by itself when the day\'s budget is fresh.')}</label>
+      <label class="field">Warn when a week may run out this many hours or more before it resets (0 for never)
+        <input type="number" min="0" bind:value={f.forecast_warn_hours} />
+      </label>
       <label class="check"><input type="checkbox" bind:checked={f.auto_switch_account} />{@render opt('Switch account at a usage limit', 'The chat moves to the account with the most plan left and carries on.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.compact_on_switch} />{@render opt('Compact before a chat moves to another account', 'The new account starts from the summary.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.keep_free} />{@render opt('Keep agents free', 'Long or possibly hanging shell work (builds, tests, deploys, waiting) runs in the background or a sub-agent, so they can still answer you.')}</label>
@@ -561,6 +587,12 @@
     font-size: 15px;
     font-weight: 600;
     letter-spacing: 0.05em;
+  }
+  .forecast.warn {
+    color: var(--orange);
+  }
+  .daybudget .row input {
+    width: 140px;
   }
   .who {
     padding: 2px 0 0 148px;

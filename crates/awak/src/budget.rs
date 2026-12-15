@@ -117,6 +117,8 @@ pub fn day_of(t: DateTime<Local>) -> String {
 
 /// "$0.42", "$12.50", "$120".
 pub fn usd(x: f64) -> String {
+    // An empty sum is -0.0: not "$-0.00".
+    let x = x + 0.0;
     if x >= 100.0 { format!("${x:.0}") } else { format!("${x:.2}") }
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
+  import { ago, api, crewById, usd, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
   import Perm from './Perm.svelte'
@@ -40,6 +40,16 @@
       sendingBack = false
     }
   }
+  // Its budget (its own, or its crew member's per job) and what its chats used.
+  const limit = $derived(job.budget ?? crewById(job.crew)?.job_budget ?? null)
+  const used = $derived(s.workspaces.filter((w) => w.job === job.id).reduce((n, w) => n + (w.api_usd ?? 0), 0))
+  const step = (l: number) => {
+    const x = Math.max(l * 0.5, 0.5)
+    const p = Math.pow(10, Math.floor(Math.log10(x)) - 1)
+    return Math.round(x / p) * p
+  }
+  const budgetAct = (act: string) => run(api('POST', `/api/jobs/${job.id}/budget`, { act }))
+
   async function remove() {
     const q = running ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
     if (confirm(q)) await run(api('DELETE', `/api/jobs/${job.id}`))
@@ -94,6 +104,18 @@
   {/if}
 
   {#if tokensLine(worker)}<div class="tok">{tokensLine(worker)}</div>{/if}
+  {#if limit && (!finished || used > 0)}<div class="tok" class:over={used >= limit}>Budget: {usd(used)} of {usd(limit)}</div>{/if}
+  {#if job.paused && !archived}
+    <!-- Paused at a budget: waits in the backlog until raised, let go on once, or stopped. -->
+    <div class="paused">
+      <b>Paused: {job.paused.what} of {usd(job.paused.limit)} reached (used {usd(job.paused.used)})</b>
+      <div class="row">
+        <button class="small primary" onclick={() => budgetAct('raise')}>Raise by {usd(step(job.paused.limit))}</button>
+        <button class="small" onclick={() => budgetAct('once')}>Continue once</button>
+        <button class="small ghost" onclick={() => budgetAct('stop')}>Stop</button>
+      </div>
+    </div>
+  {/if}
   {#if finished && job.result}
     <div class="preview">{job.result.length > 220 ? job.result.slice(0, 220) + '…' : job.result}</div>
   {/if}
@@ -102,7 +124,7 @@
       {#if job.prompt && job.prompt !== job.title}<div class="prompt">{job.prompt}</div>{/if}
       {#if job.result}<div class="md result">{@html md(job.result)}</div>{/if}
       {#each job.feedback as f}<div class="fb">↩ {f}</div>{/each}
-      {#each job.notes as n}<div class="note muted">{n}</div>{/each}
+      {#each job.notes.filter((n) => !n.startsWith('Paused: ')) as n}<div class="note muted">{n}</div>{/each}
     </div>
   {/if}
 
@@ -139,6 +161,16 @@
 </div>
 
 <style>
+  .paused {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    color: var(--orange);
+  }
+  .tok.over {
+    color: var(--orange);
+  }
   .job {
     position: relative;
     overflow: hidden;

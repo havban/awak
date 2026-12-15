@@ -40,6 +40,17 @@ async function noSideScroll(page: Page, what: string) {
 
 // Last run's Teams error, saved: at launch it must show as connecting, not as that error.
 writeFileSync(join(data, 'pagewatches.json'), JSON.stringify([{ id: 'w1', workspace: 'inbox', name: 'Teams Activity', url: 'https://teams.microsoft.com/v2/', prompt: 'Handle it.', every: 5, next: null, seen: [], started: true, waiting: [], problem: 'Teams does not finish loading (last run)', last: '2026-12-01T10:00:00Z', checking: false }]))
+// Budgets: a chat paused at awak's day budget (a message waiting), and a
+// crew member's job paused at its own budget before it started.
+const at = new Date().toISOString()
+const day = at.slice(0, 10)
+const wsRow = (id: string, name: string, extra: object) => ({ id, name, cwd: data, kind: 'chat', permission_mode: 'default', status: 'idle', created_at: at, updated_at: at, ...extra })
+writeFileSync(join(data, 'workspaces.json'), JSON.stringify([
+  wsRow('budgetchat', 'budget-chat', { budget_pause: { scope: 'day', what: "awak's budget for today", limit: 1, used: 1.2, day, held: [['Run the tests again', 'reviewer']] } }),
+  wsRow('deskr', 'rina', { crew: 'c1' }),
+]))
+writeFileSync(join(data, 'crews.json'), JSON.stringify([{ id: 'c1', name: 'Rina', gender: 'female', preset: 'Balanced', traits: { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 2, updates: 5 }, cwd: data, model: null, permission_mode: 'default', desk: 'deskr', created_at: at }]))
+writeFileSync(join(data, 'jobs.json'), JSON.stringify([{ id: 'jb1', crew: 'c1', title: 'Port the parser', prompt: 'Port the parser', column: 'backlog', created_at: at, budget: 2, paused: { scope: 'job:jb1', what: "this job's budget", limit: 2, used: 2.3, day } }]))
 const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
 try {
   // Up and answering (a slow CI machine can take several seconds).
@@ -253,6 +264,42 @@ try {
       await page.locator('.draft button', { hasText: 'Save for' }).nth(1).click()
       await page.waitForSelector('.skill >> text=release-shop', { timeout: 5000 }).catch(() => {})
       check(await page.locator('.skill', { hasText: 'release-shop' }).count() === 1 && (await page.locator('.draft').count()) === 0, 'Skills: saved for the project, listed')
+      // Budgets: the paused bar in a chat and on a job card, the fields.
+      await page.goto(`${base}/w/budgetchat`)
+      await page.waitForSelector('.budgetbar', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.budgetbar', { hasText: "Paused: awak's budget for today of $1.00 reached (used $1.20)" }).count() === 1 && (await page.locator('.budgetbar', { hasText: 'One message waits' }).count()) === 1, 'Budget: a paused chat says what it reached')
+      check(await page.locator('.budgetbar button', { hasText: 'Raise by $0.50' }).count() === 1 && (await page.locator('.budgetbar button', { hasText: 'Continue once' }).count()) === 1 && (await page.locator('.budgetbar button', { hasText: 'Stop' }).count()) === 1, 'Budget: Raise by, Continue once, Stop')
+      await page.locator('.budgetbar button', { hasText: 'Stop' }).click()
+      await page.waitForSelector('.budgetbar', { state: 'detached', timeout: 5000 }).catch(() => {})
+      const bst = await api(token, 'POST', '/api/state', {})
+      check(!bst.workspaces.find((x: any) => x.id === 'budgetchat')?.budget_pause && (await page.locator('.budgetbar').count()) === 0, 'Budget: Stop ends the pause')
+      await page.goto(`${base}/crew/c1/board`)
+      await page.waitForSelector('.job .paused', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.job .paused', { hasText: "Paused: this job's budget of $2.00 reached (used $2.30)" }).count() === 1 && (await page.locator('.job .paused button', { hasText: 'Raise by $1.00' }).count()) === 1, 'Budget: a paused job on the board, with its buttons')
+      await page.locator('.job .paused button', { hasText: 'Stop' }).click()
+      await Bun.sleep(800)
+      const jb = (await api(token, 'POST', '/api/state', {})).jobs.find((j: any) => j.id === 'jb1')
+      check(jb?.column === 'done' && !jb.paused, `Budget: Stop on a paused job ends it (${jb?.column})`)
+      // A job's budget as typed: not one, refused; the crew member's budgets saved in dollars.
+      const badJob = await fetch(`${base}/api/crew/c1/jobs`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'X', budget: 'lots' }) })
+      check(badJob.status === 400, `Budget: a job's budget that is not one is refused (${badJob.status})`)
+      await page.goto(`${base}/crew/c1/about`)
+      await page.waitForSelector('.budgets', { timeout: 10000 }).catch(() => {})
+      await page.fill('input[aria-label="Budget per job"]', '$3')
+      await page.fill('input[aria-label="Budget per day"]', '$8')
+      check(await page.locator('.budgets', { hasText: '$8.00' }).count() === 1, 'Budget: the About tab reads what is typed')
+      await page.locator('.budgets button', { hasText: 'Save' }).click()
+      await Bun.sleep(800)
+      const rina = (await api(token, 'POST', '/api/state', {})).crews.find((c: any) => c.id === 'c1')
+      check(rina?.job_budget === 3 && rina?.day_budget === 8, `Budget: a crew member's budgets saved (${rina?.job_budget}, ${rina?.day_budget})`)
+      await page.goto(base + '/settings')
+      await page.locator('.tabs .tab', { hasText: 'Speed and tokens' }).click()
+      await page.fill('input[aria-label="Day budget"]', '$12.50')
+      await page.locator('button', { hasText: 'Save' }).first().click()
+      await Bun.sleep(800)
+      check((await api(token, 'POST', '/api/state', {})).settings.day_budget === 12.5, 'Budget: the day budget saved from Settings')
+      const usage = await api(token, 'POST', '/api/usage', {})
+      check(usage.budgets?.day?.limit === 12.5 && Array.isArray(usage.forecasts?.accounts), 'Budget: the Usage report has the budgets and forecasts')
       // Settings → Plugins, the extension's state, and the update line.
       await page.goto(base + '/settings')
       await page.locator('.tabs .tab', { hasText: 'Plugins' }).click()

@@ -182,6 +182,18 @@ pub enum Msg {
     JobDialog(bool),
     /// The new job's "Pin to sidebar" box.
     JobPin(bool),
+    /// The new job's budget, as typed ("$5", "2M").
+    JobBudget(String),
+    /// Raise, go on once or stop a chat (or a job) paused at its budget.
+    BudgetAct(String, crate::budget::Act),
+    JobBudgetAct(String, crate::budget::Act),
+    BudgetDone(Result<(), String>),
+    /// A crew member's budgets: open the form, per job, per day, save, cancel.
+    CrewBudgetEdit,
+    CrewBudgetJob(String),
+    CrewBudgetDay(String),
+    CrewBudgetSave,
+    CrewBudgetCancel,
     JobJira(bool),
     JobJiraProject(String),
     /// The project typed in the job form becomes the Settings default.
@@ -758,6 +770,10 @@ pub enum SettingsField {
     Rag(bool),
     ProjectBrief(bool),
     CrewLimit(u8),
+    /// awak's budget for a day, as typed.
+    DayBudget(String),
+    BudgetResume(bool),
+    ForecastWarn(String),
 }
 
 pub enum Update {
@@ -870,6 +886,13 @@ pub struct Gui {
     pub job_account: Option<String>,
     /// New jobs start pinned to the sidebar (the last choice).
     pub job_pin: bool,
+    /// The next job's budget, as typed (empty: the crew member's per job).
+    pub job_budget: String,
+    /// A crew member's budgets being edited: per job and per day, as typed.
+    pub crew_budget: Option<(String, String)>,
+    /// Settings → Speed and tokens: the day budget as typed, while edited
+    /// (None: as saved).
+    pub day_budget_text: Option<String>,
     /// The next job finds or creates its Jira ticket, in this project
     /// (from Settings until changed).
     pub job_jira: bool,
@@ -1186,6 +1209,9 @@ impl Gui {
             frame: 0,
             done_range: DoneRange::All,
             job_pin: false,
+            job_budget: String::new(),
+            crew_budget: None,
+            day_budget_text: None,
             job_jira: app.settings().jira_for_jobs,
             job_jira_project: app.settings().jira_project,
             pointer: iced::Point::ORIGIN,
@@ -1469,6 +1495,14 @@ impl Gui {
             });
         }
         Task::none()
+    }
+
+    /// The Usage page's report, with the budgets and forecasts.
+    fn full_usage_report(&self) -> serde_json::Value {
+        let mut r = crate::savings::report_in(&self.app, self.usage_dates());
+        r["budgets"] = crate::budget::report(&self.app);
+        r["forecasts"] = crate::budget::forecasts(&self.app);
+        r
     }
 
     fn on_bus(&mut self, out: Out) -> Task<Msg> {
@@ -1825,6 +1859,7 @@ impl Gui {
             Msg::ShowSettings => {
                 self.menu = false;
                 self.settings = self.app.settings();
+                self.day_budget_text = None;
                 self.settings_base = self.settings.clone();
                 self.leaving = None;
                 self.settings_error = None;
@@ -1834,9 +1869,9 @@ impl Gui {
             Msg::ShowUsage => {
                 self.menu = false;
                 self.page = Page::Usage;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
-            Msg::UsageRefresh => self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates())),
+            Msg::UsageRefresh => self.usage_report = Some(self.full_usage_report()),
             Msg::UsagePreset(p) => {
                 self.usage_preset = p;
                 if p == "custom" && self.usage_from.is_empty() {
@@ -1844,15 +1879,15 @@ impl Gui {
                     self.usage_from = (today - chrono::Days::new(6)).to_string();
                     self.usage_to = today.to_string();
                 }
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::UsageFrom(v) => {
                 self.usage_from = v;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::UsageTo(v) => {
                 self.usage_to = v;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
@@ -2164,6 +2199,20 @@ impl Gui {
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
                     SettingsField::ProjectBrief(on) => s.project_brief = on,
+                    SettingsField::DayBudget(v) => {
+                        if let Ok(b) = crate::budget::parse(&v, crate::budget::rate(&self.app)) {
+                            s.day_budget = b.unwrap_or(0.0);
+                        }
+                        self.day_budget_text = Some(v);
+                    }
+                    SettingsField::BudgetResume(on) => s.budget_resume_next_day = on,
+                    SettingsField::ForecastWarn(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.forecast_warn_hours = n;
+                        } else if v.trim().is_empty() {
+                            s.forecast_warn_hours = 0;
+                        }
+                    }
                 }
             }
             Msg::SaveSettings => {
@@ -2185,6 +2234,11 @@ impl Gui {
                     self.settings_error = Some(e.to_string());
                     return Task::none();
                 }
+                if let Some(Err(e)) = self.day_budget_text.as_deref().map(|t| crate::budget::parse(t, crate::budget::rate(&self.app))) {
+                    self.settings_error = Some(e);
+                    return Task::none();
+                }
+                self.day_budget_text = None;
                 self.settings_error = None;
                 // The web app from this window: started, moved or stopped.
                 let before = self.app.settings();
@@ -2225,6 +2279,7 @@ impl Gui {
                     return Task::batch([saved, self.leave_settings()]);
                 }
                 self.settings = self.settings_base.clone();
+                self.day_budget_text = None;
                 self.settings_error = None;
                 return self.leave_settings();
             }
@@ -3299,6 +3354,16 @@ impl Gui {
                 None => self.field(f).perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(t)))),
             },
             Msg::Pasted(_, None) => {}
+            Msg::BudgetAct(id, act) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::budget::act(&app, &id, act).await.map_err(|e| e.to_string()) }, Msg::BudgetDone);
+            }
+            Msg::JobBudgetAct(id, act) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::budget::act_job(&app, &id, act).await.map_err(|e| e.to_string()) }, Msg::BudgetDone);
+            }
+            Msg::BudgetDone(Ok(())) => {}
+            Msg::BudgetDone(Err(e)) => return Task::done(Msg::Toast(e)),
             m @ (Msg::ShowHire
             | Msg::HireName(_)
             | Msg::HireRandomName
@@ -3330,6 +3395,12 @@ impl Gui {
             | Msg::JobPrompt(_)
             | Msg::JobDialog(_)
             | Msg::JobPin(_)
+            | Msg::JobBudget(_)
+            | Msg::CrewBudgetEdit
+            | Msg::CrewBudgetJob(_)
+            | Msg::CrewBudgetDay(_)
+            | Msg::CrewBudgetSave
+            | Msg::CrewBudgetCancel
             | Msg::JobJira(_)
             | Msg::JobJiraProject(_)
             | Msg::JobJiraDefault
@@ -5323,5 +5394,93 @@ mod tests {
         let _ = gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
         let _ = gui.select("c3".into());
         shot(&gui, &out, "terminal-no-tmux");
+    }
+
+    /// Budgets and forecasts, drawn: the sidebar's forecast line, a chat and
+    /// a job paused at a budget with their buttons, the budget fields (job,
+    /// crew member, Settings) and the Usage page's forecast. PNGs go to
+    /// $AWAK_BUDGET_SNAPSHOTS (default /tmp/awak-budget-snapshots).
+    #[test]
+    fn budget_snapshots() {
+        use crate::budget::Pause;
+        let out = std::path::PathBuf::from(std::env::var("AWAK_BUDGET_SNAPSHOTS").unwrap_or("/tmp/awak-budget-snapshots".into()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-budget-snapshot-data"));
+        let mut s = app.settings();
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), ..Default::default() }];
+        s.day_budget = 10.0;
+        app.save_settings(s);
+        // The default account: 30 points in the last hour of its 5 hours,
+        // so it runs out before the reset; Work, steady and low.
+        let now = chrono::Utc::now().timestamp();
+        let usage = |short: f64, long: f64| crate::app::Usage { five_hour: Some((short, now + 3 * 3600)), seven_day: Some((long, now + 3 * 86_400)), ..Default::default() };
+        crate::budget::note_usage(&app, "default", &usage(0.2, 0.55), now - 3600);
+        crate::budget::note_usage(&app, "default", &usage(0.5, 0.62), now);
+        crate::budget::note_usage(&app, "work", &usage(0.10, 0.20), now - 3600);
+        crate::budget::note_usage(&app, "work", &usage(0.12, 0.21), now);
+        for (id, u) in [("default", usage(0.5, 0.62)), ("work", usage(0.12, 0.21))] {
+            app.set_usage(Some(id), u);
+        }
+        crate::usage_db::add(&app, "a1", "default", "turn", crate::usage_db::Add { n: 3, tin: 900_000, tokens: 900_000, usd: 6.4, ..Default::default() });
+        // Rina: $2 per job and $8 a day; her running job stopped at its budget.
+        {
+            let mut crews = app.crews.lock().unwrap();
+            crews[0].job_budget = Some(2.0);
+            crews[0].day_budget = Some(8.0);
+            let mut jobs = app.jobs.lock().unwrap();
+            let j = jobs.iter_mut().find(|j| j.id == "j2").unwrap();
+            j.column = crate::crew::Column::Backlog;
+            j.paused = Some(Pause { scope: "job:j2".into(), what: "this job's budget".into(), limit: 2.0, used: 2.31, day: crate::usage_db::today(), cut: true, held: vec![] });
+        }
+        app.save_crew();
+        app.update("g7", |w| {
+            w.status = Status::Idle;
+            w.activity.clear();
+            w.api_usd = 2.31;
+        });
+        // The chat "api": paused at awak's day budget, a message waiting.
+        app.update("a1", |w| {
+            w.status = Status::Idle;
+            w.pending.clear();
+            w.budget_pause = Some(Pause { scope: "day".into(), what: "awak's budget for today".into(), limit: 10.0, used: 10.4, day: crate::usage_db::today(), cut: false, held: vec![("Run the tests again".into(), Some("reviewer".into()))] });
+        });
+        let (mut gui, _) = Gui::new(app);
+        for id in ["default", "work"] {
+            let u = gui.app.usages.lock().unwrap().get(id).cloned().unwrap();
+            gui.usages.insert(id.into(), u);
+        }
+        shot(&gui, &out, "sidebar-forecast");
+        let _ = gui.update(Msg::Select("a1".into()));
+        shot(&gui, &out, "chat-paused");
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        shot(&gui, &out, "job-paused");
+        let _ = gui.update(Msg::CrewBudgetEdit);
+        assert_eq!(gui.crew_budget, Some(("$2".to_string(), "$8".to_string())));
+        let _ = gui.update(Msg::CrewBudgetDay("20M".into()));
+        shot(&gui, &out, "crew-budget");
+        let _ = gui.update(Msg::CrewBudgetCancel);
+        let _ = gui.update(Msg::JobDialog(true));
+        let _ = gui.update(Msg::JobBudget("$5".into()));
+        shot(&gui, &out, "job-dialog-budget");
+        let _ = gui.update(Msg::JobDialog(false));
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "job-chat-paused");
+        let _ = gui.update(Msg::ShowUsage);
+        shot_sized(&gui, &out, "usage-forecast", 1300.0);
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("speed"));
+        shot_sized(&gui, &out, "settings-budget", 1000.0);
+        // Typed in dollars or tokens: kept in dollars.
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("$12.50".into())));
+        assert_eq!(gui.settings.day_budget, 12.5);
+        let rate = crate::budget::rate(&gui.app);
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("20M".into())));
+        assert!((gui.settings.day_budget - 20e6 * rate).abs() < 1e-9);
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("lots".into())));
+        assert!((gui.settings.day_budget - 20e6 * rate).abs() < 1e-9, "not a budget: the last one stays until it is");
+        let _ = gui.update(Msg::SettingsTab("accounts"));
+        shot_sized(&gui, &out, "settings-accounts-forecast", 1000.0);
     }
 }

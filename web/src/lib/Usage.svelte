@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, ago, kTokens, run } from './store.svelte'
+  import { api, ago, kTokens, run, type Forecasts } from './store.svelte'
   import TopBar from './TopBar.svelte'
 
   type MapSide = { turns: number; input_per_turn: number; new_input_per_turn: number }
@@ -16,6 +16,13 @@
     accounts_since?: string | null
     compare: { since: string | null; cli_usd: number; awak_usd: number }
     maps?: { root: string; name: string; built: string; change_pct: number | null; before: MapSide; after: MapSide }[]
+    forecasts?: Forecasts
+    budgets?: {
+      day: { limit: number; used: number } | null
+      crew: { id: string; name: string; job: number | null; day: number | null; day_used: number }[]
+      jobs: { id: string; title: string; limit: number; used: number; paused: string | null; column: string }[]
+      paused: { id: string; name: string; text: string }[]
+    }
     saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
   }
 
@@ -96,6 +103,32 @@
         </section>
       </div>
 
+      {#if r.forecasts}
+        <section class="card outlook">
+          <h3>Forecast and budgets</h3>
+          <p class="muted small">Each plan window at the pace of recent use (the last hour for short windows; the last day and the window so far for a week or longer).</p>
+          {#each r.forecasts.accounts as a}
+            {#each a.windows as w}
+              <div class="line row"><span class="who">{a.name} · {w.tag}</span><span class="muted small">{Math.round(w.used * 100)}%</span><span class="grow" class:warn={w.outlook === 'runs_out' || w.outlook === 'at_cap'}>{w.text || 'no use lately'}</span></div>
+            {/each}
+          {/each}
+          {#if r.forecasts.day}
+            <div class="line row"><span class="who">Day budget</span><span class="grow" class:warn={r.forecasts.day.outlook === 'runs_out' || r.forecasts.day.outlook === 'at_cap'}>{r.forecasts.day.text}</span></div>
+          {:else}
+            <p class="muted small">No day budget (Settings → Speed and tokens).</p>
+          {/if}
+          {#each r.budgets?.crew ?? [] as c}
+            <div class="line row"><span class="who">{c.name}</span><span class="grow muted small">{[c.job != null ? `${usd(c.job)} per job` : '', c.day != null ? `${usd(c.day_used)} of ${usd(c.day)} today` : ''].filter(Boolean).join(' · ')}</span></div>
+          {/each}
+          {#each r.budgets?.jobs ?? [] as j}
+            <div class="line row"><span class="grow">{j.title}</span><span class="small" class:warn={!!j.paused}>{usd(j.used)} of {usd(j.limit)}{j.paused ? ` · ${j.paused}` : ''}</span></div>
+          {/each}
+          {#each r.budgets?.paused ?? [] as p}
+            <div class="line row warn"><span class="grow">{p.name}: {p.text}</span></div>
+          {/each}
+        </section>
+      {/if}
+
       {#if r.compare.cli_usd > 0}
         <section class="card">
           <h3>Compared with the bare Claude CLI{since}</h3>
@@ -168,6 +201,12 @@
 </div>
 
 <style>
+  .outlook .who {
+    min-width: 140px;
+  }
+  .warn {
+    color: var(--orange);
+  }
   .dates {
     gap: 4px;
   }

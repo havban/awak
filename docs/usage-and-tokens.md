@@ -10,7 +10,8 @@ Claude CLI sessions, it keeps a few numbers. You see them in four places:
   for the crew member with all their jobs.
 - **The Usage page** (sidebar footer, desktop and web): the totals, per crew
   member and recent job, what awak saved, and the two side by side.
-- **`awak usage`** in a terminal: the same as the page.
+- **`awak usage`** in a terminal: the same as the page, with the forecasts
+  and budgets.
 
 ## Tokens used
 
@@ -113,6 +114,74 @@ work standard), about 2,000 tokens, read from the cache after the first turn.
 A plain `awak watch --every` without `--pr` or `--page` wakes Claude every
 time, like a bare session. The Slack check (when the inbox is on) is a Claude
 turn every few minutes; the Teams check is not.
+
+## Budgets
+
+A budget caps what work may use, so it pauses instead of going over:
+
+- **Per job**: in the new job's form (Budget), or `awak job add --budget $5`.
+- **Per crew member**: Budget… on their page (desktop) or the About tab
+  (web): a budget for each of their jobs that has none of its own, and one for
+  all their work in a day (their chat and jobs).
+- **Per day, all of awak**: Settings → Speed and tokens.
+
+**The unit.** Budgets are kept in dollars at API prices (the prices above),
+the one unit that weighs tokens fairly: a token read from the cache costs a
+tenth of new input and output five times it, and most of a Claude Code turn is
+cache reads, so a raw token count says little about what a job used. Type
+either: `$5`, `5 usd` are dollars; `2M`, `500k`, `250000` are tokens (input,
+output and cache reads, counted as awak counts them everywhere), turned into
+dollars at what the last week's turns cost per token (about $0.70 a million
+with little history). The field shows both: "$5.00 (≈ 7.1M tokens)".
+
+**What counts.** A job: what all its chats used. A crew member's day and
+awak's day: the day's turns in `usage.db` (local days), the crew member's
+through their chat and job chats. A turn under way counts as it goes, from
+each step's usage as Claude reports it; the turn's end replaces that estimate
+with Claude's own count.
+
+**Reached.** The turn under way is let finish, unless it runs past 110% of the
+budget: then awak interrupts it at its next step (a job's turn is often the
+whole job, so letting it finish could double the spend). Then the chat (and
+its job) is paused: the chat says "Paused: this job's budget of $2.00 reached
+(used $2.13)" with **Raise by …** (half the budget, at least $0.50), **Continue
+once** and **Stop**, and you get one notification.
+
+- A paused chat starts no new turn by itself: messages from agents, schedules
+  and awak wait with the pause (it says how many) and go when it goes on.
+- A job cut short goes back to the backlog, paused, its chat kept; the board
+  starts no paused job. A queued job whose budget (or its crew member's day,
+  or awak's day) is used up is paused instead of started.
+- **Raise by** raises the budget that paused it: a job's own (from what it
+  used); a day budget for today only (kept in `budget.json`). The work goes
+  on: what waited is sent, and a job cut short is told to continue.
+- **Continue once** lets one turn through over the budget (and messages
+  queued behind it); then it pauses again.
+- **Stop** drops what waited; a job is done, marked unfinished.
+- Your own message in a paused chat goes: typing is a Continue once.
+- Day budgets reset at local midnight; what they paused goes on then (Settings:
+  Go on at midnight). A job's own budget does not reset.
+
+## Forecasts
+
+Each time an account reports its plan usage, awak keeps a sample of its
+windows (`usage_samples.json`, one in five minutes, a month kept), and
+forecasts when each window reaches its cap (or 100%) at the current pace:
+
+- Windows under a day (the 5 hours): the last hour's pace, so bursts of work
+  average out.
+- A week or longer (Codex's 30 days too): the mean of the last day's pace and
+  the window's own average so far (nights and weekends are in it).
+- With no samples yet: the window's own average.
+
+It says "at this pace your week runs out Thu 14:00", "5-hour window: lasts
+until reset", or nothing when there was no use lately. The sidebar shows a
+line under an account's bars only when a window runs out before it resets;
+Settings → Accounts shows each account's forecast; the Usage page, the
+Concierge's welcome and `awak usage` show them all, with the day budget's
+("$3.10 of $10.00 today · at this pace it runs out 16:40", from the day's
+turns). A notification warns once per window when the week will run out 12
+hours or more before it resets (Settings → Speed and tokens; 0 turns it off).
 
 ## Cost to the app
 

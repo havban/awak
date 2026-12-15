@@ -873,6 +873,12 @@ impl Gui {
                 } else {
                     col = col.push(column![line(format!("{} · {short}", a.name), &five, true), line(long, &week, false)].spacing(3));
                 }
+                if let Some(f) = self.forecast_line(&a.id) {
+                    col = col.push(f);
+                }
+            }
+            if let Some(d) = self.day_budget_line() {
+                col = col.push(d);
             }
             return container(col).padding([6, 12]).into();
         }
@@ -899,9 +905,32 @@ impl Gui {
             .spacing(3)
             .into()
         };
-        container(column![bar("Plan · 5 hours", u.five_hour), bar("Plan · week", u.seven_day)].spacing(6))
-            .padding([6, 12])
-            .into()
+        let mut col = column![bar("Plan · 5 hours", u.five_hour), bar("Plan · week", u.seven_day)].spacing(6);
+        if let Some(f) = self.forecast_line(crate::app::DEFAULT_ACCOUNT) {
+            col = col.push(f);
+        }
+        if let Some(d) = self.day_budget_line() {
+            col = col.push(d);
+        }
+        container(col).padding([6, 12]).into()
+    }
+
+    /// Under an account's bars: a window that runs out before it resets,
+    /// at the current pace ("⚠ week runs out Thu 14:00"); nothing otherwise.
+    fn forecast_line(&self, account: &str) -> Option<Element<'_, Msg>> {
+        let f = crate::budget::account_forecast(&self.app, account, chrono::Utc::now().timestamp()).into_iter().find(|f| f.short_of_reset())?;
+        let said = match f.at {
+            Some(at) => format!("⚠ {} runs out {} at this pace", f.tag, crate::budget::when(at)),
+            None => format!("⚠ {} at its cap", f.tag),
+        };
+        Some(text(said).size(10.5).color(ORANGE).into())
+    }
+
+    /// The day budget under the plan bars, when there is one.
+    fn day_budget_line(&self) -> Option<Element<'_, Msg>> {
+        let (used, limit, o) = crate::budget::day_forecast(&self.app, chrono::Local::now())?;
+        let color = if used >= limit || matches!(o, crate::budget::Outlook::RunsOut(_)) { ORANGE } else { MUTED };
+        Some(text(format!("Day budget · {}", crate::budget::day_text(used, limit, o))).size(10.5).color(color).into())
     }
 
     fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
@@ -1244,7 +1273,9 @@ impl Gui {
         // what waits for the user.
         if is_concierge(w) {
             let next = self.watches.iter().filter_map(|x| x.next).min();
-            let (title, lines) = crate::concierge::greeting_from(&self.replies, &self.reviews, &self.jobs, next);
+            let (title, mut lines) = crate::concierge::greeting_from(&self.replies, &self.reviews, &self.jobs, next);
+            // Plan windows that run out early, the day budget, what is paused.
+            lines.extend(crate::budget::lines(&self.app));
             let mut card = column![row![concierge_avatar(40.0), column![text(title).font(BOLD).size(15), muted("Concierge · the inbox").size(12)].spacing(2)].spacing(10).align_y(Alignment::Center)].spacing(6);
             for l in lines {
                 card = card.push(text(format!("• {l}")).size(13.5));
@@ -1414,10 +1445,47 @@ impl Gui {
             }))
             .on_press(Msg::PanelGrab)
             .interaction(iced::mouse::Interaction::ResizingHorizontally);
-            column![row![log_view, edge, panel, self.side_tabs(log)], self.running_strip(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
+            column![row![log_view, edge, panel, self.side_tabs(log)], self.running_strip(w), self.budget_bar(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
             column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
         }
+    }
+
+    /// Paused at a budget: what it reached, and Raise by …, Continue once,
+    /// Stop. A job's chat acts on its job.
+    fn budget_bar<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        let job = w.job.as_ref().and_then(|j| self.jobs.iter().find(|x| &x.id == j));
+        let Some(p) = w.budget_pause.clone().or_else(|| job.and_then(|j| j.paused.clone())) else { return Column::new().into() };
+        let step = p.step();
+        let act = |a| match job.filter(|j| j.paused.is_some()) {
+            Some(j) => Msg::JobBudgetAct(j.id.clone(), a),
+            None => Msg::BudgetAct(w.id.clone(), a),
+        };
+        let held = match p.held.len() {
+            0 => String::new(),
+            1 => " One message waits for it.".into(),
+            n => format!(" {n} messages wait for it."),
+        };
+        let what = if p.daily() { format!("It starts nothing new until you raise it (for today), let it go on once, or stop it; at midnight the budget is fresh.{held}") } else { format!("It starts nothing new until you raise it, let it go on once, or stop it.{held}") };
+        container(
+            row![
+                column![text(p.text()).size(13).font(BOLD).color(ORANGE), text(what).size(12.5)].spacing(2).width(Length::Fill),
+                button(text(format!("Raise by {}", crate::budget::usd(step))).size(13)).padding([4, 10]).style(btn("primary")).on_press(act(crate::budget::Act::Raise(step))),
+                small("Continue once", "", act(crate::budget::Act::Once)),
+                small("Stop", "ghost", act(crate::budget::Act::Stop)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL2.into()),
+            border: Border { color: ORANGE, width: 1.0, radius: Radius::default() },
+            text_color: Some(FG),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     /// A Remote Control chat waiting for an answer: its question or
@@ -2943,6 +3011,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
     }
 
+    /// Where an account's windows are headed at the current pace, one line
+    /// (nothing while it is idle).
+    fn account_outlook(&self, id: &str) -> Element<'_, Msg> {
+        let f = crate::budget::account_forecast(&self.app, id, chrono::Utc::now().timestamp());
+        let said: Vec<String> = f.iter().filter(|f| !f.text.is_empty()).map(|f| f.text.clone()).collect();
+        if said.is_empty() {
+            return Column::new().into();
+        }
+        let color = if f.iter().any(|f| f.short_of_reset()) { ORANGE } else { MUTED };
+        text(format!("Forecast: {}", said.join(" · "))).size(12).color(color).into()
+    }
+
     fn accounts_section(&self) -> Element<'_, Msg> {
         let s = &self.settings;
         let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
@@ -3024,6 +3104,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .spacing(8)
                 .align_y(Alignment::Center),
                 container(self.account_state("default")).padding(who),
+                container(self.account_outlook("default")).padding(who),
             ]
             .spacing(2),
         );
@@ -3048,6 +3129,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .spacing(8)
                     .align_y(Alignment::Center),
                     container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+                    container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
                 ]
                 .spacing(2),
             );
@@ -3093,6 +3175,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .spacing(8)
                 .align_y(Alignment::Center),
                 container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+                container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
             ]
             .spacing(2);
             // Signing in: the link to open and the code to enter there.
@@ -3198,6 +3281,31 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 pick_list(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
             ]
             .spacing(4),
+            {
+                let rate = crate::budget::rate(&self.app);
+                let typed = self.day_budget_text.clone().unwrap_or_else(|| crate::budget::input((s.day_budget > 0.0).then_some(s.day_budget)));
+                let said = match crate::budget::parse(&typed, rate) {
+                    Ok(Some(b)) => crate::budget::show(b, rate),
+                    Ok(None) => "none".into(),
+                    Err(_) => "say $10, or 20M tokens".into(),
+                };
+                column![
+                    muted("Budget for all of awak in a day").size(13),
+                    row![
+                        text_input("none", &typed).on_input(|v| Msg::SetField(SettingsField::DayBudget(v))).size(14).width(140).style(input_style),
+                        muted(said).size(12.5),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4)
+            },
+            note("At API prices ($10) or in tokens (20M). Reached, work pauses instead of going over: a turn under way finishes, nothing new starts until you raise it or let it go on. Jobs and crew members have budgets of their own."),
+            check(s.budget_resume_next_day, "Go on at midnight", SettingsField::BudgetResume),
+            note("Work paused by a day budget goes on by itself when the day's budget is fresh."),
+            row![muted("Warn when a week may run out").size(13), num(s.forecast_warn_hours, SettingsField::ForecastWarn), muted("hours or more before it resets (0: never)").size(13)]
+                .spacing(8)
+                .align_y(Alignment::Center),
             check(s.auto_switch_account, "Switch account at a usage limit", SettingsField::AutoSwitch),
             note("The chat moves to the account with the most plan left and carries on."),
             check(s.compact_on_switch, "Compact before a chat moves to another account", SettingsField::CompactOnSwitch),
@@ -3482,6 +3590,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             ]
             .spacing(10),
         );
+        // Where the plan windows and the day budget are headed, and the budgets.
+        col = col.push(self.usage_outlook(&r));
         // The same work in bare Claude CLI sessions: what awak used plus
         // every turn it saved, in dollars (counted over the same time).
         let cmp = &r["compare"];
@@ -3586,6 +3696,62 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             }
         }
         scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+    }
+
+    /// The Usage page's forecast and budgets: each account's windows at the
+    /// current pace, the day budget, crew members' and jobs' budgets, and
+    /// what is paused at one.
+    fn usage_outlook(&self, r: &serde_json::Value) -> Element<'_, Msg> {
+        let money = |v: &serde_json::Value| crate::budget::usd(v.as_f64().unwrap_or(0.0));
+        let mut col = column![
+            text("Forecast and budgets").font(BOLD).size(16),
+            muted("Each plan window at the pace of recent use (the last hour for short windows; the last day and the window so far for a week or longer).").size(12.5),
+        ]
+        .spacing(8);
+        for a in r["forecasts"]["accounts"].as_array().into_iter().flatten() {
+            for w in a["windows"].as_array().into_iter().flatten() {
+                let said = w["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("no use lately").to_string();
+                let color = if matches!(w["outlook"].as_str(), Some("runs_out" | "at_cap")) { ORANGE } else { FG };
+                col = col.push(
+                    row![
+                        text(format!("{} · {}", a["name"].as_str().unwrap_or(""), w["tag"].as_str().unwrap_or(""))).size(13.5).width(180),
+                        muted(format!("{:.0}%", w["used"].as_f64().unwrap_or(0.0) * 100.0)).size(13).width(50),
+                        text(said).size(13.5).color(color).width(Length::Fill),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        let b = &r["budgets"];
+        match r["forecasts"]["day"].as_object() {
+            Some(d) => col = col.push(row![text("Day budget").size(13.5).width(180), text(d.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()).size(13.5)].spacing(12)),
+            None => col = col.push(muted("No day budget (Settings → Speed and tokens).").size(12.5)),
+        }
+        for c in b["crew"].as_array().into_iter().flatten() {
+            let mut parts = vec![];
+            if !c["job"].is_null() {
+                parts.push(format!("{} per job", money(&c["job"])));
+            }
+            if !c["day"].is_null() {
+                parts.push(format!("{} of {} today", money(&c["day_used"]), money(&c["day"])));
+            }
+            col = col.push(row![text(c["name"].as_str().unwrap_or("").to_string()).size(13.5).width(180), muted(parts.join(" · ")).size(13)].spacing(12));
+        }
+        for j in b["jobs"].as_array().into_iter().flatten() {
+            let paused = j["paused"].as_str().map(|p| format!(" · {p}")).unwrap_or_default();
+            col = col.push(
+                row![
+                    text(crate::app::shorten(j["title"].as_str().unwrap_or(""), 40)).size(13.5).width(Length::Fill),
+                    text(format!("{} of {}{paused}", money(&j["used"]), money(&j["limit"]))).size(13).color(if paused.is_empty() { MUTED } else { ORANGE }),
+                ]
+                .spacing(12),
+            );
+        }
+        for p in b["paused"].as_array().into_iter().flatten() {
+            col = col.push(text(format!("{}: {}", p["name"].as_str().unwrap_or(""), p["text"].as_str().unwrap_or(""))).size(13).color(ORANGE));
+        }
+        column![rule::horizontal(1), col].spacing(12).into()
     }
 
     /// Skills: drafts waiting to be saved, then every skill (all projects,

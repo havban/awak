@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountName, ago, api, toast, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job, type Ws } from './store.svelte'
+  import { accountName, ago, budgetInput, parseBudget, usd, api, toast, crewById, crewStatus, DONE_RANGES, deskOf, elapsed, go, inDoneRange, jobsOf, loadEvents, pronouns, recentSteps, run, s, setDoneRange, shortPath, statusLabel, tokensLine, kTokens, wsById, type Crew, type CrewTab, type DoneRange, type Job, type Ws } from './store.svelte'
   import { md } from './format'
   import { attachable } from './attach'
   import AccountSelect from './AccountSelect.svelte'
@@ -110,6 +110,25 @@
     return { tin: sum('tokens_in'), tout: sum('tokens_out'), cached: sum('tokens_cached'), usd: mine.reduce((n, w) => n + (w.api_usd ?? 0), 0) }
   })
 
+  // The next job's budget, as typed ("$5", "2M"); empty: the per-job budget.
+  let jobBudget = $state('')
+  // About tab: budgets per job and per day, as typed.
+  // svelte-ignore state_referenced_locally (the page is rebuilt per crew member)
+  let budgetJob = $state(budgetInput(crew.job_budget))
+  // svelte-ignore state_referenced_locally
+  let budgetDay = $state(budgetInput(crew.day_budget))
+  const rate = $derived(s.forecasts?.rate ?? 0.7e-6)
+  const said = (t: string) => {
+    const b = parseBudget(t, rate)
+    return b instanceof Error ? 'say $5, or 2M tokens' : b == null ? 'none' : usd(b)
+  }
+  async function saveBudgets() {
+    const c = await run(api('POST', `/api/crew/${crew.id}/budget`, { job: budgetJob, day: budgetDay }))
+    if (c) {
+      budgetJob = budgetInput(c.job_budget)
+      budgetDay = budgetInput(c.day_budget)
+    }
+  }
   // About tab: where they work.
   // svelte-ignore state_referenced_locally (the page is rebuilt per crew member)
   let folder = $state(crew.cwd)
@@ -130,10 +149,11 @@
     if (!title.trim()) return
     if (jiraOn && !jiraProject.trim()) return alert("Name the Jira project for the job's ticket (its key, e.g. PROJ)")
     const jira = jiraOn ? jiraProject.trim().toUpperCase() : ''
-    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew, jira }))
+    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew, jira, budget: jobBudget }))
     if (j) {
       title = ''
       details = ''
+      jobBudget = ''
       dlg?.close()
     }
   }
@@ -235,6 +255,7 @@
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
               {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
                 {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
+              <label class="check budgetbox" title="At API prices: $5, or tokens: 2M, 500k. Reached, the job pauses instead of going over.">Budget <input class="jobbudget" bind:value={jobBudget} placeholder={crew.job_budget ? `${usd(crew.job_budget)} (per job)` : '$ or tokens'} autocomplete="off" /></label>
             </div>
           {/if}
         </form>
@@ -250,6 +271,7 @@
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
               {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
                 {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
+              <label class="check budgetbox" title="At API prices: $5, or tokens: 2M, 500k. Reached, the job pauses instead of going over.">Budget <input class="jobbudget" bind:value={jobBudget} placeholder={crew.job_budget ? `${usd(crew.job_budget)} (per job)` : '$ or tokens'} autocomplete="off" /></label>
             </div>
             <Suggestions c={detailsC} onpick={(i) => detailsC.pick(i, detailsBox)} />
             <textarea bind:value={details} bind:this={detailsBox} use:attachable autocomplete="off"
@@ -342,6 +364,15 @@
             <button class="small" disabled={!folder.trim() || folder === crew.cwd}>Change</button>
           </form>
           <p class="muted small">Where {crew.name} and their jobs work, and what their search covers. Their chat starts a new conversation there; their memory stays.</p>
+        </div>
+        <div class="card budgets">
+          <h3>Budget</h3>
+          <form class="row" onsubmit={(e) => { e.preventDefault(); saveBudgets() }}>
+            <label class="field">Per job <input bind:value={budgetJob} placeholder="none" aria-label="Budget per job" /><span class="muted small">{said(budgetJob)}</span></label>
+            <label class="field">Per day <input bind:value={budgetDay} placeholder="none" aria-label="Budget per day" /><span class="muted small">{said(budgetDay)}</span></label>
+            <button class="small">Save</button>
+          </form>
+          <p class="muted small">At API prices ($5) or in tokens (2M). Per job: for each of {crew.name}'s jobs without a budget of its own. Per day: all of their work today (their chat and jobs). Reached, the work pauses instead of going over.</p>
         </div>
         {#if s.accounts.length > 1}
           <div class="card">
