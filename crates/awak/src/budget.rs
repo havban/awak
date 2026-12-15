@@ -1248,8 +1248,8 @@ done
         let f = account_forecast(&app, "default", now);
         assert_eq!(f.len(), 2);
         // 5 hours: 30 points in the hour, 60 left take 2 h, before the reset in 3.
-        assert_eq!((f[0].outlook, f[0].short_of_reset()), ("runs_out", true), "{f:?}");
-        assert!(f[0].text.starts_with("at this pace your 5-hour window runs out "), "{}", f[0].text);
+        assert_eq!((f[0].outlook, f[0].short_of_reset()), ("runs_out", true));
+        assert!(f[0].text.starts_with("at this pace your 5-hour window runs out "));
         // Saved: a restart keeps the samples.
         let again = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         assert_eq!(samples_of(&again, "default").len(), 2);
