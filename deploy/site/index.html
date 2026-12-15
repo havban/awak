@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>awak · a desktop app for running Claude Code and Codex agents</title>
-<meta name="description" content="awak is a native desktop app for macOS and Linux that runs a crew of Claude Code and OpenAI Codex agents on one or several accounts (a multi-account switcher with usage caps and automatic switching at usage limits): jobs, code reviews, Slack and Teams replies, with status, notifications, permission prompts, token usage and a CLI so agents can work together.">
+<meta name="description" content="awak is a native desktop app for macOS and Linux that runs a crew of Claude Code and OpenAI Codex agents on one or several accounts (a multi-account switcher with usage caps and automatic switching at usage limits): jobs, code reviews, pull requests and Jira tickets beside the chat, Slack and Teams replies, with status, notifications, permission prompts, token usage and a CLI so agents can work together.">
 <link rel="canonical" href="/">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"awak","url":"https://awak.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://www.gnu.org/licenses/gpl-3.0.html","codeRepository":"https://github.com/havban/awak","description":"A native desktop app that runs a crew of Claude Code and OpenAI Codex agents.","featureList":["Claude Code and OpenAI Codex agents in one window: Codex accounts (one CODEX_HOME each), approvals, usage and caps","Chats switch between Claude and Codex with their conversation carried over","Multiple Claude accounts signed in at once (one CLAUDE_CONFIG_DIR each), with an account switcher on every chat","5-hour and weekly usage per account, and a 5-hour cap and a week cap per account","Automatic switch to the account with the most plan left at a usage limit, the conversation carried over","Crew of agents with jobs on a board","Code reviews that approve once findings are fixed","Slack and Teams replies","Skills made from chats","Plugins","Web app for phones and tablets","Watches and goals checked without AI tokens"]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"awak","url":"https://awak.sh/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://www.gnu.org/licenses/gpl-3.0.html","codeRepository":"https://github.com/havban/awak","description":"A native desktop app that runs a crew of Claude Code and OpenAI Codex agents.","featureList":["Claude Code and OpenAI Codex agents in one window: Codex accounts (one CODEX_HOME each), approvals, usage and caps","Chats switch between Claude and Codex with their conversation carried over","Pull requests (diff, checks), Jira tickets and GitHub issues open beside the chat","A local map of each repository (no AI) so agents read far fewer tokens","Multiple Claude accounts signed in at once (one CLAUDE_CONFIG_DIR each), with an account switcher on every chat","5-hour and weekly usage per account, and a 5-hour cap and a week cap per account","Automatic switch to the account with the most plan left at a usage limit, the conversation carried over","Crew of agents with jobs on a board","Code reviews that approve once findings are fixed","Slack and Teams replies","Skills made from chats","Plugins","Web app for phones and tablets","Watches and goals checked without AI tokens"]}</script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta property="og:title" content="awak">
 <meta property="og:description" content="Run a crew of Claude Code and Codex agents from one native window.">
@@ -118,6 +118,7 @@
       <a href="#features">Features</a>
       <a href="#crew">Crew</a>
       <a href="#reviews">Reviews</a>
+      <a href="#beside">PRs and tickets</a>
       <a href="#phone">Phone</a>
       <a href="#agents">Agents together</a>
       <a href="#cli">CLI</a>
@@ -170,6 +171,8 @@
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Queue, edit, send now</h3><p>Type while an agent works: messages queue, marked as waiting, with Claude or read. Edit one before it is read, or hand it over at once. Nothing queued is lost on a crash or restart.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Multiple Claude accounts</h3><p>Several Claude Code accounts signed in at once, out of the box: an account switcher on every chat, each account's 5-hour and weekly usage in the sidebar, caps per account, and chats that move to the account with the most plan left when one hits its usage limit. <a href="/docs/accounts/">How it works</a>.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Claude Code and Codex</h3><p>Chats and crew members run on Claude Code or on OpenAI Codex, whichever account they are on. Codex gets the same approvals, tools, usage and caps. Switch a chat between them and its conversation goes along. <a href="/docs/codex/">How it works</a>.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Fewer tokens on projects you come back to</h3><p>awak keeps a map of each repository, built on your computer without AI: functions, types, imports, build and test commands. Agents start with a short brief and look code up instead of reading whole files, about ten times less to read in our tests.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>PRs and tickets beside the chat</h3><p>Click a pull request, Jira ticket or GitHub issue in a chat and it opens next to it: diff and checks, status and comments. <a href="#beside">See it</a>.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Jira, if you use it</h3><p>Name a Jira project and each crew job finds its ticket or makes one; the day's code reviews can go into a ticket of their own. awak holds no Jira credentials: Claude uses the access it has.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>On your phone</h3><p>The desktop app (Settings → General) or <code>awak serve</code> on a server runs the same app as a web page for your phone, tablet or other computers, with notifications and an Android app.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Updates itself</h3><p>A button appears when a new version is out. awak downloads it, checks its SHA-256 and restarts. No re-downloading by hand.</p></div>
@@ -198,6 +201,28 @@
       <h2>What each chat made, a click away</h2>
       <p class="sub">The Outputs tab gathers the links you gave and the pull requests, tickets, builds, artifacts and files the chat made, one entry per thing. Next to it, Your prompts lists every message you sent there.</p>
       <div class="shot" style="margin-top:0"><img src="/img/outputs.png" alt="A chat with its Outputs panel open: links from you, pull requests, builds, artifacts and files written" loading="lazy" width="2560" height="1600"></div>
+    </div>
+  </section>
+
+  <section id="beside">
+    <div class="wrap">
+      <h2>Pull requests, tickets and issues beside the chat</h2>
+      <p class="sub">Click a pull request, a Jira ticket key or a GitHub issue in a chat, and it opens next to the conversation: no browser, no switching apps. Each chat keeps its own panel, drag its edge to make it wider, and right-click any link to open it in the browser instead.</p>
+      <div class="grid">
+        <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Pull requests</h3><p>State, branches and CI checks, the files changed and their diff, as on GitHub. The file list stays in view: click a file for its diff.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Jira tickets</h3><p>Status, people, parent epic, sub-tasks and linked tickets, its pull requests, description and comments. Keys in replies and questions are links, "PROJ-5761 and 5774" too. Read with your own Jira token from your shell; awak stores none.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>GitHub issues</h3><p>State, labels, assignees, the description, comments and the pull requests that fix it, read with your GitHub login.</p></div>
+      </div>
+      <div class="shot"><img src="/img/pr-panel.png" alt="A chat with a pull request open beside it: its checks, the files changed and their diff (sample data)" loading="lazy" width="2560" height="1600"></div>
+      <div class="shot"><img src="/img/ticket-panel.png" alt="A chat with a Jira ticket open beside it: status, people, sub-tasks, linked tickets, its pull request and description; the question in the chat lists its tickets as links (sample data)" loading="lazy" width="2560" height="1900"></div>
+    </div>
+  </section>
+
+  <section id="codex">
+    <div class="wrap">
+      <h2>Claude Code and Codex, in one window</h2>
+      <p class="sub">A chat or crew member runs on Claude Code or on OpenAI's Codex, whichever account it is on. One account menu lists them all, marked "Claude ·" and "Codex ·". Pick one of the other agent and the chat switches, conversation and all: its messages and the commands it ran go along. <a href="/docs/codex/">How it works</a>.</p>
+      <div class="shot" style="margin-top:0"><img src="/img/codex-menu.png" alt="A Codex chat with the account menu open: Claude accounts, then Codex accounts with their plan use (sample data)" loading="lazy" width="2560" height="1600"></div>
     </div>
   </section>
 

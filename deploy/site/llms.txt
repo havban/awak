@@ -19,6 +19,16 @@
 - Switching a chat between Claude and Codex carries its conversation over (messages, and tool calls with their output); not the agents' hidden reasoning or images.
 - Details: https://awak.sh/docs/codex/
 
+## Beside the chat: pull requests, Jira tickets, GitHub issues
+
+- A click on a pull request link, a Jira ticket key (PROJ-5761, also "PROJ-5761 and 5774") or a GitHub issue link in a chat opens it in a side panel next to the conversation: a PR's state, CI checks, files and diff; a ticket's status, people, parent, sub-tasks, linked tickets, pull requests, description and comments; an issue's labels, assignees, comments and linked PRs.
+- Each chat keeps its own side panel; its width is dragged; right-click opens a link in the browser instead.
+- Jira is read with the user's own token from environment variables (JIRA_TOKEN, JIRA_USER, JIRA_URL, or other JIRA_* names, also from the login shell); awak stores no token.
+
+## Fewer tokens
+
+- awak builds a local map of each repository without AI (tree-sitter: functions, types, imports, commands, hot spots), gives agents a short project brief at chat start and tools (project_map, find_symbol, outline, who_uses) to look code up instead of reading whole files.
+
 ## Other features
 
 - Crew of agents with jobs on boards; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
