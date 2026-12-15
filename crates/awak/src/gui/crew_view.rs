@@ -9,10 +9,10 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Task};
 
 use super::view::{
-    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted,
+    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, editor_style, input_style, muted,
     panel, small,
 };
-use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
+use super::{Choice, CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
 use crate::app::{Status, shorten};
 use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
 
@@ -358,6 +358,43 @@ impl Gui {
                 self.refresh_sugg(super::SuggFor::JobPrompt);
             }
             Msg::JobPin(on) => self.job_pin = on,
+            Msg::JobWorktree(on) => self.job_worktree = Some(on),
+            Msg::CrewWorktree(choice) => {
+                let on = match choice.0.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(c) = self.crew().cloned()
+                    && let Err(e) = crew::set_worktree(&self.app, &c.id, on) {
+                        return Task::done(Msg::Toast(e.to_string()));
+                    }
+            }
+            Msg::RemoveTree(id, step) => {
+                let dirty = self.jobs.iter().find(|j| j.id == id).and_then(|j| j.tree.as_ref()).is_some_and(|t| t.dirty > 0);
+                // Asked first; over uncommitted changes, asked again.
+                if step == 1 || (step == 2 && dirty) {
+                    self.tree_confirm = Some((id, step));
+                    return Task::none();
+                }
+                self.tree_confirm = None;
+                let (app, force) = (self.app.clone(), step >= 3);
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crew::remove_tree(&app, &id, force).map(|_| ()).map_err(|e| e.to_string()))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Msg::TreeRemoved,
+                );
+            }
+            Msg::RemoveTreeCancel => self.tree_confirm = None,
+            Msg::TreeRemoved(r) => {
+                return Task::done(Msg::Toast(match r {
+                    Ok(()) => "Worktree removed".into(),
+                    Err(e) => format!("Worktree not removed: {e}"),
+                }));
+            }
             Msg::JobJira(on) => self.job_jira = on,
             Msg::JobJiraProject(p) => self.job_jira_project = p.trim().to_uppercase(),
             Msg::JobJiraDefault => {
@@ -382,11 +419,12 @@ impl Gui {
                 if self.job_jira && self.job_jira_project.trim().is_empty() {
                     return Task::done(Msg::Toast("Name the Jira project for the job's ticket (its key, e.g. PROJ)".into()));
                 }
-                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone(), Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() })) {
+                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone(), Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), self.job_worktree) {
                     Ok(j) => {
                         if self.job_pin {
                             let _ = crew::set_pinned(&self.app, &j.id, true);
                         }
+                        self.job_worktree = None;
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
                         self.job_dialog = false;
@@ -600,6 +638,26 @@ Include the results of finished jobs. Use `awak job list` for your board."
             header = header.push(iced::widget::tooltip(
                 pick_list(choices, sel, Msg::CrewAccount).text_size(13).padding([4, 8]),
                 container(text("The account new jobs start on (a job can pick another). Auto: the one with the most room left.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
+        }
+        if c.active() && !self.confirm_fire {
+            // A worktree per job: theirs, or the setting.
+            let on = self.app.settings().job_worktrees;
+            let choices = vec![
+                Choice(String::new(), format!("Worktrees: Settings ({})", if on { "on" } else { "off" })),
+                Choice("on".into(), "A worktree per job".into()),
+                Choice("off".into(), "Jobs in the folder itself".into()),
+            ];
+            let current = match c.worktree {
+                None => "",
+                Some(true) => "on",
+                Some(false) => "off",
+            };
+            let sel = choices.iter().find(|x| x.0 == current).cloned();
+            header = header.push(iced::widget::tooltip(
+                pick_list(choices, sel, Msg::CrewWorktree).text_size(13).padding([4, 8]),
+                container(text(format!("In a git repository, each of {}'s jobs runs on its own branch in its own git worktree, so jobs at once never step on each other.", c.name)).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             ));
         }
@@ -831,6 +889,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if j.failed {
             c = c.push(text("did not finish").size(12).color(RED));
         }
+        if let Some(t) = &j.tree {
+            c = c.push(self.tree_line(j, t, editable));
+        }
         match j.column {
             Col::Backlog | Col::Doing => {
                 if j.prompt != j.title {
@@ -926,6 +987,60 @@ Include the results of finished jobs. Use `awak job list` for your board."
         }
     }
 
+    /// A job's branch, its worktree's state (uncommitted, ahead, not pushed),
+    /// and, when it was kept after the job ended, why, with a way to remove it.
+    fn tree_line<'a>(&'a self, j: &'a Job, t: &'a crate::worktree::Tree, editable: bool) -> Element<'a, Msg> {
+        // The branch on a line of its own (a long name is cut), its state under it.
+        let mut line = row![].spacing(8).align_y(Alignment::Center);
+        if t.removed {
+            line = line.push(muted("worktree removed").size(11.5));
+        } else {
+            if t.dirty > 0 {
+                line = line.push(text(format!("● {} changed", t.dirty)).size(11.5).color(ORANGE));
+            }
+            if t.ahead > 0 {
+                line = line.push(muted(format!("↑{} ahead", t.ahead)).size(11.5));
+            }
+            if t.unpushed > 0 {
+                line = line.push(muted("not pushed").size(11.5));
+            }
+        }
+        let branch = container(text(format!("⎇ {}", t.branch)).font(MONO).size(11.5).color(PURPLE).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true);
+        let line = column![branch, line].spacing(3);
+        let finished = matches!(j.column, Col::Done | Col::Review);
+        if t.removed || !finished {
+            return line.into();
+        }
+        let mut col = column![line].spacing(6);
+        if let Some(k) = &t.kept {
+            col = col.push(
+                container(column![text(format!("Worktree kept: {k}")).size(12).color(ORANGE), muted(self.short_path(&t.path)).size(11.5)].spacing(2))
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(panel(PANEL, ORANGE)),
+            );
+        }
+        if !editable {
+            return col.into();
+        }
+        col = col.push(match self.tree_confirm.as_ref().filter(|(id, _)| id == &j.id).map(|x| x.1) {
+            None => Element::from(row![small("Remove worktree…", "ghost", Msg::RemoveTree(j.id.clone(), 1))]),
+            Some(1) => column![
+                text(format!("Remove its worktree? The branch {} stays{}.", t.branch, if t.unpushed > 0 { ", with its unpushed commits" } else { "" })).size(12),
+                row![small("Remove", "primary", Msg::RemoveTree(j.id.clone(), 2)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
+            ]
+            .spacing(4)
+            .into(),
+            Some(_) => column![
+                text(if t.dirty == 1 { "It has 1 uncommitted change: removing the worktree discards it for good.".to_string() } else { format!("It has {} uncommitted changes: removing the worktree discards them for good.", t.dirty) }).size(12).color(RED),
+                row![small("Discard and remove", "danger", Msg::RemoveTree(j.id.clone(), 3)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
+            ]
+            .spacing(4)
+            .into(),
+        });
+        col.into()
+    }
+
     /// Which account the next job runs on: the crew member's, or another.
     /// The new job's options: its account (with more than one) and
     /// whether it starts pinned to the sidebar.
@@ -947,7 +1062,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
         } else {
             jira.into()
         };
-        let pin = row![pin, space().width(12), jira].align_y(Alignment::Center);
+        let own = self.job_worktree.unwrap_or_else(|| c.worktree.unwrap_or_else(|| self.app.settings().job_worktrees));
+        let tree = iced::widget::tooltip(
+            iced::widget::checkbox(own).label("⎇ Own worktree").on_toggle(Msg::JobWorktree).text_size(13),
+            container(text("Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Bottom,
+        );
+        let pin = row![pin, space().width(12), jira, space().width(12), tree].align_y(Alignment::Center);
         if self.app.accounts().len() < 2 {
             return pin.into();
         }

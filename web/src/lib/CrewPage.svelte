@@ -26,6 +26,9 @@
   let jiraOn = $state(false)
   let jiraProject = $state('')
   let jiraTouched = false
+  /** Its own branch and worktree: the crew member's choice until changed here. */
+  let treeChoice = $state<boolean | null>(null)
+  const treeDefault = $derived(crew.worktree ?? s.settings?.job_worktrees ?? true)
   $effect(() => {
     const st = s.settings
     if (st && !jiraTouched) {
@@ -130,10 +133,11 @@
     if (!title.trim()) return
     if (jiraOn && !jiraProject.trim()) return alert("Name the Jira project for the job's ticket (its key, e.g. PROJ)")
     const jira = jiraOn ? jiraProject.trim().toUpperCase() : ''
-    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew, jira }))
+    const j = await run(api('POST', `/api/crew/${crew.id}/jobs`, { title, prompt: details, account: jobAccount || null, pinned: pinNew, jira, worktree: treeChoice }))
     if (j) {
       title = ''
       details = ''
+      treeChoice = null
       dlg?.close()
     }
   }
@@ -235,6 +239,7 @@
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
               {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
                 {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
+              <label class="check" title="Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout"><input type="checkbox" class="own-tree" checked={treeChoice ?? treeDefault} onchange={(e) => (treeChoice = e.currentTarget.checked)} /> ⎇ Own worktree</label>
             </div>
           {/if}
         </form>
@@ -250,6 +255,7 @@
               <label class="check"><input type="checkbox" bind:checked={jiraOn} onchange={() => (jiraTouched = true)} /> 🎫 Jira ticket</label>
               {#if jiraOn}<input class="jirakey" bind:value={jiraProject} oninput={() => (jiraTouched = true)} placeholder="Project key" autocomplete="off" />
                 {#if jiraProject.trim() && jiraProject.trim().toUpperCase() !== (s.settings?.jira_project ?? '')}<button type="button" class="ghost small" onclick={setJiraDefault}>Set as default</button>{/if}{/if}
+              <label class="check" title="Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout"><input type="checkbox" class="own-tree" checked={treeChoice ?? treeDefault} onchange={(e) => (treeChoice = e.currentTarget.checked)} /> ⎇ Own worktree</label>
             </div>
             <Suggestions c={detailsC} onpick={(i) => detailsC.pick(i, detailsBox)} />
             <textarea bind:value={details} bind:this={detailsBox} use:attachable autocomplete="off"
@@ -342,6 +348,15 @@
             <button class="small" disabled={!folder.trim() || folder === crew.cwd}>Change</button>
           </form>
           <p class="muted small">Where {crew.name} and their jobs work, and what their search covers. Their chat starts a new conversation there; their memory stays.</p>
+        </div>
+        <div class="card">
+          <h3>Worktrees</h3>
+          <select class="crew-tree" value={crew.worktree == null ? '' : crew.worktree ? 'on' : 'off'} onchange={(e) => { const v = e.currentTarget.value; run(api('POST', `/api/crew/${crew.id}/worktree`, { worktree: v === '' ? null : v === 'on' })) }}>
+            <option value="">Settings ({s.settings?.job_worktrees === false ? 'off' : 'on'})</option>
+            <option value="on">A worktree per job</option>
+            <option value="off">Jobs in the folder itself</option>
+          </select>
+          <p class="muted small">In a git repository, each of {crew.name}'s jobs runs on its own branch in its own git worktree, so jobs at once never step on each other or on your checkout. A job can still say otherwise.</p>
         </div>
         {#if s.accounts.length > 1}
           <div class="card">

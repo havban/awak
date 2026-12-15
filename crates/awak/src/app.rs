@@ -366,6 +366,9 @@ pub struct Settings {
     /// Model for crew members' sub-agents (jobs); empty: the crew member's.
     /// A cheaper model here saves plan usage on routine jobs.
     pub crew_worker_model: String,
+    /// Each crew job in a git repository gets its own branch and worktree
+    /// (worktree.rs); crew members and jobs can say otherwise.
+    pub job_worktrees: bool,
     /// Stop chat processes idle this long (they resume when used); 0: never.
     pub idle_stop_minutes: u32,
     /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
@@ -565,6 +568,7 @@ impl Default for Settings {
             account: DEFAULT_ACCOUNT.into(),
             quick_account: DEFAULT_ACCOUNT.into(),
             crew_worker_model: String::new(),
+            job_worktrees: true,
             idle_stop_minutes: 30,
             sidebar_order: vec![],
             plugin_order: vec![],
@@ -1368,7 +1372,8 @@ The `awak` command lets you coordinate with them:\n\
 Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\
 - `awak job add \"<title>\" \"<full instructions>\"` adds a job: on your own board (a crew member's chat or job), or \
-`--crew <name>` for a teammate's. `awak new [--name <title>] [--cwd <dir>] [--crew <name>] \"<prompt>\"` does the same, \
+`--crew <name>` for a teammate's. In a git repository each job gets its own branch and worktree; `--no-worktree` (or \
+`--worktree`) overrides that for one job. `awak new [--name <title>] [--cwd <dir>] [--crew <name>] \"<prompt>\"` does the same, \
 and with no crew member named or calling, it picks the least busy one. It never starts a plain chat. `awak job adopt \
 <chat> --crew <name>` puts a chat started outside the crew on that member's board. Asked to pin a job to the sidebar: \
 `--pin` on `awak job add` or `awak new`, or `awak job pin <job id or title>` for one already made (`--off` to unpin).\n\

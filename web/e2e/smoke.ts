@@ -40,6 +40,25 @@ async function noSideScroll(page: Page, what: string) {
 
 // Last run's Teams error, saved: at launch it must show as connecting, not as that error.
 writeFileSync(join(data, 'pagewatches.json'), JSON.stringify([{ id: 'w1', workspace: 'inbox', name: 'Teams Activity', url: 'https://teams.microsoft.com/v2/', prompt: 'Handle it.', every: 5, next: null, seen: [], started: true, waiting: [], problem: 'Teams does not finish loading (last run)', last: '2026-12-01T10:00:00Z', checking: false }]))
+// A crew member whose finished job's worktree has an uncommitted file (the
+// server keeps it), in a real git repository, and a running job on its own branch.
+const git = (cwd: string, ...args: string[]) => spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main', ...args], { cwd })
+const repo = join(data, 'shop')
+mkdirSync(repo)
+git(repo, 'init', '-q')
+writeFileSync(join(repo, 'README.md'), '# shop\n')
+git(repo, 'add', '.')
+git(repo, 'commit', '-qm', 'first')
+const tree = (id: string, slug: string) => ({ repo, path: join(data, 'worktrees', `shop-${id}`), cwd: join(data, 'worktrees', `shop-${id}`), branch: `awak/${id}-${slug}`, base: 'main', dirty: 0, ahead: 0, unpushed: 0, removed: false })
+const kept = tree('k1a2b3', 'draft-the-cart')
+git(repo, 'worktree', 'add', '-q', '-b', kept.branch, kept.path, 'main')
+writeFileSync(join(kept.path, 'cart.rs'), 'struct Cart;\n')
+const now = new Date().toISOString()
+writeFileSync(join(data, 'crews.json'), JSON.stringify([{ id: 'c1', name: 'Rina', gender: 'female', preset: 'Balanced', traits: { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 3, updates: 5 }, cwd: repo, model: null, permission_mode: 'default', desk: 'd1', created_at: now }]))
+writeFileSync(join(data, 'jobs.json'), JSON.stringify([
+  { id: 'k1a2b3c4', crew: 'c1', title: 'Draft the cart', prompt: 'Draft it.', column: 'done', result: 'Drafted the cart.', created_at: now, finished_at: now, worktree: null, tree: kept },
+  { id: 'p9q8r7s6', crew: 'c1', title: 'Ship the docs', prompt: 'Ship them.', column: 'done', result: 'Pushed.', created_at: now, finished_at: now, worktree: null, tree: { ...tree('p9q8r7', 'ship-the-docs'), removed: true, ahead: 1 } },
+]))
 const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
 try {
   // Up and answering (a slow CI machine can take several seconds).
@@ -101,6 +120,42 @@ try {
       check((await api(token, 'POST', '/api/state', {})).settings.slack_with_teams === true, 'Settings: Discard leaves them as saved')
     } else {
       await noSideScroll(page, 'Settings')
+    }
+
+    // A worktree per job: the setting, each job's branch, a kept worktree.
+    await page.goto(base + '/settings')
+    await page.waitForSelector('h3', { timeout: 10000 })
+    const perJob = page.locator('label.check', { hasText: 'A worktree per job' }).locator('input')
+    check(await perJob.count() === 1 && await perJob.isChecked(), `Settings (${name}): "A worktree per job", on by default`)
+    await page.goto(base + '/crew/c1/board')
+    await page.waitForSelector('.job', { timeout: 10000 })
+    const keptCard = page.locator('.job', { hasText: 'Draft the cart' })
+    check(await keptCard.locator('.branch', { hasText: 'awak/k1a2b3-draft-the-cart' }).count() === 1, `Board (${name}): the job's branch`)
+    check(await page.locator('.job', { hasText: 'Ship the docs' }).locator('.tree', { hasText: 'worktree removed' }).count() === 1, `Board (${name}): a removed worktree`)
+    // (The desktop removes the kept one and turns them off for Rina, so the phone sees that.)
+    if (name === 'desktop') {
+      // Seeded clean: the server's own check finds the uncommitted file.
+      await page.waitForSelector('.job:has-text("Draft the cart") .kept', { timeout: 15000 }).catch(() => {})
+      check(await keptCard.locator('.dirty', { hasText: '1 changed' }).count() === 1 && await keptCard.locator('.kept', { hasText: 'Worktree kept: 1 uncommitted change' }).count() === 1, 'Board: the kept worktree, and why (as the server checked it)')
+      await page.fill('input[placeholder^="New job for"]', 'Add a coupon endpoint')
+      check(await page.locator('.own-tree').first().isChecked(), 'Board: "Own worktree" checked by default')
+      // Removing it: asked, and asked again over the uncommitted change.
+      const asked: string[] = []
+      page.on('dialog', (d) => { asked.push(d.message()); d.accept() })
+      await keptCard.locator('button', { hasText: 'Remove worktree' }).click()
+      await page.waitForSelector('.job:has-text("Draft the cart") >> text=worktree removed', { timeout: 10000 }).catch(() => {})
+      const after = await api(token, 'POST', '/api/state', {})
+      const t = after.jobs.find((j: any) => j.id === 'k1a2b3c4').tree
+      check(asked.length === 2 && asked[1].includes('discards it for good'), `Board: two confirmations (${asked.join(' / ')})`)
+      check(t.removed === true && !spawnSync('git', ['worktree', 'list'], { cwd: repo }).stdout.toString().includes(kept.path), 'Board: the worktree removed')
+      page.removeAllListeners('dialog')
+      // A crew member's own choice, on their About tab.
+      await page.goto(base + '/crew/c1/about')
+      await page.selectOption('select.crew-tree', 'off')
+      await Bun.sleep(600)
+      check((await api(token, 'POST', '/api/state', {})).crews[0].worktree === false, 'About: worktrees off for this crew member')
+    } else {
+      await noSideScroll(page, 'Crew board')
     }
 
     await page.goto(base + '/replies')

@@ -283,7 +283,7 @@ Claude on my behalf\"), the way you can reach it: a Slack or Teams tool, or awak
     // In the sidebar (pinned), with a Jira ticket (found or made) when a
     // project is set.
     let project = app.settings().jira_project;
-    let job = crate::crew::add_job(app, crew, &title, &full, None, (!project.trim().is_empty()).then_some(project))?;
+    let job = crate::crew::add_job(app, crew, &title, &full, None, (!project.trim().is_empty()).then_some(project), None)?;
     let _ = crate::crew::set_pinned(app, &job.id, true);
     let r = update(app, id, |x| {
         if let Some(j) = x.job.as_mut() {

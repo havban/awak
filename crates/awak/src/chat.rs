@@ -90,6 +90,8 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if running(app, &w.id) {
         return Ok(());
     }
+    // A job's worktree cleaned up when it finished: back for more work.
+    crate::crew::restore_cwd(app, w);
     let agent = app.agent(w);
     let (mut cmd, backend) = match agent {
         Agent::Claude => {

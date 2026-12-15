@@ -58,6 +58,7 @@ mod update;
 mod usage_db;
 mod uploads;
 mod web;
+mod worktree;
 
 /// Where tests keep their throwaway folders (each test names its own).
 #[cfg(test)]
@@ -168,6 +169,12 @@ enum Cmd {
         /// Pin it to the sidebar (it stays there when done).
         #[arg(long)]
         pin: bool,
+        /// Its own branch and git worktree (the default in Settings).
+        #[arg(long, conflicts_with = "no_worktree")]
+        worktree: bool,
+        /// Work in the folder itself, not a worktree of its own.
+        #[arg(long)]
+        no_worktree: bool,
         prompt: Vec<String>,
     },
     /// Run a one-time prompt and print the reply (no workspace is kept open).
@@ -499,6 +506,12 @@ enum JobCmd {
         /// Pin it to the sidebar (it stays there when done).
         #[arg(long)]
         pin: bool,
+        /// Its own branch and git worktree (the default in Settings).
+        #[arg(long, conflicts_with = "no_worktree")]
+        worktree: bool,
+        /// Work in the folder itself, not a worktree of its own.
+        #[arg(long)]
+        no_worktree: bool,
     },
     /// Pin a job to the sidebar, or unpin it with --off. The job: its id, or
     /// its title (the newest job of that title).
@@ -523,6 +536,12 @@ enum JobCmd {
         #[arg(long)]
         title: Option<String>,
     },
+}
+
+/// `--worktree` / `--no-worktree`: Some(choice), or None (the crew
+/// member's, else Settings).
+fn worktree_flag(on: bool, off: bool) -> Option<bool> {
+    (on || off).then_some(on)
 }
 
 pub fn data_dir() -> PathBuf {
@@ -868,9 +887,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 eprintln!("({} is {})", r["workspace"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""));
             }
         }
-        Cmd::New { name, cwd, crew, pin, prompt } => {
+        Cmd::New { name, cwd, crew, pin, worktree, no_worktree, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
-            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me(), "pin": pin})).await?;
+            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me(), "pin": pin, "worktree": worktree_flag(worktree, no_worktree)})).await?;
             println!("Job {} \"{}\" on {}'s board{}", r["id"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["board"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Ask { cwd, model, mode, timeout, prompt } => {
@@ -903,8 +922,8 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let j = call(json!({"op": "job_adopt", "crew": crew, "from": me(), "chat": chat, "title": title})).await?;
             println!("{} is now job {} ({}) on the crew board", chat, j["id"].as_str().unwrap_or(""), j["column"].as_str().unwrap_or(""));
         }
-        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin } } => {
-            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin})).await?;
+        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin, worktree, no_worktree } } => {
+            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin, "worktree": worktree_flag(worktree, no_worktree)})).await?;
             println!("added job {} to the backlog{}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Job { cmd: JobCmd::Pin { job, off } } => {
@@ -982,7 +1001,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     for j in jobs {
                         let failed = if j["failed"] == true { " [failed]" } else { "" };
                         let pin = if j["pinned"] == true { " [pinned]" } else { "" };
-                        println!("  - {}{failed}{pin}", j["title"].as_str().unwrap_or(""));
+                        // Its own branch, and a worktree kept with unsaved work.
+                        let tree = &j["tree"];
+                        let branch = tree["branch"].as_str().map(|b| format!(" [⎇ {b}]")).unwrap_or_default();
+                        let kept = tree["kept"].as_str().filter(|_| tree["removed"] != true).map(|k| format!(" [worktree kept: {k}: {}]", tree["path"].as_str().unwrap_or(""))).unwrap_or_default();
+                        println!("  - {}{failed}{pin}{branch}{kept}", j["title"].as_str().unwrap_or(""));
                     }
                 }
                 println!();

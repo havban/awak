@@ -184,6 +184,15 @@ pub enum Msg {
     JobPin(bool),
     JobJira(bool),
     JobJiraProject(String),
+    /// The new job's "Own worktree" box.
+    JobWorktree(bool),
+    /// A crew member's jobs get a worktree each: "on", "off", "" (Settings).
+    CrewWorktree(Choice),
+    /// A finished job's "Remove worktree": step 1 asks, 2 confirms (and,
+    /// over uncommitted changes, asks again), 3 discards them.
+    RemoveTree(String, u8),
+    RemoveTreeCancel,
+    TreeRemoved(Result<(), String>),
     /// The project typed in the job form becomes the Settings default.
     JobJiraDefault,
     AddJob,
@@ -758,6 +767,7 @@ pub enum SettingsField {
     Rag(bool),
     ProjectBrief(bool),
     CrewLimit(u8),
+    JobWorktrees(bool),
 }
 
 pub enum Update {
@@ -874,6 +884,10 @@ pub struct Gui {
     /// (from Settings until changed).
     pub job_jira: bool,
     pub job_jira_project: String,
+    /// The next job's own worktree, when chosen (None: the crew member's).
+    pub job_worktree: Option<bool>,
+    /// A job whose "Remove worktree" is being confirmed, and the step.
+    pub tree_confirm: Option<(String, u8)>,
     /// Unsent text per chat, swapped in when another chat is shown.
     drafts: HashMap<String, String>,
     draft_for: Option<String>,
@@ -1188,6 +1202,8 @@ impl Gui {
             job_pin: false,
             job_jira: app.settings().jira_for_jobs,
             job_jira_project: app.settings().jira_project,
+            job_worktree: None,
+            tree_confirm: None,
             pointer: iced::Point::ORIGIN,
             menu_at: iced::Point::ORIGIN,
             job_menu: None,
@@ -2107,6 +2123,7 @@ impl Gui {
                 let s = &mut self.settings;
                 match f {
                     SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
+                    SettingsField::JobWorktrees(on) => s.job_worktrees = on,
                     SettingsField::Account(a) => s.account = a,
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
@@ -3329,6 +3346,11 @@ impl Gui {
             | Msg::JobDialog(_)
             | Msg::JobPin(_)
             | Msg::JobJira(_)
+            | Msg::JobWorktree(_)
+            | Msg::CrewWorktree(_)
+            | Msg::RemoveTree(..)
+            | Msg::RemoveTreeCancel
+            | Msg::TreeRemoved(_)
             | Msg::JobJiraProject(_)
             | Msg::JobJiraDefault
             | Msg::AddJob
@@ -4626,6 +4648,84 @@ mod tests {
         assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
         assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
         assert_eq!(choices[4].1, "Codex · Team");
+    }
+
+    /// A worktree per job, as PNGs in $AWAK_SNAPSHOTS/worktree-snaps: the
+    /// board with each job's branch (uncommitted, ahead, not pushed), a
+    /// finished job whose worktree was kept with "Remove worktree…" and its
+    /// two confirmations, the new-job box's "Own worktree", a job's chat
+    /// header, and Settings → Crew.
+    #[test]
+    fn worktree_snapshots() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("worktree-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-worktree-snapshot-data"));
+        let tree = |job: &str, title: &str, dirty: u32, ahead: u32, unpushed: u32| crate::worktree::Tree {
+            repo: "/home/dev/projects/shop".into(),
+            path: format!("/home/dev/.local/share/awak/worktrees/shop-{job}"),
+            cwd: format!("/home/dev/.local/share/awak/worktrees/shop-{job}"),
+            branch: format!("awak/{job}-{title}"),
+            base: "origin/main".into(),
+            dirty,
+            ahead,
+            unpushed,
+            ..Default::default()
+        };
+        {
+            let mut jobs = app.jobs.lock().unwrap();
+            for j in jobs.iter_mut() {
+                match j.id.as_str() {
+                    // Running: two files changed, a commit not pushed yet.
+                    "j2" => j.tree = Some(tree("j2a1b2", "write-tests-for-the-discount-field", 2, 1, 1)),
+                    // Done with unsaved work: kept, and says so.
+                    "j3" => {
+                        let mut t = tree("j3c4d5", "update-the-readme-for-discounts", 1, 2, 2);
+                        t.kept = Some("1 uncommitted change, 2 unpushed commits".into());
+                        j.tree = Some(t);
+                    }
+                    // Done, pushed and clean: removed, the branch stays.
+                    "j4" => j.tree = Some(crate::worktree::Tree { removed: true, ahead: 1, ..tree("j4e6f7", "fix-the-flaky-timezone-test", 0, 1, 0) }),
+                    _ => {}
+                }
+            }
+        }
+        app.update("g7", |w| {
+            w.cwd = "/home/dev/.local/share/awak/worktrees/shop-j2a1b2".into();
+            w.branch = Some("awak/j2a1b2-write-tests-for-the-discount-field".into());
+        });
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        let _ = gui.update(Msg::JobTitle("Add a coupon endpoint".into()));
+        shot_sized(&gui, &out, "board-branches", 1000.0);
+        let kept = |gui: &Gui| gui.jobs.iter().find(|j| j.id == "j3").and_then(|j| j.tree.clone()).unwrap();
+        assert_eq!(kept(&gui).kept.as_deref(), Some("1 uncommitted change, 2 unpushed commits"));
+        // Remove worktree…: asked, then (uncommitted changes) asked again.
+        let _ = gui.update(Msg::RemoveTree("j3".into(), 1));
+        assert_eq!(gui.tree_confirm, Some(("j3".into(), 1)));
+        shot_sized(&gui, &out, "remove-confirm", 1000.0);
+        let _ = gui.update(Msg::RemoveTree("j3".into(), 2));
+        assert_eq!(gui.tree_confirm, Some(("j3".into(), 2)), "uncommitted changes: a second confirmation");
+        shot_sized(&gui, &out, "remove-confirm-discard", 1000.0);
+        let _ = gui.update(Msg::RemoveTreeCancel);
+        assert!(gui.tree_confirm.is_none() && !kept(&gui).removed, "cancelled: nothing removed");
+        // The new job's own choice, and the crew member's.
+        let _ = gui.update(Msg::JobWorktree(false));
+        assert_eq!(gui.job_worktree, Some(false));
+        let _ = gui.update(Msg::CrewWorktree(Choice("off".into(), String::new())));
+        assert_eq!(gui.app.crews.lock().unwrap().iter().find(|c| c.id == "c1").unwrap().worktree, Some(false));
+        gui.crews = gui.app.crews.lock().unwrap().clone();
+        shot_sized(&gui, &out, "member-off-job-unchecked", 1000.0);
+        // The running job's chat: its worktree and branch in the header.
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "job-chat-header");
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("general"));
+        assert!(gui.settings.job_worktrees, "on by default");
+        let _ = gui.update(Msg::SetField(SettingsField::JobWorktrees(false)));
+        assert!(!gui.settings.job_worktrees);
+        shot_sized(&gui, &out, "settings-crew", 1400.0);
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.

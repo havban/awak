@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
+  import { ago, api, crewById, elapsed, go, loadEvents, recentSteps, run, s, shortPath, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
   import Perm from './Perm.svelte'
@@ -40,6 +40,17 @@
       sendingBack = false
     }
   }
+  const tree = $derived(job.tree)
+  /** Removes a finished job's worktree: asked first, and over uncommitted
+   * changes asked again (they are discarded for good). */
+  async function removeTree() {
+    const t = job.tree
+    if (!t) return
+    if (!confirm(`Remove the worktree of “${job.title}”? The branch ${t.branch} stays${t.unpushed ? ', with its unpushed commits' : ''}.`)) return
+    const lose = t.dirty === 1 ? 'It has 1 uncommitted change: removing the worktree discards it for good.' : `It has ${t.dirty} uncommitted changes: removing the worktree discards them for good.`
+    if (t.dirty && !confirm(`${lose} Discard and remove?`)) return
+    await run(api('POST', `/api/jobs/${job.id}/worktree/remove`, { force: t.dirty > 0 }))
+  }
   async function remove() {
     const q = running ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
     if (confirm(q)) await run(api('DELETE', `/api/jobs/${job.id}`))
@@ -77,6 +88,21 @@
 
   <!-- What the sub-agent did last, newest at the bottom: it is moving.
        Always three lines while it runs, so the buttons below stay put. -->
+  {#if tree}
+    <div class="tree">
+      <code class="branch" title={tree.removed ? '' : `${shortPath(tree.path)} · from ${tree.base}`}>⎇ {tree.branch}</code>
+      {#if tree.removed}<span class="muted">worktree removed</span>
+      {:else}
+        {#if tree.dirty}<span class="dirty">● {tree.dirty} changed</span>{/if}
+        {#if tree.ahead}<span class="muted">↑{tree.ahead} ahead</span>{/if}
+        {#if tree.unpushed}<span class="muted">not pushed</span>{/if}
+      {/if}
+    </div>
+    {#if tree.kept && !tree.removed && finished}
+      <div class="kept">Worktree kept: {tree.kept}<span class="muted">{shortPath(tree.path)}</span></div>
+    {/if}
+  {/if}
+
   {#if running || steps.length}
     <ol class="steps" class:fixed={running}>
       {#each steps as st, i (i + st)}
@@ -130,6 +156,9 @@
     {#if !archived}
       <!-- Pinned jobs stay in the sidebar, queued, running or finished. -->
       <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
+    {/if}
+    {#if finished && !archived && tree && !tree.removed}
+      <button class="small ghost" onclick={removeTree}>Remove worktree…</button>
     {/if}
     <!-- Finished jobs stay: no Remove. Queued ones can be removed, running ones stopped. -->
     {#if !finished && !archived}
@@ -299,6 +328,35 @@
   }
   .note {
     font-size: 12px;
+  }
+  .tree {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .branch {
+    color: var(--purple);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .dirty {
+    color: var(--orange);
+  }
+  .kept {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--orange);
+    border: 1px solid var(--orange);
+    border-radius: 6px;
+    padding: 5px 8px;
+    overflow-wrap: anywhere;
   }
   .tok {
     font-size: 11.5px;

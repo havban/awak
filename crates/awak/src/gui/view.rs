@@ -1059,6 +1059,14 @@ impl Gui {
         } else {
             iced::widget::tooltip(folder, container(text(path).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
         });
+        // A job in its own worktree: whose checkout it is.
+        if let Some(t) = w.job.as_ref().and_then(|j| self.jobs.iter().find(|x| &x.id == j)).and_then(|j| j.tree.as_ref()).filter(|t| !t.removed && w.cwd.starts_with(&t.path)) {
+            sub = sub.push(iced::widget::tooltip(
+                text("· own worktree").size(12).color(PURPLE).wrapping(iced::widget::text::Wrapping::None),
+                container(text(format!("This job's own git worktree ({}), on branch {}, made from {} of {}", self.short_path(&t.path), t.branch, t.base, self.short_path(&t.repo))).size(12)).padding([4, 8]).max_width(520).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
+        }
         if w.trusted {
             sub = sub.push(iced::widget::tooltip(
                 text("· trusted").size(12).color(ORANGE).wrapping(iced::widget::text::Wrapping::None),
@@ -2845,6 +2853,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
             ]
             .spacing(6),
+            column![
+                iced::widget::checkbox(s.job_worktrees).label("A worktree per job").on_toggle(|v| Msg::SetField(F::JobWorktrees(v))).text_size(14),
+                muted("Each job in a git repository runs on its own branch, in its own git worktree, so jobs working at once never step on each other or on your checkout. A crew member (their page) or a job can say otherwise.").size(12),
+            ]
+            .spacing(4),
         ]
         .spacing(12);
         // One tab at a time: the page was too long to read.

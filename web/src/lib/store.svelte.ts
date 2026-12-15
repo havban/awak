@@ -98,6 +98,8 @@ export interface Crew {
   archived_at: string | null
   account: string | null
   look: number
+  /** Their jobs get a worktree each; null: Settings. */
+  worktree?: boolean | null
 }
 
 export type Column = 'backlog' | 'doing' | 'review' | 'done'
@@ -123,6 +125,26 @@ export interface Job {
   pinned: boolean
   /** Its failure was seen (its chat opened); until then it stays in the sidebar. */
   error_seen?: boolean
+  /** Its own branch and worktree; null: the crew member's choice. */
+  worktree?: boolean | null
+  /** Its branch and worktree, once made. */
+  tree?: Tree
+}
+
+/** A job's own branch and git worktree (worktree.rs). */
+export interface Tree {
+  repo: string
+  path: string
+  cwd: string
+  branch: string
+  base: string
+  /** Uncommitted files, commits ahead of the base, commits on no remote. */
+  dirty: number
+  ahead: number
+  unpushed: number
+  removed: boolean
+  /** Kept after the job ended, and why. */
+  kept?: string
 }
 
 export interface Settings {
@@ -140,6 +162,8 @@ export interface Settings {
   account: string
   quick_account: string
   crew_worker_model: string
+  /** Each crew job in a git repository gets its own branch and worktree. */
+  job_worktrees: boolean
   idle_stop_minutes: number
   sidebar_order?: string[]
   rag: boolean

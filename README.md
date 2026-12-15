@@ -75,6 +75,13 @@ app through its control socket.
     sub-agents; their page shows Working now (job, current action, latest
     bit of the session). Open any sub-agent to talk to it directly.
   - **Team board**: every crew member's jobs on one board, filterable.
+  - **A worktree per job**: each job in a git repository gets its own branch
+    (`awak/<job>-<title>`) and git worktree, so agents working in parallel
+    never step on each other or on your checkout. The card shows the branch
+    and what is uncommitted or unpushed; clean, merged or pushed worktrees
+    go when the job is done, ones with unsaved work stay until you remove
+    them. On by default (Settings → Crew), per crew member and per job. See
+    [docs/job-worktrees.md](docs/job-worktrees.md).
   - **Letting go**: unfinished jobs are handed over to another crew member or
     stopped; the crew member is archived with their past jobs, chats and
     memory, read-only.
@@ -229,6 +236,7 @@ awak read api --screen             # terminal workspace screen
 awak notify "deploy finished"
 awak crew                          # the crew and their boards
 awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
+awak job add --no-worktree "title" "..."          # in the folder itself, not a worktree of its own
 awak job list --crew Rina
 awak interrupt api
 awak usage                         # tokens used (at API prices) and what awak saved

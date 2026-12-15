@@ -433,6 +433,7 @@
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
       </div>
+      <label class="check"><input type="checkbox" bind:checked={f.job_worktrees} />{@render opt('A worktree per job', 'Each job in a git repository runs on its own branch, in its own git worktree, so jobs working at once never step on each other or on your checkout. A crew member (their About tab) or a job can say otherwise.')}</label>
     </section>
     <section class="card">
       <h3>Pull requests, issues and tickets</h3>

@@ -97,7 +97,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         ),
         // `awak new`: a job on a crew board (see crew::new_job).
         "new_job" => {
-            let (c, j) = crate::crew::new_job(app, s(req, "from"), s(req, "crew"), need("cwd")?, s(req, "name"), s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string))?;
+            let (c, j) = crate::crew::new_job(app, s(req, "from"), s(req, "crew"), need("cwd")?, s(req, "name"), s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), req["worktree"].as_bool())?;
             if req["pin"] == true {
                 crate::crew::set_pinned(app, &j.id, true)?;
             }
@@ -224,7 +224,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         }
         "job_add" => {
             let crew = crew_of(app, req)?;
-            let mut j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string))?;
+            let mut j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string), req["worktree"].as_bool())?;
             if req["pin"] == true {
                 crate::crew::set_pinned(app, &j.id, true)?;
                 j.pinned = true;

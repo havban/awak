@@ -275,6 +275,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/character", post(character_set))
         .route("/api/crew/{id}/folder", post(crew_folder))
         .route("/api/crew/{id}/account", post(crew_account))
+        .route("/api/crew/{id}/worktree", post(crew_worktree))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
@@ -326,6 +327,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/jobs/{id}/pin", post(job_pin))
         .route("/api/jobs/{id}/rename", post(job_rename))
         .route("/api/jobs/{id}/move", post(job_move))
+        .route("/api/jobs/{id}/worktree/remove", post(job_tree_remove))
         .route("/api/accounts/{id}/status", post(account_status))
         .route("/api/accounts/{id}/login", post(account_login))
         .route("/api/rag/search", post(rag_search))
@@ -981,6 +983,17 @@ async fn crew_account(State(web): State<Web>, Path(id): Path<String>, Json(b): J
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 
+#[derive(Deserialize)]
+struct CrewWorktree {
+    /// A worktree per job or not; none: Settings.
+    worktree: Option<bool>,
+}
+
+async fn crew_worktree(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CrewWorktree>) -> Res<Json<Value>> {
+    let c = crew::set_worktree(&web.app, &id, b.worktree).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
 async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let c = crew::new_look(&web.app, &id).map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
@@ -1028,13 +1041,16 @@ struct JobBody {
     /// Jira project for its ticket; "" none; absent: the setting.
     #[serde(default)]
     jira: Option<String>,
+    /// Its own branch and worktree or not; absent: the crew member's choice.
+    #[serde(default)]
+    worktree: Option<bool>,
 }
 
 async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
     if b.title.trim().is_empty() {
         return Err(bad("a job needs a title"));
     }
-    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account, b.jira).map_err(bad)?;
+    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account, b.jira, b.worktree).map_err(bad)?;
     if b.pinned {
         crew::set_pinned(&web.app, &j.id, true).map_err(bad)?;
         j.pinned = true;
@@ -1489,6 +1505,20 @@ struct MoveBody {
 /// Hands a job to another crew member.
 async fn job_move(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<MoveBody>) -> Res<Json<Value>> {
     let j = crew::move_job(&web.app, &id, &b.crew).map_err(bad)?;
+    Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct TreeRemove {
+    /// Also over uncommitted changes (the second confirmation).
+    #[serde(default)]
+    force: bool,
+}
+
+/// Removes a finished job's worktree (its card's "Remove worktree").
+async fn job_tree_remove(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<TreeRemove>) -> Res<Json<Value>> {
+    let app = web.app.clone();
+    let j = tokio::task::spawn_blocking(move || crew::remove_tree(&app, &id, b.force)).await.map_err(bad)?.map_err(bad)?;
     Ok(Json(serde_json::to_value(j).unwrap_or_default()))
 }
 
