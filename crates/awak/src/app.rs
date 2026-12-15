@@ -128,6 +128,10 @@ pub struct Workspace {
     /// shows is rewritten by other things (a watch's next check).
     #[serde(default)]
     pub limit_paused: bool,
+    /// Paused at a budget (budget.rs): it starts no new turn until the user
+    /// raises it, lets it go on once, or stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_pause: Option<crate::budget::Pause>,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -481,6 +485,14 @@ pub struct Settings {
     /// Agents read Teams (and other sites the user is signed in to) in a
     /// background browser on a copy of the user's Chrome profile (browser.rs).
     pub background_browser: bool,
+    /// Budget for all of awak's work in a day, in dollars at API prices
+    /// (budget.rs); 0: none.
+    pub day_budget: f64,
+    /// Work paused by a day budget goes on by itself after midnight.
+    pub budget_resume_next_day: bool,
+    /// Warn when a plan's long window (its week) will run out this many
+    /// hours or more before it resets, at the current pace; 0: never.
+    pub forecast_warn_hours: u32,
 }
 
 impl Workspace {
@@ -605,6 +617,9 @@ impl Default for Settings {
             backup_folder: String::new(),
             backup_hours: 24,
             inbox_remote_control: true,
+            day_budget: 0.0,
+            budget_resume_next_day: true,
+            forecast_warn_hours: 12,
         }
     }
 }
@@ -659,6 +674,9 @@ pub enum Out {
     Reload { id: String },
     /// A plugin asks for one of its pages to be fetched again.
     PluginPage { plugin: String, page: String },
+    /// Where each account's plan windows and the day budget are headed
+    /// (budget::forecasts).
+    Forecasts { forecasts: Value },
 }
 
 pub struct App {
@@ -700,6 +718,8 @@ pub struct App {
     /// The desktop window's control channel (gui/control.rs), while a
     /// window is open: requests from `awak mcp-control` that need the UI.
     pub ui: Mutex<Option<tokio::sync::mpsc::UnboundedSender<UiCall>>>,
+    /// Budgets and forecasts: samples, spend, turns under way (budget.rs).
+    pub budget: crate::budget::State,
 }
 
 /// A request for the window and where its answer goes.
@@ -751,6 +771,7 @@ impl App {
             browser: Default::default(),
             seq: Mutex::new(0),
             ui: Mutex::new(None),
+            budget: Default::default(),
         })
     }
 

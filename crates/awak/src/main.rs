@@ -14,6 +14,7 @@ mod app;
 mod avatar;
 mod backup;
 mod browser;
+mod budget;
 mod chat;
 mod codex;
 mod concierge;
@@ -499,6 +500,10 @@ enum JobCmd {
         /// Pin it to the sidebar (it stays there when done).
         #[arg(long)]
         pin: bool,
+        /// Its budget: dollars at API prices ("$5") or tokens ("2M",
+        /// "500k"); reached, the job pauses instead of going over.
+        #[arg(long)]
+        budget: Option<String>,
     },
     /// Pin a job to the sidebar, or unpin it with --off. The job: its id, or
     /// its title (the newest job of that title).
@@ -903,9 +908,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let j = call(json!({"op": "job_adopt", "crew": crew, "from": me(), "chat": chat, "title": title})).await?;
             println!("{} is now job {} ({}) on the crew board", chat, j["id"].as_str().unwrap_or(""), j["column"].as_str().unwrap_or(""));
         }
-        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin } } => {
-            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin})).await?;
-            println!("added job {} to the backlog{}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
+        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin, budget } } => {
+            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin, "budget": budget})).await?;
+            let b = j["budget"].as_f64().map(|b| format!(", budget {}", crate::budget::usd(b))).unwrap_or_default();
+            println!("added job {} to the backlog{}{b}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Job { cmd: JobCmd::Pin { job, off } } => {
             let j = call(json!({"op": "job_pin", "job": job, "pinned": !off})).await?;
@@ -959,6 +965,32 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 for x in j.iter().take(10) {
                     println!("  {:>8} tokens  {:>9}  {} ({})", k(&x["tokens"]), usd(&x["usd"]), x["title"].as_str().unwrap_or(""), x["crew"].as_str().unwrap_or(""));
                 }
+            }
+            // Where each plan window is headed, and the budgets.
+            let wins: Vec<(String, &Value)> = r["forecasts"]["accounts"].as_array().into_iter().flatten().flat_map(|a| a["windows"].as_array().into_iter().flatten().map(move |w| (a["name"].as_str().unwrap_or("").to_string(), w))).collect();
+            if !wins.is_empty() {
+                println!("Forecast (at the current pace):");
+                for (name, w) in wins {
+                    let said = w["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("no use lately");
+                    println!("  {:<16} {:<8} {:>4.0}%  {said}", name, w["tag"].as_str().unwrap_or(""), w["used"].as_f64().unwrap_or(0.0) * 100.0);
+                }
+            }
+            let b = &r["budgets"];
+            let money = |v: &Value| crate::budget::usd(v.as_f64().unwrap_or(0.0));
+            if let Some(d) = r["forecasts"]["day"].as_object() {
+                println!("Day budget: {}", d.get("text").and_then(|t| t.as_str()).unwrap_or(""));
+            }
+            for c in b["crew"].as_array().into_iter().flatten() {
+                let job = if c["job"].is_null() { String::new() } else { format!("{} per job", money(&c["job"])) };
+                let day = if c["day"].is_null() { String::new() } else { format!("{} of {} today", money(&c["day_used"]), money(&c["day"])) };
+                println!("  {:<16} {}", c["name"].as_str().unwrap_or(""), [job, day].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
+            }
+            for j in b["jobs"].as_array().into_iter().flatten() {
+                let state = j["paused"].as_str().map(|p| format!("  {p}")).unwrap_or_default();
+                println!("  job {:<40} {} of {}{state}", crate::app::shorten(j["title"].as_str().unwrap_or(""), 40), money(&j["used"]), money(&j["limit"]));
+            }
+            for p in b["paused"].as_array().into_iter().flatten() {
+                println!("  {}: {}", p["name"].as_str().unwrap_or(""), p["text"].as_str().unwrap_or(""));
             }
         }
         Cmd::Posts { app, hours } => {

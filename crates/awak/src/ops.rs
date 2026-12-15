@@ -158,7 +158,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -222,6 +222,16 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     if w.limit_paused && from != Some("awak") {
         app.update(&w.id, |x| x.limit_paused = false);
     }
+    // Paused at a budget: a message from an agent or awak waits with the
+    // pause; the user's own goes (and lets it go on once).
+    let after = if w.kind == Kind::Chat {
+        match crate::budget::gate(app, &w, text, from) {
+            Some(after) => after,
+            None => return Ok(app.get(&w.id).unwrap_or(w)),
+        }
+    } else {
+        vec![]
+    };
     // Its account went past its cap while it was idle: it moves to the one
     // with the most room before it works again (the move then takes this
     // message along).
@@ -291,6 +301,10 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     // itself (no AI), before Claude answers.
     if from.is_none() && w.crew.is_none() && w.name == crate::review::INBOX_CHAT {
         app.record(&w.id, json!({"type": "awak_concierge", "text": crate::concierge::ack(text)}));
+    }
+    // What waited at the budget goes after the user's message.
+    for (t, f) in after {
+        Box::pin(deliver(app, &w.id, &t, f.as_deref())).await?;
     }
     Ok(w)
 }
@@ -1400,6 +1414,7 @@ pub async fn idle_reaper(app: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app).await;
+        crate::budget::new_day(&app, chrono::Local::now()).await;
         app.end_stale_watches();
         back_online(&app).await;
         // The automatic backup, when due (Settings), off the timer's thread.
@@ -1439,7 +1454,7 @@ async fn resume_after_limit(app: &Shared) {
     let paused: Vec<Workspace> = app
         .list()
         .into_iter()
-        .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none())
+        .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none() && w.budget_pause.is_none())
         .filter(|w| w.limit_paused || w.activity.starts_with(LIMIT_WAIT) || (w.status == Status::Error && stopped_at_limit(w)))
         .collect();
     for w in paused {

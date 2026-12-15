@@ -173,6 +173,13 @@ pub struct Crew {
     /// Which avatar: bumped by "New look" (see avatar.rs).
     #[serde(default)]
     pub look: u32,
+    /// Budget for each of their jobs that has none of its own, and for all
+    /// their work in a day (their chat and jobs), in dollars at API prices
+    /// (budget.rs). None: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_budget: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_budget: Option<f64>,
 }
 
 impl Crew {
@@ -247,6 +254,14 @@ pub struct Job {
     /// Jira project whose ticket for this job the worker finds or creates.
     #[serde(default)]
     pub jira: Option<String>,
+    /// Its budget in dollars at API prices (budget.rs); None: its crew
+    /// member's per-job budget, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    /// Paused at a budget: in the backlog, started (or continued) only when
+    /// the user raises it or lets it go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<crate::budget::Pause>,
 }
 
 /// What the hire form sends.
@@ -545,6 +560,8 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         archived_at: None,
         account: h.account.clone().filter(|a| !a.trim().is_empty()),
         look: h.look,
+        job_budget: None,
+        day_budget: None,
     };
     ensure_team_memory(app);
     let mem = memory_path(app, &id);
@@ -795,6 +812,11 @@ pub fn set_character(app: &Shared, id: &str, ch: &Character) -> anyhow::Result<C
 /// `jira`: the Jira project for the job's ticket; "" for none; None: the
 /// setting (a ticket for every job, or none).
 pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>) -> anyhow::Result<Job> {
+    add_job_with(app, crew, title, prompt, account, jira, None)
+}
+
+/// add_job, with a budget in dollars (None: the crew member's per job).
+pub fn add_job_with(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>, budget: Option<f64>) -> anyhow::Result<Job> {
     let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
@@ -819,6 +841,8 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
         pinned: false,
         error_seen: true,
         jira: jira_of(app, jira),
+        budget: budget.filter(|b| *b > 0.0),
+        paused: None,
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
@@ -877,6 +901,8 @@ pub fn adopt(app: &Shared, chat: &str, crew: &str, title: Option<&str>) -> anyho
         pinned: false,
         error_seen: true,
         jira: None,
+        budget: None,
+        paused: None,
     };
     app.update(&w.id, |x| {
         x.crew = Some(c.id.clone());
@@ -918,28 +944,46 @@ environment); with none, say so once and do the job anyway.",
 /// Starts backlog jobs while each crew member has free sub-agent slots.
 pub fn dispatch(app: &Shared) {
     let limit = app.settings().crew_max_subagents.max(1) as usize;
-    let starts: Vec<Job> = {
+    let day = crate::usage_db::today();
+    let (starts, paused) = {
         let mut jobs = app.jobs.lock().unwrap();
-        let crews: Vec<String> = app.crews.lock().unwrap().iter().filter(|c| c.active()).map(|c| c.id.clone()).collect();
-        let mut starts = vec![];
+        let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
+        let (mut starts, mut paused) = (vec![], vec![]);
         for c in crews {
-            let doing = jobs.iter().filter(|j| j.crew == c && j.column == Column::Doing).count();
-            let free = limit.saturating_sub(doing);
-            let mut waiting: Vec<&mut Job> = jobs.iter_mut().filter(|j| j.crew == c && j.column == Column::Backlog).collect();
+            let doing = jobs.iter().filter(|j| j.crew == c.id && j.column == Column::Doing).count();
+            let mut free = limit.saturating_sub(doing);
+            // Paused at a budget: they wait for the user, not for a slot.
+            let mut waiting: Vec<&mut Job> = jobs.iter_mut().filter(|j| j.crew == c.id && j.column == Column::Backlog && j.paused.is_none()).collect();
             waiting.sort_by_key(|j| j.created_at);
-            for j in waiting.into_iter().take(free) {
+            for j in waiting {
+                if free == 0 {
+                    break;
+                }
+                // Its budget (or its crew member's day, or awak's) used up:
+                // paused instead of started.
+                if let Some(p) = crate::budget::job_blocked(app, j, &c, &day) {
+                    j.notes.push(p.text());
+                    j.paused = Some(p);
+                    paused.push((j.clone(), c.clone()));
+                    continue;
+                }
+                free -= 1;
                 j.column = Column::Doing;
                 j.started_at = Some(Utc::now());
                 j.failed = false;
                 starts.push(j.clone());
             }
         }
-        starts
+        (starts, paused)
     };
-    if starts.is_empty() {
+    if starts.is_empty() && paused.is_empty() {
         return;
     }
     broadcast(app);
+    for (j, c) in paused {
+        let open = j.worker.as_deref().filter(|w| app.get(w).is_some()).unwrap_or(&c.desk).to_string();
+        app.notify(Some(&open), format!("{} paused a job at its budget", c.name), format!("{}: {}", j.title, j.paused.as_ref().map(|p| p.text()).unwrap_or_default()));
+    }
     for j in starts {
         let app = app.clone();
         tokio::spawn(async move {
@@ -1037,6 +1081,62 @@ fn finish(app: &Shared, job: &str, result: String, failed: bool) {
         app.notify(Some(open), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&j.result, 200));
     }
     dispatch(app);
+}
+
+/// A running job stopped at its budget: back in the backlog, paused, its
+/// chat kept to go on in (budget::act_job).
+fn pause_job(app: &Shared, job: &str, p: crate::budget::Pause) {
+    let note = p.text();
+    update_job(app, job, |j| {
+        j.column = Column::Backlog;
+        j.notes.push(note.clone());
+        j.paused = Some(p);
+    });
+    dispatch(app);
+}
+
+/// A paused job goes on: its chat's (in progress again), or, not started
+/// yet, back in the queue.
+pub fn resume_paused(app: &Shared, job: &str) {
+    let started = update_job(app, job, |j| {
+        j.paused = None;
+        if j.worker.is_some() {
+            j.column = Column::Doing;
+            j.failed = false;
+            j.started_at = Some(Utc::now());
+        }
+    });
+    if started.is_some_and(|j| j.worker.is_none()) {
+        dispatch(app);
+    }
+}
+
+/// "Stop" on a job paused at its budget: done, unfinished.
+pub fn stop_at_budget(app: &Shared, job: &str, p: &crate::budget::Pause) {
+    update_job(app, job, |j| j.paused = None);
+    finish(app, job, format!("Stopped at its budget: {} (used {}).", crate::budget::usd(p.limit), crate::budget::usd(p.used)), true);
+}
+
+/// A job's own budget, in dollars (None: its crew member's per job).
+pub fn set_job_budget(app: &Shared, job: &str, budget: Option<f64>) -> anyhow::Result<Job> {
+    let j = find_job(app, job).ok_or_else(|| anyhow!("no such job"))?;
+    update_job(app, &j.id, |j| j.budget = budget.filter(|b| *b > 0.0)).ok_or_else(|| anyhow!("no such job"))
+}
+
+/// A crew member's budgets: per job (for jobs without their own) and per
+/// day, in dollars; None: none.
+pub fn set_budgets(app: &Shared, id: &str, job: Option<f64>, day: Option<f64>) -> anyhow::Result<Crew> {
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.job_budget = job.filter(|b| *b > 0.0);
+        c.day_budget = day.filter(|b| *b > 0.0);
+        c.clone()
+    };
+    broadcast(app);
+    // A budget raised (or removed) may let paused jobs start.
+    dispatch(app);
+    Ok(c)
 }
 
 /// Sends a finished job back with feedback; its worker continues.
@@ -1309,8 +1409,14 @@ pub async fn run(app: Shared) {
                     let job = app.get(&id).and_then(|w| w.job);
                     let doing = job.as_ref().is_some_and(|j| app.jobs.lock().unwrap().iter().any(|x| &x.id == j && x.column == Column::Doing));
                     if let (Some(job), true) = (job, doing) {
-                        let failed = app.get(&id).is_some_and(|w| w.status == Status::Error);
-                        finish(&app, &job, text, failed);
+                        // Cut short at its budget: paused, not done.
+                        match app.get(&id).and_then(|w| w.budget_pause).filter(|p| p.cut) {
+                            Some(p) => pause_job(&app, &job, p),
+                            None => {
+                                let failed = app.get(&id).is_some_and(|w| w.status == Status::Error);
+                                finish(&app, &job, text, failed);
+                            }
+                        }
                     }
                 }
                 // A finished job's chat at work again (a message, or Claude
@@ -1470,7 +1576,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false, error_seen: true, jira: None,
+            account: None, pinned: false, error_seen: true, jira: None, budget: None, paused: None,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -2347,7 +2453,7 @@ mod suggest_real {
         let mut j = super::Job {
             id: "j".into(), crew: "c".into(), title: "Fix login".into(), prompt: "Fix the login page".into(), column: super::Column::Backlog,
             failed: false, worker: None, result: String::new(), feedback: vec![], notes: vec![], created_at: chrono::Utc::now(),
-            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None,
+            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, budget: None, paused: None,
         };
         assert_eq!(super::work_prompt(&j), "Fix the login page");
         j.jira = Some("PROJ".into());
