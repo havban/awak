@@ -166,6 +166,10 @@
     <span class="conn" class:on={s.connected} title={s.connected ? `connected to ${s.host}` : 'reconnecting…'}></span>
     <span class="host">{s.host}</span>
     <span class="grow"></span>
+    {#if (s.settings?.nav_history ?? 3) > 0}
+      <!-- Back and forward: the browser's own history of places. -->
+      <span class="navbtns"><button class="ghost small" title="Back" aria-label="Back" onclick={() => history.back()}>‹</button><button class="ghost small" title="Forward" aria-label="Forward" onclick={() => history.forward()}>›</button></span>
+    {/if}
     <button class="primary small" onclick={() => go({ k: 'hire' })}>+ Hire</button>
   </header>
 
@@ -841,4 +845,6 @@
       border-color: var(--accent);
     }
   }
+  .navbtns { display: inline-flex; gap: 0; }
+  .navbtns button { padding: 2px 7px; }
 </style>

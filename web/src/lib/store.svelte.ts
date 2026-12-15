@@ -175,6 +175,7 @@ export interface Settings {
   inbox_remote_control: boolean
   review_account: string
   review_model: string
+  nav_history: number
   chrome_in_chats: boolean
   background_browser: boolean
   auto_approve_readonly: boolean

@@ -436,6 +436,7 @@
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
+        <label class="field">Back and forward remember (places; 0: no buttons) <input type="number" min="0" max="20" bind:value={f.nav_history} /></label>
       </div>
     </section>
     <section class="card">

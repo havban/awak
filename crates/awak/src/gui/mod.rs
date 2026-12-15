@@ -489,6 +489,9 @@ pub enum Msg {
     /// A long file's diff shown whole.
     PrFull(String),
     Toast(String),
+    /// Back and forward between the places the window showed.
+    NavBack,
+    NavForward,
 }
 
 /// A side panel's width as dragged from `was`: at least 240, and the chat
@@ -506,6 +509,13 @@ impl Gui {
         let w = if pr { self.pr_w } else { self.panel_w };
         w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
     }
+}
+
+/// A place the window showed: a page, and on the chat page its chat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub page: Page,
+    pub chat: Option<String>,
 }
 
 /// A chat's side panel as it was left: which one was open, and its tabs.
@@ -744,6 +754,7 @@ pub enum SettingsField {
     ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
+    NavHistory(u8),
     ReviewModel(String),
     IdleStop(u32),
     CompactAt(u64),
@@ -916,6 +927,10 @@ pub struct Gui {
     /// Pull requests, issues and tickets open beside the chat (their
     /// links), and the one shown (None: Outputs).
     pub item_tabs: Vec<String>,
+    /// The places before (newest last) and after, for back and forward.
+    pub nav_back: Vec<Place>,
+    pub nav_fwd: Vec<Place>,
+    nav_depth: u32,
     /// The file picked in each pull request's list (by its key).
     pub pr_file: HashMap<String, String>,
     /// The other chats' side panels, as each was left.
@@ -1151,6 +1166,9 @@ impl Gui {
             win_w: 1280.0,
             agent_switch: None,
             item_tabs: vec![],
+            nav_back: vec![],
+            nav_fwd: vec![],
+            nav_depth: 0,
             pr_file: HashMap::new(),
             panels: HashMap::new(),
             item_tab: None,
@@ -1754,7 +1772,54 @@ impl Gui {
         }
     }
 
+    /// Every message goes through here: a change of place (page, chat)
+    /// is remembered for the back and forward buttons.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::NavBack => return self.nav(true),
+            Msg::NavForward => return self.nav(false),
+            _ => {}
+        }
+        self.nav_depth += 1;
+        let before = self.place();
+        let task = self.update_guarded(msg);
+        self.nav_depth -= 1;
+        // Only the outermost message (one inside another sees halfway states).
+        if self.nav_depth == 0 && self.place() != before {
+            let keep = self.app.settings().nav_history as usize;
+            self.nav_back.push(before);
+            let over = self.nav_back.len().saturating_sub(keep);
+            self.nav_back.drain(..over);
+            self.nav_fwd.clear();
+        }
+        task
+    }
+
+    /// Where the window is: its page and the chat shown.
+    fn place(&self) -> Place {
+        Place { page: self.page, chat: self.selected.clone().filter(|_| self.page == Page::Workspace) }
+    }
+
+    /// Back (or forward) to the place before: the other way remembers this one.
+    fn nav(&mut self, back: bool) -> Task<Msg> {
+        let Some(to) = (if back { self.nav_back.pop() } else { self.nav_fwd.pop() }) else { return Task::none() };
+        let here = self.place();
+        if back { self.nav_fwd.push(here) } else { self.nav_back.push(here) }
+        self.nav_depth += 1;
+        let task = match (to.page, to.chat) {
+            (Page::Workspace, Some(id)) if self.app.get(&id).is_some() => self.select(id),
+            (page, _) => {
+                self.menu = false;
+                self.page = page;
+                Task::none()
+            }
+        };
+        self.nav_depth -= 1;
+        task
+    }
+
+    /// Unsaved Settings keep the window there (it asks first).
+    fn update_guarded(&mut self, msg: Msg) -> Task<Msg> {
         let (page, selected) = (self.page, self.selected.clone());
         let mut task = self.update_inner(msg);
         // Left Settings with changes not saved: stay, and ask.
@@ -2149,6 +2214,7 @@ impl Gui {
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
+                    SettingsField::NavHistory(n) => s.nav_history = n,
                     SettingsField::ReviewModel(v) => s.review_model = v,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
@@ -3417,6 +3483,8 @@ impl Gui {
                 return self.restart_if_idle();
             }
             Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
+            // Handled before (update).
+            Msg::NavBack | Msg::NavForward => {}
             Msg::LinkOpen(url) => return self.open_link(url),
             Msg::ItemShow(url) => {
                 let Some(item) = crate::items::Item::parse(&url, &self.jira_sites()) else { return Task::none() };
@@ -3593,6 +3661,14 @@ impl Gui {
                 log.selecting.clear();
             }
             return Task::none();
+        }
+        // Cmd/Ctrl+[ and ]: back and forward.
+        if modifiers.command() {
+            match key.as_ref() {
+                keyboard::Key::Character("[") => return self.update(Msg::NavBack),
+                keyboard::Key::Character("]") => return self.update(Msg::NavForward),
+                _ => {}
+            }
         }
         if modifiers.alt() && !self.workspaces.is_empty() {
             let i = self.selected.as_ref().and_then(|s| self.workspaces.iter().position(|w| &w.id == s));
@@ -4793,6 +4869,38 @@ mod tests {
         assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
         assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
         assert_eq!(choices[4].1, "Codex · Team");
+    }
+
+    /// Back and forward between the places shown, as many as set (3).
+    #[test]
+    fn back_and_forward_between_places() {
+        let app = sample_app(&crate::test_dir().join("awak-nav-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        let _ = gui.update(Msg::ShowUsage);
+        let _ = gui.update(Msg::Select("b2".into()));
+        let _ = gui.update(Msg::ShowSchedules);
+        let _ = gui.update(Msg::ShowKnowledge);
+        assert_eq!(gui.nav_back.len(), 3, "the last 3 kept");
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Schedules);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!((gui.page, gui.selected.as_deref()), (Page::Workspace, Some("b2")));
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage, "nothing older is kept");
+        let _ = gui.update(Msg::NavForward);
+        assert_eq!(gui.selected.as_deref(), Some("b2"));
+        // Going somewhere new drops what was ahead.
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.nav_fwd.is_empty());
+        // Set to 0: nothing kept, no buttons.
+        let mut s = app.settings();
+        s.nav_history = 0;
+        app.save_settings(s);
+        let _ = gui.update(Msg::ShowUsage);
+        assert!(gui.nav_back.is_empty());
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.

@@ -288,10 +288,25 @@ impl Gui {
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {
+        // Back and forward between the places shown (Settings: how many).
+        let arrow = |t: &'static str, on: bool, m: Msg, tip: &'static str| {
+            let b = button(text(t).size(14)).padding([2, 7]).style(btn("ghost"));
+            iced::widget::tooltip(
+                if on { b.on_press(m) } else { b },
+                container(text(tip).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            )
+        };
+        let nav = self.app.settings().nav_history > 0;
         let header = row![
             logo(26.0),
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
+            row![
+                arrow("‹", nav && !self.nav_back.is_empty(), Msg::NavBack, "Back (Cmd/Ctrl+[)"),
+                arrow("›", nav && !self.nav_fwd.is_empty(), Msg::NavForward, "Forward (Cmd/Ctrl+])"),
+            ]
+            .spacing(0),
             small("+ Hire", "primary", Msg::ShowHire),
         ]
         .spacing(8)
@@ -2863,6 +2878,15 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
                 ],
                 iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
+            ]
+            .spacing(6),
+            column![
+                row![
+                    label("Back and forward remember (places; 0: no buttons)"),
+                    space().width(Length::Fill),
+                    text(s.nav_history.to_string()).font(BOLD).size(14),
+                ],
+                iced::widget::slider(0..=20u8, s.nav_history, |v| Msg::SetField(F::NavHistory(v))).step(1u8),
             ]
             .spacing(6),
         ]

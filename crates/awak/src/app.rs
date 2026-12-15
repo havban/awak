@@ -437,6 +437,9 @@ pub struct Settings {
     /// The model review chats use (e.g. "opus", "sonnet"); empty: the one
     /// for new work (Model), else Claude Code's default for the account.
     pub review_model: String,
+    /// How many places (pages, chats) the window's back and forward buttons
+    /// remember; 0: no buttons.
+    pub nav_history: u8,
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
@@ -593,6 +596,7 @@ impl Default for Settings {
             review_log_labels: "awak-work-log".into(),
             review_account: String::new(),
             review_model: String::new(),
+            nav_history: 3,
             chrome_in_chats: false,
             background_browser: false,
             review_thread_minutes: 30,
