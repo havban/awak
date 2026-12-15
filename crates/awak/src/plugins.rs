@@ -56,6 +56,10 @@ pub struct View {
     /// Its settings, secrets left out (`secret_set` says which are set).
     pub settings: HashMap<String, String>,
     pub secret_set: Vec<String>,
+    /// Where it came from, when installed from git (plugin_git.rs).
+    pub source: Option<crate::plugin_git::Source>,
+    /// Being fetched or reinstalled from its repo now.
+    pub updating: bool,
 }
 
 struct Running {
@@ -74,6 +78,8 @@ pub struct Plugins {
     /// The last lines each plugin wrote (stderr and `awak/log`), by name;
     /// kept across restarts, so a crash's last words can be read.
     logs: Mutex<HashMap<String, std::collections::VecDeque<String>>>,
+    /// The plugins being updated from their repo.
+    updating: Mutex<std::collections::HashSet<String>>,
 }
 
 const LOG_LINES: usize = 300;
@@ -162,7 +168,13 @@ pub async fn start(app: &Shared, plugin_dir: &Path) -> anyhow::Result<()> {
         tx,
         pending: Mutex::new(HashMap::new()),
         next: AtomicU64::new(1),
-        state: Mutex::new(View { name: m.name.clone(), dir: plugin_dir.display().to_string(), status: "starting".into(), ..View::default() }),
+        state: Mutex::new(View {
+            name: m.name.clone(),
+            dir: plugin_dir.display().to_string(),
+            status: "starting".into(),
+            source: crate::plugin_git::load(plugin_dir),
+            ..View::default()
+        }),
         tools: Mutex::new(vec![]),
     });
     app.plugins.list.lock().unwrap().push(p.clone());
@@ -390,12 +402,15 @@ pub fn install(data: &Path, src: &Path, link: bool) -> anyhow::Result<(String, P
         // An already built plugin: its files, as they are.
         for e in std::fs::read_dir(&src)?.flatten() {
             let p = e.path();
-            if p.is_file() && p.file_name().is_some_and(|n| n != "settings.json") {
+            if p.is_file() && p.file_name().is_some_and(|n| n != "settings.json" && n != "source.json") {
                 std::fs::copy(&p, dest.join(e.file_name()))?;
             }
         }
     }
     std::fs::write(dest.join("plugin.json"), serde_json::to_string_pretty(&manifest)?)?;
+    // Installed from a folder now: no longer from git (plugin_git.rs writes
+    // its own after this).
+    let _ = std::fs::remove_file(crate::plugin_git::source_path(&dest));
     Ok((m.name, dest))
 }
 
@@ -415,6 +430,8 @@ pub fn remove(app: &Shared, name: &str) -> anyhow::Result<()> {
         bail!("no plugin named {name}");
     }
     std::fs::remove_dir_all(&d)?;
+    // Its repo's clone, if no other plugin comes from there.
+    crate::plugin_git::prune(&app.data);
     broadcast(app);
     Ok(())
 }
@@ -423,7 +440,41 @@ pub fn remove(app: &Shared, name: &str) -> anyhow::Result<()> {
 
 /// Every plugin, for the UI.
 pub fn views(app: &Shared) -> Vec<View> {
-    app.plugins.list.lock().unwrap().iter().map(|p| p.state.lock().unwrap().clone()).collect()
+    let updating = app.plugins.updating.lock().unwrap().clone();
+    app.plugins
+        .list
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let mut v = p.state.lock().unwrap().clone();
+            v.updating = updating.contains(&v.name);
+            v
+        })
+        .collect()
+}
+
+/// Marks plugins as being updated from their repo (or done), for the UI.
+pub fn set_updating(app: &Shared, names: &[String], on: bool) {
+    {
+        let mut u = app.plugins.updating.lock().unwrap();
+        for n in names {
+            if on {
+                u.insert(n.clone());
+            } else {
+                u.remove(n);
+            }
+        }
+    }
+    broadcast(app);
+}
+
+/// Reads a plugin's source.json again (after a check), for the UI.
+pub fn refresh_source(app: &Shared, name: &str) {
+    if let Some(p) = get(app, name) {
+        p.state.lock().unwrap().source = crate::plugin_git::load(&p.dir);
+        broadcast(app);
+    }
 }
 
 fn broadcast(app: &Shared) {

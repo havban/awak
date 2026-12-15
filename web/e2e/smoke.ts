@@ -7,7 +7,7 @@
 // page (a job request, Discard) and that no page scrolls sideways on a phone.
 import { chromium, type Page } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -31,6 +31,39 @@ function check(ok: boolean, what: string) {
 async function api(token: string, method: string, path: string, body?: unknown) {
   const r = await fetch(base + path, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
   return r.json().catch(() => null)
+}
+
+// A git repo with two plugins (plugins/hello, plugins/echo): shell scripts
+// that answer `initialize` with the version in their folder, so nothing is built.
+const pluginRepo = join(data, 'plugin-repo')
+const RUN = String.raw`#!/bin/sh
+v=$(cat version 2>/dev/null)
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocol":"awak-plugin/1","version":"%s","contributes":{}}}\n' "$id" "$v" ;;
+    *'"method":"shutdown"'*) exit 0 ;;
+    *) [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+`
+function git(...args: string[]): string {
+  const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: pluginRepo })
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.toString().trim()
+}
+function pluginFiles(name: string, version: string) {
+  const dir = join(pluginRepo, 'plugins', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ name, command: './run.sh', description: `The ${name} test plugin` }))
+  writeFileSync(join(dir, 'run.sh'), RUN)
+  chmodSync(join(dir, 'run.sh'), 0o755)
+  writeFileSync(join(dir, 'version'), version)
+}
+function commitAll(msg: string): string {
+  git('add', '-A')
+  git('commit', '-q', '-m', msg)
+  return git('rev-parse', 'HEAD')
 }
 
 async function noSideScroll(page: Page, what: string) {
@@ -257,6 +290,29 @@ try {
       await page.goto(base + '/settings')
       await page.locator('.tabs .tab', { hasText: 'Plugins' }).click()
       check(await page.locator('h3', { hasText: 'Plugins' }).count() === 1, 'Settings: the Plugins tab')
+      // Add from git: Find in a local repo, pick a folder, install, then Reload from repo after a new commit.
+      mkdirSync(pluginRepo, { recursive: true })
+      git('init', '-q', '-b', 'main')
+      pluginFiles('hello', '1')
+      pluginFiles('echo', '1')
+      commitAll('two plugins')
+      await page.locator('[aria-label="Git repository"]').fill(pluginRepo)
+      await page.locator('[aria-label="Branch, tag or commit"]').fill('main')
+      await page.locator('.git button', { hasText: 'Find plugins' }).click()
+      await page.waitForSelector('label.found', { timeout: 20000 }).catch(() => {})
+      const found = await page.locator('label.found').allInnerTexts()
+      check(found.length === 2 && found.some((t) => t.includes('hello') && t.includes('plugins/hello')) && found.some((t) => t.includes('The echo test plugin')), `Plugins → Add from git: Find lists the repo's two plugin folders (${found.join(' | ')})`)
+      await page.locator('label.found', { hasText: 'plugins/hello' }).locator('input').check()
+      await page.locator('.git button', { hasText: 'Install' }).click()
+      const card = page.locator('section.plugin', { hasText: 'Reload from repo' })
+      await card.waitFor({ timeout: 30000 }).catch(() => {})
+      const cardText = (await card.count()) ? await card.innerText() : ''
+      check(cardText.includes('hello') && cardText.includes(pluginRepo) && cardText.includes('main') && cardText.includes('running'), `Plugins → Add from git: installed and running, its source shown (${cardText.replace(/\n/g, ' ')})`)
+      pluginFiles('hello', '2')
+      const c2 = commitAll('hello 2')
+      await card.locator('button.reload').click()
+      const reloaded = await page.waitForSelector(`section.plugin >> text=${c2.slice(0, 7)}`, { timeout: 30000 }).then(() => true, () => false)
+      check(reloaded && (await card.innerText()).includes('2'), 'Plugins → Reload from repo: the new commit installed')
       await page.locator('.tabs .tab', { hasText: 'Slack and Teams' }).click()
       const extState = await page.waitForSelector('text=/Extension (connecting|not connected)/', { timeout: 15000 }).then(() => true, () => false)
       check(extState, 'Settings: the extension\'s state')

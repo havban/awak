@@ -23,6 +23,37 @@ pub struct OpenPage {
     pub form: HashMap<String, String>,
 }
 
+/// Settings → Plugins → Add from git: the repo, its ref, the plugin
+/// folders found there and the ones picked; refs typed for git plugins.
+#[derive(Debug, Clone)]
+pub struct GitForm {
+    pub url: String,
+    pub git_ref: String,
+    pub auto: bool,
+    pub found: Option<Result<crate::plugin_git::Listing, String>>,
+    pub pick: std::collections::BTreeSet<String>,
+    /// "Finding…" or "Installing…" while it runs.
+    pub busy: Option<&'static str>,
+    /// A new ref typed for a git plugin, by plugin.
+    pub refs: HashMap<String, String>,
+}
+
+impl Default for GitForm {
+    fn default() -> Self {
+        GitForm { url: String::new(), git_ref: String::new(), auto: true, found: None, pick: Default::default(), busy: None, refs: HashMap::new() }
+    }
+}
+
+/// A commit's first 7 characters.
+fn short(c: &str) -> &str {
+    &c[..c.len().min(7)]
+}
+
+/// An RFC 3339 time as local "15 Dec 14:05".
+fn when(t: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default()
+}
+
 fn status_color(s: &str) -> Color {
     match s {
         "ok" => GREEN,
@@ -153,6 +184,98 @@ impl Gui {
                     Err(e) => format!("Not installed: {e}"),
                 }));
             }
+            Msg::GitUrl(u) => {
+                self.git.url = u;
+                self.git.found = None;
+                self.git.pick.clear();
+            }
+            Msg::GitRef(r) => {
+                self.git.git_ref = r;
+                self.git.found = None;
+                self.git.pick.clear();
+            }
+            Msg::GitAuto(on) => self.git.auto = on,
+            Msg::GitFind => {
+                let url = crate::ops::expand(self.git.url.trim());
+                if url.is_empty() {
+                    return Task::done(Msg::Toast("Type a git repository first.".into()));
+                }
+                self.git.busy = Some("Finding…");
+                let (data, r) = (self.app.data.clone(), self.git.git_ref.trim().to_string());
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::plugin_git::find(&data, &url, &r)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+                    },
+                    Msg::GitFound,
+                );
+            }
+            Msg::GitFound(r) => {
+                self.git.busy = None;
+                self.git.pick.clear();
+                // One plugin: picked already.
+                if let Ok(l) = &r
+                    && let [one] = l.plugins.as_slice() {
+                    self.git.pick.insert(one.path.clone());
+                }
+                self.git.found = Some(r);
+            }
+            Msg::GitPick(path, on) => {
+                if on {
+                    self.git.pick.insert(path);
+                } else {
+                    self.git.pick.remove(&path);
+                }
+            }
+            Msg::GitInstall => {
+                let Some(Ok(l)) = &self.git.found else { return Task::none() };
+                if self.git.pick.is_empty() {
+                    return Task::done(Msg::Toast("Pick the plugin folders to install.".into()));
+                }
+                self.git.busy = Some("Installing…");
+                let (app, url, r, paths, auto) = (self.app.clone(), l.url.clone(), l.git_ref.clone(), self.git.pick.iter().cloned().collect(), self.git.auto);
+                return Task::done(Msg::Toast(format!("Installing from {url}… (a Rust plugin is built first)"))).chain(Task::perform(
+                    async move { crate::plugin_git::install_and_start(&app, url, r, paths, auto).await.map_err(|e| e.to_string()) },
+                    Msg::GitInstalled,
+                ));
+            }
+            Msg::GitInstalled(r) => {
+                self.git.busy = None;
+                return Task::done(Msg::Toast(match r {
+                    Ok(names) => {
+                        self.git = GitForm { refs: std::mem::take(&mut self.git.refs), ..GitForm::default() };
+                        format!("Installed and started {}.", names.join(", "))
+                    }
+                    Err(e) => format!("Not installed: {e}"),
+                }));
+            }
+            Msg::PluginReloadRepo(name) => {
+                let app = self.app.clone();
+                return Task::perform(
+                    async move { crate::plugin_git::update(&app, vec![name], true).await.pop().ok_or_else(|| "nothing updated".to_string()) },
+                    Msg::PluginGitDone,
+                );
+            }
+            Msg::PluginAutoUpdate(name, on) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::plugin_git::change(&app, &name, None, Some(on)).await.map_err(|e| e.to_string()) }, Msg::PluginGitDone);
+            }
+            Msg::PluginRefEdit(name, r) => {
+                self.git.refs.insert(name, r);
+            }
+            Msg::PluginRefSet(name) => {
+                let Some(r) = self.git.refs.remove(&name) else { return Task::none() };
+                let app = self.app.clone();
+                return Task::done(Msg::Toast(format!("{name}: switching to {}…", if r.trim().is_empty() { "the default branch" } else { r.trim() }))).chain(Task::perform(
+                    async move { crate::plugin_git::change(&app, &name, Some(r), None).await.map_err(|e| e.to_string()) },
+                    Msg::PluginGitDone,
+                ));
+            }
+            Msg::PluginGitDone(r) => match r {
+                Err(e) => return Task::done(Msg::Toast(e)),
+                Ok(o) if !o.error.is_empty() => return Task::done(Msg::Toast(format!("{}: not updated: {}", o.name, o.error))),
+                Ok(o) if o.changed => return Task::done(Msg::Toast(format!("{}: installed {} and restarted", o.name, short(&o.to)))),
+                Ok(_) => {}
+            },
             Msg::PluginRemove(name) => {
                 if let Err(e) = crate::plugins::remove(&self.app, &name) {
                     return Task::done(Msg::Toast(e.to_string()));
@@ -378,6 +501,7 @@ impl Gui {
             muted("Or in a terminal: awak plugin install <folder> [--link]. Linked: runs from the project; rebuild, then Restart.").size(11.5),
         ]
         .spacing(10);
+        col = col.push(self.git_form());
         if self.plugins.is_empty() {
             col = col.push(muted("No plugins yet.").size(13));
         }
@@ -423,6 +547,9 @@ impl Gui {
             if !p.error.is_empty() {
                 c = c.push(text(p.error.clone()).size(12).color(if p.status == "error" { RED } else { MUTED }));
             }
+            if let Some(src) = &p.source {
+                c = c.push(self.git_source(p, src));
+            }
             let fields: Vec<Value> = p.info["contributes"]["settings"].as_array().cloned().unwrap_or_default();
             for f in &fields {
                 let key = f["key"].as_str().unwrap_or("").to_string();
@@ -442,6 +569,127 @@ impl Gui {
             col = col.push(container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)));
         }
         col.into()
+    }
+}
+
+impl Gui {
+    /// Add from git: repo and ref, Find, the plugin folders with boxes,
+    /// Update automatically, Install.
+    fn git_form(&self) -> Element<'_, Msg> {
+        let g = &self.git;
+        let busy = g.busy.is_some();
+        let mut find = button(text(if g.busy == Some("Finding…") { "Finding…" } else { "Find plugins" }).size(13)).padding([4, 10]).style(btn(""));
+        if !busy {
+            find = find.on_press(Msg::GitFind);
+        }
+        let mut c = column![
+            text("Add from git").font(BOLD).size(14),
+            row![
+                text_input("Repository: https://…, git@host:owner/repo, or a folder", &g.url).on_input(Msg::GitUrl).on_submit(Msg::GitFind).size(13.5).style(input_style),
+                text_input("branch, tag or commit; empty: default branch", &g.git_ref)
+                    .on_input(Msg::GitRef)
+                    .on_submit(Msg::GitFind)
+                    .size(13.5)
+                    .width(Length::Fixed(300.0))
+                    .style(input_style),
+                find,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+        match &g.found {
+            Some(Err(e)) => c = c.push(text(e.clone()).size(12.5).color(RED)),
+            Some(Ok(l)) => {
+                let at = if l.git_ref.is_empty() { "the default branch".to_string() } else { format!("{} {}", l.kind, l.git_ref) };
+                let n = l.plugins.len();
+                c = c.push(muted(format!("{n} plugin{} at {at} ({})", if n == 1 { "" } else { "s" }, short(&l.commit))).size(12));
+                if n == 0 {
+                    c = c.push(muted("No folder with a plugin.json in this repo.").size(12.5));
+                }
+                for f in &l.plugins {
+                    let folder = if f.path.is_empty() { "(the repo's root)".to_string() } else { f.path.clone() };
+                    let label = if f.name.is_empty() { folder.clone() } else { f.name.clone() };
+                    let path = f.path.clone();
+                    let mut line = row![
+                        iced::widget::checkbox(g.pick.contains(&f.path)).label(label).on_toggle(move |on| Msg::GitPick(path.clone(), on)).text_size(13.5),
+                        text(folder).size(12).font(MONO).color(MUTED),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
+                    if !f.description.is_empty() {
+                        line = line.push(muted(f.description.clone()).size(12.5));
+                    }
+                    c = c.push(container(line).padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 6.0 }));
+                }
+                let mut install = button(text(if g.busy == Some("Installing…") { "Installing…" } else { "Install" }).size(13)).padding([4, 10]).style(btn("primary"));
+                if !busy && !g.pick.is_empty() {
+                    install = install.on_press(Msg::GitInstall);
+                }
+                c = c.push(
+                    row![
+                        iced::widget::checkbox(g.auto).label("Update automatically (a branch is checked every few hours)").on_toggle(Msg::GitAuto).text_size(12.5),
+                        space().width(Length::Fill),
+                        install,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => {}
+        }
+        c = c.push(
+            muted("Installing runs the repo's build for a Rust plugin (its build script too): add only repos you trust. git uses your own access (ssh keys, credential helper). Or: awak plugin find --git <url>, awak plugin install --git <url> --path <folder>.")
+                .size(11.5),
+        );
+        container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)).into()
+    }
+
+    /// A git plugin's source: url · ref · commit, auto update, a ref to
+    /// switch to, Reload from repo, the last check.
+    fn git_source<'a>(&'a self, p: &'a crate::plugins::View, src: &'a crate::plugin_git::Source) -> Element<'a, Msg> {
+        let r = if src.git_ref.is_empty() { "default branch".to_string() } else { src.git_ref.clone() };
+        let path = if src.path.is_empty() { String::new() } else { format!(" · {}", src.path) };
+        let name = p.name.clone();
+        let auto: Element<'a, Msg> = if src.pinned() {
+            muted(format!("Pinned to a {} (no updates)", src.kind)).size(12.5).into()
+        } else {
+            let n = name.clone();
+            let mut cb = iced::widget::checkbox(src.auto_update).label("Update automatically").text_size(12.5);
+            if !p.updating {
+                cb = cb.on_toggle(move |on| Msg::PluginAutoUpdate(n.clone(), on));
+            }
+            cb.into()
+        };
+        let typed = self.git.refs.get(&name).cloned();
+        let n2 = name.clone();
+        let mut ref_input = text_input("branch, tag or commit", typed.as_deref().unwrap_or(&src.git_ref)).on_input(move |v| Msg::PluginRefEdit(n2.clone(), v)).size(12.5).width(Length::Fixed(200.0)).style(input_style);
+        let mut switch = button(text("Switch").size(12.5)).padding([3, 9]).style(btn("ghost"));
+        if typed.as_ref().is_some_and(|t| t.trim() != src.git_ref) && !p.updating {
+            ref_input = ref_input.on_submit(Msg::PluginRefSet(name.clone()));
+            switch = switch.on_press(Msg::PluginRefSet(name.clone()));
+        }
+        let mut reload = button(text(if p.updating { "Updating…" } else { "Reload from repo" }).size(13)).padding([4, 10]).style(btn(""));
+        if !p.updating {
+            reload = reload.on_press(Msg::PluginReloadRepo(name.clone()));
+        }
+        let mut c = column![
+            row![
+                text("git").size(11.5).font(BOLD).color(MUTED),
+                text(format!("{}{path} · {r} · {}", src.url, short(&src.commit))).size(12).font(MONO),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![auto, space().width(Length::Fill), ref_input, switch, reload].spacing(8).align_y(Alignment::Center),
+        ]
+        .spacing(6);
+        if !src.checked.is_empty() {
+            c = c.push(muted(format!("Checked {}", when(&src.checked))).size(11.5));
+        }
+        if !src.error.is_empty() {
+            c = c.push(text(format!("Last update failed (this version keeps running): {}", src.error)).size(12).color(RED));
+        }
+        container(c).padding(Padding { top: 6.0, right: 0.0, bottom: 2.0, left: 0.0 }).into()
     }
 }
 

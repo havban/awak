@@ -194,6 +194,32 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                     let view = crate::plugins::views(app).into_iter().find(|v| v.name == name);
                     Ok(json!({"name": name, "dir": dest, "plugin": view}))
                 }
+                // From git (plugin_git.rs): the plugin folders in a repo, install, update, change the ref.
+                "find" => {
+                    let (data, url, r) = (app.data.clone(), need("url")?.to_string(), s(req, "ref").unwrap_or("").to_string());
+                    Ok(serde_json::to_value(tokio::task::spawn_blocking(move || crate::plugin_git::find(&data, &url, &r)).await??)?)
+                }
+                "install_git" => {
+                    let paths: Vec<String> = serde_json::from_value(req.get("paths").cloned().unwrap_or(json!([])))?;
+                    let names = crate::plugin_git::install_and_start(app, need("url")?.to_string(), s(req, "ref").unwrap_or("").to_string(), paths, req["auto_update"].as_bool().unwrap_or(true)).await?;
+                    Ok(json!({"names": names}))
+                }
+                "update" => {
+                    let names: Vec<String> = if req["all"] == true {
+                        crate::plugin_git::sources(&app.data).into_iter().map(|(n, _)| n).collect()
+                    } else {
+                        let n = need("name")?.to_string();
+                        if crate::plugin_git::load(&crate::plugins::dir(&app.data).join(&n)).is_none() {
+                            anyhow::bail!("{n} was not installed from git");
+                        }
+                        vec![n]
+                    };
+                    Ok(serde_json::to_value(crate::plugin_git::update(app, names, req["force"] == true).await)?)
+                }
+                "source" => {
+                    let o = crate::plugin_git::change(app, need("name")?, s(req, "ref").map(str::to_string), req["auto_update"].as_bool()).await?;
+                    Ok(serde_json::to_value(o)?)
+                }
                 "logs" => Ok(json!(crate::plugins::logs(app, name, req["n"].as_u64().unwrap_or(50) as usize))),
                 "page" => crate::plugins::page(app, name, s(req, "page").unwrap_or("main")).await,
                 "action" => {

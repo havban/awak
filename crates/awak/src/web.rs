@@ -295,6 +295,10 @@ pub fn router(web: Web) -> Router {
         .route("/api/update", post(update_status))
         .route("/api/plugins/install", post(plugin_install))
         .route("/api/plugins/reload", post(plugins_reload))
+        .route("/api/plugin-git/find", post(plugin_git_find))
+        .route("/api/plugin-git/install", post(plugin_git_install))
+        .route("/api/plugins/{name}/update", post(plugin_update))
+        .route("/api/plugins/{name}/source", post(plugin_source))
         .route("/api/plugins/{name}/page/{page}", post(plugin_page))
         .route("/api/plugins/{name}/action", post(plugin_action))
         .route("/api/plugins/{name}/settings", post(plugin_settings))
@@ -1265,6 +1269,69 @@ async fn plugin_install(State(web): State<Web>, Json(b): Json<PluginInstall>) ->
     let (name, dest) = tokio::task::spawn_blocking(move || crate::plugins::install(&data, FsPath::new(&folder), b.link)).await.map_err(bad)?.map_err(bad)?;
     crate::plugins::start(&web.app, &dest).await.map_err(bad)?;
     Ok(Json(json!({"name": name})))
+}
+
+#[derive(Deserialize)]
+struct GitFind {
+    url: String,
+    #[serde(rename = "ref", default)]
+    git_ref: String,
+}
+
+/// The plugin folders in a git repo at a ref (plugin_git::find).
+async fn plugin_git_find(State(web): State<Web>, Json(b): Json<GitFind>) -> Res<Json<crate::plugin_git::Listing>> {
+    let data = web.app.data.clone();
+    let l = tokio::task::spawn_blocking(move || crate::plugin_git::find(&data, &b.url, &b.git_ref)).await.map_err(bad)?.map_err(bad)?;
+    Ok(Json(l))
+}
+
+#[derive(Deserialize)]
+struct GitInstall {
+    url: String,
+    #[serde(rename = "ref", default)]
+    git_ref: String,
+    /// Folders in the repo.
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default = "yes")]
+    auto_update: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Installs plugin folders from a git repo and starts them.
+async fn plugin_git_install(State(web): State<Web>, Json(b): Json<GitInstall>) -> Res<Json<Value>> {
+    let names = crate::plugin_git::install_and_start(&web.app, b.url, b.git_ref, b.paths, b.auto_update).await.map_err(bad)?;
+    Ok(Json(json!({"names": names})))
+}
+
+#[derive(Deserialize)]
+struct PluginUpdate {
+    #[serde(default)]
+    force: bool,
+}
+
+/// Reload from repo: fetch and reinstall (with `force`, even at the same commit).
+async fn plugin_update(State(web): State<Web>, Path(name): Path<String>, Json(b): Json<PluginUpdate>) -> Res<Json<crate::plugin_git::Outcome>> {
+    if crate::plugin_git::load(&crate::plugins::dir(&web.app.data).join(&name)).is_none() {
+        return Err(bad(format!("{name} was not installed from git")));
+    }
+    let o = crate::plugin_git::update(&web.app, vec![name], b.force).await.pop().unwrap_or_default();
+    Ok(Json(o))
+}
+
+#[derive(Deserialize)]
+struct PluginSource {
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+    auto_update: Option<bool>,
+}
+
+/// A git plugin's ref (switch branch, pin a commit) or auto update.
+async fn plugin_source(State(web): State<Web>, Path(name): Path<String>, Json(b): Json<PluginSource>) -> Res<Json<crate::plugin_git::Outcome>> {
+    Ok(Json(crate::plugin_git::change(&web.app, &name, b.git_ref, b.auto_update).await.map_err(bad)?))
 }
 
 async fn plugins_reload(State(web): State<Web>) -> StatusCode {

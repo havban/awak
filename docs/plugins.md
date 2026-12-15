@@ -95,7 +95,7 @@ cargo build                              # in ./my-plugin, after each change
 awak plugin restart mine                 # or Settings → Plugins → Restart
 ```
 
-In the desktop app the same is in **Settings → Plugins**: *Install from
+In the app the same is in **Settings → Plugins**: *Install from
 folder* (with a *for development (link)* box), *Restart*, *Remove* and
 *Reload plugins*. A running awak starts a newly installed plugin at once;
 otherwise it starts with awak.
@@ -105,6 +105,60 @@ installs the same way, without building. By hand: copy both into
 `<awak data>/plugins/<name>/` (macOS: `~/Library/Application
 Support/awak/plugins/`, Linux: `~/.local/share/awak/plugins/`) and press
 *Reload plugins*.
+
+### From a git repo
+
+A plugin can come from a git repo, and one repo can hold several plugins,
+each in its own folder with its `plugin.json`:
+
+```sh
+awak plugin find --git git@example.com:acme/awak-plugins.git      # the plugin folders, name and description
+awak plugin install --git git@example.com:acme/awak-plugins.git \
+    --ref main --path plugins/jenkins --path plugins/deploys     # one or several folders
+awak plugin install --git https://example.com/acme/mine.git      # a repo with one plugin
+```
+
+- **The repo**: an `https://` or `ssh://` URL, `git@host:owner/repo`, or a
+  folder's full path. git runs as you, with your own access (ssh keys, a
+  credential helper), so private repos work. awak refuses URLs with a
+  password or token in them (keep those in git's credential helper),
+  `ext::` URLs and anything that looks like an option.
+- **The ref** (`--ref`): a branch, a tag or a commit (full or short);
+  without one, the repo's default branch.
+- **The folder** (`--path`, repeat it for several): without one, the
+  repo's root if it is a plugin, else its only plugin. Folders and the
+  links in them must stay inside the repo.
+
+Installing builds a Rust plugin (which runs its build script) as for a
+folder: install only from repos you trust. awak keeps one clone per repo
+in `<awak data>/plugin-src/` and checks out only the folders it installs;
+each plugin's `source.json` says where it came from and which commit is
+installed. `awak plugin list` shows it.
+
+**Updates.** A plugin on a branch is updated automatically: awak checks
+its branch a minute after it starts and then every few hours; a new
+commit is built, installed and the plugin restarted. If that fails, the
+installed version keeps running and the error shows in Settings →
+Plugins (and once as a notification). A tag or a commit is pinned and
+never changes. Update now, or with automatic updates off:
+
+```sh
+awak plugin update jenkins            # fetch; reinstall if the branch moved on
+awak plugin update --all --force      # every git plugin, rebuilt even at the same commit
+awak plugin source jenkins --ref release/2.x      # follow another branch (installed now)
+awak plugin source jenkins --ref 4f2a9c1          # pin a commit
+awak plugin source jenkins --auto-update off
+```
+
+Plugins from one repo share its clone: one fetch updates each of them,
+and a plugin whose folder did not change in the new commit is not
+reinstalled or restarted.
+
+In the app, **Settings → Plugins → Add from git** does the same: type the
+repo and a ref, *Find plugins* lists its plugin folders to tick, then
+*Install* (with *Update automatically*). Each git plugin shows its repo,
+ref and commit, an *Update automatically* box, a ref to *Switch* to, the
+last check and a *Reload from repo* button (fetch and reinstall now).
 
 Its page shows in the sidebar under *Plugins*; its state, last error and
 settings are in Settings → Plugins.

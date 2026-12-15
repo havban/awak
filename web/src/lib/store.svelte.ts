@@ -413,6 +413,31 @@ export interface PluginView {
   tools: string[]
   settings: Record<string, string>
   secret_set: string[]
+  /** Where it came from, when installed from git (plugin_git.rs). */
+  source?: GitSource | null
+  /** Being fetched or reinstalled from its repo now. */
+  updating?: boolean
+}
+
+/** A git plugin's source.json: url, ref (empty: default branch), folder, installed commit, kind (branch, default, tag, commit). */
+export interface GitSource {
+  url: string
+  ref: string
+  path: string
+  commit: string
+  kind: string
+  auto_update: boolean
+  checked: string
+  error: string
+}
+
+/** The plugin folders in a git repo at a ref (plugin_git::find). */
+export interface GitListing {
+  url: string
+  ref: string
+  kind: string
+  commit: string
+  plugins: { path: string; name: string; description: string }[]
 }
 
 /** A skill a chat drafted, waiting to be saved or discarded (skills.rs). */

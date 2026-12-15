@@ -366,6 +366,22 @@ pub enum Msg {
     PluginInstall,
     PluginInstalled(Result<String, String>),
     PluginRemove(String),
+    /// Settings → Plugins → Add from git (plugin_git.rs): the form, Find,
+    /// the folders picked, Install.
+    GitUrl(String),
+    GitRef(String),
+    GitAuto(bool),
+    GitFind,
+    GitFound(Result<crate::plugin_git::Listing, String>),
+    GitPick(String, bool),
+    GitInstall,
+    GitInstalled(Result<Vec<String>, String>),
+    /// A git plugin: Reload from repo, auto update on/off, its ref typed, switched.
+    PluginReloadRepo(String),
+    PluginAutoUpdate(String, bool),
+    PluginRefEdit(String, String),
+    PluginRefSet(String),
+    PluginGitDone(Result<crate::plugin_git::Outcome, String>),
     /// Reopen this chat with Remote Control (the Claude app on a phone).
     ToPhone,
     /// A terminal workspace back to a chat (the same conversation).
@@ -980,6 +996,8 @@ pub struct Gui {
     /// Settings → Plugins: a folder to install from, and how.
     pub plugin_install: String,
     pub plugin_link: bool,
+    /// Settings → Plugins → Add from git, and refs typed for git plugins.
+    pub git: plugin_view::GitForm,
     /// Latest bit of each running sub-agent's session, by workspace id.
     pub snippets: HashMap<String, String>,
     /// The last few steps of each running sub-agent (newest last).
@@ -1181,6 +1199,7 @@ impl Gui {
             plugin_settings: HashMap::new(),
             plugin_install: String::new(),
             plugin_link: false,
+            git: plugin_view::GitForm::default(),
             snippets: HashMap::new(),
             steps: HashMap::new(),
             frame: 0,
@@ -2620,7 +2639,20 @@ impl Gui {
             | Msg::PluginInstallLink(..)
             | Msg::PluginInstall
             | Msg::PluginInstalled(..)
-            | Msg::PluginRemove(..)) => return self.plugin_update(m),
+            | Msg::PluginRemove(..)
+            | Msg::GitUrl(..)
+            | Msg::GitRef(..)
+            | Msg::GitAuto(..)
+            | Msg::GitFind
+            | Msg::GitFound(..)
+            | Msg::GitPick(..)
+            | Msg::GitInstall
+            | Msg::GitInstalled(..)
+            | Msg::PluginReloadRepo(..)
+            | Msg::PluginAutoUpdate(..)
+            | Msg::PluginRefEdit(..)
+            | Msg::PluginRefSet(..)
+            | Msg::PluginGitDone(..)) => return self.plugin_update(m),
             Msg::Trust(on) => {
                 if on {
                     self.confirm_trust = true;
@@ -4641,6 +4673,73 @@ mod tests {
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         shot_sized(&gui, &out, "reply-table", 1500.0);
+    }
+
+    /// Settings → Plugins with git: the Add from git form with the plugin
+    /// folders found in a repo (one picked), and two installed git plugins
+    /// (one on a branch with a failed update, one pinned to a tag).
+    #[test]
+    fn plugin_git_snapshots() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("plugin-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-plugin-git-snapshot-data"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("plugins"));
+        shot(&gui, &out, "plugins-empty");
+        let _ = gui.update(Msg::GitUrl("git@example.com:acme/awak-plugins.git".into()));
+        let _ = gui.update(Msg::GitRef("main".into()));
+        let found = crate::plugin_git::Listing {
+            url: "git@example.com:acme/awak-plugins.git".into(),
+            git_ref: "main".into(),
+            kind: "branch".into(),
+            commit: "4f2a9c1e7b3d5a6f8e9d0c1b2a3f4e5d6c7b8a90".into(),
+            plugins: vec![
+                crate::plugin_git::Found { path: "plugins/deploys".into(), name: "deploys".into(), description: "Deploys of the web app in the sidebar".into() },
+                crate::plugin_git::Found { path: "plugins/jenkins".into(), name: "jenkins".into(), description: "Jenkins builds in awak".into() },
+                crate::plugin_git::Found { path: "plugins/standup".into(), name: "standup".into(), description: "A standup note every morning".into() },
+            ],
+        };
+        let _ = gui.update(Msg::GitFound(Ok(found)));
+        let _ = gui.update(Msg::GitPick("plugins/jenkins".into(), true));
+        let _ = gui.update(Msg::GitPick("plugins/standup".into(), true));
+        assert_eq!(gui.git.pick.len(), 2);
+        let source = |r: &str, kind: &str, path: &str, error: &str| crate::plugin_git::Source {
+            url: "git@example.com:acme/awak-plugins.git".into(),
+            git_ref: r.into(),
+            path: path.into(),
+            commit: "9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d".into(),
+            kind: kind.into(),
+            auto_update: true,
+            checked: "2026-12-15T08:05:00Z".into(),
+            error: error.into(),
+            error_told: String::new(),
+        };
+        gui.plugins = vec![
+            crate::plugins::View {
+                name: "jenkins".into(),
+                status: "running".into(),
+                info: json!({"version": "0.2.0", "description": "Jenkins builds in awak", "contributes": {}}),
+                source: Some(source("main", "branch", "plugins/jenkins", "plugins/jenkins: the build failed")),
+                ..Default::default()
+            },
+            crate::plugins::View {
+                name: "deploys".into(),
+                status: "running".into(),
+                info: json!({"version": "1.0.0", "description": "Deploys of the web app in the sidebar", "contributes": {}}),
+                source: Some(source("v1.0.0", "tag", "plugins/deploys", "")),
+                ..Default::default()
+            },
+        ];
+        shot_sized(&gui, &out, "plugins-git", 1000.0);
+        // Reloading one: its button says so and waits.
+        gui.plugins[0].updating = true;
+        let _ = gui.update(Msg::PluginRefEdit("jenkins".into(), "release/2.x".into()));
+        shot_sized(&gui, &out, "plugins-git-updating", 1000.0);
+        // Installed: the form is empty again.
+        let _ = gui.update(Msg::GitInstalled(Ok(vec!["jenkins".into(), "standup".into()])));
+        assert!(gui.git.url.is_empty() && gui.git.found.is_none() && gui.git.refs.contains_key("jenkins"));
     }
 
     /// A pull request link in a reply opens beside the chat (its files and

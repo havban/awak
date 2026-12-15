@@ -36,6 +36,7 @@ mod ops;
 mod pagewatch;
 mod outputs;
 mod ownpr;
+mod plugin_git;
 mod plugin_sync;
 mod plugins;
 mod posts;
@@ -201,7 +202,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ReplyCmd,
     },
-    /// Plugins: `awak plugin install <folder>`, `list`, `restart`, `remove`.
+    /// Plugins: `awak plugin install <folder>` (or `--git <url>`), `find`,
+    /// `update`, `source`, `list`, `restart`, `remove`.
     Plugin {
         #[command(subcommand)]
         cmd: PluginCmd,
@@ -356,14 +358,59 @@ enum MapCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Install a plugin from a folder with a plugin.json. A Rust project
-    /// (Cargo.toml) is built first. The running awak starts it.
+    /// Install a plugin from a folder with a plugin.json, or from a git
+    /// repo (--git). A Rust project (Cargo.toml) is built first, which runs
+    /// its build script. The running awak starts it.
     Install {
-        folder: PathBuf,
+        /// The plugin's folder (not with --git).
+        #[arg(required_unless_present = "git", conflicts_with = "git")]
+        folder: Option<PathBuf>,
         /// Don't copy: run it from the project (a debug build), for
         /// developing it; rebuild, then `awak plugin restart <name>`.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "git")]
         link: bool,
+        /// A git repo: https://…, git@host:owner/repo, ssh://… or a folder.
+        /// git uses your own credentials (ssh keys, credential helper).
+        #[arg(long)]
+        git: Option<String>,
+        /// Branch, tag or commit (default: the repo's default branch).
+        #[arg(long = "ref", requires = "git")]
+        git_ref: Option<String>,
+        /// The plugin's folder in the repo; repeat for several (default:
+        /// the repo's only plugin). `awak plugin find` lists them.
+        #[arg(long, requires = "git")]
+        path: Vec<String>,
+        /// Don't update it when its branch gets new commits.
+        #[arg(long, requires = "git")]
+        no_auto_update: bool,
+    },
+    /// The plugin folders in a git repo (name, folder, description).
+    Find {
+        #[arg(long)]
+        git: String,
+        /// Branch, tag or commit (default: the repo's default branch).
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+    },
+    /// Fetch a plugin's repo and reinstall it if its ref moved on.
+    Update {
+        /// The plugin (not with --all).
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        /// Every plugin installed from git.
+        #[arg(long)]
+        all: bool,
+        /// Reinstall (rebuild) even at the same commit.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Change a git plugin's ref (branch, tag or commit) or auto update.
+    Source {
+        name: String,
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        #[arg(long, value_parser = ["on", "off"])]
+        auto_update: Option<String>,
     },
     /// The plugins and their state.
     List,
@@ -655,6 +702,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(follow::run(app.clone()));
             rt.spawn(plugins::start_all(app.clone()));
             rt.spawn(plugins::run_events(app.clone()));
+            rt.spawn(plugin_git::run(app.clone()));
             rt.spawn(ops::idle_reaper(app.clone()));
             // Settings → General: the web app from this window too.
             let s = app.settings();
@@ -680,16 +728,81 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
         // Installing works without a running awak (it starts the plugin when
         // it starts); with one, it starts it now.
-        Some(Cmd::Plugin { cmd: PluginCmd::Install { folder, link } }) => {
-            let (name, dest) = plugins::install(&data_dir(), &folder, link)?;
-            println!("Installed {name} in {}", dest.display());
-            match rt.block_on(call(json!({"op": "plugin", "do": "restart", "name": name}))) {
-                Ok(_) => println!("Started it in the running awak."),
-                Err(_) => println!("awak is not running; it starts the plugin when it starts."),
+        Some(Cmd::Plugin { cmd: PluginCmd::Install { folder, link, git, git_ref, path, no_auto_update } }) => {
+            let done = match (git, folder) {
+                (Some(url), _) => {
+                    println!("Installing from {url}… (a Rust plugin is built, which runs its build script)");
+                    plugin_git::install(&data_dir(), &git_url(&url), git_ref.as_deref().unwrap_or(""), &path, !no_auto_update)?
+                }
+                (None, Some(folder)) => vec![plugins::install(&data_dir(), &folder, link)?],
+                (None, None) => unreachable!("clap asks for one"),
+            };
+            for (name, dest) in done {
+                let from = plugin_git::load(&dest).map(|s| format!(" ({})", source_line(&s))).unwrap_or_default();
+                println!("Installed {name} in {}{from}", dest.display());
+                match rt.block_on(call(json!({"op": "plugin", "do": "restart", "name": name}))) {
+                    Ok(_) => println!("Started it in the running awak."),
+                    Err(_) => println!("awak is not running; it starts the plugin when it starts."),
+                }
             }
             Ok(())
         }
+        Some(Cmd::Plugin { cmd: PluginCmd::Find { git, git_ref } }) => {
+            let l = plugin_git::find(&data_dir(), &git_url(&git), git_ref.as_deref().unwrap_or(""))?;
+            let at = if l.git_ref.is_empty() { "the default branch".to_string() } else { format!("{} {}", l.kind, l.git_ref) };
+            println!("{} at {at} ({}):", l.url, &l.commit[..l.commit.len().min(10)]);
+            if l.plugins.is_empty() {
+                println!("  no plugin.json in the repo");
+            }
+            for f in &l.plugins {
+                let folder = if f.path.is_empty() { "." } else { &f.path };
+                println!("  {:<24} {:<16} {}", folder, f.name, f.description);
+            }
+            Ok(())
+        }
+        // Without a running awak: updated here, started when awak starts.
+        Some(Cmd::Plugin { cmd: PluginCmd::Update { name, all, force } }) if rt.block_on(call(json!({"op": "plugin", "do": "list"}))).is_err() => {
+            let names = if all { plugin_git::sources(&data_dir()).into_iter().map(|(n, _)| n).collect() } else { name.into_iter().collect::<Vec<_>>() };
+            let mut fetched = Default::default();
+            for n in names {
+                print_outcome(&serde_json::to_value(plugin_git::update_one(&data_dir(), &n, force, &mut fetched)?)?);
+            }
+            Ok(())
+        }
+        Some(Cmd::Plugin { cmd: PluginCmd::Source { name, git_ref, auto_update } }) if rt.block_on(call(json!({"op": "plugin", "do": "list"}))).is_err() => {
+            let o = plugin_git::set_source(&data_dir(), &name, git_ref.as_deref(), auto_update.map(|a| a == "on"))?;
+            print_outcome(&serde_json::to_value(o)?);
+            Ok(())
+        }
         Some(cmd) => rt.block_on(client(cmd)),
+    }
+}
+
+/// A git URL from the command line: a local folder becomes its full path.
+fn git_url(url: &str) -> String {
+    let p = std::path::Path::new(url);
+    if !url.contains("://") && p.exists() { std::fs::canonicalize(p).map(|p| p.display().to_string()).unwrap_or_else(|_| url.to_string()) } else { url.to_string() }
+}
+
+/// "git <url> · <ref> · <commit> · auto update", for list and install.
+fn source_line(s: &plugin_git::Source) -> String {
+    let r = if s.git_ref.is_empty() { "default branch" } else { &s.git_ref };
+    let path = if s.path.is_empty() { String::new() } else { format!(" ({})", s.path) };
+    let mode = if s.pinned() { "pinned" } else if s.auto() { "auto update" } else { "no auto update" };
+    let err = if s.error.is_empty() { String::new() } else { format!(" · last update failed: {}", s.error) };
+    format!("git {}{path} · {r} · {} · {mode}{err}", s.url, &s.commit[..s.commit.len().min(10)])
+}
+
+/// One plugin's update, as `awak plugin update` prints it.
+fn print_outcome(o: &Value) {
+    let short = |k: &str| o[k].as_str().map(|c| c[..c.len().min(10)].to_string()).unwrap_or_default();
+    let name = o["name"].as_str().unwrap_or("");
+    if let Some(e) = o["error"].as_str().filter(|e| !e.is_empty()) {
+        println!("{name}: not updated: {e}");
+    } else if o["changed"] == true {
+        println!("{name}: installed {} (was {})", short("to"), short("from"));
+    } else {
+        println!("{name}: up to date ({})", short("to"));
     }
 }
 
@@ -721,6 +834,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(follow::run(app.clone()));
     tokio::spawn(plugins::start_all(app.clone()));
     tokio::spawn(plugins::run_events(app.clone()));
+    tokio::spawn(plugin_git::run(app.clone()));
     tokio::spawn(ops::idle_reaper(app.clone()));
     let push = std::sync::Arc::new(push::Push::load(&data, ntfy)?);
     tokio::spawn(push::run(app.clone(), push.clone()));
@@ -809,7 +923,20 @@ async fn call(req: Value) -> anyhow::Result<Value> {
 async fn client(cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Plugin { cmd } => match cmd {
-            PluginCmd::Install { .. } => unreachable!("handled before"),
+            PluginCmd::Install { .. } | PluginCmd::Find { .. } => unreachable!("handled before"),
+            PluginCmd::Update { name, all, force } => {
+                let r = call(json!({"op": "plugin", "do": "update", "name": name, "all": all, "force": force})).await?;
+                if r.as_array().is_none_or(|a| a.is_empty()) {
+                    println!("No plugins from git.");
+                }
+                for o in r.as_array().into_iter().flatten() {
+                    print_outcome(o);
+                }
+            }
+            PluginCmd::Source { name, git_ref, auto_update } => {
+                let r = call(json!({"op": "plugin", "do": "source", "name": name, "ref": git_ref, "auto_update": auto_update.map(|a| a == "on")})).await?;
+                print_outcome(&r);
+            }
             PluginCmd::List => {
                 let list = call(json!({"op": "plugin", "do": "list"})).await?;
                 if list.as_array().is_none_or(|a| a.is_empty()) {
@@ -818,6 +945,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 for p in list.as_array().into_iter().flatten() {
                     let err = p["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!("  ({e})")).unwrap_or_default();
                     println!("{:<16} {:<8} {}{err}", p["name"].as_str().unwrap_or(""), p["info"]["version"].as_str().unwrap_or(""), p["status"].as_str().unwrap_or(""));
+                    if let Ok(src) = serde_json::from_value::<plugin_git::Source>(p["source"].clone()) {
+                        println!("{:<16} {}", "", source_line(&src));
+                    }
                 }
             }
             PluginCmd::Restart { name } => {

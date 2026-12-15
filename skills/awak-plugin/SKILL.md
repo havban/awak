@@ -147,7 +147,20 @@ awak plugin install .               # for real: release build, copied into awak
 awak plugin list
 ```
 
-Or in the desktop app: Settings → Plugins → *Install from folder*. Then
+From a git repo (one or several plugin folders; a branch is updated
+automatically, a tag or commit is pinned):
+
+```sh
+awak plugin find --git git@example.com:acme/awak-plugins.git            # its plugin folders
+awak plugin install --git git@example.com:acme/awak-plugins.git --ref main --path plugins/<name>
+awak plugin update <name>           # fetch and reinstall now (--force: even at the same commit)
+```
+
+Keep each plugin in its own folder with its `plugin.json`; a Rust one
+must build on its own from that folder.
+
+Or in the desktop app: Settings → Plugins → *Install from folder* (or
+*Add from git*). Then
 fill in its settings there. Its page is in the sidebar under *Plugins*.
 New tools reach a chat when its Claude next starts (a new chat, or stop
 and resume).
