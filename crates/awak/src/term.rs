@@ -99,40 +99,35 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         return Ok(());
     }
     crate::trust::for_terminal(app, w.account.as_deref(), &w.cwd)?;
-    let mut c = tmux();
-    c.args(["new-session", "-d", "-s", &session(&w.id), "-x", "200", "-y", "50", "-c", &w.cwd]);
-    for (k, v) in app.child_env(w) {
-        c.args(["-e", &format!("{k}={v}")]);
-    }
-    c.args(["-e", "TERM=xterm-256color"]);
-    // More than one argument: tmux runs the command directly, no shell quoting.
-    if !crate::app::use_api_key() {
-        // `env -u` because a running tmux server keeps the environment it
-        // started with, which may contain an API key.
-        c.arg("env");
-        for k in crate::app::API_KEY_VARS {
-            c.args(["-u", k]);
-        }
-    }
-    c.arg(&app.claude);
-    c.args(["--settings", &hook_settings(app), "--append-system-prompt", &app.system_prompt(w)]);
-    c.args(["--permission-mode", &w.permission_mode]);
+    let mut args: Vec<String> = vec!["--settings".into(), hook_settings(app), "--append-system-prompt".into(), app.system_prompt(w)];
+    args.extend(["--permission-mode".into(), w.permission_mode.clone()]);
     if let Some(m) = &w.model {
-        c.args(["--model", m]);
+        args.extend(["--model".into(), m.clone()]);
     }
     if let Some(s) = &w.session_id {
-        c.args(["--resume", s]);
+        args.extend(["--resume".into(), s.clone()]);
     }
-    c.args(app.mcp_args(w));
+    args.extend(app.mcp_args(w));
     // Remote Control (the Claude app, claude.ai/code) works only for an
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
     if remote {
-        c.args(["--remote-control", &format!("awak · {}", crate::crew::title_of(app, w))]);
+        args.extend(["--remote-control".into(), format!("awak · {}", crate::crew::title_of(app, w))]);
     }
-    let st = c.status()?;
-    if !st.success() {
-        anyhow::bail!("tmux new-session failed");
+    // tmux refuses a command line over about 16 KB, and a crew member's
+    // instructions alone are more: the environment and arguments go in a
+    // launcher script of the workspace's own, tmux runs only its path.
+    let env: Vec<(String, String)> = app.child_env(w).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let script = launcher(&env, crate::app::use_api_key(), &app.claude, &args);
+    let path = app.data.join("term").join(format!("{}.sh", w.id));
+    write_private(&path, &script)?;
+    let out = tmux()
+        .args(["new-session", "-d", "-s", &session(&w.id), "-x", "200", "-y", "50", "-c", &w.cwd, "-e", "TERM=xterm-256color"])
+        .arg(&path)
+        .output()?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        anyhow::bail!("tmux new-session failed{}", if why.is_empty() { String::new() } else { format!(": {why}") });
     }
     let _ = tmux().args(["set-option", "-t", &session(&w.id), "status", "off"]).status();
     app.update(&w.id, |w| {
@@ -152,6 +147,53 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             }
         });
     }
+    Ok(())
+}
+
+/// A shell word, quoted.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The script that starts a terminal workspace's Claude: its environment
+/// (no API key unless asked for: a running tmux server keeps the
+/// environment it started with), then Claude with its arguments.
+pub fn launcher(env: &[(String, String)], api_key: bool, claude: &str, args: &[String]) -> String {
+    let mut s = String::from("#!/bin/sh\n# Written by awak for one terminal workspace; it starts its Claude.\n");
+    if !api_key {
+        for k in crate::app::API_KEY_VARS {
+            s.push_str(&format!("unset {k}\n"));
+        }
+    }
+    for (k, v) in env {
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !k.is_empty() {
+            s.push_str(&format!("export {k}={}\n", sh_quote(v)));
+        }
+    }
+    s.push_str("exec ");
+    s.push_str(&sh_quote(claude));
+    for a in args {
+        s.push(' ');
+        s.push_str(&sh_quote(a));
+    }
+    s.push('\n');
+    s
+}
+
+/// A file only the user can read and run (it holds the environment).
+fn write_private(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let tmp = path.with_extension("sh.tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o700).open(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    drop(f);
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -527,6 +569,51 @@ mod rc_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminal Claude's launcher: long arguments and odd characters
+    /// survive the shell, the API key is dropped unless wanted, and tmux
+    /// starts a workspace whose instructions are far over its 16 KB limit.
+    #[test]
+    fn a_long_command_starts_through_its_launcher() {
+        let long = format!("It's \"quoted\" $HOME `x` \\ {}", "y".repeat(40_000));
+        let dir = crate::test_dir().join(format!("awak-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.txt");
+        // A fake "claude" that writes its arguments and an env value out.
+        let fake = dir.join("fake.sh");
+        std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$AWAK_T\" \"${{ANTHROPIC_API_KEY-none}}\" > '{}'\n", out.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = launcher(&[("AWAK_T".into(), "a b'c".into()), ("bad key".into(), "x".into())], false, &fake.display().to_string(), &["--append-system-prompt".into(), long.clone()]);
+        assert!(!script.contains("bad key"), "only plain names are exported");
+        let path = dir.join("term/w1.sh");
+        write_private(&path, &script).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+        let st = std::process::Command::new(&path).env("ANTHROPIC_API_KEY", "sk-test").status().unwrap();
+        assert!(st.success());
+        let got = std::fs::read_to_string(&out).unwrap();
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines[0], "--append-system-prompt");
+        assert!(got.contains(&long), "the long argument arrives whole");
+        assert!(got.contains("a b'c") && got.trim_end().ends_with("none"), "env set, API key dropped: {}", &got[got.len().saturating_sub(40)..]);
+        // Through tmux, as a terminal workspace starts (where tmux is installed).
+        if std::process::Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success()) {
+            let _ = std::fs::remove_file(&out);
+            let sock = format!("awak-test-{}", std::process::id());
+            let st = std::process::Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", "t", "-x", "80", "-y", "20"]).arg(&path).status().unwrap();
+            assert!(st.success(), "tmux starts it: its command line is only the script's path");
+            for _ in 0..40 {
+                if out.exists() && std::fs::read_to_string(&out).is_ok_and(|s| s.contains(&long)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let _ = std::process::Command::new("tmux").args(["-L", &sock, "kill-server"]).status();
+            assert!(std::fs::read_to_string(&out).unwrap_or_default().contains(&long));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Claude's start screens: a conversation from another account (Copy to
     /// … and continue), a folder to trust (Yes), anything else not answered.

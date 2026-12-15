@@ -681,7 +681,21 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
     let w2 = w.clone();
-    tokio::task::spawn_blocking(move || term::start(&a, &w2)).await??;
+    if let Err(e) = tokio::task::spawn_blocking(move || term::start(&a, &w2)).await? {
+        // It could not start there: back to chat mode, and the work it was
+        // doing goes on, not left cut short.
+        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.")}));
+        app.update(id, |w| {
+            w.kind = Kind::Chat;
+            w.remote_control = false;
+            w.chat_view = false;
+            w.status = Status::Stopped;
+        });
+        if busy && let Some(w) = app.get(id) {
+            chat::send(app, &w, "Go on with the task where you stopped: you were interrupted to move to Remote Control, which could not start.", Some("awak"))?;
+        }
+        return Err(e);
+    }
     if busy {
         let a = app.clone();
         tokio::task::spawn_blocking(move || {
