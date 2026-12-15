@@ -269,6 +269,8 @@ export interface Settings {
   backup_hours: number
   inbox_remote_control: boolean
   review_account: string
+  review_model: string
+  nav_history: number
   chrome_in_chats: boolean
   background_browser: boolean
   /** Budget for all of awak in a day, in dollars at API prices; 0: none. */
@@ -431,6 +433,8 @@ export interface Reply {
   acked?: boolean
   /** A request for work: the job proposed (made once id is set). */
   job?: { title: string; prompt: string; id?: string | null; crew?: string | null }
+  /** The chat that drafted it (for a crew job, the job and who does it). */
+  by?: { chat: string; crew?: string | null; job?: string | null } | null
 }
 
 export interface Review {
@@ -528,6 +532,39 @@ export interface SkillDraft {
   at: string
 }
 
+/** Repetitive work awak noticed (learn.rs). */
+export interface Repeat {
+  key: string
+  title: string
+  repos: string[]
+  times: number
+  finished: number
+  usd_each: number
+  tokens_each: number
+  remaining: string[]
+  learning: string | null
+  draft: string | null
+  text: string
+}
+
+/** A playbook learned from repetitive work, waiting for review (learn.rs). */
+export interface PlaybookDraft {
+  id: string
+  name: string
+  description: string
+  text: string
+  scripts: [string, string][]
+  skill: string | null
+  workspace: string
+  chat: string
+  key: string | null
+  learned: { from: string[]; usd: number; tokens: number } | null
+  todo: string[]
+  model: string | null
+  recommend: string
+  at: string
+}
+
 export interface Toast {
   id: number
   ws: string | null
@@ -552,6 +589,7 @@ export type View =
   | { k: 'usage' }
   | { k: 'replies' }
   | { k: 'skills' }
+  | { k: 'playbooks' }
   | { k: 'plugin'; plugin: string; page: string }
 
 function savedView(): View {
@@ -579,6 +617,10 @@ export const s = $state({
   reviews: [] as Review[],
   replies: [] as Reply[],
   skillDrafts: [] as SkillDraft[],
+  playbookDrafts: [] as PlaybookDraft[],
+  repeats: [] as Repeat[],
+  /** Bumped when runs, drafts or repeats change: the Playbooks page reads them again. */
+  playbookTick: 0,
   plugins: [] as PluginView[],
   pluginsDir: '',
   posts: [] as Post[],
@@ -683,7 +725,7 @@ export function pathView(path: string): View | null {
     const tab = (['chat', 'board', 'report', 'memory', 'about'] as const).find((t) => t === c) ?? 'chat'
     return { k: 'crew', id: b, tab }
   }
-  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies', 'usage', 'skills'].includes(a) && !b) return { k: a } as View
+  if (['new', 'quick', 'schedules', 'settings', 'hire', 'board', 'knowledge', 'replies', 'usage', 'skills', 'playbooks'].includes(a) && !b) return { k: a } as View
   return null
 }
 
@@ -736,6 +778,8 @@ export async function loadState() {
   s.reviews = st.reviews ?? []
   s.replies = st.replies ?? []
   s.skillDrafts = st.skill_drafts ?? []
+  s.playbookDrafts = st.playbook_drafts ?? []
+  s.repeats = st.repeats ?? []
   s.plugins = st.plugins ?? []
   s.pluginsDir = st.plugins_dir ?? ''
   s.posts = st.posts ?? []
@@ -844,6 +888,11 @@ function onMessage(m: any) {
       break
     case 'skills':
       s.skillDrafts = m.drafts
+      break
+    case 'playbooks':
+      s.playbookDrafts = m.drafts
+      s.repeats = m.suggestions
+      s.playbookTick++
       break
     case 'plugins':
       s.plugins = m.list

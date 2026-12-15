@@ -4,6 +4,7 @@ mod clip;
 mod control;
 mod crew_view;
 mod log;
+mod playbook_view;
 mod plugin_view;
 mod item_view;
 mod pr_view;
@@ -125,6 +126,8 @@ pub enum Msg {
     ReconnectTeams,
     AutoReply(bool),
     ReplyEdit(String, String),
+    /// Typing in a waiting reply's text box (many lines).
+    ReplyDraft(String, text_editor::Action),
     ReplySend(String),
     /// A job request answered by the user instead (their text), no job.
     ReplyAlt(String, String),
@@ -227,6 +230,8 @@ pub enum Msg {
     ShowSchedules,
     ShowKnowledge,
     ShowSkills,
+    /// Knowledge → Playbooks (playbook_view.rs).
+    Pb(playbook_view::PbMsg),
     /// Ask the open chat to draft a skill of what it did.
     MakeSkill,
     /// Save a draft: for all projects (true) or its chat's project.
@@ -496,6 +501,9 @@ pub enum Msg {
     /// A long file's diff shown whole.
     PrFull(String),
     Toast(String),
+    /// Back and forward between the places the window showed.
+    NavBack,
+    NavForward,
 }
 
 /// A side panel's width as dragged from `was`: at least 240, and the chat
@@ -513,6 +521,13 @@ impl Gui {
         let w = if pr { self.pr_w } else { self.panel_w };
         w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
     }
+}
+
+/// A place the window showed: a page, and on the chat page its chat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub page: Page,
+    pub chat: Option<String>,
 }
 
 /// A chat's side panel as it was left: which one was open, and its tabs.
@@ -549,6 +564,8 @@ pub enum Page {
     Replies,
     /// Claude Code skills, and drafts waiting to be saved.
     Skills,
+    /// Playbooks, their runs, drafts learned from repetitive work.
+    Playbooks,
 }
 
 /// A crew member's character change, asked in words (crew page).
@@ -749,6 +766,8 @@ pub enum SettingsField {
     ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
+    NavHistory(u8),
+    ReviewModel(String),
     IdleStop(u32),
     CompactAt(u64),
     CompactOnSwitch(bool),
@@ -931,6 +950,10 @@ pub struct Gui {
     /// Pull requests, issues and tickets open beside the chat (their
     /// links), and the one shown (None: Outputs).
     pub item_tabs: Vec<String>,
+    /// The places before (newest last) and after, for back and forward.
+    pub nav_back: Vec<Place>,
+    pub nav_fwd: Vec<Place>,
+    nav_depth: u32,
     /// The file picked in each pull request's list (by its key).
     pub pr_file: HashMap<String, String>,
     /// The other chats' side panels, as each was left.
@@ -955,6 +978,8 @@ pub struct Gui {
     pub pr_full: std::collections::HashSet<String>,
     pub skill_open: Vec<String>,
     pub skill_delete: Option<std::path::PathBuf>,
+    /// Knowledge → Playbooks.
+    pub pb: playbook_view::PbState,
     /// Answers typed instead of a job request's job, by reply id.
     pub reply_alts: HashMap<String, String>,
     /// Everything agents posted in Slack and Teams (Replies → Posted).
@@ -969,6 +994,8 @@ pub struct Gui {
     pub browser_step_at: Instant,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    /// The text boxes of replies waiting for approval: id → its editor.
+    pub reply_boxes: HashMap<String, text_editor::Content>,
     pub reply_target: HashMap<String, String>,
     /// Slack and Teams signed in in the background browser, as last tested
     /// (Test): name → (signed in, what was wrong, when).
@@ -1162,6 +1189,9 @@ impl Gui {
             win_w: 1280.0,
             agent_switch: None,
             item_tabs: vec![],
+            nav_back: vec![],
+            nav_fwd: vec![],
+            nav_depth: 0,
             pr_file: HashMap::new(),
             panels: HashMap::new(),
             item_tab: None,
@@ -1177,6 +1207,7 @@ impl Gui {
             pr_full: Default::default(),
             skill_open: vec![],
             skill_delete: None,
+            pb: playbook_view::PbState { drafts: crate::learn::drafts(&app), runs: crate::playbooks::runs(&app), ..Default::default() },
             reply_alts: HashMap::new(),
             reply_target: HashMap::new(),
             posts: crate::posts::load(&app),
@@ -1186,6 +1217,7 @@ impl Gui {
             browser_step: String::new(),
             browser_step_at: Instant::now(),
             reply_edits: HashMap::new(),
+            reply_boxes: HashMap::new(),
             connections: HashMap::new(),
             testing_connections: false,
             reply_crew: HashMap::new(),
@@ -1223,6 +1255,7 @@ impl Gui {
         };
         g.browse(&last_cwd);
         g.load_snippets();
+        g.sync_reply_boxes();
         let task = match ui["selected"].as_str().filter(|id| g.workspaces.iter().any(|w| w.id == *id)) {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
@@ -1576,10 +1609,18 @@ impl Gui {
             Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
-            Out::Replies { list } => self.replies = list,
+            Out::Replies { list } => {
+                self.replies = list;
+                self.sync_reply_boxes();
+            }
             Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
             Out::Skills { drafts } => self.skill_drafts = drafts,
+            Out::Playbooks { runs, drafts, suggestions } => {
+                self.pb.runs = runs;
+                self.pb.drafts = drafts;
+                self.pb.suggestions = suggestions;
+            }
             Out::BrowserStep { text } => {
                 self.browser_step = text;
                 self.browser_step_at = Instant::now();
@@ -1731,6 +1772,19 @@ impl Gui {
         Task::none()
     }
 
+    /// A text box for each reply waiting for approval; one not being edited
+    /// follows its draft.
+    fn sync_reply_boxes(&mut self) {
+        use crate::replies::State as S;
+        let waiting: Vec<&crate::replies::Reply> = self.replies.iter().filter(|r| matches!(r.state, S::Pending | S::Failed) && !r.job.as_ref().is_some_and(|j| j.id.is_none())).collect();
+        self.reply_boxes.retain(|id, _| waiting.iter().any(|r| &r.id == id));
+        for r in waiting {
+            if !self.reply_edits.contains_key(&r.id) && self.reply_boxes.get(&r.id).is_none_or(|c| c.text().trim_end() != r.text) {
+                self.reply_boxes.insert(r.id.clone(), text_editor::Content::with_text(&r.text));
+            }
+        }
+    }
+
     fn field(&mut self, f: Field) -> &mut text_editor::Content {
         match f {
             Field::Composer => &mut self.composer,
@@ -1754,7 +1808,54 @@ impl Gui {
         }
     }
 
+    /// Every message goes through here: a change of place (page, chat)
+    /// is remembered for the back and forward buttons.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::NavBack => return self.nav(true),
+            Msg::NavForward => return self.nav(false),
+            _ => {}
+        }
+        self.nav_depth += 1;
+        let before = self.place();
+        let task = self.update_guarded(msg);
+        self.nav_depth -= 1;
+        // Only the outermost message (one inside another sees halfway states).
+        if self.nav_depth == 0 && self.place() != before {
+            let keep = self.app.settings().nav_history as usize;
+            self.nav_back.push(before);
+            let over = self.nav_back.len().saturating_sub(keep);
+            self.nav_back.drain(..over);
+            self.nav_fwd.clear();
+        }
+        task
+    }
+
+    /// Where the window is: its page and the chat shown.
+    fn place(&self) -> Place {
+        Place { page: self.page, chat: self.selected.clone().filter(|_| self.page == Page::Workspace) }
+    }
+
+    /// Back (or forward) to the place before: the other way remembers this one.
+    fn nav(&mut self, back: bool) -> Task<Msg> {
+        let Some(to) = (if back { self.nav_back.pop() } else { self.nav_fwd.pop() }) else { return Task::none() };
+        let here = self.place();
+        if back { self.nav_fwd.push(here) } else { self.nav_back.push(here) }
+        self.nav_depth += 1;
+        let task = match (to.page, to.chat) {
+            (Page::Workspace, Some(id)) if self.app.get(&id).is_some() => self.select(id),
+            (page, _) => {
+                self.menu = false;
+                self.page = page;
+                Task::none()
+            }
+        };
+        self.nav_depth -= 1;
+        task
+    }
+
+    /// Unsaved Settings keep the window there (it asks first).
+    fn update_guarded(&mut self, msg: Msg) -> Task<Msg> {
         let (page, selected) = (self.page, self.selected.clone());
         let mut task = self.update_inner(msg);
         // Left Settings with changes not saved: stay, and ask.
@@ -1891,6 +1992,7 @@ impl Gui {
             }
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
+            Msg::Pb(m) => return self.pb_update(m),
             Msg::ShowSkills => {
                 self.menu = false;
                 self.page = Page::Skills;
@@ -2149,6 +2251,8 @@ impl Gui {
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
+                    SettingsField::NavHistory(n) => s.nav_history = n,
+                    SettingsField::ReviewModel(v) => s.review_model = v,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
@@ -3176,6 +3280,15 @@ impl Gui {
             Msg::ReplyEdit(id, t) => {
                 self.reply_edits.insert(id, t);
             }
+            Msg::ReplyDraft(id, a) => {
+                if let Some(c) = self.reply_boxes.get_mut(&id) {
+                    let edit = a.is_edit();
+                    c.perform(a);
+                    if edit {
+                        self.reply_edits.insert(id, c.text());
+                    }
+                }
+            }
             Msg::ReplyAlt(id, t) => {
                 self.reply_alts.insert(id, t);
             }
@@ -3443,6 +3556,8 @@ impl Gui {
                 return self.restart_if_idle();
             }
             Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
+            // Handled before (update).
+            Msg::NavBack | Msg::NavForward => {}
             Msg::LinkOpen(url) => return self.open_link(url),
             Msg::ItemShow(url) => {
                 let Some(item) = crate::items::Item::parse(&url, &self.jira_sites()) else { return Task::none() };
@@ -3576,6 +3691,8 @@ impl Gui {
         if item && !self.app.settings().items_in_browser && self.page == Page::Workspace {
             return self.update(Msg::ItemShow(url));
         }
+        // A file's path (rich.rs link_paths): opened in its app.
+        let url = if url.starts_with("~/") { crate::ops::expand(&url) } else { url };
         let _ = open::that_detached(url);
         Task::none()
     }
@@ -3617,6 +3734,14 @@ impl Gui {
                 log.selecting.clear();
             }
             return Task::none();
+        }
+        // Cmd/Ctrl+[ and ]: back and forward.
+        if modifiers.command() {
+            match key.as_ref() {
+                keyboard::Key::Character("[") => return self.update(Msg::NavBack),
+                keyboard::Key::Character("]") => return self.update(Msg::NavForward),
+                _ => {}
+            }
         }
         if modifiers.alt() && !self.workspaces.is_empty() {
             let i = self.selected.as_ref().and_then(|s| self.workspaces.iter().position(|w| &w.id == s));
@@ -4620,6 +4745,124 @@ mod tests {
     /// /tmp/awak-codex-snapshots): a Codex chat streaming its reply with an
     /// approval card, its account menu open (both agents' accounts), and
     /// Settings with Codex accounts.
+    /// Knowledge → Playbooks: the list (with repetitive work noticed, a
+    /// draft and a run), the editor, the run dialog, a run (repository ×
+    /// step), the draft review, and the suggestion on the Team board.
+    /// Written to $AWAK_SNAPSHOTS/playbook-snaps.
+    #[test]
+    fn playbook_snapshots() {
+        use crate::playbooks::{Lane, LaneState, Learned, Run, StepLog, StepState};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("playbook-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = crate::test_dir().join("awak-playbook-snapshot-data");
+        let app = sample_app(&dir);
+        let src = dir.join("home/dev/projects");
+        let mut s = app.settings();
+        s.crew_worker_model = "small".into();
+        app.save_settings(s);
+        // A learned playbook, with what is left to do.
+        let todo: Vec<String> = ["docs-site", "mobile-app", "infra"].iter().map(|r| src.join(r).display().to_string()).collect();
+        let mut text = String::from("---\nname: upgrade-http-client\ndescription: Upgrades the HTTP client to 1.x and fixes its callers.\nparam.version: The version | 1.7.0\nmodel: small\nlearned_from:\n  - /home/dev/projects/shop\n  - /home/dev/projects/shop-api\nlearned_usd: 2.05\nlearned_tokens: 52000\ntodo:\n");
+        for t in &todo {
+            text.push_str(&format!("  - {t}\n"));
+        }
+        text.push_str("---\nUpgrade the HTTP client in {repo_name}.\n\n## Bump it\n@run: sh {scripts}/bump.sh {version}\n\n## Fix the callers\nFix what the new interceptors API broke.\n\n## Test\nRun the tests.\n\n## Commit\n@gate\nCommit on deps/http-{version}.\n");
+        crate::playbooks::save(&app.data, &text, None).unwrap();
+        let p = crate::playbooks::load(&app.data, "upgrade-http-client").unwrap();
+        let step = |st: StepState, usd: f64| StepLog { state: st, usd, tokens: (usd * 20000.0) as u64, ..StepLog::default() };
+        let lane = |r: &str, state: LaneState, steps: Vec<StepLog>, at: usize| Lane { repo: src.join(r).display().to_string(), state, step: at, steps, ..Lane::default() };
+        app.playbook_runs.lock().unwrap().push(Run {
+            id: "a1b2c3d4".into(),
+            params: [("version".to_string(), "1.7.0".to_string())].into(),
+            crew: None,
+            model: Some("small".into()),
+            account: None,
+            concurrency: 2,
+            pilot: 0,
+            pilot_ok: false,
+            pilot_told: false,
+            stopped: false,
+            lanes: vec![
+                lane("shop", LaneState::Done, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.31), step(StepState::Done, 0.12), step(StepState::Done, 0.05)], 4),
+                lane("shop-api", LaneState::Gate, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.42), step(StepState::Done, 0.09), step(StepState::Pending, 0.0)], 3),
+                lane("docs-site", LaneState::Running, vec![step(StepState::Scripted, 0.0), step(StepState::Running, 0.0), step(StepState::Pending, 0.0), step(StepState::Pending, 0.0)], 1),
+                lane("infra", LaneState::Queued, vec![StepLog::default(); 4], 0),
+            ],
+            created_at: chrono::Utc::now(),
+            playbook: p.clone(),
+        });
+        for (i, usd) in [(0, 0.48), (1, 0.51)] {
+            app.playbook_runs.lock().unwrap()[0].lanes[i].usd = usd;
+            app.playbook_runs.lock().unwrap()[0].lanes[i].tokens = (usd * 60000.0) as u64;
+        }
+        // A draft learned from repetitive work.
+        let draft = crate::learn::Draft {
+            id: "d1".into(),
+            name: "rotate-log-config".into(),
+            description: "Moves a service's logging to the shared JSON format.".into(),
+            text: "---\nname: rotate-log-config\ndescription: Moves a service's logging to the shared JSON format.\n---\n## Rewrite the config\n@run: sh {scripts}/logs.sh\n\n## Check\nStart the service and check one log line is JSON.\n".into(),
+            scripts: vec![("logs.sh".into(), "#!/bin/sh\nset -e\nsed -i 's/format: text/format: json/' config/logging.yml\n".into())],
+            skill: Some("---\nname: rotate-log-config\ndescription: The shared JSON log format. Use when changing a service's logging.\n---\n## Pitfalls\n- Old services read LOG_FORMAT first.\n".into()),
+            workspace: "a1".into(),
+            chat: "learn-rotate-the-logs-config".into(),
+            key: Some("k1".into()),
+            learned: Some(Learned { from: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/infra".into()], usd: 1.10, tokens: 31000 }),
+            todo: todo.clone(),
+            model: Some("small".into()),
+            recommend: "Run the rest on the crew worker model: its scripts do the mechanical part, so the agent only does the rest and checks it.".into(),
+            at: chrono::Utc::now(),
+        };
+        std::fs::write(app.data.join("playbook-drafts.json"), serde_json::to_string(&vec![draft]).unwrap()).unwrap();
+        let sugg = crate::learn::Suggestion {
+            key: "j9".into(),
+            title: "Upgrade the HTTP client to 1.x in shop".into(),
+            repos: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/shop-api".into(), "/home/dev/projects/infra".into()],
+            times: 3,
+            finished: 3,
+            usd_each: 4.10 / 3.0,
+            tokens_each: 52_000,
+            remaining: (0..27).map(|i| format!("/home/dev/projects/svc-{i}")).collect(),
+            members: vec![],
+            learning: None,
+            draft: None,
+            text: String::new(),
+        };
+        let sugg = crate::learn::Suggestion { text: sugg.line(), ..sugg };
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Show));
+        gui.pb.suggestions = vec![sugg.clone()];
+        assert_eq!(gui.pb.list.len(), 4, "the starters and the learned one");
+        shot_sized(&gui, &out, "playbooks-list", 1300.0);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Learn("j9".into())));
+        assert!(gui.pb.learn_ask.is_some(), "learning asks first, with its cost");
+        shot(&gui, &out, "suggestion-learn-cost");
+        gui.pb.learn_ask = None;
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Edit("release".into())));
+        shot(&gui, &out, "playbook-editor");
+        // A mistake shows under the text as it is typed.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Move(text_editor::Motion::DocumentEnd))));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("\n## Extra\nUse {nope}.\n".into()))))));
+        assert!(gui.pb.error.as_deref().is_some_and(|e| e.contains("{nope}")));
+        shot(&gui, &out, "playbook-editor-problem");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        // The run dialog: the repositories left ticked, the cheaper model.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::RunDialog("upgrade-http-client".into())));
+        let f = gui.pb.dialog.as_ref().unwrap();
+        let ticked: Vec<&String> = f.repos.iter().filter(|x| x.1).map(|x| &x.0).collect();
+        assert_eq!(ticked, todo.iter().collect::<Vec<_>>());
+        assert_eq!((f.model.as_str(), f.params["version"].as_str()), ("small", "1.7.0"));
+        shot(&gui, &out, "playbook-run-dialog");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::ShowRun("a1b2c3d4".into())));
+        shot(&gui, &out, "playbook-run-view");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Review("d1".into())));
+        shot_sized(&gui, &out, "playbook-draft-review", 1300.0);
+        let _ = gui.update(Msg::ShowTeam);
+        gui.pb.suggestions = vec![sugg];
+        shot(&gui, &out, "team-suggestion");
+    }
+
     #[test]
     fn codex_snapshots() {
         const ACCOUNT_MENU_X: f32 = 848.0;
@@ -4701,6 +4944,38 @@ mod tests {
         assert_eq!(choices[4].1, "Codex · Team");
     }
 
+    /// Back and forward between the places shown, as many as set (3).
+    #[test]
+    fn back_and_forward_between_places() {
+        let app = sample_app(&crate::test_dir().join("awak-nav-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        let _ = gui.update(Msg::ShowUsage);
+        let _ = gui.update(Msg::Select("b2".into()));
+        let _ = gui.update(Msg::ShowSchedules);
+        let _ = gui.update(Msg::ShowKnowledge);
+        assert_eq!(gui.nav_back.len(), 3, "the last 3 kept");
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Schedules);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!((gui.page, gui.selected.as_deref()), (Page::Workspace, Some("b2")));
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage, "nothing older is kept");
+        let _ = gui.update(Msg::NavForward);
+        assert_eq!(gui.selected.as_deref(), Some("b2"));
+        // Going somewhere new drops what was ahead.
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.nav_fwd.is_empty());
+        // Set to 0: nothing kept, no buttons.
+        let mut s = app.settings();
+        s.nav_history = 0;
+        app.save_settings(s);
+        let _ = gui.update(Msg::ShowUsage);
+        assert!(gui.nav_back.is_empty());
+    }
+
     /// A reply with a table: columns line up, long cells wrap in place.
     #[test]
     fn table_snapshot() {
@@ -4714,6 +4989,46 @@ mod tests {
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         shot_sized(&gui, &out, "reply-table", 1500.0);
+    }
+
+    /// The Replies page with a job's own post in a Teams thread (no message
+    /// it answers, no --place): where it goes and which job drafted it, its
+    /// two lines in full; then a toast, beside the cards, not over their
+    /// Open buttons. PNGs in $AWAK_SNAPSHOTS/replies.
+    #[test]
+    fn replies_snapshots() {
+        use crate::replies::{Draft, Drafter};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("replies");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-replies-snapshot-data"));
+        let link = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds";
+        let by = Drafter { chat: "CI speed-up batch 2".into(), crew: Some("Akira".into()), job: Some("CI speed-up batch 2".into()) };
+        crate::replies::draft(&app, Draft { link: link.into(), app: "teams".into(), text: "merged, thanks\n~ 🤖".into(), by: Some(by), ..Draft::default() }).unwrap();
+        crate::replies::draft(&app, Draft {
+            link: "https://acme.slack.com/archives/C0123ABC/p1700000000000001".into(), app: "slack".into(), place: "#ci-builds".into(), from: "Lee".into(),
+            message: "Is CI green again?".into(), text: "Yes: the flaky e2e test is fixed in #412.\nThe nightly build passed too.\n🤖 Posted by Claude on my behalf".into(), ..Draft::default()
+        }).unwrap();
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::ShowReplies);
+        assert_eq!(gui.reply_boxes.len(), 2, "a text box for each");
+        assert_eq!(gui.reply_boxes.values().map(|c| c.line_count()).max(), Some(3));
+        assert_eq!(view::reply_box_height("one"), view::reply_box_height("a\nb\nc"), "3 lines at least");
+        assert!(view::reply_box_height("a\nb\nc\nd") > view::reply_box_height("a\nb\nc") && view::reply_box_height(&"x\n".repeat(40)) == view::reply_box_height(&"x\n".repeat(11)), "it grows, up to 12");
+        shot(&gui, &out, "replies-new-post");
+        // Typing in it: the edit is what gets sent.
+        let id = gui.replies.iter().find(|r| r.new_post()).unwrap().id.clone();
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Edit(text_editor::Edit::Insert('!'))));
+        assert_eq!(gui.reply_edits.get(&id).map(String::as_str), Some("merged, thanks\n~ 🤖!"));
+        let _ = gui.update(Msg::Toast("Approved: the inbox chat posts it now.".into()));
+        assert!(!gui.toasts.is_empty());
+        shot(&gui, &out, "replies-toast");
+        // Each card's Open still takes the click.
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        sim.click("Open").unwrap();
+        let msgs: Vec<Msg> = sim.into_messages().collect();
+        assert!(msgs.iter().any(|m| matches!(m, Msg::OpenUrl(u) if u.contains("slack.com") || u.contains("teams"))), "{msgs:?}");
     }
 
     /// A pull request link in a reply opens beside the chat (its files and

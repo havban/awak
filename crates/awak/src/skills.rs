@@ -217,12 +217,12 @@ pub fn front(text: &str) -> (String, String) {
 }
 
 /// A name Claude Code takes: lowercase letters, digits and hyphens.
-fn valid_name(n: &str) -> bool {
+pub(crate) fn valid_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !n.starts_with('-') && !n.ends_with('-')
 }
 
 /// Something in the text that looks like a credential.
-fn secret_in(text: &str) -> Option<&'static str> {
+pub(crate) fn secret_in(text: &str) -> Option<&'static str> {
     const MARKS: &[(&str, &str)] = &[
         ("ghp_", "a GitHub token"),
         ("github_pat_", "a GitHub token"),

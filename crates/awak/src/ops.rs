@@ -423,7 +423,9 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         bail!("{} is already switching account", w.name);
     }
     let same_agent = app.agent_of(Some(&to)) == app.agent(&w);
-    if same_agent && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
+    // An account at its limit cannot compact (Claude refuses): it moves as it is.
+    let can_compact = !app.is_limited(&from) && app.used(&from).0 < 0.97 && app.used(&from).1 < 0.99;
+    if same_agent && can_compact && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
         app.update(id, |x| x.moving_to = Some(to.clone()));
         if let Err(e) = chat::compact(app, &w, Some(to)) {
             app.update(id, |x| x.moving_to = None);
@@ -693,7 +695,21 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
     let w2 = w.clone();
-    tokio::task::spawn_blocking(move || term::start(&a, &w2)).await??;
+    if let Err(e) = tokio::task::spawn_blocking(move || term::start(&a, &w2)).await? {
+        // It could not start there: back to chat mode, and the work it was
+        // doing goes on, not left cut short.
+        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.")}));
+        app.update(id, |w| {
+            w.kind = Kind::Chat;
+            w.remote_control = false;
+            w.chat_view = false;
+            w.status = Status::Stopped;
+        });
+        if busy && let Some(w) = app.get(id) {
+            chat::send(app, &w, "Go on with the task where you stopped: you were interrupted to move to Remote Control, which could not start.", Some("awak"))?;
+        }
+        return Err(e);
+    }
     if busy {
         let a = app.clone();
         tokio::task::spawn_blocking(move || {
@@ -1496,7 +1512,7 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("unknown permission mode {m}");
         }
     }
-    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
         *f = f.trim().to_string();
     }
     // The Jira site: its address without a trailing slash, http(s) only.

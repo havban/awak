@@ -166,6 +166,10 @@
     <span class="conn" class:on={s.connected} title={s.connected ? `connected to ${s.host}` : 'reconnecting…'}></span>
     <span class="host">{s.host}</span>
     <span class="grow"></span>
+    {#if (s.settings?.nav_history ?? 3) > 0}
+      <!-- Back and forward: the browser's own history of places. -->
+      <span class="navbtns"><button class="ghost small" title="Back" aria-label="Back" onclick={() => history.back()}>‹</button><button class="ghost small" title="Forward" aria-label="Forward" onclick={() => history.forward()}>›</button></span>
+    {/if}
     <button class="primary small" onclick={() => go({ k: 'hire' })}>+ Hire</button>
   </header>
 
@@ -438,7 +442,7 @@
     <div class="links">
       <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
       <!-- Knowledge holds Skills too: a skill waiting to be saved shows here and opens there. -->
-      <button class="ghost small" class:on={active({ k: 'knowledge' }) || active({ k: 'skills' })} class:due={s.skillDrafts.length > 0} onclick={() => go({ k: s.skillDrafts.length ? 'skills' : 'knowledge' })} title={s.skillDrafts.length ? `${s.skillDrafts.length} skill draft${s.skillDrafts.length === 1 ? '' : 's'} to save` : undefined}>⌕ Knowledge{s.skillDrafts.length ? ` · ${s.skillDrafts.length}` : ''}</button>
+      <button class="ghost small" class:on={active({ k: 'knowledge' }) || active({ k: 'skills' }) || active({ k: 'playbooks' })} class:due={s.skillDrafts.length > 0} onclick={() => go({ k: s.skillDrafts.length ? 'skills' : 'knowledge' })} title={s.skillDrafts.length ? `${s.skillDrafts.length} skill draft${s.skillDrafts.length === 1 ? '' : 's'} to save` : undefined}>⌕ Knowledge{s.skillDrafts.length ? ` · ${s.skillDrafts.length}` : ''}</button>
       <button class="ghost small" class:on={active({ k: 'usage' })} onclick={() => go({ k: 'usage' })}>◔ Usage</button>
       <button class="ghost small" class:on={active({ k: 'settings' })} onclick={() => go({ k: 'settings' })}>⚙ Settings</button>
     </div>
@@ -860,4 +864,6 @@
       border-color: var(--accent);
     }
   }
+  .navbtns { display: inline-flex; gap: 0; }
+  .navbtns button { padding: 2px 7px; }
 </style>

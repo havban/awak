@@ -1093,7 +1093,7 @@ done
         s.day_budget = 1.0;
         app.save_settings(s);
         crate::usage_db::add(&app, &c.desk, "default", "turn", crate::usage_db::Add { n: 1, usd: 1.2, ..Default::default() });
-        let j = crate::crew::add_job_with(&app, &c.id, "Tidy", "Tidy the docs", None, None, None).unwrap();
+        let j = crate::crew::add_job_with(&app, &c.id, "Tidy", "Tidy the docs", Default::default()).unwrap();
         let j = crate::crew::find_job(&app, &j.id).unwrap();
         assert_eq!(j.column, crate::crew::Column::Backlog);
         assert_eq!(j.paused.as_ref().map(|p| p.scope.as_str()), Some("day"), "{j:?}");
@@ -1115,7 +1115,7 @@ done
         let mut rx = app.tx.subscribe();
         tokio::spawn(crate::crew::run(app.clone()));
         let c = crate::crew::hire(&app, crate::crew::Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Default::default() }).await.unwrap();
-        let j = crate::crew::add_job_with(&app, &c.id, "Port the parser", "Port the parser", None, None, Some(0.5)).unwrap();
+        let j = crate::crew::add_job_with(&app, &c.id, "Port the parser", "Port the parser", crate::crew::JobExtra { budget: Some(0.5), ..Default::default() }).unwrap();
         wait_for("the job to pause", || crate::crew::find_job(&app, &j.id).is_some_and(|j| j.paused.is_some())).await;
         let job = crate::crew::find_job(&app, &j.id).unwrap();
         assert_eq!(job.column, crate::crew::Column::Backlog, "paused, not done");

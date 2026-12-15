@@ -248,12 +248,16 @@ impl Gui {
             Page::Team => self.team_view(),
             Page::Replies => self.replies_view(),
             Page::Skills => self.skills_view(),
+            Page::Playbooks => self.playbooks_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
                 None => self.empty_view(),
             },
         };
+        // Toasts on a page (not a chat, where they sit under its header): a
+        // margin of their own, so they never cover the page's buttons.
+        let main: Element<Msg> = if self.toasts.is_empty() || self.page == Page::Workspace { main } else { row![main, space().width(TOASTS_W + 14.0)].into() };
         let body = row![
             // Where the pointer is, for a job's menu (the sidebar starts at
             // the window's corner, so its points are the window's).
@@ -284,10 +288,25 @@ impl Gui {
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {
+        // Back and forward between the places shown (Settings: how many).
+        let arrow = |t: &'static str, on: bool, m: Msg, tip: &'static str| {
+            let b = button(text(t).size(14)).padding([2, 7]).style(btn("ghost"));
+            iced::widget::tooltip(
+                if on { b.on_press(m) } else { b },
+                container(text(tip).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            )
+        };
+        let nav = self.app.settings().nav_history > 0;
         let header = row![
             logo(26.0),
             text("awak").font(BOLD).size(17),
             space().width(Length::Fill),
+            row![
+                arrow("‹", nav && !self.nav_back.is_empty(), Msg::NavBack, "Back (Cmd/Ctrl+[)"),
+                arrow("›", nav && !self.nav_fwd.is_empty(), Msg::NavForward, "Forward (Cmd/Ctrl+])"),
+            ]
+            .spacing(0),
             small("+ Hire", "primary", Msg::ShowHire),
         ]
         .spacing(8)
@@ -340,7 +359,7 @@ impl Gui {
             link("Schedules".into(), self.page == Page::Schedules, FG, Msg::ShowSchedules),
             link(
                 knowledge,
-                matches!(self.page, Page::Knowledge | Page::Skills),
+                matches!(self.page, Page::Knowledge | Page::Skills | Page::Playbooks),
                 if drafts == 0 { FG } else { ORANGE },
                 if drafts == 0 { Msg::ShowKnowledge } else { Msg::ShowSkills }
             ),
@@ -2619,11 +2638,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         ]
         .spacing(10)
         .max_width(820);
-        let head = |r: &crate::replies::Reply| -> iced::widget::Row<'_, Msg> {
-            let mut h = row![text(if r.from.is_empty() { "Someone".to_string() } else { r.from.clone() }).font(BOLD).size(14)].spacing(8).align_y(Alignment::Center);
-            let place = [r.app.as_str(), r.place.as_str(), if r.kind == "dm" { "direct message" } else { "" }].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
-            h = h.push(muted(place).size(12.5)).push(space().width(Length::Fill)).push(muted(when(r.at)).size(12));
-            h.push(small("Open", "ghost", Msg::OpenUrl(r.link.clone())))
+        // Who wrote what it answers, or where a new post goes; then which
+        // chat drafted it.
+        let head = |r: &crate::replies::Reply| -> Element<'_, Msg> {
+            let h = row![text(r.title()).font(BOLD).size(14), muted(r.where_line()).size(12.5), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.link.clone()))]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            match r.by_line() {
+                Some(by) => column![h, muted(by).size(12.5)].spacing(2).into(),
+                None => h.into(),
+            }
         };
         let waiting: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Pending | S::Failed)).collect();
         col = col.push(text(format!("Waiting for you ({})", waiting.len())).font(BOLD).size(16));
@@ -2690,7 +2714,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .align_y(Alignment::Center),
                 );
             } else {
-                card = card.push(text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style));
+                // As tall as its text (3 to 12 lines), then it scrolls.
+                card = card.push(match self.reply_boxes.get(&r.id) {
+                    Some(c) => Element::from(
+                        iced::widget::text_editor(c)
+                            .on_action(move |a| Msg::ReplyDraft(id.clone(), a))
+                            .size(14)
+                            .padding([6, 10])
+                            .height(Length::Fixed(reply_box_height(&draft)))
+                            .style(editor_style),
+                    ),
+                    None => text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style).into(),
+                });
                 card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
@@ -2911,6 +2946,15 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
                 ],
                 iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
+            ]
+            .spacing(6),
+            column![
+                row![
+                    label("Back and forward remember (places; 0: no buttons)"),
+                    space().width(Length::Fill),
+                    text(s.nav_history.to_string()).font(BOLD).size(14),
+                ],
+                iced::widget::slider(0..=20u8, s.nav_history, |v| Msg::SetField(F::NavHistory(v))).step(1u8),
             ]
             .spacing(6),
         ]
@@ -3218,6 +3262,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .spacing(12),
         )
         .push(muted("Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.").size(12))
+        .push(
+            column![
+                muted("Review model").size(13),
+                text_input("same as new work, e.g. opus or sonnet", &s.review_model).on_input(|v| Msg::SetField(SettingsField::ReviewModel(v))).size(14).style(input_style),
+                muted("The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.").size(12),
+            ]
+            .spacing(4),
+        )
         .into()
     }
 
@@ -3585,7 +3637,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         col = col.push(
             row![
                 tile("Used", usd(&used["usd"]), format!("at API prices{since} · {} tokens{}", k(&used["tokens"]), if ranged { "" } else { " all time" }), false),
-                tile("Saved by awak", usd(&saved["usd"]), format!("at API prices{since} · {} tokens", k(&saved["tokens"])), true),
+                tile(
+                    "Saved by awak",
+                    format!("{} · {}%", usd(&saved["usd"]), saved["percent"].as_f64().unwrap_or(0.0)),
+                    format!("{}% less than without awak, at API prices{since} · {} tokens", saved["percent"].as_f64().unwrap_or(0.0), k(&saved["tokens"])),
+                    true,
+                ),
                 tile("Checks without AI", saved["checks"].as_u64().unwrap_or(0).to_string(), "Claude turns not needed".into(), false),
             ]
             .spacing(10),
@@ -3757,7 +3814,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// Skills: drafts waiting to be saved, then every skill (all projects,
     /// then each project's), each with its text, Use and Delete.
     /// Knowledge's two tabs: what agents search, and their skills.
-    fn knowledge_tabs(&self) -> Element<'_, Msg> {
+    pub(super) fn knowledge_tabs(&self) -> Element<'_, Msg> {
         let tab = |t: String, on: bool, m: Msg| button(text(t).size(14)).padding([4, 12]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
         row![
@@ -3766,6 +3823,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             space().width(12),
             tab("Search".into(), self.page == Page::Knowledge, Msg::ShowKnowledge),
             tab(skills, self.page == Page::Skills, Msg::ShowSkills),
+            tab(
+                if self.pb.drafts.is_empty() && self.pb.suggestions.is_empty() { "Playbooks".to_string() } else { format!("Playbooks · {}", self.pb.drafts.len() + self.pb.suggestions.len()) },
+                self.page == Page::Playbooks,
+                Msg::Pb(super::playbook_view::PbMsg::Show)
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -3982,7 +4044,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     }
 
     fn toasts_view(&self) -> Element<'_, Msg> {
-        let mut col = column![].spacing(8).width(340);
+        let mut col = column![].spacing(8).width(TOASTS_W);
         for (k, t) in self.toasts.iter().enumerate() {
             let head = row![
                 text(&t.title).font(BOLD).size(14).width(Length::Fill),
@@ -4027,6 +4089,17 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
         if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %H:%M").to_string() }
     });
     Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
+}
+
+/// The toasts' width (top right).
+const TOASTS_W: f32 = 340.0;
+
+/// A reply's text box: as tall as its lines (long ones wrapped, about 95
+/// characters to a line of the card), at least 3 and at most 12; then it
+/// scrolls.
+pub(super) fn reply_box_height(text: &str) -> f32 {
+    let lines: usize = text.split('\n').map(|l| l.chars().count().div_ceil(95).max(1)).sum();
+    lines.clamp(3, 12) as f32 * 14.0 * 1.3 + 14.0
 }
 
 fn ops_expand(p: &str) -> String {

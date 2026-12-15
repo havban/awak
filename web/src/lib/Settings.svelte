@@ -361,6 +361,10 @@
         </label>
       </div>
       <p class="muted small">Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.</p>
+      <label class="field">Review model
+        <input bind:value={f.review_model} placeholder="same as new work, e.g. opus or sonnet" list="models" />
+      </label>
+      <p class="muted small">The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.</p>
     </section>
     {/if}
 
@@ -458,6 +462,7 @@
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
+        <label class="field">Back and forward remember (places; 0: no buttons) <input type="number" min="0" max="20" bind:value={f.nav_history} /></label>
       </div>
     </section>
     <section class="card">

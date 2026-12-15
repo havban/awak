@@ -23,7 +23,7 @@
       jobs: { id: string; title: string; limit: number; used: number; paused: string | null; column: string }[]
       paused: { id: string; name: string; text: string }[]
     }
-    saved: { since: string | null; checks: number; tokens: number; usd: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
+    saved: { since: string | null; checks: number; tokens: number; usd: number; percent?: number; kinds: { kind: string; label: string; checks: number; tokens: number; usd: number }[]; estimates: { kind: string; label: string; checks?: number; tokens: number; usd: number }[] }
   }
 
   let r = $state<Report | null>(null)
@@ -93,8 +93,8 @@
         </section>
         <section class="card total saved">
           <span class="muted small">Saved by awak</span>
-          <b class="big">{usd(r.saved.usd)}</b>
-          <span class="small">at API prices{since} · {kTokens(r.saved.tokens)} tokens</span>
+          <b class="big">{usd(r.saved.usd)} · {r.saved.percent ?? 0}%</b>
+          <span class="small">{r.saved.percent ?? 0}% less than without awak, at API prices{since} · {kTokens(r.saved.tokens)} tokens</span>
         </section>
         <section class="card total">
           <span class="muted small">Checks without AI</span>

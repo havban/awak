@@ -281,6 +281,8 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
                 cwd: chat_dir(app)?,
                 kind: Some(crate::app::Kind::Chat),
                 account: Some(review_account(app, reply_to.as_deref())),
+                // Reviews' own model when one is set (else new work's).
+                model: Some(app.settings().review_model.trim().to_string()).filter(|m| !m.is_empty()),
                 ..Default::default()
             })
             .await?;
@@ -1528,8 +1530,12 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), String::new()).unwrap());
+        let mut st = app.settings();
+        st.review_model = "review-model-test".into();
+        app.save_settings(st);
         let thread = "https://team.slack.com/archives/C1/p2";
         let w = open(&app, "https://github.com/a/b/pull/7", Some(thread.into())).await.unwrap();
+        assert_eq!(w.model.as_deref(), Some("review-model-test"), "reviews' own model");
         let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert!(sent[0].contains("Before reviewing https://github.com/a/b/pull/7: post one short line to https://team.slack.com/archives/C1/p2"), "{sent:?}");
