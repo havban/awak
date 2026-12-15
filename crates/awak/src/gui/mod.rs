@@ -3536,6 +3536,8 @@ impl Gui {
         if item && !self.app.settings().items_in_browser && self.page == Page::Workspace {
             return self.update(Msg::ItemShow(url));
         }
+        // A file's path (rich.rs link_paths): opened in its app.
+        let url = if url.starts_with("~/") { crate::ops::expand(&url) } else { url };
         let _ = open::that_detached(url);
         Task::none()
     }

@@ -29,6 +29,8 @@ pub enum Sty {
     CellLink(u16),
     /// A table's lines between columns and under its head.
     CellRule,
+    /// A file's path in code, opened with a click (its URL: the path).
+    CodeLink(u16),
 }
 
 /// Spans per line: byte ranges within the line.
@@ -58,7 +60,7 @@ impl Rich {
         let spans = self.spans.0.get(p.line)?;
         spans.iter().find_map(|(r, s)| match s {
             // A click right after the last letter still counts.
-            Sty::Link(u) | Sty::CellLink(u) if r.start <= p.column && p.column <= r.end => self.urls.get(*u as usize).cloned(),
+            Sty::Link(u) | Sty::CellLink(u) | Sty::CodeLink(u) if r.start <= p.column && p.column <= r.end => self.urls.get(*u as usize).cloned(),
             _ => None,
         })
     }
@@ -119,7 +121,7 @@ pub fn format(s: &Sty, _: &Theme) -> highlighter::Format<Font> {
         Sty::Quote => (Some(MUTED), None),
         Sty::Cell => (None, Some(MONO)),
         Sty::CellBold => (None, Some(Font { weight: iced::font::Weight::Bold, ..MONO })),
-        Sty::CellLink(_) => (Some(BLUE), Some(MONO)),
+        Sty::CellLink(_) | Sty::CodeLink(_) => (Some(BLUE), Some(MONO)),
         Sty::CellRule => (Some(MUTED), Some(MONO)),
     };
     highlighter::Format { color, font }
@@ -339,10 +341,62 @@ pub fn render_with(md: &str, site: Option<&str>) -> (String, Spans, Vec<String>)
     }
     let (text, mut spans) = out.finish();
     autolink(&text, &mut spans, &mut urls);
+    link_paths(&text, &mut spans, &mut urls, |p| std::path::Path::new(&crate::ops::expand(p)).exists());
     if let Some(site) = site {
         link_tickets(&text, &mut spans, &mut urls, site);
     }
     (text, spans, urls)
+}
+
+/// Paths of files that exist ("/Users/me/report.pdf", "~/notes.md", in code
+/// or not) become links that open the file; not inside another link.
+fn link_paths(text: &str, spans: &mut Spans, urls: &mut Vec<String>, exists: impl Fn(&str) -> bool) {
+    for (line, s) in text.split('\n').zip(spans.iter_mut()) {
+        let mut from = 0;
+        while let Some(i) = line[from..].find(['/', '~']).map(|i| i + from) {
+            let rest = &line[i..];
+            // A path starts a word: at the line's start, after a space,
+            // a quote or a bracket.
+            let starts = line[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "\"'`([{<:".contains(c));
+            let shape = rest.starts_with('/') || rest.starts_with("~/");
+            let mut end = i + rest.find(|c: char| c.is_whitespace() || "\"'`<>()[]{},;|".contains(c)).unwrap_or(rest.len());
+            while end > i && line[..end].ends_with(['.', ':', '!', '?']) {
+                end -= 1;
+            }
+            let path = &line[i..end];
+            let parts = path.trim_start_matches('~').split('/').filter(|p| !p.is_empty()).count();
+            if !(starts && shape && parts >= 2) || path.contains("://") {
+                from = i + 1;
+                continue;
+            }
+            let taken = s.iter().any(|(r, st)| matches!(st, Sty::Link(_) | Sty::CellLink(_) | Sty::CodeLink(_)) && r.start < end && i < r.end);
+            if taken || !exists(path) {
+                from = end.max(i + 1);
+                continue;
+            }
+            urls.push(path.to_string());
+            let u = (urls.len() - 1) as u16;
+            let code = s.iter().any(|(r, st)| matches!(st, Sty::Code | Sty::Cell | Sty::CellBold) && r.start < end && i < r.end);
+            // The link takes those letters (split a span around it).
+            let mut kept = vec![];
+            for (x, st) in s.drain(..) {
+                if x.end <= i || x.start >= end {
+                    kept.push((x, st));
+                    continue;
+                }
+                if x.start < i {
+                    kept.push((x.start..i, st));
+                }
+                if x.end > end {
+                    kept.push((end..x.end, st));
+                }
+            }
+            kept.push((i..end, if code { Sty::CodeLink(u) } else { Sty::Link(u) }));
+            kept.sort_by_key(|(x, _)| x.start);
+            *s = kept;
+            from = end;
+        }
+    }
 }
 
 /// Bare ticket keys become links to their page on the Jira site, but not
@@ -396,7 +450,7 @@ pub fn pieces(md: &str, site: Option<&str>) -> Vec<(String, Option<Sty>, Option<
                 out.push((line[at..r.start].to_string(), None, None));
             }
             let link = match st {
-                Sty::Link(u) | Sty::CellLink(u) => urls.get(u as usize).cloned(),
+                Sty::Link(u) | Sty::CellLink(u) | Sty::CodeLink(u) => urls.get(u as usize).cloned(),
                 _ => None,
             };
             out.push((line[r.clone()].to_string(), Some(st), link));
@@ -901,6 +955,24 @@ mod tests {
         assert!(!text.contains("\"summary\"") && text.contains("Worktree sessions"), "{text}");
         let code = "```json\n{\"a\": 1}\n```";
         assert_eq!(findings(code), code, "other JSON stays as it is");
+    }
+
+    /// A file's path that exists opens with a click, in code or not; a path
+    /// that does not exist, or part of a URL, is left as it is.
+    #[test]
+    fn file_paths_are_links() {
+        let md = "Exported to:\n\n`/Users/me/projects/design.pdf`\n\nAlso ~/notes/todo.md. Not /nope/gone.txt or https://x.io/a/b, nor a/b/c.";
+        let (text, mut spans, mut urls) = render(md);
+        // render() checked the real disk; check again with a fake one.
+        for s in spans.iter_mut() {
+            s.retain(|(_, st)| !matches!(st, Sty::CodeLink(_)) );
+        }
+        urls.retain(|u| u.starts_with("http"));
+        let exists = |p: &str| p == "/Users/me/projects/design.pdf" || p == "~/notes/todo.md";
+        link_paths(&text, &mut spans, &mut urls, exists);
+        assert!(urls.contains(&"/Users/me/projects/design.pdf".to_string()) && urls.contains(&"~/notes/todo.md".to_string()), "{urls:?}");
+        assert!(!urls.iter().any(|u| u.contains("nope") || u == "a/b/c"));
+        assert_eq!(styled(&text, &spans, Sty::CodeLink(urls.iter().position(|u| u.ends_with("design.pdf")).unwrap() as u16)), ["/Users/me/projects/design.pdf"]);
     }
 
     #[test]
