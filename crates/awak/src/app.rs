@@ -434,6 +434,9 @@ pub struct Settings {
     /// Account review chats start on (an id or "auto"); empty: the one for
     /// new workspaces. Pin it to the account where Slack or Teams is signed in.
     pub review_account: String,
+    /// The model review chats use (e.g. "opus", "sonnet"); empty: the one
+    /// for new work (Model), else Claude Code's default for the account.
+    pub review_model: String,
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
@@ -589,6 +592,7 @@ impl Default for Settings {
             review_log_time: "17:30".into(),
             review_log_labels: "awak-work-log".into(),
             review_account: String::new(),
+            review_model: String::new(),
             chrome_in_chats: false,
             background_browser: false,
             review_thread_minutes: 30,

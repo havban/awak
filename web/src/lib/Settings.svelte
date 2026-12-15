@@ -343,6 +343,10 @@
         </label>
       </div>
       <p class="muted small">Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.</p>
+      <label class="field">Review model
+        <input bind:value={f.review_model} placeholder="same as new work, e.g. opus or sonnet" list="models" />
+      </label>
+      <p class="muted small">The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.</p>
     </section>
     {/if}
 

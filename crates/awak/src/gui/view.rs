@@ -3135,6 +3135,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .spacing(12),
         )
         .push(muted("Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.").size(12))
+        .push(
+            column![
+                muted("Review model").size(13),
+                text_input("same as new work, e.g. opus or sonnet", &s.review_model).on_input(|v| Msg::SetField(SettingsField::ReviewModel(v))).size(14).style(input_style),
+                muted("The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.").size(12),
+            ]
+            .spacing(4),
+        )
         .into()
     }
 

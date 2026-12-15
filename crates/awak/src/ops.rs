@@ -1483,7 +1483,7 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("unknown permission mode {m}");
         }
     }
-    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
         *f = f.trim().to_string();
     }
     // The Jira site: its address without a trailing slash, http(s) only.
