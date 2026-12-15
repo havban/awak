@@ -233,6 +233,7 @@ impl Gui {
             Page::Plugin => "plugin",
             Page::Replies => "replies",
             Page::Skills => "skills",
+            Page::Playbooks => "playbooks",
         };
         let ws = self.selected.as_ref().and_then(|id| self.app.get(id));
         let running: Vec<Value> = ws

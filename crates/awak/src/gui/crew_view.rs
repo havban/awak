@@ -9,12 +9,17 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Task};
 
 use super::view::{
-    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, RED, btn, editor_style, input_style, muted,
+    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, editor_style, input_style, muted,
     panel, small,
 };
-use super::{CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
+use super::{Choice, CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
 use crate::app::{Status, shorten};
 use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
+
+/// small() with a label made on the spot.
+fn small_owned<'a>(label: String, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+    button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
+}
 
 /// The crew member's portrait (see avatar.rs), round.
 pub fn avatar<'a>(name: &str, gender: Gender, look: u32, size: f32) -> Element<'a, Msg> {
@@ -107,14 +112,17 @@ impl Gui {
         }
         let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();
         let n = |col| jobs.iter().filter(|j| j.column == col).count();
-        let waiting_perm = jobs
+        // One of theirs waits for you: a question, or a permission.
+        let waiting: Vec<&crate::app::Workspace> = jobs
             .iter()
             .filter(|j| j.column == Col::Doing)
             .filter_map(|j| j.worker.as_ref())
             .chain(std::iter::once(&c.desk))
-            .any(|w| self.workspaces.iter().any(|x| &x.id == w && x.status == Status::Waiting));
-        if waiting_perm {
-            return ("needs your permission".into(), ORANGE);
+            .filter_map(|w| self.workspaces.iter().find(|x| &x.id == w && x.status == Status::Waiting))
+            .collect();
+        if !waiting.is_empty() {
+            let question = waiting.iter().any(|w| w.pending.first().is_some_and(|p| p["tool_name"] == "AskUserQuestion"));
+            return (if question { "has a question" } else { "needs your permission" }.into(), ORANGE);
         }
         // Their chat could not go on (the usage limit, an error).
         if let Some(p) = self.workspaces.iter().find(|x| x.id == c.desk).filter(|x| !matches!(x.status, Status::Working | Status::Waiting)).and_then(|x| x.problem.clone())
@@ -358,6 +366,79 @@ impl Gui {
                 self.refresh_sugg(super::SuggFor::JobPrompt);
             }
             Msg::JobPin(on) => self.job_pin = on,
+            Msg::JobWorktree(on) => self.job_worktree = Some(on),
+            Msg::CrewWorktree(choice) => {
+                let on = match choice.0.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                };
+                if let Some(c) = self.crew().cloned()
+                    && let Err(e) = crew::set_worktree(&self.app, &c.id, on) {
+                        return Task::done(Msg::Toast(e.to_string()));
+                    }
+            }
+            Msg::RemoveTree(id, step) => {
+                let dirty = self.jobs.iter().find(|j| j.id == id).and_then(|j| j.tree.as_ref()).is_some_and(|t| t.dirty > 0);
+                // Asked first; over uncommitted changes, asked again.
+                if step == 1 || (step == 2 && dirty) {
+                    self.tree_confirm = Some((id, step));
+                    return Task::none();
+                }
+                self.tree_confirm = None;
+                let (app, force) = (self.app.clone(), step >= 3);
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crew::remove_tree(&app, &id, force).map(|_| ()).map_err(|e| e.to_string()))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Msg::TreeRemoved,
+                );
+            }
+            Msg::RemoveTreeCancel => self.tree_confirm = None,
+            Msg::TreeRemoved(r) => {
+                return Task::done(Msg::Toast(match r {
+                    Ok(()) => "Worktree removed".into(),
+                    Err(e) => format!("Worktree not removed: {e}"),
+                }));
+            }
+            Msg::JobBudget(v) => self.job_budget = v,
+            Msg::CrewBudgetEdit => {
+                let c = self.crew().cloned();
+                self.crew_budget = match (&self.crew_budget, c) {
+                    (None, Some(c)) => Some((crate::budget::input(c.job_budget), crate::budget::input(c.day_budget))),
+                    _ => None,
+                };
+            }
+            Msg::CrewBudgetJob(v) => {
+                if let Some(b) = &mut self.crew_budget {
+                    b.0 = v;
+                }
+            }
+            Msg::CrewBudgetDay(v) => {
+                if let Some(b) = &mut self.crew_budget {
+                    b.1 = v;
+                }
+            }
+            Msg::CrewBudgetCancel => self.crew_budget = None,
+            Msg::CrewBudgetSave => {
+                let (Some(id), Some((job, day))) = (self.crew_sel.clone(), self.crew_budget.clone()) else { return Task::none() };
+                let rate = crate::budget::rate(&self.app);
+                let parsed = crate::budget::parse(&job, rate).and_then(|j| Ok((j, crate::budget::parse(&day, rate)?)));
+                match parsed.map_err(anyhow::Error::msg).and_then(|(j, d)| crew::set_budgets(&self.app, &id, j, d)) {
+                    Ok(c) => {
+                        self.crew_budget = None;
+                        self.crews = self.app.crews.lock().unwrap().clone();
+                        let said = match (c.job_budget, c.day_budget) {
+                            (None, None) => format!("{} has no budget now", c.name),
+                            (j, d) => format!("{}'s budget: {}", c.name, [j.map(|j| format!("{} per job", crate::budget::usd(j))), d.map(|d| format!("{} a day", crate::budget::usd(d)))].into_iter().flatten().collect::<Vec<_>>().join(", ")),
+                        };
+                        return Task::done(Msg::Toast(said));
+                    }
+                    Err(e) => return Task::done(Msg::Toast(e.to_string())),
+                }
+            }
             Msg::JobJira(on) => self.job_jira = on,
             Msg::JobJiraProject(p) => self.job_jira_project = p.trim().to_uppercase(),
             Msg::JobJiraDefault => {
@@ -382,11 +463,17 @@ impl Gui {
                 if self.job_jira && self.job_jira_project.trim().is_empty() {
                     return Task::done(Msg::Toast("Name the Jira project for the job's ticket (its key, e.g. PROJ)".into()));
                 }
-                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone(), Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() })) {
+                let budget = match crate::budget::parse(&self.job_budget, crate::budget::rate(&self.app)) {
+                    Ok(b) => b,
+                    Err(e) => return Task::done(Msg::Toast(e)),
+                };
+                match crew::add_job_with(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), crew::JobExtra { account: self.job_account.clone(), jira: Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), budget, worktree: self.job_worktree, ..Default::default() }) {
                     Ok(j) => {
+                        self.job_budget.clear();
                         if self.job_pin {
                             let _ = crew::set_pinned(&self.app, &j.id, true);
                         }
+                        self.job_worktree = None;
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
                         self.job_dialog = false;
@@ -604,9 +691,30 @@ Include the results of finished jobs. Use `awak job list` for your board."
             ));
         }
         if c.active() && !self.confirm_fire {
+            // A worktree per job: theirs, or the setting.
+            let on = self.app.settings().job_worktrees;
+            let choices = vec![
+                Choice(String::new(), format!("Worktrees: Settings ({})", if on { "on" } else { "off" })),
+                Choice("on".into(), "A worktree per job".into()),
+                Choice("off".into(), "Jobs in the folder itself".into()),
+            ];
+            let current = match c.worktree {
+                None => "",
+                Some(true) => "on",
+                Some(false) => "off",
+            };
+            let sel = choices.iter().find(|x| x.0 == current).cloned();
+            header = header.push(iced::widget::tooltip(
+                pick_list(choices, sel, Msg::CrewWorktree).text_size(13).padding([4, 8]),
+                container(text(format!("In a git repository, each of {}'s jobs runs on its own branch in its own git worktree, so jobs at once never step on each other.", c.name)).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Bottom,
+            ));
+        }
+        if c.active() && !self.confirm_fire {
             header = header
                 .push(small("Character…", "ghost", Msg::CharEdit(self.char_edit.is_none())))
                 .push(small("Folder…", "ghost", Msg::CrewFolderEdit))
+                .push(small("Budget…", "ghost", Msg::CrewBudgetEdit))
                 .push(small("Let go…", "ghost", Msg::AskFire));
         }
         let mut top = column![header].spacing(10);
@@ -624,6 +732,45 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 ]
                 .spacing(4),
             );
+        }
+        if let Some((job, day)) = &self.crew_budget {
+            let rate = crate::budget::rate(&self.app);
+            let said = |t: &str| match crate::budget::parse(t, rate) {
+                Ok(Some(b)) => crate::budget::show(b, rate),
+                Ok(None) => "none".into(),
+                Err(_) => "say $5, or 2M tokens".into(),
+            };
+            top = top.push(
+                column![
+                    row![
+                        muted("Per job").size(13),
+                        text_input("none", job).on_input(Msg::CrewBudgetJob).on_submit(Msg::CrewBudgetSave).size(14).width(110).style(input_style),
+                        muted(said(job)).size(12),
+                        space().width(12),
+                        muted("Per day").size(13),
+                        text_input("none", day).on_input(Msg::CrewBudgetDay).on_submit(Msg::CrewBudgetSave).size(14).width(110).style(input_style),
+                        muted(said(day)).size(12),
+                        space().width(Length::Fill),
+                        small("Save", "primary", Msg::CrewBudgetSave),
+                        small("Cancel", "ghost", Msg::CrewBudgetCancel),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    muted(format!("At API prices ($5) or in tokens (2M). Per job: for each of {}'s jobs without a budget of its own. Per day: all of their work today (their chat and jobs). Reached, the work pauses instead of going over.", c.name)).size(12),
+                ]
+                .spacing(4),
+            );
+        } else if c.job_budget.is_some() || c.day_budget.is_some() {
+            let today = crate::usage_db::today();
+            let mut parts = vec![];
+            if let Some(j) = c.job_budget {
+                parts.push(format!("{} per job", crate::budget::usd(j)));
+            }
+            if let Some(d) = crate::budget::crew_day_limit(&self.app, c, &today) {
+                let used = crate::budget::day_used(&self.app, &today).1.get(&c.id).copied().unwrap_or(0.0);
+                parts.push(format!("{} of {} today", crate::budget::usd(used), crate::budget::usd(d)));
+            }
+            top = top.push(muted(format!("Budget: {}", parts.join(" · "))).size(12.5));
         }
         if let Some(e) = &self.char_edit {
             top = top.push(self.char_edit_view(c, e));
@@ -831,6 +978,9 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if j.failed {
             c = c.push(text("did not finish").size(12).color(RED));
         }
+        if let Some(t) = &j.tree {
+            c = c.push(self.tree_line(j, t, editable));
+        }
         match j.column {
             Col::Backlog | Col::Doing => {
                 if j.prompt != j.title {
@@ -858,7 +1008,28 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
             c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(11.5));
         }
-        for n in &j.notes {
+        if let Some(limit) = crate::budget::job_budget(&self.app, j) {
+            let used = crate::budget::job_used(&self.app, &j.id);
+            // A finished job that used nothing of it: nothing to say.
+            if j.column != Col::Done || used > 0.0 {
+                c = c.push(text(format!("Budget: {} of {}", crate::budget::usd(used), crate::budget::usd(limit))).size(11.5).color(if used >= limit { ORANGE } else { MUTED }));
+            }
+        }
+        // Paused at a budget: what it reached, and the way on.
+        let paused = j.paused.clone().or_else(|| j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).and_then(|w| w.budget_pause.clone()).filter(|p| p.cut));
+        if let Some(p) = paused.filter(|_| editable && j.column != Col::Done) {
+            let step = p.step();
+            c = c.push(text(p.text()).size(12.5).font(BOLD).color(ORANGE));
+            c = c.push(
+                row![
+                    small_owned(format!("Raise by {}", crate::budget::usd(step)), "primary", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Raise(step))),
+                    small("Continue once", "", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Once)),
+                    small("Stop", "ghost", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Stop)),
+                ]
+                .spacing(4),
+            );
+        }
+        for n in j.notes.iter().filter(|n| !n.starts_with("Paused: ")) {
             c = c.push(muted(n).size(11.5));
         }
         if !j.feedback.is_empty() {
@@ -926,6 +1097,60 @@ Include the results of finished jobs. Use `awak job list` for your board."
         }
     }
 
+    /// A job's branch, its worktree's state (uncommitted, ahead, not pushed),
+    /// and, when it was kept after the job ended, why, with a way to remove it.
+    fn tree_line<'a>(&'a self, j: &'a Job, t: &'a crate::worktree::Tree, editable: bool) -> Element<'a, Msg> {
+        // The branch on a line of its own (a long name is cut), its state under it.
+        let mut line = row![].spacing(8).align_y(Alignment::Center);
+        if t.removed {
+            line = line.push(muted("worktree removed").size(11.5));
+        } else {
+            if t.dirty > 0 {
+                line = line.push(text(format!("● {} changed", t.dirty)).size(11.5).color(ORANGE));
+            }
+            if t.ahead > 0 {
+                line = line.push(muted(format!("↑{} ahead", t.ahead)).size(11.5));
+            }
+            if t.unpushed > 0 {
+                line = line.push(muted("not pushed").size(11.5));
+            }
+        }
+        let branch = container(text(format!("⎇ {}", t.branch)).font(MONO).size(11.5).color(PURPLE).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true);
+        let line = column![branch, line].spacing(3);
+        let finished = matches!(j.column, Col::Done | Col::Review);
+        if t.removed || !finished {
+            return line.into();
+        }
+        let mut col = column![line].spacing(6);
+        if let Some(k) = &t.kept {
+            col = col.push(
+                container(column![text(format!("Worktree kept: {k}")).size(12).color(ORANGE), muted(self.short_path(&t.path)).size(11.5)].spacing(2))
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(panel(PANEL, ORANGE)),
+            );
+        }
+        if !editable {
+            return col.into();
+        }
+        col = col.push(match self.tree_confirm.as_ref().filter(|(id, _)| id == &j.id).map(|x| x.1) {
+            None => Element::from(row![small("Remove worktree…", "ghost", Msg::RemoveTree(j.id.clone(), 1))]),
+            Some(1) => column![
+                text(format!("Remove its worktree? The branch {} stays{}.", t.branch, if t.unpushed > 0 { ", with its unpushed commits" } else { "" })).size(12),
+                row![small("Remove", "primary", Msg::RemoveTree(j.id.clone(), 2)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
+            ]
+            .spacing(4)
+            .into(),
+            Some(_) => column![
+                text(if t.dirty == 1 { "It has 1 uncommitted change: removing the worktree discards it for good.".to_string() } else { format!("It has {} uncommitted changes: removing the worktree discards them for good.", t.dirty) }).size(12).color(RED),
+                row![small("Discard and remove", "danger", Msg::RemoveTree(j.id.clone(), 3)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
+            ]
+            .spacing(4)
+            .into(),
+        });
+        col.into()
+    }
+
     /// Which account the next job runs on: the crew member's, or another.
     /// The new job's options: its account (with more than one) and
     /// whether it starts pinned to the sidebar.
@@ -947,7 +1172,23 @@ Include the results of finished jobs. Use `awak job list` for your board."
         } else {
             jira.into()
         };
-        let pin = row![pin, space().width(12), jira].align_y(Alignment::Center);
+        let own = self.job_worktree.unwrap_or_else(|| c.worktree.unwrap_or_else(|| self.app.settings().job_worktrees));
+        let tree = iced::widget::tooltip(
+            iced::widget::checkbox(own).label("⎇ Own worktree").on_toggle(Msg::JobWorktree).text_size(13),
+            container(text("Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Bottom,
+        );
+        // Its budget: dollars or tokens; empty, the crew member's per job.
+        let hint = match c.job_budget {
+            Some(b) => format!("{} (per job)", crate::budget::usd(b)),
+            None => "$ or tokens".into(),
+        };
+        let budget = iced::widget::tooltip(
+            row![muted("Budget").size(12.5), text_input(&hint, &self.job_budget).on_input(Msg::JobBudget).size(13).padding([3, 6]).width(120)].spacing(6).align_y(Alignment::Center),
+            container(text("At API prices: $5, or tokens: 2M, 500k. Reached, the job pauses instead of going over.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Top,
+        );
+        let pin = row![pin, space().width(12), jira, space().width(12), budget, space().width(12), tree].align_y(Alignment::Center).wrap().vertical_spacing(6);
         if self.app.accounts().len() < 2 {
             return pin.into();
         }
@@ -1282,7 +1523,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .spacing(10),
         )
         .padding([12, 14]);
-        column![head, self.columns(jobs, true, true)].into()
+        // Repetitive work awak noticed: learn it here too.
+        let mut col = column![head];
+        if !self.pb.suggestions.is_empty() {
+            col = col.push(container(self.suggestion_cards()).padding([0, 14]));
+        }
+        col.push(self.columns(jobs, true, true)).into()
     }
 
     // ---------- sidebar ----------

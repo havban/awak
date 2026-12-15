@@ -75,6 +75,13 @@ app through its control socket.
     sub-agents; their page shows Working now (job, current action, latest
     bit of the session). Open any sub-agent to talk to it directly.
   - **Team board**: every crew member's jobs on one board, filterable.
+  - **A worktree per job**: each job in a git repository gets its own branch
+    (`awak/<job>-<title>`) and git worktree, so agents working in parallel
+    never step on each other or on your checkout. The card shows the branch
+    and what is uncommitted or unpushed; clean, merged or pushed worktrees
+    go when the job is done, ones with unsaved work stay until you remove
+    them. On by default (Settings → Crew), per crew member and per job. See
+    [docs/job-worktrees.md](docs/job-worktrees.md).
   - **Letting go**: unfinished jobs are handed over to another crew member or
     stopped; the crew member is archived with their past jobs, chats and
     memory, read-only.
@@ -101,6 +108,32 @@ app through its control socket.
   and compares the total with bare Claude CLI sessions; the search tool,
   compaction and the cheaper job model are shown as estimates of their own. How it is counted:
   [docs/usage-and-tokens.md](docs/usage-and-tokens.md).
+- **Budgets and forecasts**: a budget per job, per crew member (per job and
+  per day) and for all of awak's day, in dollars at API prices or in tokens.
+  Reached, work pauses instead of going over, with Raise by, Continue once and
+  Stop. Each plan window gets a forecast at the current pace ("at this pace
+  your week runs out Thu 14:00"), in the sidebar when it runs out before it
+  resets, in Settings → Accounts, on the Usage page and in `awak usage`.
+- **Playbooks** (Knowledge → Playbooks): saved multi-step workflows such
+  as release, upgrade dependencies or add a feature flag (those three come
+  with awak), run on one repository or on many at once. Each repository
+  becomes a crew job; its steps go to the job's chat one at a time. A step
+  can be a command awak runs itself (no tokens when it works), wait for
+  your OK, or use another model. A run shows each repository × step and
+  its cost; a pilot runs a few repositories first and waits for you before
+  the rest. Playbooks are folders of plain files (`playbook.md`, scripts, a
+  skill), so they can be edited and shared (`awak playbook export` /
+  `import`).
+  - **Learning from repetitive work**: when the same objective comes back in
+    several repositories ("upgrade the HTTP client to 1.x" for the third
+    time), awak says so on the Team board and the Playbooks tab, with what
+    it cost each time and how many similar repositories are left. **Learn
+    it** (one agent turn, its price shown first) reads what the finished
+    runs did, from awak's own records, and drafts a playbook, scripts for
+    the mechanical part and a skill. You review and save it; the run dialog
+    then offers the repositories left on the crew worker model, and the run
+    shows the cost per repository against the cost by hand. See
+    [docs/playbooks.md](docs/playbooks.md).
 - **Search tool** (Knowledge): agents search their folder, crew memory and
   your knowledge folders through a local index instead of reading whole
   files.
@@ -229,7 +262,12 @@ awak read api --screen             # terminal workspace screen
 awak notify "deploy finished"
 awak crew                          # the crew and their boards
 awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
+awak job add --no-worktree "title" "..."          # in the folder itself, not a worktree of its own
+awak job add "title" --budget '$5'                 # or 2M tokens: it pauses there
 awak job list --crew Rina
+awak playbook list                 # the playbooks (also show, export, import)
+awak playbook run upgrade-dependencies --repo ~/src/a --repo ~/src/b --param package=all
+awak playbook status <run>         # each repository's steps and cost (also runs, ok, continue, stop)
 awak interrupt api
 awak usage                         # tokens used (at API prices) and what awak saved
 awak map find hold                 # where a name is defined (the project map; also outline, uses, tree, brief, build, stats)
@@ -241,7 +279,8 @@ Inside a workspace, `awak send` marks the message as coming from that
 workspace (`[from api] …`), so one agent can hand work to another and wait
 for the answer. The CLI needs the app to be running, except `awak map`,
 which reads and updates the map file itself (`--folder` picks the
-repository; default: the current folder).
+repository; default: the current folder), and `awak playbook list`, `show`,
+`export` and `import`, which work on the playbook files.
 
 Agents also get awak's MCP server (`awak mcp`, added to every chat): `search`
 (keywords over the folder and knowledge folders), `find_symbol`, `outline`,
@@ -332,7 +371,7 @@ runs a round trip through the control socket with a real `claude` (haiku).
 Linux (`AWAK_DATA` overrides): `workspaces.json`, `schedules.json`,
 `logs/<id>.jsonl` transcripts, `ui.json`, `maps/<repository>-<hash>.db`
 (the project maps, one SQLite file per repository; safe to delete, they are
-built again), and the control socket `awak.sock` (mode 600).
+built again), `playbooks/<name>/` (playbooks), `playbook-runs.json`, and the control socket `awak.sock` (mode 600).
 
 ## Checking a download
 

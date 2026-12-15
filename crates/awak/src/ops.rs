@@ -158,7 +158,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -222,6 +222,16 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     if w.limit_paused && from != Some("awak") {
         app.update(&w.id, |x| x.limit_paused = false);
     }
+    // Paused at a budget: a message from an agent or awak waits with the
+    // pause; the user's own goes (and lets it go on once).
+    let after = if w.kind == Kind::Chat {
+        match crate::budget::gate(app, &w, text, from) {
+            Some(after) => after,
+            None => return Ok(app.get(&w.id).unwrap_or(w)),
+        }
+    } else {
+        vec![]
+    };
     // Its account went past its cap while it was idle: it moves to the one
     // with the most room before it works again (the move then takes this
     // message along).
@@ -291,6 +301,10 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     // itself (no AI), before Claude answers.
     if from.is_none() && w.crew.is_none() && w.name == crate::review::INBOX_CHAT {
         app.record(&w.id, json!({"type": "awak_concierge", "text": crate::concierge::ack(text)}));
+    }
+    // What waited at the budget goes after the user's message.
+    for (t, f) in after {
+        Box::pin(deliver(app, &w.id, &t, f.as_deref())).await?;
     }
     Ok(w)
 }
@@ -409,7 +423,9 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         bail!("{} is already switching account", w.name);
     }
     let same_agent = app.agent_of(Some(&to)) == app.agent(&w);
-    if same_agent && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
+    // An account at its limit cannot compact (Claude refuses): it moves as it is.
+    let can_compact = !app.is_limited(&from) && app.used(&from).0 < 0.97 && app.used(&from).1 < 0.99;
+    if same_agent && can_compact && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
         app.update(id, |x| x.moving_to = Some(to.clone()));
         if let Err(e) = chat::compact(app, &w, Some(to)) {
             app.update(id, |x| x.moving_to = None);
@@ -679,7 +695,21 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
     let w2 = w.clone();
-    tokio::task::spawn_blocking(move || term::start(&a, &w2)).await??;
+    if let Err(e) = tokio::task::spawn_blocking(move || term::start(&a, &w2)).await? {
+        // It could not start there: back to chat mode, and the work it was
+        // doing goes on, not left cut short.
+        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.")}));
+        app.update(id, |w| {
+            w.kind = Kind::Chat;
+            w.remote_control = false;
+            w.chat_view = false;
+            w.status = Status::Stopped;
+        });
+        if busy && let Some(w) = app.get(id) {
+            chat::send(app, &w, "Go on with the task where you stopped: you were interrupted to move to Remote Control, which could not start.", Some("awak"))?;
+        }
+        return Err(e);
+    }
     if busy {
         let a = app.clone();
         tokio::task::spawn_blocking(move || {
@@ -1400,6 +1430,7 @@ pub async fn idle_reaper(app: Shared) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app).await;
+        crate::budget::new_day(&app, chrono::Local::now()).await;
         app.end_stale_watches();
         back_online(&app).await;
         // The automatic backup, when due (Settings), off the timer's thread.
@@ -1439,7 +1470,7 @@ async fn resume_after_limit(app: &Shared) {
     let paused: Vec<Workspace> = app
         .list()
         .into_iter()
-        .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none())
+        .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none() && w.budget_pause.is_none())
         .filter(|w| w.limit_paused || w.activity.starts_with(LIMIT_WAIT) || (w.status == Status::Error && stopped_at_limit(w)))
         .collect();
     for w in paused {
@@ -1481,7 +1512,7 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("unknown permission mode {m}");
         }
     }
-    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model] {
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
         *f = f.trim().to_string();
     }
     // The Jira site: its address without a trailing slash, http(s) only.

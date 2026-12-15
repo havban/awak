@@ -4,6 +4,7 @@ mod clip;
 mod control;
 mod crew_view;
 mod log;
+mod playbook_view;
 mod plugin_view;
 mod item_view;
 mod pr_view;
@@ -125,6 +126,8 @@ pub enum Msg {
     ReconnectTeams,
     AutoReply(bool),
     ReplyEdit(String, String),
+    /// Typing in a waiting reply's text box (many lines).
+    ReplyDraft(String, text_editor::Action),
     ReplySend(String),
     /// A job request answered by the user instead (their text), no job.
     ReplyAlt(String, String),
@@ -182,8 +185,29 @@ pub enum Msg {
     JobDialog(bool),
     /// The new job's "Pin to sidebar" box.
     JobPin(bool),
+    /// The new job's budget, as typed ("$5", "2M").
+    JobBudget(String),
+    /// Raise, go on once or stop a chat (or a job) paused at its budget.
+    BudgetAct(String, crate::budget::Act),
+    JobBudgetAct(String, crate::budget::Act),
+    BudgetDone(Result<(), String>),
+    /// A crew member's budgets: open the form, per job, per day, save, cancel.
+    CrewBudgetEdit,
+    CrewBudgetJob(String),
+    CrewBudgetDay(String),
+    CrewBudgetSave,
+    CrewBudgetCancel,
     JobJira(bool),
     JobJiraProject(String),
+    /// The new job's "Own worktree" box.
+    JobWorktree(bool),
+    /// A crew member's jobs get a worktree each: "on", "off", "" (Settings).
+    CrewWorktree(Choice),
+    /// A finished job's "Remove worktree": step 1 asks, 2 confirms (and,
+    /// over uncommitted changes, asks again), 3 discards them.
+    RemoveTree(String, u8),
+    RemoveTreeCancel,
+    TreeRemoved(Result<(), String>),
     /// The project typed in the job form becomes the Settings default.
     JobJiraDefault,
     AddJob,
@@ -215,6 +239,8 @@ pub enum Msg {
     ShowSchedules,
     ShowKnowledge,
     ShowSkills,
+    /// Knowledge → Playbooks (playbook_view.rs).
+    Pb(playbook_view::PbMsg),
     /// Ask the open chat to draft a skill of what it did.
     MakeSkill,
     /// Save a draft: for all projects (true) or its chat's project.
@@ -500,6 +526,9 @@ pub enum Msg {
     /// A long file's diff shown whole.
     PrFull(String),
     Toast(String),
+    /// Back and forward between the places the window showed.
+    NavBack,
+    NavForward,
 }
 
 /// A side panel's width as dragged from `was`: at least 240, and the chat
@@ -517,6 +546,13 @@ impl Gui {
         let w = if pr { self.pr_w } else { self.panel_w };
         w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
     }
+}
+
+/// A place the window showed: a page, and on the chat page its chat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub page: Page,
+    pub chat: Option<String>,
 }
 
 /// A chat's side panel as it was left: which one was open, and its tabs.
@@ -553,6 +589,8 @@ pub enum Page {
     Replies,
     /// Claude Code skills, and drafts waiting to be saved.
     Skills,
+    /// Playbooks, their runs, drafts learned from repetitive work.
+    Playbooks,
 }
 
 /// A crew member's character change, asked in words (crew page).
@@ -753,6 +791,8 @@ pub enum SettingsField {
     ServeBind(String),
     BackupHours(String),
     WorkerModel(String),
+    NavHistory(u8),
+    ReviewModel(String),
     IdleStop(u32),
     CompactAt(u64),
     CompactOnSwitch(bool),
@@ -774,6 +814,11 @@ pub enum SettingsField {
     Rag(bool),
     ProjectBrief(bool),
     CrewLimit(u8),
+    JobWorktrees(bool),
+    /// awak's budget for a day, as typed.
+    DayBudget(String),
+    BudgetResume(bool),
+    ForecastWarn(String),
 }
 
 pub enum Update {
@@ -886,10 +931,21 @@ pub struct Gui {
     pub job_account: Option<String>,
     /// New jobs start pinned to the sidebar (the last choice).
     pub job_pin: bool,
+    /// The next job's budget, as typed (empty: the crew member's per job).
+    pub job_budget: String,
+    /// A crew member's budgets being edited: per job and per day, as typed.
+    pub crew_budget: Option<(String, String)>,
+    /// Settings → Speed and tokens: the day budget as typed, while edited
+    /// (None: as saved).
+    pub day_budget_text: Option<String>,
     /// The next job finds or creates its Jira ticket, in this project
     /// (from Settings until changed).
     pub job_jira: bool,
     pub job_jira_project: String,
+    /// The next job's own worktree, when chosen (None: the crew member's).
+    pub job_worktree: Option<bool>,
+    /// A job whose "Remove worktree" is being confirmed, and the step.
+    pub tree_confirm: Option<(String, u8)>,
     /// Unsent text per chat, swapped in when another chat is shown.
     drafts: HashMap<String, String>,
     draft_for: Option<String>,
@@ -924,6 +980,10 @@ pub struct Gui {
     /// Pull requests, issues and tickets open beside the chat (their
     /// links), and the one shown (None: Outputs).
     pub item_tabs: Vec<String>,
+    /// The places before (newest last) and after, for back and forward.
+    pub nav_back: Vec<Place>,
+    pub nav_fwd: Vec<Place>,
+    nav_depth: u32,
     /// The file picked in each pull request's list (by its key).
     pub pr_file: HashMap<String, String>,
     /// The other chats' side panels, as each was left.
@@ -948,6 +1008,8 @@ pub struct Gui {
     pub pr_full: std::collections::HashSet<String>,
     pub skill_open: Vec<String>,
     pub skill_delete: Option<std::path::PathBuf>,
+    /// Knowledge → Playbooks.
+    pub pb: playbook_view::PbState,
     /// Answers typed instead of a job request's job, by reply id.
     pub reply_alts: HashMap<String, String>,
     /// Everything agents posted in Slack and Teams (Replies → Posted).
@@ -962,6 +1024,8 @@ pub struct Gui {
     pub browser_step_at: Instant,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    /// The text boxes of replies waiting for approval: id → its editor.
+    pub reply_boxes: HashMap<String, text_editor::Content>,
     pub reply_target: HashMap<String, String>,
     /// Slack and Teams signed in in the background browser, as last tested
     /// (Test): name → (signed in, what was wrong, when).
@@ -1157,6 +1221,9 @@ impl Gui {
             win_w: 1280.0,
             agent_switch: None,
             item_tabs: vec![],
+            nav_back: vec![],
+            nav_fwd: vec![],
+            nav_depth: 0,
             pr_file: HashMap::new(),
             panels: HashMap::new(),
             item_tab: None,
@@ -1172,6 +1239,7 @@ impl Gui {
             pr_full: Default::default(),
             skill_open: vec![],
             skill_delete: None,
+            pb: playbook_view::PbState { drafts: crate::learn::drafts(&app), runs: crate::playbooks::runs(&app), ..Default::default() },
             reply_alts: HashMap::new(),
             reply_target: HashMap::new(),
             posts: crate::posts::load(&app),
@@ -1181,6 +1249,7 @@ impl Gui {
             browser_step: String::new(),
             browser_step_at: Instant::now(),
             reply_edits: HashMap::new(),
+            reply_boxes: HashMap::new(),
             connections: HashMap::new(),
             testing_connections: false,
             reply_crew: HashMap::new(),
@@ -1205,8 +1274,13 @@ impl Gui {
             frame: 0,
             done_range: DoneRange::All,
             job_pin: false,
+            job_budget: String::new(),
+            crew_budget: None,
+            day_budget_text: None,
             job_jira: app.settings().jira_for_jobs,
             job_jira_project: app.settings().jira_project,
+            job_worktree: None,
+            tree_confirm: None,
             pointer: iced::Point::ORIGIN,
             menu_at: iced::Point::ORIGIN,
             job_menu: None,
@@ -1216,6 +1290,7 @@ impl Gui {
         };
         g.browse(&last_cwd);
         g.load_snippets();
+        g.sync_reply_boxes();
         let task = match ui["selected"].as_str().filter(|id| g.workspaces.iter().any(|w| w.id == *id)) {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
@@ -1490,6 +1565,14 @@ impl Gui {
         Task::none()
     }
 
+    /// The Usage page's report, with the budgets and forecasts.
+    fn full_usage_report(&self) -> serde_json::Value {
+        let mut r = crate::savings::report_in(&self.app, self.usage_dates());
+        r["budgets"] = crate::budget::report(&self.app);
+        r["forecasts"] = crate::budget::forecasts(&self.app);
+        r
+    }
+
     fn on_bus(&mut self, out: Out) -> Task<Msg> {
         match out {
             Out::Plugins { list } => {
@@ -1561,10 +1644,18 @@ impl Gui {
             Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
-            Out::Replies { list } => self.replies = list,
+            Out::Replies { list } => {
+                self.replies = list;
+                self.sync_reply_boxes();
+            }
             Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
             Out::Skills { drafts } => self.skill_drafts = drafts,
+            Out::Playbooks { runs, drafts, suggestions } => {
+                self.pb.runs = runs;
+                self.pb.drafts = drafts;
+                self.pb.suggestions = suggestions;
+            }
             Out::BrowserStep { text } => {
                 self.browser_step = text;
                 self.browser_step_at = Instant::now();
@@ -1575,6 +1666,8 @@ impl Gui {
                 }
             }
             Out::Usage { usage } => self.usage = Some(usage),
+            // The window works them out itself, as it draws (budget.rs).
+            Out::Forecasts { .. } => {}
             Out::AccountUsage { account, usage } => {
                 self.usages.insert(account, usage);
             }
@@ -1714,6 +1807,19 @@ impl Gui {
         Task::none()
     }
 
+    /// A text box for each reply waiting for approval; one not being edited
+    /// follows its draft.
+    fn sync_reply_boxes(&mut self) {
+        use crate::replies::State as S;
+        let waiting: Vec<&crate::replies::Reply> = self.replies.iter().filter(|r| matches!(r.state, S::Pending | S::Failed) && !r.job.as_ref().is_some_and(|j| j.id.is_none())).collect();
+        self.reply_boxes.retain(|id, _| waiting.iter().any(|r| &r.id == id));
+        for r in waiting {
+            if !self.reply_edits.contains_key(&r.id) && self.reply_boxes.get(&r.id).is_none_or(|c| c.text().trim_end() != r.text) {
+                self.reply_boxes.insert(r.id.clone(), text_editor::Content::with_text(&r.text));
+            }
+        }
+    }
+
     fn field(&mut self, f: Field) -> &mut text_editor::Content {
         match f {
             Field::Composer => &mut self.composer,
@@ -1737,7 +1843,54 @@ impl Gui {
         }
     }
 
+    /// Every message goes through here: a change of place (page, chat)
+    /// is remembered for the back and forward buttons.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::NavBack => return self.nav(true),
+            Msg::NavForward => return self.nav(false),
+            _ => {}
+        }
+        self.nav_depth += 1;
+        let before = self.place();
+        let task = self.update_guarded(msg);
+        self.nav_depth -= 1;
+        // Only the outermost message (one inside another sees halfway states).
+        if self.nav_depth == 0 && self.place() != before {
+            let keep = self.app.settings().nav_history as usize;
+            self.nav_back.push(before);
+            let over = self.nav_back.len().saturating_sub(keep);
+            self.nav_back.drain(..over);
+            self.nav_fwd.clear();
+        }
+        task
+    }
+
+    /// Where the window is: its page and the chat shown.
+    fn place(&self) -> Place {
+        Place { page: self.page, chat: self.selected.clone().filter(|_| self.page == Page::Workspace) }
+    }
+
+    /// Back (or forward) to the place before: the other way remembers this one.
+    fn nav(&mut self, back: bool) -> Task<Msg> {
+        let Some(to) = (if back { self.nav_back.pop() } else { self.nav_fwd.pop() }) else { return Task::none() };
+        let here = self.place();
+        if back { self.nav_fwd.push(here) } else { self.nav_back.push(here) }
+        self.nav_depth += 1;
+        let task = match (to.page, to.chat) {
+            (Page::Workspace, Some(id)) if self.app.get(&id).is_some() => self.select(id),
+            (page, _) => {
+                self.menu = false;
+                self.page = page;
+                Task::none()
+            }
+        };
+        self.nav_depth -= 1;
+        task
+    }
+
+    /// Unsaved Settings keep the window there (it asks first).
+    fn update_guarded(&mut self, msg: Msg) -> Task<Msg> {
         let (page, selected) = (self.page, self.selected.clone());
         let mut task = self.update_inner(msg);
         // Left Settings with changes not saved: stay, and ask.
@@ -1842,6 +1995,7 @@ impl Gui {
             Msg::ShowSettings => {
                 self.menu = false;
                 self.settings = self.app.settings();
+                self.day_budget_text = None;
                 self.settings_base = self.settings.clone();
                 self.leaving = None;
                 self.settings_error = None;
@@ -1851,9 +2005,9 @@ impl Gui {
             Msg::ShowUsage => {
                 self.menu = false;
                 self.page = Page::Usage;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
-            Msg::UsageRefresh => self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates())),
+            Msg::UsageRefresh => self.usage_report = Some(self.full_usage_report()),
             Msg::UsagePreset(p) => {
                 self.usage_preset = p;
                 if p == "custom" && self.usage_from.is_empty() {
@@ -1861,18 +2015,19 @@ impl Gui {
                     self.usage_from = (today - chrono::Days::new(6)).to_string();
                     self.usage_to = today.to_string();
                 }
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::UsageFrom(v) => {
                 self.usage_from = v;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::UsageTo(v) => {
                 self.usage_to = v;
-                self.usage_report = Some(crate::savings::report_in(&self.app, self.usage_dates()));
+                self.usage_report = Some(self.full_usage_report());
             }
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
+            Msg::Pb(m) => return self.pb_update(m),
             Msg::ShowSkills => {
                 self.menu = false;
                 self.page = Page::Skills;
@@ -2126,11 +2281,14 @@ impl Gui {
                 let s = &mut self.settings;
                 match f {
                     SettingsField::CrewLimit(n) => s.crew_max_subagents = n.clamp(1, 10),
+                    SettingsField::JobWorktrees(on) => s.job_worktrees = on,
                     SettingsField::Account(a) => s.account = a,
                     SettingsField::ReviewAccount(a) => s.review_account = a,
                     SettingsField::ChromeInChats(on) => s.chrome_in_chats = on,
                     SettingsField::BackgroundBrowser(on) => s.background_browser = on,
                     SettingsField::WorkerModel(m) => s.crew_worker_model = m,
+                    SettingsField::NavHistory(n) => s.nav_history = n,
+                    SettingsField::ReviewModel(v) => s.review_model = v,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
@@ -2181,6 +2339,20 @@ impl Gui {
                     SettingsField::RemoteControl(on) => s.remote_control = on,
                     SettingsField::Rag(on) => s.rag = on,
                     SettingsField::ProjectBrief(on) => s.project_brief = on,
+                    SettingsField::DayBudget(v) => {
+                        if let Ok(b) = crate::budget::parse(&v, crate::budget::rate(&self.app)) {
+                            s.day_budget = b.unwrap_or(0.0);
+                        }
+                        self.day_budget_text = Some(v);
+                    }
+                    SettingsField::BudgetResume(on) => s.budget_resume_next_day = on,
+                    SettingsField::ForecastWarn(v) => {
+                        if let Ok(n) = v.trim().parse() {
+                            s.forecast_warn_hours = n;
+                        } else if v.trim().is_empty() {
+                            s.forecast_warn_hours = 0;
+                        }
+                    }
                 }
             }
             Msg::SaveSettings => {
@@ -2202,6 +2374,11 @@ impl Gui {
                     self.settings_error = Some(e.to_string());
                     return Task::none();
                 }
+                if let Some(Err(e)) = self.day_budget_text.as_deref().map(|t| crate::budget::parse(t, crate::budget::rate(&self.app))) {
+                    self.settings_error = Some(e);
+                    return Task::none();
+                }
+                self.day_budget_text = None;
                 self.settings_error = None;
                 // The web app from this window: started, moved or stopped.
                 let before = self.app.settings();
@@ -2242,6 +2419,7 @@ impl Gui {
                     return Task::batch([saved, self.leave_settings()]);
                 }
                 self.settings = self.settings_base.clone();
+                self.day_budget_text = None;
                 self.settings_error = None;
                 return self.leave_settings();
             }
@@ -3151,6 +3329,15 @@ impl Gui {
             Msg::ReplyEdit(id, t) => {
                 self.reply_edits.insert(id, t);
             }
+            Msg::ReplyDraft(id, a) => {
+                if let Some(c) = self.reply_boxes.get_mut(&id) {
+                    let edit = a.is_edit();
+                    c.perform(a);
+                    if edit {
+                        self.reply_edits.insert(id, c.text());
+                    }
+                }
+            }
             Msg::ReplyAlt(id, t) => {
                 self.reply_alts.insert(id, t);
             }
@@ -3329,6 +3516,16 @@ impl Gui {
                 None => self.field(f).perform(text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(t)))),
             },
             Msg::Pasted(_, None) => {}
+            Msg::BudgetAct(id, act) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::budget::act(&app, &id, act).await.map_err(|e| e.to_string()) }, Msg::BudgetDone);
+            }
+            Msg::JobBudgetAct(id, act) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::budget::act_job(&app, &id, act).await.map_err(|e| e.to_string()) }, Msg::BudgetDone);
+            }
+            Msg::BudgetDone(Ok(())) => {}
+            Msg::BudgetDone(Err(e)) => return Task::done(Msg::Toast(e)),
             m @ (Msg::ShowHire
             | Msg::HireName(_)
             | Msg::HireRandomName
@@ -3360,7 +3557,18 @@ impl Gui {
             | Msg::JobPrompt(_)
             | Msg::JobDialog(_)
             | Msg::JobPin(_)
+            | Msg::JobBudget(_)
+            | Msg::CrewBudgetEdit
+            | Msg::CrewBudgetJob(_)
+            | Msg::CrewBudgetDay(_)
+            | Msg::CrewBudgetSave
+            | Msg::CrewBudgetCancel
             | Msg::JobJira(_)
+            | Msg::JobWorktree(_)
+            | Msg::CrewWorktree(_)
+            | Msg::RemoveTree(..)
+            | Msg::RemoveTreeCancel
+            | Msg::TreeRemoved(_)
             | Msg::JobJiraProject(_)
             | Msg::JobJiraDefault
             | Msg::AddJob
@@ -3402,6 +3610,8 @@ impl Gui {
                 return self.restart_if_idle();
             }
             Msg::Toast(body) => return self.notify(None, "awak".into(), body, false),
+            // Handled before (update).
+            Msg::NavBack | Msg::NavForward => {}
             Msg::LinkOpen(url) => return self.open_link(url),
             Msg::ItemShow(url) => {
                 let Some(item) = crate::items::Item::parse(&url, &self.jira_sites()) else { return Task::none() };
@@ -3535,6 +3745,8 @@ impl Gui {
         if item && !self.app.settings().items_in_browser && self.page == Page::Workspace {
             return self.update(Msg::ItemShow(url));
         }
+        // A file's path (rich.rs link_paths): opened in its app.
+        let url = if url.starts_with("~/") { crate::ops::expand(&url) } else { url };
         let _ = open::that_detached(url);
         Task::none()
     }
@@ -3576,6 +3788,14 @@ impl Gui {
                 log.selecting.clear();
             }
             return Task::none();
+        }
+        // Cmd/Ctrl+[ and ]: back and forward.
+        if modifiers.command() {
+            match key.as_ref() {
+                keyboard::Key::Character("[") => return self.update(Msg::NavBack),
+                keyboard::Key::Character("]") => return self.update(Msg::NavForward),
+                _ => {}
+            }
         }
         if modifiers.alt() && !self.workspaces.is_empty() {
             let i = self.selected.as_ref().and_then(|s| self.workspaces.iter().position(|w| &w.id == s));
@@ -3704,7 +3924,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -4579,6 +4799,124 @@ mod tests {
     /// /tmp/awak-codex-snapshots): a Codex chat streaming its reply with an
     /// approval card, its account menu open (both agents' accounts), and
     /// Settings with Codex accounts.
+    /// Knowledge → Playbooks: the list (with repetitive work noticed, a
+    /// draft and a run), the editor, the run dialog, a run (repository ×
+    /// step), the draft review, and the suggestion on the Team board.
+    /// Written to $AWAK_SNAPSHOTS/playbook-snaps.
+    #[test]
+    fn playbook_snapshots() {
+        use crate::playbooks::{Lane, LaneState, Learned, Run, StepLog, StepState};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("playbook-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = crate::test_dir().join("awak-playbook-snapshot-data");
+        let app = sample_app(&dir);
+        let src = dir.join("home/dev/projects");
+        let mut s = app.settings();
+        s.crew_worker_model = "small".into();
+        app.save_settings(s);
+        // A learned playbook, with what is left to do.
+        let todo: Vec<String> = ["docs-site", "mobile-app", "infra"].iter().map(|r| src.join(r).display().to_string()).collect();
+        let mut text = String::from("---\nname: upgrade-http-client\ndescription: Upgrades the HTTP client to 1.x and fixes its callers.\nparam.version: The version | 1.7.0\nmodel: small\nlearned_from:\n  - /home/dev/projects/shop\n  - /home/dev/projects/shop-api\nlearned_usd: 2.05\nlearned_tokens: 52000\ntodo:\n");
+        for t in &todo {
+            text.push_str(&format!("  - {t}\n"));
+        }
+        text.push_str("---\nUpgrade the HTTP client in {repo_name}.\n\n## Bump it\n@run: sh {scripts}/bump.sh {version}\n\n## Fix the callers\nFix what the new interceptors API broke.\n\n## Test\nRun the tests.\n\n## Commit\n@gate\nCommit on deps/http-{version}.\n");
+        crate::playbooks::save(&app.data, &text, None).unwrap();
+        let p = crate::playbooks::load(&app.data, "upgrade-http-client").unwrap();
+        let step = |st: StepState, usd: f64| StepLog { state: st, usd, tokens: (usd * 20000.0) as u64, ..StepLog::default() };
+        let lane = |r: &str, state: LaneState, steps: Vec<StepLog>, at: usize| Lane { repo: src.join(r).display().to_string(), state, step: at, steps, ..Lane::default() };
+        app.playbook_runs.lock().unwrap().push(Run {
+            id: "a1b2c3d4".into(),
+            params: [("version".to_string(), "1.7.0".to_string())].into(),
+            crew: None,
+            model: Some("small".into()),
+            account: None,
+            concurrency: 2,
+            pilot: 0,
+            pilot_ok: false,
+            pilot_told: false,
+            stopped: false,
+            lanes: vec![
+                lane("shop", LaneState::Done, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.31), step(StepState::Done, 0.12), step(StepState::Done, 0.05)], 4),
+                lane("shop-api", LaneState::Gate, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.42), step(StepState::Done, 0.09), step(StepState::Pending, 0.0)], 3),
+                lane("docs-site", LaneState::Running, vec![step(StepState::Scripted, 0.0), step(StepState::Running, 0.0), step(StepState::Pending, 0.0), step(StepState::Pending, 0.0)], 1),
+                lane("infra", LaneState::Queued, vec![StepLog::default(); 4], 0),
+            ],
+            created_at: chrono::Utc::now(),
+            playbook: p.clone(),
+        });
+        for (i, usd) in [(0, 0.48), (1, 0.51)] {
+            app.playbook_runs.lock().unwrap()[0].lanes[i].usd = usd;
+            app.playbook_runs.lock().unwrap()[0].lanes[i].tokens = (usd * 60000.0) as u64;
+        }
+        // A draft learned from repetitive work.
+        let draft = crate::learn::Draft {
+            id: "d1".into(),
+            name: "rotate-log-config".into(),
+            description: "Moves a service's logging to the shared JSON format.".into(),
+            text: "---\nname: rotate-log-config\ndescription: Moves a service's logging to the shared JSON format.\n---\n## Rewrite the config\n@run: sh {scripts}/logs.sh\n\n## Check\nStart the service and check one log line is JSON.\n".into(),
+            scripts: vec![("logs.sh".into(), "#!/bin/sh\nset -e\nsed -i 's/format: text/format: json/' config/logging.yml\n".into())],
+            skill: Some("---\nname: rotate-log-config\ndescription: The shared JSON log format. Use when changing a service's logging.\n---\n## Pitfalls\n- Old services read LOG_FORMAT first.\n".into()),
+            workspace: "a1".into(),
+            chat: "learn-rotate-the-logs-config".into(),
+            key: Some("k1".into()),
+            learned: Some(Learned { from: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/infra".into()], usd: 1.10, tokens: 31000 }),
+            todo: todo.clone(),
+            model: Some("small".into()),
+            recommend: "Run the rest on the crew worker model: its scripts do the mechanical part, so the agent only does the rest and checks it.".into(),
+            at: chrono::Utc::now(),
+        };
+        std::fs::write(app.data.join("playbook-drafts.json"), serde_json::to_string(&vec![draft]).unwrap()).unwrap();
+        let sugg = crate::learn::Suggestion {
+            key: "j9".into(),
+            title: "Upgrade the HTTP client to 1.x in shop".into(),
+            repos: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/shop-api".into(), "/home/dev/projects/infra".into()],
+            times: 3,
+            finished: 3,
+            usd_each: 4.10 / 3.0,
+            tokens_each: 52_000,
+            remaining: (0..27).map(|i| format!("/home/dev/projects/svc-{i}")).collect(),
+            members: vec![],
+            learning: None,
+            draft: None,
+            text: String::new(),
+        };
+        let sugg = crate::learn::Suggestion { text: sugg.line(), ..sugg };
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Show));
+        gui.pb.suggestions = vec![sugg.clone()];
+        assert_eq!(gui.pb.list.len(), 4, "the starters and the learned one");
+        shot_sized(&gui, &out, "playbooks-list", 1300.0);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Learn("j9".into())));
+        assert!(gui.pb.learn_ask.is_some(), "learning asks first, with its cost");
+        shot(&gui, &out, "suggestion-learn-cost");
+        gui.pb.learn_ask = None;
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Edit("release".into())));
+        shot(&gui, &out, "playbook-editor");
+        // A mistake shows under the text as it is typed.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Move(text_editor::Motion::DocumentEnd))));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("\n## Extra\nUse {nope}.\n".into()))))));
+        assert!(gui.pb.error.as_deref().is_some_and(|e| e.contains("{nope}")));
+        shot(&gui, &out, "playbook-editor-problem");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        // The run dialog: the repositories left ticked, the cheaper model.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::RunDialog("upgrade-http-client".into())));
+        let f = gui.pb.dialog.as_ref().unwrap();
+        let ticked: Vec<&String> = f.repos.iter().filter(|x| x.1).map(|x| &x.0).collect();
+        assert_eq!(ticked, todo.iter().collect::<Vec<_>>());
+        assert_eq!((f.model.as_str(), f.params["version"].as_str()), ("small", "1.7.0"));
+        shot(&gui, &out, "playbook-run-dialog");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::ShowRun("a1b2c3d4".into())));
+        shot(&gui, &out, "playbook-run-view");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Review("d1".into())));
+        shot_sized(&gui, &out, "playbook-draft-review", 1300.0);
+        let _ = gui.update(Msg::ShowTeam);
+        gui.pb.suggestions = vec![sugg];
+        shot(&gui, &out, "team-suggestion");
+    }
+
     #[test]
     fn codex_snapshots() {
         const ACCOUNT_MENU_X: f32 = 848.0;
@@ -4658,6 +4996,116 @@ mod tests {
         assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
         assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
         assert_eq!(choices[4].1, "Codex · Team");
+    }
+
+    /// A worktree per job, as PNGs in $AWAK_SNAPSHOTS/worktree-snaps: the
+    /// board with each job's branch (uncommitted, ahead, not pushed), a
+    /// finished job whose worktree was kept with "Remove worktree…" and its
+    /// two confirmations, the new-job box's "Own worktree", a job's chat
+    /// header, and Settings → Crew.
+    #[test]
+    fn worktree_snapshots() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("worktree-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-worktree-snapshot-data"));
+        let tree = |job: &str, title: &str, dirty: u32, ahead: u32, unpushed: u32| crate::worktree::Tree {
+            repo: "/home/dev/projects/shop".into(),
+            path: format!("/home/dev/.local/share/awak/worktrees/shop-{job}"),
+            cwd: format!("/home/dev/.local/share/awak/worktrees/shop-{job}"),
+            branch: format!("awak/{job}-{title}"),
+            base: "origin/main".into(),
+            dirty,
+            ahead,
+            unpushed,
+            ..Default::default()
+        };
+        {
+            let mut jobs = app.jobs.lock().unwrap();
+            for j in jobs.iter_mut() {
+                match j.id.as_str() {
+                    // Running: two files changed, a commit not pushed yet.
+                    "j2" => j.tree = Some(tree("j2a1b2", "write-tests-for-the-discount-field", 2, 1, 1)),
+                    // Done with unsaved work: kept, and says so.
+                    "j3" => {
+                        let mut t = tree("j3c4d5", "update-the-readme-for-discounts", 1, 2, 2);
+                        t.kept = Some("1 uncommitted change, 2 unpushed commits".into());
+                        j.tree = Some(t);
+                    }
+                    // Done, pushed and clean: removed, the branch stays.
+                    "j4" => j.tree = Some(crate::worktree::Tree { removed: true, ahead: 1, ..tree("j4e6f7", "fix-the-flaky-timezone-test", 0, 1, 0) }),
+                    _ => {}
+                }
+            }
+        }
+        app.update("g7", |w| {
+            w.cwd = "/home/dev/.local/share/awak/worktrees/shop-j2a1b2".into();
+            w.branch = Some("awak/j2a1b2-write-tests-for-the-discount-field".into());
+        });
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        let _ = gui.update(Msg::JobTitle("Add a coupon endpoint".into()));
+        shot_sized(&gui, &out, "board-branches", 1000.0);
+        let kept = |gui: &Gui| gui.jobs.iter().find(|j| j.id == "j3").and_then(|j| j.tree.clone()).unwrap();
+        assert_eq!(kept(&gui).kept.as_deref(), Some("1 uncommitted change, 2 unpushed commits"));
+        // Remove worktree…: asked, then (uncommitted changes) asked again.
+        let _ = gui.update(Msg::RemoveTree("j3".into(), 1));
+        assert_eq!(gui.tree_confirm, Some(("j3".into(), 1)));
+        shot_sized(&gui, &out, "remove-confirm", 1000.0);
+        let _ = gui.update(Msg::RemoveTree("j3".into(), 2));
+        assert_eq!(gui.tree_confirm, Some(("j3".into(), 2)), "uncommitted changes: a second confirmation");
+        shot_sized(&gui, &out, "remove-confirm-discard", 1000.0);
+        let _ = gui.update(Msg::RemoveTreeCancel);
+        assert!(gui.tree_confirm.is_none() && !kept(&gui).removed, "cancelled: nothing removed");
+        // The new job's own choice, and the crew member's.
+        let _ = gui.update(Msg::JobWorktree(false));
+        assert_eq!(gui.job_worktree, Some(false));
+        let _ = gui.update(Msg::CrewWorktree(Choice("off".into(), String::new())));
+        assert_eq!(gui.app.crews.lock().unwrap().iter().find(|c| c.id == "c1").unwrap().worktree, Some(false));
+        gui.crews = gui.app.crews.lock().unwrap().clone();
+        shot_sized(&gui, &out, "member-off-job-unchecked", 1000.0);
+        // The running job's chat: its worktree and branch in the header.
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "job-chat-header");
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("general"));
+        assert!(gui.settings.job_worktrees, "on by default");
+        let _ = gui.update(Msg::SetField(SettingsField::JobWorktrees(false)));
+        assert!(!gui.settings.job_worktrees);
+        shot_sized(&gui, &out, "settings-crew", 1400.0);
+    }
+
+    /// Back and forward between the places shown, as many as set (3).
+    #[test]
+    fn back_and_forward_between_places() {
+        let app = sample_app(&crate::test_dir().join("awak-nav-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        let _ = gui.update(Msg::ShowUsage);
+        let _ = gui.update(Msg::Select("b2".into()));
+        let _ = gui.update(Msg::ShowSchedules);
+        let _ = gui.update(Msg::ShowKnowledge);
+        assert_eq!(gui.nav_back.len(), 3, "the last 3 kept");
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Schedules);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!((gui.page, gui.selected.as_deref()), (Page::Workspace, Some("b2")));
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage);
+        let _ = gui.update(Msg::NavBack);
+        assert_eq!(gui.page, Page::Usage, "nothing older is kept");
+        let _ = gui.update(Msg::NavForward);
+        assert_eq!(gui.selected.as_deref(), Some("b2"));
+        // Going somewhere new drops what was ahead.
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.nav_fwd.is_empty());
+        // Set to 0: nothing kept, no buttons.
+        let mut s = app.settings();
+        s.nav_history = 0;
+        app.save_settings(s);
+        let _ = gui.update(Msg::ShowUsage);
+        assert!(gui.nav_back.is_empty());
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.
@@ -4740,6 +5188,46 @@ mod tests {
         // Installed: the form is empty again.
         let _ = gui.update(Msg::GitInstalled(Ok(vec!["jenkins".into(), "standup".into()])));
         assert!(gui.git.url.is_empty() && gui.git.found.is_none() && gui.git.refs.contains_key("jenkins"));
+    }
+
+    /// The Replies page with a job's own post in a Teams thread (no message
+    /// it answers, no --place): where it goes and which job drafted it, its
+    /// two lines in full; then a toast, beside the cards, not over their
+    /// Open buttons. PNGs in $AWAK_SNAPSHOTS/replies.
+    #[test]
+    fn replies_snapshots() {
+        use crate::replies::{Draft, Drafter};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("replies");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-replies-snapshot-data"));
+        let link = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds";
+        let by = Drafter { chat: "CI speed-up batch 2".into(), crew: Some("Akira".into()), job: Some("CI speed-up batch 2".into()) };
+        crate::replies::draft(&app, Draft { link: link.into(), app: "teams".into(), text: "merged, thanks\n~ 🤖".into(), by: Some(by), ..Draft::default() }).unwrap();
+        crate::replies::draft(&app, Draft {
+            link: "https://acme.slack.com/archives/C0123ABC/p1700000000000001".into(), app: "slack".into(), place: "#ci-builds".into(), from: "Lee".into(),
+            message: "Is CI green again?".into(), text: "Yes: the flaky e2e test is fixed in #412.\nThe nightly build passed too.\n🤖 Posted by Claude on my behalf".into(), ..Draft::default()
+        }).unwrap();
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::ShowReplies);
+        assert_eq!(gui.reply_boxes.len(), 2, "a text box for each");
+        assert_eq!(gui.reply_boxes.values().map(|c| c.line_count()).max(), Some(3));
+        assert_eq!(view::reply_box_height("one"), view::reply_box_height("a\nb\nc"), "3 lines at least");
+        assert!(view::reply_box_height("a\nb\nc\nd") > view::reply_box_height("a\nb\nc") && view::reply_box_height(&"x\n".repeat(40)) == view::reply_box_height(&"x\n".repeat(11)), "it grows, up to 12");
+        shot(&gui, &out, "replies-new-post");
+        // Typing in it: the edit is what gets sent.
+        let id = gui.replies.iter().find(|r| r.new_post()).unwrap().id.clone();
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Edit(text_editor::Edit::Insert('!'))));
+        assert_eq!(gui.reply_edits.get(&id).map(String::as_str), Some("merged, thanks\n~ 🤖!"));
+        let _ = gui.update(Msg::Toast("Approved: the inbox chat posts it now.".into()));
+        assert!(!gui.toasts.is_empty());
+        shot(&gui, &out, "replies-toast");
+        // Each card's Open still takes the click.
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        sim.click("Open").unwrap();
+        let msgs: Vec<Msg> = sim.into_messages().collect();
+        assert!(msgs.iter().any(|m| matches!(m, Msg::OpenUrl(u) if u.contains("slack.com") || u.contains("teams"))), "{msgs:?}");
     }
 
     /// A pull request link in a reply opens beside the chat (its files and
@@ -5420,5 +5908,93 @@ mod tests {
         let _ = gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
         let _ = gui.select("c3".into());
         shot(&gui, &out, "terminal-no-tmux");
+    }
+
+    /// Budgets and forecasts, drawn: the sidebar's forecast line, a chat and
+    /// a job paused at a budget with their buttons, the budget fields (job,
+    /// crew member, Settings) and the Usage page's forecast. PNGs go to
+    /// $AWAK_BUDGET_SNAPSHOTS (default /tmp/awak-budget-snapshots).
+    #[test]
+    fn budget_snapshots() {
+        use crate::budget::Pause;
+        let out = std::path::PathBuf::from(std::env::var("AWAK_BUDGET_SNAPSHOTS").unwrap_or("/tmp/awak-budget-snapshots".into()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-budget-snapshot-data"));
+        let mut s = app.settings();
+        s.accounts = vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: "~/.claude-work".into(), ..Default::default() }];
+        s.day_budget = 10.0;
+        app.save_settings(s);
+        // The default account: 30 points in the last hour of its 5 hours,
+        // so it runs out before the reset; Work, steady and low.
+        let now = chrono::Utc::now().timestamp();
+        let usage = |short: f64, long: f64| crate::app::Usage { five_hour: Some((short, now + 3 * 3600)), seven_day: Some((long, now + 3 * 86_400)), ..Default::default() };
+        crate::budget::note_usage(&app, "default", &usage(0.2, 0.55), now - 3600);
+        crate::budget::note_usage(&app, "default", &usage(0.5, 0.62), now);
+        crate::budget::note_usage(&app, "work", &usage(0.10, 0.20), now - 3600);
+        crate::budget::note_usage(&app, "work", &usage(0.12, 0.21), now);
+        for (id, u) in [("default", usage(0.5, 0.62)), ("work", usage(0.12, 0.21))] {
+            app.set_usage(Some(id), u);
+        }
+        crate::usage_db::add(&app, "a1", "default", "turn", crate::usage_db::Add { n: 3, tin: 900_000, tokens: 900_000, usd: 6.4, ..Default::default() });
+        // Rina: $2 per job and $8 a day; her running job stopped at its budget.
+        {
+            let mut crews = app.crews.lock().unwrap();
+            crews[0].job_budget = Some(2.0);
+            crews[0].day_budget = Some(8.0);
+            let mut jobs = app.jobs.lock().unwrap();
+            let j = jobs.iter_mut().find(|j| j.id == "j2").unwrap();
+            j.column = crate::crew::Column::Backlog;
+            j.paused = Some(Pause { scope: "job:j2".into(), what: "this job's budget".into(), limit: 2.0, used: 2.31, day: crate::usage_db::today(), cut: true, held: vec![] });
+        }
+        app.save_crew();
+        app.update("g7", |w| {
+            w.status = Status::Idle;
+            w.activity.clear();
+            w.api_usd = 2.31;
+        });
+        // The chat "api": paused at awak's day budget, a message waiting.
+        app.update("a1", |w| {
+            w.status = Status::Idle;
+            w.pending.clear();
+            w.budget_pause = Some(Pause { scope: "day".into(), what: "awak's budget for today".into(), limit: 10.0, used: 10.4, day: crate::usage_db::today(), cut: false, held: vec![("Run the tests again".into(), Some("reviewer".into()))] });
+        });
+        let (mut gui, _) = Gui::new(app);
+        for id in ["default", "work"] {
+            let u = gui.app.usages.lock().unwrap().get(id).cloned().unwrap();
+            gui.usages.insert(id.into(), u);
+        }
+        shot(&gui, &out, "sidebar-forecast");
+        let _ = gui.update(Msg::Select("a1".into()));
+        shot(&gui, &out, "chat-paused");
+        let _ = gui.update(Msg::OpenCrew("c1".into()));
+        let _ = gui.update(Msg::CrewTab(CrewTab::Board));
+        shot(&gui, &out, "job-paused");
+        let _ = gui.update(Msg::CrewBudgetEdit);
+        assert_eq!(gui.crew_budget, Some(("$2".to_string(), "$8".to_string())));
+        let _ = gui.update(Msg::CrewBudgetDay("20M".into()));
+        shot(&gui, &out, "crew-budget");
+        let _ = gui.update(Msg::CrewBudgetCancel);
+        let _ = gui.update(Msg::JobDialog(true));
+        let _ = gui.update(Msg::JobBudget("$5".into()));
+        shot(&gui, &out, "job-dialog-budget");
+        let _ = gui.update(Msg::JobDialog(false));
+        let _ = gui.update(Msg::OpenJob("g7".into()));
+        shot(&gui, &out, "job-chat-paused");
+        let _ = gui.update(Msg::ShowUsage);
+        shot_sized(&gui, &out, "usage-forecast", 1300.0);
+        let _ = gui.update(Msg::ShowSettings);
+        let _ = gui.update(Msg::SettingsTab("speed"));
+        shot_sized(&gui, &out, "settings-budget", 1000.0);
+        // Typed in dollars or tokens: kept in dollars.
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("$12.50".into())));
+        assert_eq!(gui.settings.day_budget, 12.5);
+        let rate = crate::budget::rate(&gui.app);
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("20M".into())));
+        assert!((gui.settings.day_budget - 20e6 * rate).abs() < 1e-9);
+        let _ = gui.update(Msg::SetField(SettingsField::DayBudget("lots".into())));
+        assert!((gui.settings.day_budget - 20e6 * rate).abs() < 1e-9, "not a budget: the last one stays until it is");
+        let _ = gui.update(Msg::SettingsTab("accounts"));
+        shot_sized(&gui, &out, "settings-accounts-forecast", 1000.0);
     }
 }

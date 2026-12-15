@@ -14,6 +14,8 @@
   import TopBar from './lib/TopBar.svelte'
   import Knowledge from './lib/Knowledge.svelte'
   import Skills from './lib/Skills.svelte'
+  import Playbooks from './lib/Playbooks.svelte'
+  import RepeatCards from './lib/RepeatCards.svelte'
   import PluginPage from './lib/PluginPage.svelte'
   import Usage from './lib/Usage.svelte'
   import Replies from './lib/Replies.svelte'
@@ -134,7 +136,7 @@
   <div class="shell" class:nav={s.nav}>
     <Sidebar />
     <button class="scrim" aria-label="Close the list" onclick={() => (s.nav = false)}></button>
-    <main>
+    <main class:toasting={s.toasts.length > 0 && v.k !== 'ws'}>
       {#if v.k === 'new'}
         <NewWorkspace />
       {:else if v.k === 'quick'}
@@ -147,6 +149,8 @@
         <Knowledge />
       {:else if v.k === 'skills'}
         <Skills />
+      {:else if v.k === 'playbooks'}
+        <Playbooks />
       {:else if v.k === 'plugin'}
         <PluginPage plugin={v.plugin} page={v.page} />
       {:else if v.k === 'usage'}
@@ -157,7 +161,7 @@
         <Hire />
       {:else if v.k === 'board'}
         <TopBar title="Team board" sub="Every crew member's jobs" />
-        <div class="page"><div class="page-body wide"><Board /></div></div>
+        <div class="page"><div class="page-body wide"><RepeatCards /><Board /></div></div>
       {:else if v.k === 'crew' && crewById(v.id)}
         {#key v.id}<CrewPage crew={crewById(v.id)!} tab={v.tab} />{/key}
       {:else if ws}
@@ -196,6 +200,13 @@
   }
   .scrim {
     display: none;
+  }
+  /* Toasts over a page (not a chat): the page leaves them room on the
+     right, so they cover none of its buttons (Toasts.svelte: 340px wide). */
+  @media (min-width: 1000px) {
+    main.toasting :global(.page) {
+      padding-right: 350px;
+    }
   }
   .splash {
     height: 100%;

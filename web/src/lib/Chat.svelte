@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, cronWords, go, isConcierge, kTokens, run, s, shortPath, splitRoutine, toast, tokensLine, wsTitle, type Ws } from './store.svelte'
+  import { accountName, api, cronWords, go, isConcierge, kTokens, outlookLines, run, s, shortPath, splitRoutine, toast, tokensLine, usd, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -236,6 +236,20 @@
     prMenu = { url: u, x: e.clientX, y: e.clientY }
   }
 
+  // Paused at a budget: the chat's own pause, or its job's.
+  const pausedJob = $derived(ws.job ? s.jobs.find((j) => j.id === ws.job && j.paused) : undefined)
+  const pause = $derived(ws.budget_pause ?? pausedJob?.paused ?? null)
+  /** What "Raise by" adds (as budget.rs Pause::step): half, at least $0.50, two digits. */
+  function step(limit: number): number {
+    const x = Math.max(limit * 0.5, 0.5)
+    const p = Math.pow(10, Math.floor(Math.log10(x)) - 1)
+    return Math.round(x / p) * p
+  }
+  function budgetAct(act: 'raise' | 'once' | 'stop') {
+    const path = pausedJob ? `/api/jobs/${pausedJob.id}/budget` : `/api/workspaces/${ws.id}/budget`
+    run(api('POST', path, { act }))
+  }
+
   /** The Concierge's welcome (as concierge.rs greeting_from). */
   function greeting(): { title: string; lines: string[] } {
     const h = new Date().getHours()
@@ -254,6 +268,7 @@
     if (review) lines.push(`${n(review, 'finished job waits', 'finished jobs wait')} for your review.`)
     const next = s.watches.map((w) => w.next).filter(Boolean).sort()[0]
     if (next) lines.push(`I look at Slack and Teams again at ${new Date(next as string).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`)
+    lines.push(...outlookLines())
     if (!lines.length) lines.push('All quiet: nothing waits for you. Ask me anything about your work.')
     return { title: `${hello}. Welcome back.`, lines }
   }
@@ -1137,6 +1152,18 @@
     </div>
   </div>
 {/if}
+{#if pause}
+  <!-- Paused at a budget: what it reached, and the way on (a job's chat acts on its job). -->
+  <div class="trustbar budgetbar">
+    <span>
+      <b class="paused">Paused: {pause.what} of {usd(pause.limit)} reached (used {usd(pause.used)})</b><br />
+      <span class="muted small">It starts nothing new until you raise it{pause.scope === 'day' || pause.scope.startsWith('crew:') ? ' (for today)' : ''}, let it go on once, or stop it.{pause.held?.length ? ` ${pause.held.length === 1 ? 'One message waits' : `${pause.held.length} messages wait`} for it.` : ''}</span>
+    </span>
+    <button class="primary small" onclick={() => budgetAct('raise')}>Raise by {usd(step(pause.limit))}</button>
+    <button class="small" onclick={() => budgetAct('once')}>Continue once</button>
+    <button class="ghost small" onclick={() => budgetAct('stop')}>Stop</button>
+  </div>
+{/if}
 {#if ws.ask_trust}
   <!-- Claude ignores this folder's own settings until its account trusts it (a dialog -p never shows). -->
   <div class="trustbar">
@@ -1835,6 +1862,9 @@
   .trustbar span {
     flex: 1;
     min-width: 200px;
+  }
+  .budgetbar .paused {
+    color: var(--orange);
   }
   .foot {
     display: flex;

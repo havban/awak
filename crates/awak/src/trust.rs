@@ -63,6 +63,18 @@ pub fn accept(app: &Shared, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A job's worktree (`to`) is trusted for the account when its repository
+/// (`from`) is: the same code, checked out elsewhere.
+pub fn inherit(app: &Shared, account: Option<&str>, from: &str, to: &str) {
+    let config = std::fs::read_to_string(claude_json(app, account)).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or(Value::Null);
+    if is_trusted(&config, Path::new(from))
+        && !is_trusted(&config, Path::new(to))
+        && let Err(e) = trust_folder(app, account, to)
+    {
+        tracing::warn!("trust {to}: {e:#}");
+    }
+}
+
 /// Marks a folder as trusted for an account (Claude's "Do you trust this
 /// folder?" answered yes), in the account's .claude.json.
 pub fn trust_folder(app: &Shared, account: Option<&str>, cwd: &str) -> anyhow::Result<()> {

@@ -14,6 +14,7 @@ mod app;
 mod avatar;
 mod backup;
 mod browser;
+mod budget;
 mod chat;
 mod codex;
 mod concierge;
@@ -30,10 +31,12 @@ mod follow;
 mod ipc;
 mod items;
 mod jira;
+mod learn;
 mod leak;
 mod map;
 mod ops;
 mod pagewatch;
+mod playbooks;
 mod outputs;
 mod ownpr;
 mod plugin_git;
@@ -59,6 +62,7 @@ mod update;
 mod usage_db;
 mod uploads;
 mod web;
+mod worktree;
 
 /// Where tests keep their throwaway folders (each test names its own).
 #[cfg(test)]
@@ -169,6 +173,12 @@ enum Cmd {
         /// Pin it to the sidebar (it stays there when done).
         #[arg(long)]
         pin: bool,
+        /// Its own branch and git worktree (the default in Settings).
+        #[arg(long, conflicts_with = "no_worktree")]
+        worktree: bool,
+        /// Work in the folder itself, not a worktree of its own.
+        #[arg(long)]
+        no_worktree: bool,
         prompt: Vec<String>,
     },
     /// Run a one-time prompt and print the reply (no workspace is kept open).
@@ -289,6 +299,14 @@ enum Cmd {
         /// The SKILL.md (default: read from stdin).
         #[arg(long)]
         file: Option<std::path::PathBuf>,
+    },
+    /// Playbooks: saved multi-step workflows (release, upgrade
+    /// dependencies, add a feature flag…) run on one repository or many at
+    /// once, each as a crew job: list, show, run, runs, status, ok,
+    /// continue, stop, export, import, suggestions.
+    Playbook {
+        #[command(subcommand)]
+        cmd: PlaybookCmd,
     },
     /// Show a desktop notification.
     Notify {
@@ -488,24 +506,29 @@ enum ReviewCmd {
 
 #[derive(Subcommand)]
 enum ReplyCmd {
-    /// A reply to a message that mentions you. Prints SEND <id> (post it
-    /// now), WAIT <id> (the user approves it first) or HAD <id> (answered
-    /// or waiting already).
+    /// A reply to a message that mentions you, or a new post of your own
+    /// in a thread or channel. Answering a message: pass --from and
+    /// --message; a new post: --place. Prints SEND <id> (post it now), WAIT
+    /// <id> (the user approves it first) or HAD <id> (answered or waiting
+    /// already).
     Draft {
-        /// The message's permalink.
+        /// The message's permalink (or the channel's link, for a new post).
         #[arg(long)]
         link: String,
         /// slack or teams.
         #[arg(long, default_value = "")]
         app: String,
-        /// The channel, group or person.
+        /// The channel, group or person ("Team / channel"); taken from the
+        /// link when it says. Always give it for a new post.
         #[arg(long, default_value = "")]
         place: String,
         /// dm or channel.
         #[arg(long, default_value = "channel")]
         kind: String,
+        /// Who wrote the message you answer.
         #[arg(long, default_value = "")]
         from: String,
+        /// What they wrote, shortened.
         #[arg(long, default_value = "")]
         message: String,
         #[arg(long)]
@@ -535,6 +558,75 @@ enum ReplyCmd {
 }
 
 #[derive(Subcommand)]
+enum PlaybookCmd {
+    /// The playbooks (works without the app running).
+    List,
+    /// A playbook's file.
+    Show { name: String },
+    /// Run a playbook on repositories: one crew job each, its steps in order.
+    Run {
+        name: String,
+        /// A repository's folder; repeat for several.
+        #[arg(long = "repo", required = true)]
+        repos: Vec<String>,
+        /// A parameter: --param version=1.4.0 (repeat for several).
+        #[arg(long = "param")]
+        params: Vec<String>,
+        /// The crew member whose board gets the jobs (default: the least busy, per job).
+        #[arg(long)]
+        crew: Option<String>,
+        /// The model the jobs use (default: the playbook's, else the crew worker model).
+        #[arg(long)]
+        model: Option<String>,
+        /// The account the jobs use (an id, or "auto").
+        #[arg(long)]
+        account: Option<String>,
+        /// Repositories at work at once.
+        #[arg(long)]
+        concurrency: Option<u8>,
+        /// Run this many repositories first, then wait for `awak playbook continue`.
+        #[arg(long)]
+        pilot: Option<u8>,
+    },
+    /// The runs and how far each got.
+    Runs,
+    /// One run: each repository's steps and cost.
+    Status { run: String },
+    /// OK the gate a run waits at (every repository's, or --repo's).
+    Ok {
+        run: String,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// After a pilot: run the other repositories.
+    Continue { run: String },
+    /// Stop a run.
+    Stop { run: String },
+    /// Write a playbook (with its scripts and skill) to a .tar.gz to share.
+    Export {
+        name: String,
+        /// A file or folder (default: this folder).
+        #[arg(long, default_value = ".")]
+        to: PathBuf,
+    },
+    /// Add a playbook from a .tar.gz, a folder or a playbook.md.
+    Import {
+        file: PathBuf,
+        /// Replace a playbook of the same name.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Repetitive work awak noticed, worth learning as a playbook.
+    Suggestions,
+    /// Hand a drafted playbook to the user (run by the agent learning one):
+    /// a folder with playbook.md, scripts/ and optionally SKILL.md.
+    Draft {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum JobCmd {
     /// Add a job to a crew member's backlog (yours, when run by a crew member).
     Add {
@@ -546,6 +638,16 @@ enum JobCmd {
         /// Pin it to the sidebar (it stays there when done).
         #[arg(long)]
         pin: bool,
+        /// Its own branch and git worktree (the default in Settings).
+        #[arg(long, conflicts_with = "no_worktree")]
+        worktree: bool,
+        /// Work in the folder itself, not a worktree of its own.
+        #[arg(long)]
+        no_worktree: bool,
+        /// Its budget: dollars at API prices ("$5") or tokens ("2M",
+        /// "500k"); reached, the job pauses instead of going over.
+        #[arg(long)]
+        budget: Option<String>,
     },
     /// Pin a job to the sidebar, or unpin it with --off. The job: its id, or
     /// its title (the newest job of that title).
@@ -570,6 +672,12 @@ enum JobCmd {
         #[arg(long)]
         title: Option<String>,
     },
+}
+
+/// `--worktree` / `--no-worktree`: Some(choice), or None (the crew
+/// member's, else Settings).
+fn worktree_flag(on: bool, off: bool) -> Option<bool> {
+    (on || off).then_some(on)
 }
 
 pub fn data_dir() -> PathBuf {
@@ -691,6 +799,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
+            rt.spawn(learn::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(update::whats_new(app.clone()));
             rt.spawn(plugin_sync::run(app.clone()));
@@ -774,6 +883,31 @@ fn main() -> anyhow::Result<()> {
             print_outcome(&serde_json::to_value(o)?);
             Ok(())
         }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::List }) => {
+            let (list, bad) = playbooks::list_all(&data_dir());
+            for p in list {
+                let params: Vec<String> = p.params.iter().map(|x| format!("{{{}}}", x.name)).collect();
+                println!("{:<24} {} step{}{}\n    {}", p.name, p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }, if params.is_empty() { String::new() } else { format!(", {}", params.join(" ")) }, p.description);
+            }
+            for (name, why) in bad {
+                println!("{name:<24} (has problems: {})", why.replace('\n', "; "));
+            }
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Show { name } }) => {
+            print!("{}", playbooks::text(&data_dir(), &name)?);
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Export { name, to } }) => {
+            let file = playbooks::export(&data_dir(), &name, &to)?;
+            println!("Exported {name} to {}", file.display());
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Import { file, replace } }) => {
+            let p = playbooks::import(&data_dir(), &file, replace)?;
+            println!("Imported {} ({} steps{}).", p.name, p.steps.len(), if p.scripts.is_empty() { String::new() } else { format!(", scripts: {}", p.scripts.join(", ")) });
+            Ok(())
+        }
         Some(cmd) => rt.block_on(client(cmd)),
     }
 }
@@ -823,6 +957,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
+    tokio::spawn(learn::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(update::whats_new(app.clone()));
     tokio::spawn(plugin_sync::run(app.clone()));
@@ -998,9 +1133,9 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 eprintln!("({} is {})", r["workspace"].as_str().unwrap_or(""), r["status"].as_str().unwrap_or(""));
             }
         }
-        Cmd::New { name, cwd, crew, pin, prompt } => {
+        Cmd::New { name, cwd, crew, pin, worktree, no_worktree, prompt } => {
             let cwd = std::fs::canonicalize(&cwd).map(|p| p.display().to_string()).unwrap_or(cwd);
-            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me(), "pin": pin})).await?;
+            let r = call(json!({"op": "new_job", "name": name, "cwd": cwd, "crew": crew, "prompt": prompt.join(" "), "from": me(), "pin": pin, "worktree": worktree_flag(worktree, no_worktree)})).await?;
             println!("Job {} \"{}\" on {}'s board{}", r["id"].as_str().unwrap_or(""), r["title"].as_str().unwrap_or(""), r["board"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Ask { cwd, model, mode, timeout, prompt } => {
@@ -1033,9 +1168,10 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let j = call(json!({"op": "job_adopt", "crew": crew, "from": me(), "chat": chat, "title": title})).await?;
             println!("{} is now job {} ({}) on the crew board", chat, j["id"].as_str().unwrap_or(""), j["column"].as_str().unwrap_or(""));
         }
-        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin } } => {
-            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin})).await?;
-            println!("added job {} to the backlog{}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
+        Cmd::Job { cmd: JobCmd::Add { title, prompt, crew, pin, worktree, no_worktree, budget } } => {
+            let j = call(json!({"op": "job_add", "crew": crew, "from": me(), "title": title, "prompt": prompt.join(" "), "pin": pin, "worktree": worktree_flag(worktree, no_worktree), "budget": budget})).await?;
+            let b = j["budget"].as_f64().map(|b| format!(", budget {}", crate::budget::usd(b))).unwrap_or_default();
+            println!("added job {} to the backlog{}{b}", j["id"].as_str().unwrap_or(""), if pin { ", pinned to the sidebar" } else { "" });
         }
         Cmd::Job { cmd: JobCmd::Pin { job, off } } => {
             let j = call(json!({"op": "job_pin", "job": job, "pinned": !off})).await?;
@@ -1090,6 +1226,32 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     println!("  {:>8} tokens  {:>9}  {} ({})", k(&x["tokens"]), usd(&x["usd"]), x["title"].as_str().unwrap_or(""), x["crew"].as_str().unwrap_or(""));
                 }
             }
+            // Where each plan window is headed, and the budgets.
+            let wins: Vec<(String, &Value)> = r["forecasts"]["accounts"].as_array().into_iter().flatten().flat_map(|a| a["windows"].as_array().into_iter().flatten().map(move |w| (a["name"].as_str().unwrap_or("").to_string(), w))).collect();
+            if !wins.is_empty() {
+                println!("Forecast (at the current pace):");
+                for (name, w) in wins {
+                    let said = w["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("no use lately");
+                    println!("  {:<16} {:<8} {:>4.0}%  {said}", name, w["tag"].as_str().unwrap_or(""), w["used"].as_f64().unwrap_or(0.0) * 100.0);
+                }
+            }
+            let b = &r["budgets"];
+            let money = |v: &Value| crate::budget::usd(v.as_f64().unwrap_or(0.0));
+            if let Some(d) = r["forecasts"]["day"].as_object() {
+                println!("Day budget: {}", d.get("text").and_then(|t| t.as_str()).unwrap_or(""));
+            }
+            for c in b["crew"].as_array().into_iter().flatten() {
+                let job = if c["job"].is_null() { String::new() } else { format!("{} per job", money(&c["job"])) };
+                let day = if c["day"].is_null() { String::new() } else { format!("{} of {} today", money(&c["day_used"]), money(&c["day"])) };
+                println!("  {:<16} {}", c["name"].as_str().unwrap_or(""), [job, day].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
+            }
+            for j in b["jobs"].as_array().into_iter().flatten() {
+                let state = j["paused"].as_str().map(|p| format!("  {p}")).unwrap_or_default();
+                println!("  job {:<40} {} of {}{state}", crate::app::shorten(j["title"].as_str().unwrap_or(""), 40), money(&j["used"]), money(&j["limit"]));
+            }
+            for p in b["paused"].as_array().into_iter().flatten() {
+                println!("  {}: {}", p["name"].as_str().unwrap_or(""), p["text"].as_str().unwrap_or(""));
+            }
         }
         Cmd::Posts { app, hours } => {
             let list = call(json!({"op": "posts", "app": app, "hours": hours})).await?;
@@ -1112,7 +1274,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     for j in jobs {
                         let failed = if j["failed"] == true { " [failed]" } else { "" };
                         let pin = if j["pinned"] == true { " [pinned]" } else { "" };
-                        println!("  - {}{failed}{pin}", j["title"].as_str().unwrap_or(""));
+                        // Its own branch, and a worktree kept with unsaved work.
+                        let tree = &j["tree"];
+                        let branch = tree["branch"].as_str().map(|b| format!(" [⎇ {b}]")).unwrap_or_default();
+                        let kept = tree["kept"].as_str().filter(|_| tree["removed"] != true).map(|k| format!(" [worktree kept: {k}: {}]", tree["path"].as_str().unwrap_or(""))).unwrap_or_default();
+                        println!("  - {}{failed}{pin}{branch}{kept}", j["title"].as_str().unwrap_or(""));
                     }
                 }
                 println!();
@@ -1120,10 +1286,16 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Reply { cmd } => match cmd {
             ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before, job, job_prompt } => {
+                let answers = !from.trim().is_empty() || !message.trim().is_empty();
                 let r = call(json!({"op": "reply", "do": "draft", "link": link, "app": app, "place": place, "kind": kind,
-                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt}))
+                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt, "by": me()}))
                 .await?;
                 let id = r["reply"]["id"].as_str().unwrap_or("");
+                // Neither what it answers nor where it goes: the user cannot
+                // tell on the Replies page.
+                if !answers && r["reply"]["place"].as_str().is_none_or(|p| p.is_empty()) {
+                    eprintln!("Warning: no --from/--message (the message it answers) and no --place (where a new post goes), and the link does not say: the user sees only the link. Pass them next time.");
+                }
                 match (r["had"] == true, r["send"] == true) {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
                     (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),
@@ -1273,6 +1445,77 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let r = call(json!({"op": "skill", "workspace": ws, "text": text})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
+        Cmd::Playbook { cmd } => match cmd {
+            PlaybookCmd::List | PlaybookCmd::Show { .. } | PlaybookCmd::Export { .. } | PlaybookCmd::Import { .. } => unreachable!("handled before"),
+            PlaybookCmd::Run { name, repos, params, crew, model, account, concurrency, pilot } => {
+                let mut map = serde_json::Map::new();
+                for p in params {
+                    let (k, v) = p.split_once('=').ok_or_else(|| anyhow::anyhow!("--param takes name=value (got {p})"))?;
+                    map.insert(k.trim().to_string(), json!(v));
+                }
+                let repos: Vec<String> = repos.into_iter().map(|r| std::fs::canonicalize(&r).map(|p| p.display().to_string()).unwrap_or(r)).collect();
+                let r = call(json!({"op": "playbook", "do": "run", "playbook": name, "repos": repos, "params": map, "crew": crew,
+                    "model": model, "account": account, "concurrency": concurrency, "pilot": pilot})).await?;
+                let n = r["lanes"].as_array().map_or(0, |l| l.len());
+                println!("Run {} of {name} on {n} repositor{}: one crew job each, {} at a time{}. `awak playbook status {}` shows how far it got.",
+                    r["id"].as_str().unwrap_or(""), if n == 1 { "y" } else { "ies" }, r["concurrency"],
+                    if r["pilot"].as_u64().unwrap_or(0) > 0 { format!(", the first {} as a pilot", r["pilot"]) } else { String::new() }, r["id"].as_str().unwrap_or(""));
+            }
+            PlaybookCmd::Runs => {
+                let list: Vec<playbooks::Run> = serde_json::from_value(call(json!({"op": "playbook", "do": "runs"})).await?)?;
+                if list.is_empty() {
+                    println!("No playbook runs yet.");
+                }
+                for r in list.iter().rev() {
+                    println!("{}  {:<24} {}  {}", r.id, r.playbook.name, r.created_at.with_timezone(&chrono::Local).format("%d %b %H:%M"), r.summary());
+                }
+            }
+            PlaybookCmd::Status { run } => {
+                let r: playbooks::Run = serde_json::from_value(call(json!({"op": "playbook", "do": "status", "run": run})).await?)?;
+                println!("{} ({}): {}", r.playbook.name, r.id, r.summary());
+                if r.pilot_waiting() {
+                    println!("The pilot is done: `awak playbook continue {}` runs the rest.", r.id);
+                }
+                for l in &r.lanes {
+                    let marks: String = l.steps.iter().map(|s| match s.state {
+                        playbooks::StepState::Done => '✓',
+                        playbooks::StepState::Scripted => '⚙',
+                        playbooks::StepState::Running => '…',
+                        playbooks::StepState::Failed => '✗',
+                        playbooks::StepState::Pending => '·',
+                    }).collect();
+                    let cost = playbooks::cost_line(l.steps.iter().map(|s| s.usd).sum::<f64>().max(l.usd), l.tokens.max(l.steps.iter().map(|s| s.tokens).sum()), r.playbook.learned.as_ref());
+                    println!("  {marks}  {:<8} {}  {cost}", format!("{:?}", l.state).to_lowercase(), l.repo);
+                }
+            }
+            PlaybookCmd::Ok { run, repo } => {
+                let r = call(json!({"op": "playbook", "do": "ok", "run": run, "repo": repo})).await?;
+                println!("{} repositor{} go on.", r["approved"], if r["approved"] == 1 { "y" } else { "ies" });
+            }
+            PlaybookCmd::Continue { run } => {
+                let r = call(json!({"op": "playbook", "do": "continue", "run": run})).await?;
+                println!("The other {} repositories go, as the run has room.", r["started"]);
+            }
+            PlaybookCmd::Stop { run } => {
+                call(json!({"op": "playbook", "do": "stop", "run": run})).await?;
+                println!("Stopped.");
+            }
+            PlaybookCmd::Suggestions => {
+                let list = call(json!({"op": "playbook", "do": "suggestions"})).await?;
+                if list.as_array().is_none_or(|a| a.is_empty()) {
+                    println!("No repetitive work noticed yet.");
+                }
+                for s in list.as_array().into_iter().flatten() {
+                    println!("{}\n    learn it in the awak window: Knowledge → Playbooks", s["line"].as_str().unwrap_or(""));
+                }
+            }
+            PlaybookCmd::Draft { dir } => {
+                let ws = me().ok_or_else(|| anyhow::anyhow!("awak playbook draft is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+                let dir = std::fs::canonicalize(&dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
+                let r = call(json!({"op": "playbook", "do": "draft", "workspace": ws, "dir": dir})).await?;
+                println!("{}", r.as_str().unwrap_or(""));
+            }
+        },
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;
             call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;

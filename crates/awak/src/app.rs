@@ -128,6 +128,10 @@ pub struct Workspace {
     /// shows is rewritten by other things (a watch's next check).
     #[serde(default)]
     pub limit_paused: bool,
+    /// Paused at a budget (budget.rs): it starts no new turn until the user
+    /// raises it, lets it go on once, or stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_pause: Option<crate::budget::Pause>,
     /// MCP servers this chat's Claude could not use when it started: (name,
     /// "needs-auth" | "failed" | "missing"); the chat says how to connect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -366,6 +370,9 @@ pub struct Settings {
     /// Model for crew members' sub-agents (jobs); empty: the crew member's.
     /// A cheaper model here saves plan usage on routine jobs.
     pub crew_worker_model: String,
+    /// Each crew job in a git repository gets its own branch and worktree
+    /// (worktree.rs); crew members and jobs can say otherwise.
+    pub job_worktrees: bool,
     /// Stop chat processes idle this long (they resume when used); 0: never.
     pub idle_stop_minutes: u32,
     /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
@@ -434,6 +441,12 @@ pub struct Settings {
     /// Account review chats start on (an id or "auto"); empty: the one for
     /// new workspaces. Pin it to the account where Slack or Teams is signed in.
     pub review_account: String,
+    /// The model review chats use (e.g. "opus", "sonnet"); empty: the one
+    /// for new work (Model), else Claude Code's default for the account.
+    pub review_model: String,
+    /// How many places (pages, chats) the window's back and forward buttons
+    /// remember; 0: no buttons.
+    pub nav_history: u8,
     /// While a review waits for fixes, its chat reads the review's Slack or
     /// Teams thread this often (minutes) and acts on what is new; 0: never.
     pub review_thread_minutes: u32,
@@ -481,6 +494,14 @@ pub struct Settings {
     /// Agents read Teams (and other sites the user is signed in to) in a
     /// background browser on a copy of the user's Chrome profile (browser.rs).
     pub background_browser: bool,
+    /// Budget for all of awak's work in a day, in dollars at API prices
+    /// (budget.rs); 0: none.
+    pub day_budget: f64,
+    /// Work paused by a day budget goes on by itself after midnight.
+    pub budget_resume_next_day: bool,
+    /// Warn when a plan's long window (its week) will run out this many
+    /// hours or more before it resets, at the current pace; 0: never.
+    pub forecast_warn_hours: u32,
 }
 
 impl Workspace {
@@ -565,6 +586,7 @@ impl Default for Settings {
             account: DEFAULT_ACCOUNT.into(),
             quick_account: DEFAULT_ACCOUNT.into(),
             crew_worker_model: String::new(),
+            job_worktrees: true,
             idle_stop_minutes: 30,
             sidebar_order: vec![],
             plugin_order: vec![],
@@ -589,6 +611,8 @@ impl Default for Settings {
             review_log_time: "17:30".into(),
             review_log_labels: "awak-work-log".into(),
             review_account: String::new(),
+            review_model: String::new(),
+            nav_history: 3,
             chrome_in_chats: false,
             background_browser: false,
             review_thread_minutes: 30,
@@ -605,6 +629,9 @@ impl Default for Settings {
             backup_folder: String::new(),
             backup_hours: 24,
             inbox_remote_control: true,
+            day_budget: 0.0,
+            budget_resume_next_day: true,
+            forecast_warn_hours: 12,
         }
     }
 }
@@ -654,11 +681,17 @@ pub enum Out {
     Watches { list: Vec<crate::pagewatch::PageWatch> },
     /// Skill drafts changed (one handed over, saved or discarded).
     Skills { drafts: Vec<crate::skills::Draft> },
+    /// Playbook runs, drafts waiting for review, or the repetitive work
+    /// awak noticed changed (playbooks.rs, learn.rs).
+    Playbooks { runs: Vec<crate::playbooks::Run>, drafts: Vec<crate::learn::Draft>, suggestions: Vec<crate::learn::Suggestion> },
     /// A chat's log was rewritten (replies filled in at their place): views
     /// load it again.
     Reload { id: String },
     /// A plugin asks for one of its pages to be fetched again.
     PluginPage { plugin: String, page: String },
+    /// Where each account's plan windows and the day budget are headed
+    /// (budget::forecasts).
+    Forecasts { forecasts: Value },
 }
 
 pub struct App {
@@ -688,6 +721,8 @@ pub struct App {
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
     pub jobs: Mutex<Vec<crate::crew::Job>>,
+    /// Playbook runs (playbooks.rs), newest last.
+    pub playbook_runs: Mutex<Vec<crate::playbooks::Run>>,
     /// Slash commands per folder, for completion (complete.rs).
     pub commands: Mutex<crate::complete::Commands>,
     /// Running plugins (plugins.rs).
@@ -700,6 +735,8 @@ pub struct App {
     /// The desktop window's control channel (gui/control.rs), while a
     /// window is open: requests from `awak mcp-control` that need the UI.
     pub ui: Mutex<Option<tokio::sync::mpsc::UnboundedSender<UiCall>>>,
+    /// Budgets and forecasts: samples, spend, turns under way (budget.rs).
+    pub budget: crate::budget::State,
 }
 
 /// A request for the window and where its answer goes.
@@ -723,6 +760,7 @@ impl App {
         let settings: Settings = read_json(&data.join("settings.json")).unwrap_or_default();
         let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
         let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
+        let playbook_runs: Vec<crate::playbooks::Run> = read_json(&data.join("playbook-runs.json")).unwrap_or_default();
         let usages: HashMap<String, Usage> = read_json(&data.join("usage.json")).unwrap_or_default();
         let connectors = read_json(&data.join("connectors.json")).unwrap_or_default();
         let commands = crate::complete::load(&data);
@@ -746,11 +784,13 @@ impl App {
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
             jobs: Mutex::new(jobs),
+            playbook_runs: Mutex::new(playbook_runs),
             commands: Mutex::new(commands),
             plugins: crate::plugins::Plugins::default(),
             browser: Default::default(),
             seq: Mutex::new(0),
             ui: Mutex::new(None),
+            budget: Default::default(),
         })
     }
 
@@ -1149,6 +1189,51 @@ impl App {
         (c5 < 1.0 && five >= c5) || (cw < 1.0 && week >= cw) || week >= 0.99
     }
 
+    /// When an account can take work again (Unix seconds): the end of its
+    /// usage limit, or the reset of the window that is over its cap; None:
+    /// it can now, or no reset is known.
+    pub fn free_at(&self, account: &str) -> Option<i64> {
+        let now = Utc::now().timestamp();
+        let u = self.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
+        let (five, week) = self.used(account);
+        let reset = |w: Option<(f64, i64)>| w.map(|(_, r)| r).filter(|r| *r > now);
+        let mut at = self.limited.lock().unwrap().get(account).copied().filter(|t| *t > now);
+        if week >= 0.99 || week >= self.week_cap(account) {
+            at = at.max(reset(u.seven_day));
+        } else if five >= self.cap(account) && at.is_none() {
+            at = reset(u.five_hour);
+        }
+        at
+    }
+
+    /// What a chat waiting at a usage limit says (its sidebar line and the
+    /// chat), e.g. "Usage limit: waiting: Default and Work are at their
+    /// limits; goes on at 15:10 (Work resets)".
+    pub fn limit_wait(&self, from: &str) -> String {
+        let accounts = self.accounts_of(self.agent_of(Some(from)));
+        let blocked: Vec<(String, Option<i64>)> = accounts
+            .iter()
+            .filter(|a| a.id == from || self.is_limited(&a.id) || self.at_cap(&a.id) || self.room(&a.id) <= 0.0)
+            .map(|a| (a.name.clone(), self.free_at(&a.id)))
+            .collect();
+        let names: Vec<&str> = blocked.iter().map(|(n, _)| n.as_str()).collect();
+        let who = match names.as_slice() {
+            [one] => format!("{one} is at its limit"),
+            [rest @ .., last] => format!("{} and {last} are at their limits", rest.join(", ")),
+            [] => "the account is at its limit".into(),
+        };
+        let next = blocked.iter().filter_map(|(n, t)| t.map(|t| (t, n))).min();
+        let when = match next {
+            Some((t, n)) => {
+                let local = chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local));
+                let day = local.map(|d| if d.date_naive() == chrono::Local::now().date_naive() { d.format("%H:%M").to_string() } else { d.format("%a %H:%M").to_string() }).unwrap_or_default();
+                format!("goes on at {day} ({n} resets)")
+            }
+            None => "goes on after a reset".into(),
+        };
+        format!("{}: {who}; {when}, or pick another account", crate::ops::LIMIT_WAIT)
+    }
+
     /// An account hit its usage limit: until its 5-hour window resets (as
     /// it last reported), or an hour.
     /// The account hit its usage limit and has not reset since.
@@ -1368,11 +1453,16 @@ The `awak` command lets you coordinate with them:\n\
 Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\
 - `awak job add \"<title>\" \"<full instructions>\"` adds a job: on your own board (a crew member's chat or job), or \
-`--crew <name>` for a teammate's. `awak new [--name <title>] [--cwd <dir>] [--crew <name>] \"<prompt>\"` does the same, \
+`--crew <name>` for a teammate's. In a git repository each job gets its own branch and worktree; `--no-worktree` (or \
+`--worktree`) overrides that for one job. `awak new [--name <title>] [--cwd <dir>] [--crew <name>] \"<prompt>\"` does the same, \
 and with no crew member named or calling, it picks the least busy one. It never starts a plain chat. `awak job adopt \
 <chat> --crew <name>` puts a chat started outside the crew on that member's board. Asked to pin a job to the sidebar: \
 `--pin` on `awak job add` or `awak new`, or `awak job pin <job id or title>` for one already made (`--off` to unpin).\n\
 - `awak notify \"text\"` sends a notification to the human.\n\
+- `awak reply draft --link <link> --app slack|teams --text \"<text>\"` (when you use it) puts a Slack or Teams post on \
+awak's Replies page for the user to approve. Answering a message: add `--from \"<who wrote it>\" --message \"<what they \
+wrote, shortened>\"`; a new post of your own (an update in a thread or channel): add `--place \"<team / channel>\"`. \
+Without them the user cannot tell what it answers or where it goes.\n\
 - Reviews in awak's sidebar: `awak review list` shows them; `awak review stop <PR link>...` takes ones the user does not \
 want off for good (their chats stop, nothing more is done); `awak review pause <PR link>...` and `awak review resume \
 <PR link>...` pause and resume them. Never edit awak's own files (its data folder: reviews.json, schedules.json, \
@@ -1471,11 +1561,11 @@ pub fn shorten(s: &str, n: usize) -> String {
     out
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
 
-fn write_json<T: Serialize>(p: &Path, v: &T) {
+pub(crate) fn write_json<T: Serialize>(p: &Path, v: &T) {
     let tmp = p.with_extension("tmp");
     if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(tmp, p);
@@ -1490,6 +1580,31 @@ pub fn git_branch(cwd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Every account at its limit or over its cap: the chat says which, and
+    /// when the first of them can take work again.
+    #[test]
+    fn a_chat_waiting_at_limits_says_until_when() {
+        let dir = crate::test_dir().join(format!("awak-limitwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = App::load(dir.clone(), "claude".into(), String::new()).unwrap();
+        let mut s = app.settings();
+        s.accounts = vec![Account { id: "work".into(), name: "Work".into(), config_dir: dir.join("w").display().to_string(), ..Default::default() }];
+        s.account_caps.insert("work".into(), 90);
+        app.save_settings(s);
+        let now = Utc::now().timestamp();
+        app.set_usage(Some("default"), Usage { five_hour: Some((1.0, now + 7200)), seven_day: Some((0.5, now + 86400)), ..Default::default() });
+        app.set_usage(Some("work"), Usage { five_hour: Some((0.95, now + 3600)), seven_day: Some((0.4, now + 86400)), ..Default::default() });
+        app.mark_limited("default");
+        assert!(app.fresh_account_for("default", &[]).is_none(), "Work is over its cap");
+        let t = app.limit_wait("default");
+        let at = chrono::DateTime::from_timestamp(now + 3600, 0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string();
+        assert!(t.starts_with(crate::ops::LIMIT_WAIT), "resume_after_limit still finds it: {t}");
+        assert!(t.contains("Default and Work are at their limits") && t.contains(&format!("goes on at {at} (Work resets)")), "{t}");
+        assert_eq!(app.free_at("work"), Some(now + 3600));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     #[test]
     fn plugins_go_in_the_users_order() {

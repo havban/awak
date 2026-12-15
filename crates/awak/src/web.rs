@@ -275,6 +275,10 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/character", post(character_set))
         .route("/api/crew/{id}/folder", post(crew_folder))
         .route("/api/crew/{id}/account", post(crew_account))
+        .route("/api/crew/{id}/worktree", post(crew_worktree))
+        .route("/api/crew/{id}/budget", post(crew_budget))
+        .route("/api/workspaces/{id}/budget", post(ws_budget))
+        .route("/api/jobs/{id}/budget", post(job_budget))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
@@ -311,6 +315,15 @@ pub fn router(web: Web) -> Router {
         .route("/api/extension/status", post(extension_status))
         .route("/api/restore", post(restore))
         .route("/api/workspaces/{id}/written", post(written_file))
+        .route("/api/playbooks", post(playbooks_list))
+        .route("/api/playbooks/text", post(playbook_text))
+        .route("/api/playbooks/save", post(playbook_save))
+        .route("/api/playbooks/delete", post(playbook_delete))
+        .route("/api/playbooks/dialog", post(playbook_dialog))
+        .route("/api/playbooks/run", post(playbook_run))
+        .route("/api/playbooks/runs/{id}/{what}", post(playbook_run_do))
+        .route("/api/playbooks/suggestions/{key}/{what}", post(playbook_suggestion))
+        .route("/api/playbooks/drafts/{id}/{what}", post(playbook_draft))
         .route("/api/skills", post(skills_list))
         .route("/api/skills/read", post(skill_read))
         .route("/api/skills/delete", post(skill_delete))
@@ -330,6 +343,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/jobs/{id}/pin", post(job_pin))
         .route("/api/jobs/{id}/rename", post(job_rename))
         .route("/api/jobs/{id}/move", post(job_move))
+        .route("/api/jobs/{id}/worktree/remove", post(job_tree_remove))
         .route("/api/accounts/{id}/status", post(account_status))
         .route("/api/accounts/{id}/login", post(account_login))
         .route("/api/rag/search", post(rag_search))
@@ -519,12 +533,13 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "playbook_drafts": crate::learn::drafts(app), "repeats": crate::learn::suggestions(app).iter().map(crate::learn::to_json).collect::<Vec<_>>(), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),
         "accounts": app.accounts(), "usages": app.usages.lock().unwrap().clone(),
+        "forecasts": crate::budget::forecasts(app),
     }))
 }
 
@@ -985,6 +1000,77 @@ async fn crew_account(State(web): State<Web>, Path(id): Path<String>, Json(b): J
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 
+#[derive(Deserialize)]
+struct CrewWorktree {
+    /// A worktree per job or not; none: Settings.
+    worktree: Option<bool>,
+}
+
+async fn crew_worktree(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CrewWorktree>) -> Res<Json<Value>> {
+    let c = crew::set_worktree(&web.app, &id, b.worktree).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct CrewBudgets {
+    /// As typed ("$5", "2M"); empty: none.
+    #[serde(default)]
+    job: String,
+    #[serde(default)]
+    day: String,
+}
+
+/// A crew member's budgets: per job and per day.
+async fn crew_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CrewBudgets>) -> Res<Json<Value>> {
+    let rate = crate::budget::rate(&web.app);
+    let (job, day) = (crate::budget::parse(&b.job, rate).map_err(bad)?, crate::budget::parse(&b.day, rate).map_err(bad)?);
+    let c = crew::set_budgets(&web.app, &id, job, day).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct BudgetAct {
+    /// "raise", "once" or "stop".
+    act: String,
+    /// For "raise": by how much, as typed ("$2", "1M"); empty: the pause's step.
+    #[serde(default)]
+    by: String,
+}
+
+fn budget_act(app: &Shared, b: &BudgetAct, step: f64) -> anyhow::Result<crate::budget::Act> {
+    Ok(match b.act.as_str() {
+        "raise" => crate::budget::Act::Raise(crate::budget::parse(&b.by, crate::budget::rate(app)).map_err(|e| anyhow::anyhow!(e))?.unwrap_or(step)),
+        "once" => crate::budget::Act::Once,
+        "stop" => crate::budget::Act::Stop,
+        a => anyhow::bail!("unknown budget action {a}"),
+    })
+}
+
+/// Raise, go on once or stop a chat paused at its budget.
+async fn ws_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<BudgetAct>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| bad("no such chat"))?;
+    let job = w.job.as_deref().and_then(|j| crew::find_job(&web.app, j)).and_then(|j| j.paused);
+    let step = w.budget_pause.or(job).map(|p| p.step()).unwrap_or(0.0);
+    let act = budget_act(&web.app, &b, step).map_err(bad)?;
+    crate::budget::act(&web.app, &id, act).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The same for a job paused at its budget.
+async fn job_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<BudgetAct>) -> Res<StatusCode> {
+    let j = crew::find_job(&web.app, &id).ok_or_else(|| bad("no such job"))?;
+    let step = j.paused.clone().or_else(|| j.worker.as_deref().and_then(|w| web.app.get(w)).and_then(|w| w.budget_pause)).map(|p| p.step()).unwrap_or(0.0);
+    // A job not paused: its own budget set (`by` as the new budget).
+    if step == 0.0 && b.act == "set" {
+        let v = crate::budget::parse(&b.by, crate::budget::rate(&web.app)).map_err(bad)?;
+        crew::set_job_budget(&web.app, &id, v).map_err(bad)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let act = budget_act(&web.app, &b, step).map_err(bad)?;
+    crate::budget::act_job(&web.app, &j.id, act).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let c = crew::new_look(&web.app, &id).map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
@@ -1032,13 +1118,20 @@ struct JobBody {
     /// Jira project for its ticket; "" none; absent: the setting.
     #[serde(default)]
     jira: Option<String>,
+    /// Its own branch and worktree or not; absent: the crew member's choice.
+    #[serde(default)]
+    worktree: Option<bool>,
+    /// Its budget as typed ("$5", "2M"); empty: the crew member's per job.
+    #[serde(default)]
+    budget: String,
 }
 
 async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
     if b.title.trim().is_empty() {
         return Err(bad("a job needs a title"));
     }
-    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account, b.jira).map_err(bad)?;
+    let budget = crate::budget::parse(&b.budget, crate::budget::rate(&web.app)).map_err(bad)?;
+    let mut j = crew::add_job_with(&web.app, &id, &b.title, &b.prompt, crew::JobExtra { account: b.account, jira: b.jira, budget, worktree: b.worktree, ..Default::default() }).map_err(bad)?;
     if b.pinned {
         crew::set_pinned(&web.app, &j.id, true).map_err(bad)?;
         j.pinned = true;
@@ -1205,7 +1298,10 @@ async fn usage(State(web): State<Web>, body: Option<Json<Value>>) -> Json<Value>
         (None, None) => None,
         (f, t) => Some((f.unwrap_or_else(|| "0000-01-01".into()), t.unwrap_or_else(|| "9999-12-31".into()))),
     };
-    Json(crate::savings::report_in(&web.app, range))
+    let mut r = crate::savings::report_in(&web.app, range);
+    r["budgets"] = crate::budget::report(&web.app);
+    r["forecasts"] = crate::budget::forecasts(&web.app);
+    Json(r)
 }
 
 /// A plugin's page: its blocks (plugins::page).
@@ -1521,6 +1617,137 @@ async fn skill_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<St
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Knowledge → Playbooks: the playbooks, runs (with each repository's
+/// cost so far), drafts to review and repetitive work noticed.
+async fn playbooks_list(State(web): State<Web>) -> Json<Value> {
+    let app = web.app.clone();
+    let (list, bad, suggestions) = tokio::task::spawn_blocking(move || {
+        let (l, b) = crate::playbooks::list_all(&app.data);
+        (l, b, crate::learn::suggestions(&app))
+    })
+    .await
+    .unwrap_or_default();
+    let runs = crate::playbooks::runs(&web.app);
+    let costs: serde_json::Map<String, Value> = runs.iter().map(|r| (r.id.clone(), json!(r.lanes.iter().map(|l| crate::playbooks::lane_cost(&web.app, l)).collect::<Vec<_>>()))).collect();
+    let bad: Vec<Value> = bad.iter().map(|(n, e)| json!({"name": n, "error": e})).collect();
+    Json(json!({"playbooks": list, "bad": bad, "runs": runs, "costs": costs, "drafts": crate::learn::drafts(&web.app), "suggestions": suggestions.iter().map(crate::learn::to_json).collect::<Vec<_>>()}))
+}
+
+#[derive(Deserialize)]
+struct PlaybookName {
+    name: String,
+}
+
+async fn playbook_text(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<Json<Value>> {
+    Ok(Json(json!({"text": crate::playbooks::text(&web.app.data, &b.name).map_err(bad)?})))
+}
+
+#[derive(Deserialize)]
+struct PlaybookSave {
+    text: String,
+    #[serde(default)]
+    previous: Option<String>,
+    /// Only check it.
+    #[serde(default)]
+    check: bool,
+}
+
+async fn playbook_save(State(web): State<Web>, Json(b): Json<PlaybookSave>) -> Res<Json<Value>> {
+    if b.check {
+        return Ok(Json(json!({"error": crate::playbooks::parse(&b.text).err().map(|e| e.to_string())})));
+    }
+    Ok(Json(serde_json::to_value(crate::playbooks::save(&web.app.data, &b.text, b.previous.as_deref()).map_err(bad)?).map_err(bad)?))
+}
+
+async fn playbook_delete(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<StatusCode> {
+    crate::playbooks::delete(&web.app.data, &b.name).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The run dialog's starting point: the repositories learning left ticked,
+/// the others offered, the parameters' defaults, the model.
+async fn playbook_dialog(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<Json<Value>> {
+    let p = crate::playbooks::load(&web.app.data, &b.name).map_err(bad)?;
+    let app = web.app.clone();
+    let p2 = p.clone();
+    let (pre, known) = tokio::task::spawn_blocking(move || (crate::playbooks::preselect(&app, &p2), crate::playbooks::known_repos(&app))).await.map_err(bad)?;
+    let mut repos: Vec<Value> = pre.iter().map(|r| json!({"path": r, "on": true})).collect();
+    repos.extend(known.iter().filter(|r| !pre.contains(r)).map(|r| json!({"path": r, "on": false})));
+    let s = web.app.settings();
+    Ok(Json(json!({
+        "playbook": p, "repos": repos,
+        "params": p.params.iter().map(|x| (x.name.clone(), json!(x.default))).collect::<serde_json::Map<_, _>>(),
+        "model": p.model.clone().unwrap_or(s.crew_worker_model),
+        "concurrency": p.concurrency.unwrap_or(s.crew_max_subagents.max(1)),
+        "pilot": p.pilot.unwrap_or(if pre.len() > 3 { 2 } else { 0 }),
+    })))
+}
+
+async fn playbook_run(State(web): State<Web>, Json(b): Json<crate::playbooks::RunAsk>) -> Res<Json<Value>> {
+    Ok(Json(serde_json::to_value(crate::playbooks::start(&web.app, b).map_err(bad)?).map_err(bad)?))
+}
+
+#[derive(Deserialize, Default)]
+struct RunDo {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+async fn playbook_run_do(State(web): State<Web>, Path((id, what)): Path<(String, String)>, b: Option<Json<RunDo>>) -> Res<Json<Value>> {
+    let b = b.map(|j| j.0).unwrap_or_default();
+    let n = match what.as_str() {
+        "ok" => crate::playbooks::approve(&web.app, &id, b.repo.as_deref()).map_err(bad)?,
+        "continue" => crate::playbooks::go_on(&web.app, &id).map_err(bad)?,
+        "stop" => crate::playbooks::stop(&web.app, &id).map(|_| 0).map_err(bad)?,
+        "forget" => crate::playbooks::forget(&web.app, &id).map(|_| 0).map_err(bad)?,
+        _ => return Err(missing("action")),
+    };
+    Ok(Json(json!({"n": n})))
+}
+
+/// A suggestion: what learning it costs, learn it (one agent turn), dismiss it.
+async fn playbook_suggestion(State(web): State<Web>, Path((key, what)): Path<(String, String)>) -> Res<Json<Value>> {
+    match what.as_str() {
+        "cost" => {
+            let app = web.app.clone();
+            let r = tokio::task::spawn_blocking(move || {
+                let s = crate::learn::suggestions(&app).into_iter().find(|s| s.key == key)?;
+                Some(crate::learn::estimate(&app, &crate::learn::prompt(&app, &s)))
+            })
+            .await
+            .map_err(bad)?
+            .ok_or_else(|| missing("suggestion"))?;
+            Ok(Json(json!({"tokens": r.0, "usd": r.1})))
+        }
+        "learn" => Ok(Json(json!({"workspace": crate::learn::learn(&web.app, &key).await.map_err(bad)?.id}))),
+        "dismiss" => {
+            crate::learn::dismiss(&web.app, &key);
+            Ok(Json(json!({})))
+        }
+        _ => Err(missing("action")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DraftSave {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+async fn playbook_draft(State(web): State<Web>, Path((id, what)): Path<(String, String)>, b: Option<Json<DraftSave>>) -> Res<Json<Value>> {
+    match what.as_str() {
+        "save" => {
+            let b = b.map(|j| j.0).unwrap_or_default();
+            Ok(Json(serde_json::to_value(crate::learn::save_draft(&web.app, &id, b.text.as_deref()).map_err(bad)?).map_err(bad)?))
+        }
+        "discard" => {
+            crate::learn::discard_draft(&web.app, &id);
+            Ok(Json(json!({})))
+        }
+        _ => Err(missing("action")),
+    }
+}
+
 /// The chat drafts a skill of what it did (skills::ASK).
 async fn make_skill(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
     let w = web.app.get(&id).ok_or_else(|| missing("workspace"))?;
@@ -1556,6 +1783,20 @@ struct MoveBody {
 /// Hands a job to another crew member.
 async fn job_move(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<MoveBody>) -> Res<Json<Value>> {
     let j = crew::move_job(&web.app, &id, &b.crew).map_err(bad)?;
+    Ok(Json(serde_json::to_value(j).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct TreeRemove {
+    /// Also over uncommitted changes (the second confirmation).
+    #[serde(default)]
+    force: bool,
+}
+
+/// Removes a finished job's worktree (its card's "Remove worktree").
+async fn job_tree_remove(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<TreeRemove>) -> Res<Json<Value>> {
+    let app = web.app.clone();
+    let j = tokio::task::spawn_blocking(move || crew::remove_tree(&app, &id, b.force)).await.map_err(bad)?.map_err(bad)?;
     Ok(Json(serde_json::to_value(j).unwrap_or_default()))
 }
 

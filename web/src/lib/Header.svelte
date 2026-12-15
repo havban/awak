@@ -34,6 +34,11 @@
    *  its menu, Claude's first: one of the other agent switches the chat to
    *  it, in a new conversation told this chat's recent messages. */
   const agent = $derived(agentOf(ws.account))
+  /** A job in its own worktree: whose checkout it is. */
+  const jobTree = $derived.by(() => {
+    const t = ws.job ? s.jobs.find((j) => j.id === ws.job)?.tree : undefined
+    return t && !t.removed && ws.cwd.startsWith(t.path) ? t : undefined
+  })
   const accounts = $derived([...s.accounts].sort((a, b) => Number(a.agent === 'codex') - Number(b.agent === 'codex')))
 
   function setMode(e: Event) {
@@ -106,6 +111,7 @@
     <div class="sub">
       {#if ws.branch}<span class="branch">⎇ {ws.branch}</span>{/if}
       <span class="path" title={shortPath(ws.cwd)}>{shortPath(ws.cwd)}</span>
+      {#if jobTree}<span class="own" title={`This job's own git worktree, on branch ${jobTree.branch}, made from ${jobTree.base} of ${shortPath(jobTree.repo)}`}>· own worktree</span>{/if}
       {#if ws.trusted}<span class="trusted" title="Trusted: awak allows every action here without asking">· trusted</span>{/if}
       <span>· {ws.model || 'default model'}</span>
       <span>· {accountName(ws.account)}{agent === 'codex' ? ' (Codex)' : ''}</span>
@@ -254,6 +260,9 @@
   }
   .sub > span:not(.path) {
     flex: none;
+  }
+  .own {
+    color: var(--purple);
   }
   .branch {
     color: var(--purple);

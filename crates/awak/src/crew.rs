@@ -5,7 +5,8 @@
 //! given to them becomes jobs on their board; awak runs each job in its own
 //! hidden worker workspace (a sub-agent), at most `crew_max_subagents` at a
 //! time, so the crew member stays available. Finished jobs go to Done with
-//! the human.
+//! the human. A job in a git repository gets its own branch and worktree
+//! (worktree.rs), so jobs running at once never step on each other.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -173,6 +174,17 @@ pub struct Crew {
     /// Which avatar: bumped by "New look" (see avatar.rs).
     #[serde(default)]
     pub look: u32,
+    /// Their jobs get a worktree each (in a git repository); None: the
+    /// setting (`job_worktrees`).
+    #[serde(default)]
+    pub worktree: Option<bool>,
+    /// Budget for each of their jobs that has none of its own, and for all
+    /// their work in a day (their chat and jobs), in dollars at API prices
+    /// (budget.rs). None: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_budget: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_budget: Option<f64>,
 }
 
 impl Crew {
@@ -247,6 +259,57 @@ pub struct Job {
     /// Jira project whose ticket for this job the worker finds or creates.
     #[serde(default)]
     pub jira: Option<String>,
+    /// Its own branch and worktree (in a git repository); None: the crew
+    /// member's choice. Jobs from before worktrees have none (absent: false).
+    #[serde(default = "no_worktree")]
+    pub worktree: Option<bool>,
+    /// Its branch and worktree, once made (when it first starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<crate::worktree::Tree>,
+    /// Its budget in dollars at API prices (budget.rs); None: its crew
+    /// member's per-job budget, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<f64>,
+    /// Paused at a budget: in the backlog, started (or continued) only when
+    /// the user raises it or lets it go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<crate::budget::Pause>,
+    /// The folder the job works in; None: the crew member's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The model for this job; None: the crew worker model (or the crew
+    /// member's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The playbook run this job is one repository of (playbooks.rs): its
+    /// steps are sent one at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+fn no_worktree() -> Option<bool> {
+    Some(false)
+}
+
+/// Whether a job gets its own worktree: the job's choice, else its crew
+/// member's, else the setting.
+pub fn wants_worktree(app: &Shared, c: &Crew, j: &Job) -> bool {
+    j.worktree.or(c.worktree).unwrap_or_else(|| app.settings().job_worktrees)
+}
+
+/// What else a new job can carry besides its title and instructions.
+#[derive(Clone, Debug, Default)]
+pub struct JobExtra {
+    pub account: Option<String>,
+    /// The Jira project ("" for none; None: the setting).
+    pub jira: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub run: Option<String>,
+    /// Its own branch and worktree or not; None: the crew member's choice.
+    pub worktree: Option<bool>,
+    /// Its budget in dollars (None: the crew member's per job; budget.rs).
+    pub budget: Option<f64>,
 }
 
 /// What the hire form sends.
@@ -440,7 +503,7 @@ pub fn desk_prompt(app: &Shared, c: &Crew) -> String {
 the sub-agent can do its best work.\n\n\
 You are the crew member, not the worker. When the user gives you work, do not do it yourself in this \
 conversation: turn it into clear, self-contained jobs with `awak job add \"<title>\" \"<full instructions>\"`. \
-Each job runs in its own sub-agent in {cwd}; at most {limit} run at once and the rest wait in your backlog. \
+Each job runs in its own sub-agent in {cwd}{trees}; at most {limit} run at once and the rest wait in your backlog. \
 Then tell the user what you queued. `awak job list` shows your board. Finished jobs go to Done with their \
 result; the user can send one back with feedback. Answer questions, plan and discuss directly.\n\n\
 Your memory file is {memory}. Read it at the start of a conversation, and add short notes worth keeping \
@@ -451,6 +514,12 @@ Your memory file is {memory}. Read it at the start of a conversation, and add sh
         character = character_prompt(&c.traits),
         standard = WORK_STANDARD,
         cwd = c.cwd,
+        trees = if c.worktree.unwrap_or_else(|| app.settings().job_worktrees) {
+            " (in a git repository: on its own branch, in its own worktree, so jobs never step on each other or on the \
+user's checkout; `--no-worktree` makes a job work in the folder itself, e.g. on the branch checked out there)"
+        } else {
+            " (in the folder itself; `--worktree` gives a job its own branch and worktree)"
+        },
         memory = memory_path(app, &c.id).display(),
         team = team_text(app, true),
         others = others_text(app, &c.id),
@@ -466,7 +535,8 @@ anything the user must check. Write the report the way {name} talks: {character}
 that would help future jobs under a \"## Notes from jobs\" heading. {team} {others}\n\nIf you need a decision or \
 information only the user has, ask with the AskUserQuestion tool and wait for the answer: the user answers it in awak \
 and the job stays in progress. Never end your reply with a question instead, because the end of your reply is \
-taken as the finished job. Ask only what really matters; decide the rest yourself and say what you assumed.",
+taken as the finished job. Ask only what really matters; decide the rest yourself and say what you assumed.{tree}",
+        tree = j.tree.as_ref().filter(|t| !t.removed).map(tree_prompt).unwrap_or_default(),
         name = c.name,
         character = character_prompt(&c.traits),
         title = j.title,
@@ -478,6 +548,21 @@ taken as the finished job. Ask only what really matters; decide the rest yoursel
     )
 }
 
+/// What a worker in its own worktree is told about it.
+fn tree_prompt(t: &crate::worktree::Tree) -> String {
+    format!(
+        "\n\nYou work in your own git worktree, {cwd}, on branch {branch} (made for this job from {base}; other agents \
+work in parallel in worktrees of their own). Commit your work there, on this branch; when the job calls for a pull \
+request, push this branch (`git push -u origin {branch}`) and open the pull request from it. Never switch or check \
+out another branch in it, and never change anything in the main checkout at {repo}: it is the user's. If the job \
+builds on another branch, merge or rebase that branch into yours.",
+        cwd = t.cwd,
+        branch = t.branch,
+        base = t.base,
+        repo = t.repo,
+    )
+}
+
 fn broadcast(app: &Shared) {
     let crews = app.crews.lock().unwrap().clone();
     let jobs = app.jobs.lock().unwrap().clone();
@@ -485,7 +570,7 @@ fn broadcast(app: &Shared) {
     app.emit(Out::Crews { crews, jobs });
 }
 
-fn update_job(app: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
+pub(crate) fn update_job(app: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
     let j = {
         let mut list = app.jobs.lock().unwrap();
         let j = list.iter_mut().find(|j| j.id == id)?;
@@ -545,6 +630,9 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         archived_at: None,
         account: h.account.clone().filter(|a| !a.trim().is_empty()),
         look: h.look,
+        worktree: None,
+        job_budget: None,
+        day_budget: None,
     };
     ensure_team_memory(app);
     let mem = memory_path(app, &id);
@@ -624,6 +712,12 @@ pub fn let_go(app: &Shared, id: &str, handover: Handover) -> anyhow::Result<()> 
     refresh_desks(app);
     broadcast(app);
     dispatch(app);
+    // Stopped jobs' worktrees: cleaned up, or kept with what is unsaved.
+    if handover == Handover::Stop {
+        let ids: Vec<String> = jobs_of(app, id).into_iter().filter(|j| j.tree.as_ref().is_some_and(|t| !t.removed)).map(|j| j.id).collect();
+        let app = app.clone();
+        std::thread::spawn(move || ids.iter().for_each(|j| settle_tree(&app, j)));
+    }
     Ok(())
 }
 
@@ -793,8 +887,15 @@ pub fn set_character(app: &Shared, id: &str, ch: &Character) -> anyhow::Result<C
 }
 
 /// `jira`: the Jira project for the job's ticket; "" for none; None: the
-/// setting (a ticket for every job, or none).
-pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>) -> anyhow::Result<Job> {
+/// setting (a ticket for every job, or none). `worktree`: its own branch
+/// and worktree or not; None: the crew member's choice.
+pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>, worktree: Option<bool>) -> anyhow::Result<Job> {
+    add_job_with(app, crew, title, prompt, JobExtra { account, jira, worktree, ..JobExtra::default() })
+}
+
+/// A job with its own folder, model or playbook run (and the rest of
+/// `add_job`).
+pub fn add_job_with(app: &Shared, crew: &str, title: &str, prompt: &str, x: JobExtra) -> anyhow::Result<Job> {
     let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
@@ -815,10 +916,17 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
         created_at: Utc::now(),
         started_at: None,
         finished_at: None,
-        account: account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+        account: x.account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
         pinned: false,
         error_seen: true,
-        jira: jira_of(app, jira),
+        jira: jira_of(app, x.jira),
+        worktree: x.worktree,
+        tree: None,
+        cwd: x.cwd,
+        model: x.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
+        run: x.run,
+        budget: x.budget.filter(|b| *b > 0.0),
+        paused: None,
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
@@ -830,22 +938,29 @@ pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opt
 /// the crew member the caller (`from`, their chat or job) belongs to, else
 /// the least busy one (fewest jobs in progress or waiting). Work in another
 /// folder than the member's says where. A plain chat is the awak window's.
-pub fn new_job(app: &Shared, from: Option<&str>, crew: Option<&str>, cwd: &str, name: Option<&str>, prompt: &str, account: Option<String>) -> anyhow::Result<(Crew, Job)> {
+#[allow(clippy::too_many_arguments)]
+pub fn new_job(app: &Shared, from: Option<&str>, crew: Option<&str>, cwd: &str, name: Option<&str>, prompt: &str, account: Option<String>, worktree: Option<bool>) -> anyhow::Result<(Crew, Job)> {
     let c = match crew {
         Some(n) => resolve(app, n).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {n}"))?,
         None => match from.and_then(|f| app.resolve(f)).and_then(|w| of_workspace(app, &w.id)).filter(|c| c.active()) {
             Some(c) => c,
-            None => {
-                let busy = |c: &Crew| app.jobs.lock().unwrap().iter().filter(|j| j.crew == c.id && matches!(j.column, Column::Doing | Column::Backlog)).count();
-                let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
-                crews.into_iter().min_by_key(busy).ok_or_else(|| anyhow!("`awak new` adds a job for the crew, and there is no crew yet: hire a crew member first, or use the awak window for a plain chat"))?
-            }
+            None => least_busy(app).ok_or_else(|| anyhow!("`awak new` adds a job for the crew, and there is no crew yet: hire a crew member first, or use the awak window for a plain chat"))?,
         },
     };
     let title = name.map(|n| n.replace(['-', '_'], " ")).unwrap_or_else(|| crate::app::shorten(prompt, 60));
-    let prompt = if std::fs::canonicalize(cwd).ok() != std::fs::canonicalize(crate::ops::expand(&c.cwd)).ok() { format!("Work in {cwd}.\n\n{prompt}") } else { prompt.to_string() };
-    let j = add_job(app, &c.id, &title, &prompt, account, None)?;
+    let elsewhere = std::fs::canonicalize(cwd).ok() != std::fs::canonicalize(crate::ops::expand(&c.cwd)).ok();
+    let prompt = if elsewhere { format!("Work in {cwd}.\n\n{prompt}") } else { prompt.to_string() };
+    // It works there (in its own worktree of that folder's repository).
+    let cwd = elsewhere.then(|| std::fs::canonicalize(cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| cwd.to_string()));
+    let j = add_job_with(app, &c.id, &title, &prompt, JobExtra { account, cwd, worktree, ..JobExtra::default() })?;
     Ok((c, j))
+}
+
+/// The active crew member with the fewest jobs in progress or waiting.
+pub fn least_busy(app: &Shared) -> Option<Crew> {
+    let busy = |c: &Crew| app.jobs.lock().unwrap().iter().filter(|j| j.crew == c.id && matches!(j.column, Column::Doing | Column::Backlog)).count();
+    let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
+    crews.into_iter().min_by_key(busy)
 }
 
 /// An existing chat made a crew member's job (one started as a plain chat
@@ -877,6 +992,14 @@ pub fn adopt(app: &Shared, chat: &str, crew: &str, title: Option<&str>) -> anyho
         pinned: false,
         error_seen: true,
         jira: None,
+        // It keeps working where it was.
+        worktree: Some(false),
+        tree: None,
+        cwd: None,
+        model: None,
+        run: None,
+        budget: None,
+        paused: None,
     };
     app.update(&w.id, |x| {
         x.crew = Some(c.id.clone());
@@ -901,8 +1024,16 @@ fn jira_of(app: &Shared, asked: Option<String>) -> Option<String> {
 /// What a worker is sent: the job, and for a job with a Jira project, how
 /// to find or make its ticket first.
 fn work_prompt(j: &Job) -> String {
+    // "Work in <folder>." means its worktree of that folder now.
+    let prompt = match (&j.tree, &j.cwd) {
+        (Some(t), Some(f)) if !t.removed => match j.prompt.strip_prefix(&format!("Work in {f}.")) {
+            Some(rest) => format!("Work in {} (your own worktree of {f}).{rest}", t.cwd),
+            None => j.prompt.clone(),
+        },
+        _ => j.prompt.clone(),
+    };
     match &j.jira {
-        None => j.prompt.clone(),
+        None => prompt,
         Some(p) => format!(
             "{}\n\n[Jira] Before you start, find this job's ticket in Jira project {p}: a ticket key or link in the job \
 above is it; else search {p} for an open ticket about the same work (by the title's key words). If none fits, create \
@@ -910,7 +1041,7 @@ one: a Task, the job's title as summary, the job as description, assigned to me.
 first reply. When you finish, comment on it with what you did (with links to pull requests, builds and the like). Use \
 the Jira access you have (a Jira skill, tool or command line, else Jira's REST API with credentials from your \
 environment); with none, say so once and do the job anyway.",
-            j.prompt
+            prompt
         ),
     }
 }
@@ -918,28 +1049,46 @@ environment); with none, say so once and do the job anyway.",
 /// Starts backlog jobs while each crew member has free sub-agent slots.
 pub fn dispatch(app: &Shared) {
     let limit = app.settings().crew_max_subagents.max(1) as usize;
-    let starts: Vec<Job> = {
+    let day = crate::usage_db::today();
+    let (starts, paused) = {
         let mut jobs = app.jobs.lock().unwrap();
-        let crews: Vec<String> = app.crews.lock().unwrap().iter().filter(|c| c.active()).map(|c| c.id.clone()).collect();
-        let mut starts = vec![];
+        let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
+        let (mut starts, mut paused) = (vec![], vec![]);
         for c in crews {
-            let doing = jobs.iter().filter(|j| j.crew == c && j.column == Column::Doing).count();
-            let free = limit.saturating_sub(doing);
-            let mut waiting: Vec<&mut Job> = jobs.iter_mut().filter(|j| j.crew == c && j.column == Column::Backlog).collect();
+            let doing = jobs.iter().filter(|j| j.crew == c.id && j.column == Column::Doing).count();
+            let mut free = limit.saturating_sub(doing);
+            // Paused at a budget: they wait for the user, not for a slot.
+            let mut waiting: Vec<&mut Job> = jobs.iter_mut().filter(|j| j.crew == c.id && j.column == Column::Backlog && j.paused.is_none()).collect();
             waiting.sort_by_key(|j| j.created_at);
-            for j in waiting.into_iter().take(free) {
+            for j in waiting {
+                if free == 0 {
+                    break;
+                }
+                // Its budget (or its crew member's day, or awak's) used up:
+                // paused instead of started.
+                if let Some(p) = crate::budget::job_blocked(app, j, &c, &day) {
+                    j.notes.push(p.text());
+                    j.paused = Some(p);
+                    paused.push((j.clone(), c.clone()));
+                    continue;
+                }
+                free -= 1;
                 j.column = Column::Doing;
                 j.started_at = Some(Utc::now());
                 j.failed = false;
                 starts.push(j.clone());
             }
         }
-        starts
+        (starts, paused)
     };
-    if starts.is_empty() {
+    if starts.is_empty() && paused.is_empty() {
         return;
     }
     broadcast(app);
+    for (j, c) in paused {
+        let open = j.worker.as_deref().filter(|w| app.get(w).is_some()).unwrap_or(&c.desk).to_string();
+        app.notify(Some(&open), format!("{} paused a job at its budget", c.name), format!("{}: {}", j.title, j.paused.as_ref().map(|p| p.text()).unwrap_or_default()));
+    }
     for j in starts {
         let app = app.clone();
         tokio::spawn(async move {
@@ -951,16 +1100,60 @@ pub fn dispatch(app: &Shared) {
     }
 }
 
+/// A job about to start in a git repository gets its branch and worktree,
+/// or its own back (after a restart, a hand-over or a send-back). When that
+/// fails it works in the folder itself, as jobs did before, and says why.
+async fn prepare_tree(app: &Shared, c: &Crew, j: &Job) -> Job {
+    if !wants_worktree(app, c, j) {
+        return j.clone();
+    }
+    let root = app.data.join("worktrees");
+    let folder = PathBuf::from(ops::expand(j.cwd.as_deref().unwrap_or(&c.cwd)));
+    let (tree, id, title) = (j.tree.clone(), j.id.clone(), j.title.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        let _one = tree_lock();
+        match tree {
+            Some(mut t) => crate::worktree::restore(&mut t).map(|_| Some(t)),
+            None => crate::worktree::create(&root, &folder, &id, &title),
+        }
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r);
+    match made {
+        Ok(Some(t)) => update_job(app, &j.id, |x| x.tree = Some(t.clone())).unwrap_or_else(|| Job { tree: Some(t), ..j.clone() }),
+        Ok(None) => j.clone(),
+        Err(e) => {
+            tracing::warn!("job {}: no worktree: {e:#}", j.title);
+            let note = format!("Could not make its own worktree ({e}); it works in the folder itself.");
+            update_job(app, &j.id, |x| {
+                x.notes.push(note);
+                if let Some(t) = x.tree.as_mut() {
+                    t.removed = true;
+                }
+            })
+            .unwrap_or_else(|| j.clone())
+        }
+    }
+}
+
 async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     let c = get(app, &j.crew).ok_or_else(|| anyhow!("crew member is gone"))?;
-    // Routine jobs can run on a cheaper model than the crew member's chat.
+    let j = &prepare_tree(app, &c, j).await;
+    let tree = j.tree.clone().filter(|t| !t.removed);
+    // Routine jobs can run on a cheaper model than the crew member's chat;
+    // a job may name its own (a playbook's).
     let worker_model = app.settings().crew_worker_model;
-    let model = if worker_model.trim().is_empty() { c.model.clone() } else { Some(worker_model) };
+    let model = match &j.model {
+        Some(m) => Some(m.clone()),
+        None if worker_model.trim().is_empty() => c.model.clone(),
+        None => Some(worker_model),
+    };
     let w = ops::create(
         app,
         NewWs {
             name: Some(job_ws_name(&c.name, &j.title)),
-            cwd: c.cwd.clone(),
+            cwd: tree.as_ref().map(|t| t.cwd.clone()).or_else(|| j.cwd.clone()).unwrap_or_else(|| c.cwd.clone()),
             kind: Some(Kind::Chat),
             model,
             permission_mode: Some(c.permission_mode.clone()),
@@ -969,6 +1162,10 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         },
     )
     .await?;
+    if let Some(t) = &tree {
+        // The user trusted the repository: its worktree is the same code.
+        crate::trust::inherit(app, w.account.as_deref(), &t.repo, &t.path);
+    }
     let persona = worker_prompt(app, &c, j);
     // A crew member whose chat is trusted has trusted jobs too.
     let desk = app.get(&c.desk);
@@ -1000,7 +1197,15 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         return Ok(());
     }
     broadcast(app);
-    ops::deliver(app, &w.id, &work_prompt(j), None).await?;
+    // A playbook's job gets its steps one at a time (some run by awak
+    // itself); the first may wait for the user's OK.
+    let first = match &j.run {
+        Some(_) => crate::playbooks::begin(app, &j.id).await,
+        None => Some(work_prompt(j)),
+    };
+    if let Some(first) = first {
+        ops::deliver(app, &w.id, &first, None).await?;
+    }
     Ok(())
 }
 
@@ -1019,7 +1224,7 @@ pub fn error_seen(app: &Shared, worker: &str) {
     }
 }
 
-fn finish(app: &Shared, job: &str, result: String, failed: bool) {
+pub(crate) fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     let Some(j) = update_job(app, job, |j| {
         j.column = Column::Done;
         j.result = result;
@@ -1036,7 +1241,218 @@ fn finish(app: &Shared, job: &str, result: String, failed: bool) {
         let open = j.worker.as_deref().filter(|w| app.get(w).is_some()).unwrap_or(&c.desk);
         app.notify(Some(open), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&j.result, 200));
     }
+    if j.tree.as_ref().is_some_and(|t| !t.removed) {
+        let (app, id) = (app.clone(), j.id.clone());
+        tokio::task::spawn_blocking(move || settle_tree(&app, &id));
+    }
+    if j.run.is_some() {
+        crate::playbooks::job_finished(app, &j);
+    }
     dispatch(app);
+}
+
+/// Git work on jobs' worktrees, one at a time (checks, clean-ups,
+/// restores), so a clean-up never races a restore.
+static TREE_OPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn tree_lock() -> std::sync::MutexGuard<'static, ()> {
+    TREE_OPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A removed worktree's project map (map/) is of no use any more.
+fn forget_map(app: &Shared, t: &crate::worktree::Tree) {
+    let db = crate::map::db_path(&app.data, std::path::Path::new(&t.path));
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", db.display()));
+    }
+}
+
+/// A finished job's worktree goes when nothing would be lost (no
+/// uncommitted changes; its commits merged or pushed); else it is kept,
+/// and its card says why. Not while its chat is still at work. Blocking
+/// (git).
+pub fn settle_tree(app: &Shared, job: &str) {
+    let _one = tree_lock();
+    let Some(j) = app.jobs.lock().unwrap().iter().find(|j| j.id == job).cloned() else { return };
+    let Some(mut t) = j.tree.clone().filter(|t| !t.removed) else { return };
+    let busy = j.worker.as_deref().and_then(|w| app.get(w)).is_some_and(|w| matches!(w.status, Status::Working | Status::Waiting));
+    // A job paused at its budget is back in the backlog, not done: it goes
+    // on in its worktree later, so the worktree stays.
+    if !matches!(j.column, Column::Done | Column::Review) || j.paused.is_some() || busy {
+        return;
+    }
+    crate::worktree::check(&mut t);
+    let mut note = None;
+    if !t.removed && t.saved() {
+        match crate::worktree::remove(&mut t, false) {
+            Ok(()) => {
+                // Its chat's Claude ran there: it starts again (in the
+                // worktree, brought back) with the next message.
+                if let Some(w) = &j.worker {
+                    ops::stop(app, w);
+                }
+                forget_map(app, &t);
+                note = Some(format!("Worktree removed: nothing in it was unsaved (branch {}).", t.branch));
+            }
+            Err(e) => t.kept = Some(e.to_string()),
+        }
+    } else if !t.removed {
+        t.kept = t.unsaved();
+    }
+    if j.tree.as_ref() != Some(&t) {
+        update_job(app, job, |x| {
+            x.tree = Some(t);
+            x.notes.extend(note);
+        });
+    }
+}
+
+/// Every minute: each live worktree's state for the cards (uncommitted,
+/// ahead, unpushed), finished jobs' worktrees cleaned up once nothing would
+/// be lost, and `git worktree prune` for ones deleted by hand. Blocking.
+pub fn refresh_trees(app: &Shared) {
+    let jobs: Vec<Job> = app.jobs.lock().unwrap().iter().filter(|j| j.tree.is_some()).cloned().collect();
+    let mut repos = std::collections::BTreeSet::new();
+    for j in jobs {
+        let Some(t) = &j.tree else { continue };
+        repos.insert(t.repo.clone());
+        if t.removed {
+            continue;
+        }
+        if matches!(j.column, Column::Done | Column::Review) {
+            settle_tree(app, &j.id);
+            continue;
+        }
+        let _one = tree_lock();
+        let mut t = t.clone();
+        if crate::worktree::check(&mut t) {
+            update_job(app, &j.id, |x| {
+                if x.tree.as_ref().is_some_and(|y| y.path == t.path) {
+                    x.tree = Some(t);
+                }
+            });
+        }
+    }
+    for r in repos {
+        crate::worktree::prune(std::path::Path::new(&r));
+    }
+}
+
+/// A job's chat about to start where its worktree was removed (it was
+/// cleaned up when the job finished; now there is more to do): the
+/// worktree comes back, same folder and branch. Blocking (git).
+pub fn restore_cwd(app: &Shared, w: &crate::app::Workspace) {
+    let Some(job) = &w.job else { return };
+    if std::path::Path::new(&w.cwd).is_dir() {
+        return;
+    }
+    let _one = tree_lock();
+    let Some(mut t) = app.jobs.lock().unwrap().iter().find(|j| &j.id == job).and_then(|j| j.tree.clone()) else { return };
+    if !w.cwd.starts_with(&t.path) {
+        return;
+    }
+    match crate::worktree::restore(&mut t) {
+        Ok(()) => {
+            update_job(app, job, |x| {
+                x.tree = Some(t);
+                x.notes.push("Worktree brought back for more work.".into());
+            });
+        }
+        Err(e) => tracing::warn!("job {job}: worktree not restored: {e:#}"),
+    }
+}
+
+/// The user removes a job's worktree (its card's "Remove worktree"):
+/// over uncommitted changes only with `force`, their second confirmation.
+/// The branch stays when it has commits of its own. Blocking (git).
+pub fn remove_tree(app: &Shared, job: &str, force: bool) -> anyhow::Result<Job> {
+    let _one = tree_lock();
+    let j = app.jobs.lock().unwrap().iter().find(|j| j.id == job).cloned().ok_or_else(|| anyhow!("no such job"))?;
+    let mut t = j.tree.clone().filter(|t| !t.removed).ok_or_else(|| anyhow!("this job has no worktree"))?;
+    if j.column == Column::Doing {
+        bail!("the job is still running: stop it first");
+    }
+    if let Some(w) = &j.worker {
+        ops::stop(app, w);
+    }
+    crate::worktree::remove(&mut t, force)?;
+    forget_map(app, &t);
+    let note = format!("Worktree removed{}.", if force { ", its uncommitted changes discarded" } else { "" });
+    update_job(app, job, |x| {
+        x.tree = Some(t);
+        x.notes.push(note);
+    })
+    .ok_or_else(|| anyhow!("no such job"))
+}
+
+/// Whether a crew member's jobs get a worktree each: Some(on), or None for
+/// the setting. Their next jobs follow it; their chat hears from its next start.
+pub fn set_worktree(app: &Shared, id: &str, on: Option<bool>) -> anyhow::Result<Crew> {
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.worktree = on;
+        c.clone()
+    };
+    refresh_desks(app);
+    broadcast(app);
+    Ok(c)
+}
+
+/// A running job stopped at its budget: back in the backlog, paused, its
+/// chat kept to go on in (budget::act_job).
+fn pause_job(app: &Shared, job: &str, p: crate::budget::Pause) {
+    let note = p.text();
+    update_job(app, job, |j| {
+        j.column = Column::Backlog;
+        j.notes.push(note.clone());
+        j.paused = Some(p);
+    });
+    dispatch(app);
+}
+
+/// A paused job goes on: its chat's (in progress again), or, not started
+/// yet, back in the queue.
+pub fn resume_paused(app: &Shared, job: &str) {
+    let started = update_job(app, job, |j| {
+        j.paused = None;
+        if j.worker.is_some() {
+            j.column = Column::Doing;
+            j.failed = false;
+            j.started_at = Some(Utc::now());
+        }
+    });
+    if started.is_some_and(|j| j.worker.is_none()) {
+        dispatch(app);
+    }
+}
+
+/// "Stop" on a job paused at its budget: done, unfinished.
+pub fn stop_at_budget(app: &Shared, job: &str, p: &crate::budget::Pause) {
+    update_job(app, job, |j| j.paused = None);
+    finish(app, job, format!("Stopped at its budget: {} (used {}).", crate::budget::usd(p.limit), crate::budget::usd(p.used)), true);
+}
+
+/// A job's own budget, in dollars (None: its crew member's per job).
+pub fn set_job_budget(app: &Shared, job: &str, budget: Option<f64>) -> anyhow::Result<Job> {
+    let j = find_job(app, job).ok_or_else(|| anyhow!("no such job"))?;
+    update_job(app, &j.id, |j| j.budget = budget.filter(|b| *b > 0.0)).ok_or_else(|| anyhow!("no such job"))
+}
+
+/// A crew member's budgets: per job (for jobs without their own) and per
+/// day, in dollars; None: none.
+pub fn set_budgets(app: &Shared, id: &str, job: Option<f64>, day: Option<f64>) -> anyhow::Result<Crew> {
+    let c = {
+        let mut crews = app.crews.lock().unwrap();
+        let c = crews.iter_mut().find(|c| c.id == id && c.active()).ok_or_else(|| anyhow!("no such crew member"))?;
+        c.job_budget = job.filter(|b| *b > 0.0);
+        c.day_budget = day.filter(|b| *b > 0.0);
+        c.clone()
+    };
+    broadcast(app);
+    // A budget raised (or removed) may let paused jobs start.
+    dispatch(app);
+    Ok(c)
 }
 
 /// Sends a finished job back with feedback; its worker continues.
@@ -1151,6 +1567,36 @@ pub fn set_pinned(app: &Shared, job: &str, pinned: bool) -> anyhow::Result<()> {
 
 pub fn delete_job(app: &Shared, job: &str) {
     let j = app.jobs.lock().unwrap().iter().find(|j| j.id == job).cloned();
+    // Its worktree goes with it when nothing would be lost; else the job
+    // stays (stopped, in Done) so its card says so and offers to remove it.
+    if let Some(mut t) = j.as_ref().and_then(|j| j.tree.clone()).filter(|t| !t.removed) {
+        let _one = tree_lock();
+        if let Some(w) = j.as_ref().and_then(|j| j.worker.as_deref()) {
+            ops::stop(app, w);
+        }
+        crate::worktree::check(&mut t);
+        if let Some(why) = t.unsaved().filter(|_| !t.removed) {
+            t.kept = Some(why.clone());
+            update_job(app, job, |x| {
+                if x.column != Column::Done {
+                    x.column = Column::Done;
+                    x.failed = true;
+                    x.error_seen = true;
+                    x.finished_at = Some(Utc::now());
+                    if x.result.is_empty() {
+                        x.result = "Stopped part-way.".into();
+                    }
+                }
+                x.notes.push(format!("Stopped; its worktree was kept: {why}."));
+                x.tree = Some(t);
+            });
+            dispatch(app);
+            return;
+        }
+        if crate::worktree::remove(&mut t, false).is_ok() {
+            forget_map(app, &t);
+        }
+    }
     if let Some(w) = j.and_then(|j| j.worker) {
         ops::delete(app, &w);
     }
@@ -1309,8 +1755,20 @@ pub async fn run(app: Shared) {
                     let job = app.get(&id).and_then(|w| w.job);
                     let doing = job.as_ref().is_some_and(|j| app.jobs.lock().unwrap().iter().any(|x| &x.id == j && x.column == Column::Doing));
                     if let (Some(job), true) = (job, doing) {
-                        let failed = app.get(&id).is_some_and(|w| w.status == Status::Error);
-                        finish(&app, &job, text, failed);
+                        // Cut short at its budget: paused, not done.
+                        if let Some(p) = app.get(&id).and_then(|w| w.budget_pause).filter(|p| p.cut) {
+                            pause_job(&app, &job, p);
+                        } else {
+                            let failed = app.get(&id).is_some_and(|w| w.status == Status::Error);
+                            let playbook = app.jobs.lock().unwrap().iter().any(|x| x.id == job && x.run.is_some());
+                            if playbook && !failed {
+                                // A playbook's step is done: the next one goes, or the job finishes.
+                                let app = app.clone();
+                                tokio::spawn(async move { crate::playbooks::step_done(&app, &job, &text).await });
+                            } else {
+                                finish(&app, &job, text, failed);
+                            }
+                        }
                     }
                 }
                 // A finished job's chat at work again (a message, or Claude
@@ -1332,9 +1790,11 @@ pub async fn run(app: Shared) {
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
             },
-            // Nothing waits for review any more, so there is nothing to remind
-            // about; the tick only keeps the loop's shape for future checks.
-            _ = tick.tick() => {}
+            // Jobs' worktrees: their state for the cards, clean-ups, prune.
+            _ = tick.tick() => {
+                let app = app.clone();
+                tokio::task::spawn_blocking(move || refresh_trees(&app));
+            }
         }
     }
 }
@@ -1470,7 +1930,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false, error_seen: true, jira: None,
+            account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None, budget: None, paused: None,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -1661,7 +2121,7 @@ done
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        add_job(&app, "Rina", "Merge PR 4", "", None, None).unwrap();
+        add_job(&app, "Rina", "Merge PR 4", "", None, None, None).unwrap();
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
 
@@ -1719,7 +2179,7 @@ esac
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), p.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        add_job(&app, "Rina", "Long review", "", None, None).unwrap();
+        add_job(&app, "Rina", "Long review", "", None, None, None).unwrap();
         wait_for("job running", || jobs_of(&app, &c.id)[0].worker.as_ref().and_then(|w| app.get(w)).is_some_and(|w| w.status == Status::Working)).await;
         let wid = jobs_of(&app, &c.id)[0].worker.clone().unwrap();
 
@@ -1857,7 +2317,7 @@ esac
         let c = hire(&app, Hire { name: "Haruka".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
         assert!(set_account(&app, &c.id, Some("nope".into())).is_err());
         assert_eq!(set_account(&app, &c.id, Some("auto".into())).unwrap().account.as_deref(), Some("auto"));
-        add_job(&app, "Haruka", "Check the build", "", None, None).unwrap();
+        add_job(&app, "Haruka", "Check the build", "", None, None, None).unwrap();
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let w = app.get(jobs_of(&app, &c.id)[0].worker.as_ref().unwrap()).unwrap();
         assert_eq!(w.account.as_deref(), Some("home"), "the most room left");
@@ -1888,7 +2348,7 @@ esac
         app.save_settings(crate::app::Settings { crew_max_subagents: 1, accounts: vec![acct("work"), acct("home")], ..Default::default() });
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Akira".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        add_job(&app, "Akira", "jira validation skill", "", Some("work".into()), None).unwrap();
+        add_job(&app, "Akira", "jira validation skill", "", Some("work".into()), None, None).unwrap();
         for _ in 0..100 {
             let j = jobs_of(&app, &c.id)[0].clone();
             if j.column == Column::Done && j.result == "Validated." {
@@ -1917,7 +2377,7 @@ esac
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
 
-        let j = add_job(&app, "Rina", "Check  the GCP cost", "", Some("work".into()), None).unwrap();
+        let j = add_job(&app, "Rina", "Check  the GCP cost", "", Some("work".into()), None, None).unwrap();
         assert_eq!(j.account.as_deref(), Some("work"));
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         let w = app.get(jobs_of(&app, &c.id)[0].worker.as_ref().unwrap()).unwrap();
@@ -2070,7 +2530,7 @@ esac
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
         tokio::spawn(run(app.clone()));
         let c = hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.unwrap();
-        let j = add_job(&app, "Rina", "Deploy it", "", None, None).unwrap();
+        let j = add_job(&app, "Rina", "Deploy it", "", None, None, None).unwrap();
         wait_for("job done", || jobs_of(&app, &c.id)[0].column == Column::Done).await;
         assert!(jobs_of(&app, &c.id)[0].error_seen, "a job that finished well has nothing to see");
         finish(&app, &j.id, "Claude stopped with an error before finishing.".into(), true);
@@ -2142,7 +2602,7 @@ esac
 
         let mut bus = app.tx.subscribe();
         for t in ["one", "two", "three"] {
-            add_job(&app, "Rina", t, "", None, None).unwrap();
+            add_job(&app, "Rina", t, "", None, None, None).unwrap();
         }
         assert_eq!(columns(&app, &c.id), [Column::Doing, Column::Doing, Column::Backlog], "at most two at once");
 
@@ -2218,7 +2678,7 @@ esac
             assert_eq!(j.crew, kai.id, "handed over");
             assert!(j.notes.iter().any(|n| n.contains("Handed over from Rina to Kai")));
         }
-        assert!(add_job(&app, "Rina", "late", "", None, None).is_err(), "no new jobs for an archived crew member");
+        assert!(add_job(&app, "Rina", "late", "", None, None, None).is_err(), "no new jobs for an archived crew member");
         wait_for("Kai finishes the handed-over jobs", || jobs_of(&app, &kai.id).iter().all(|j| j.column == Column::Done)).await;
         assert!(hire(&app, Hire { name: "Rina".into(), cwd: dir.join("work").display().to_string(), ..Hire::default() }).await.is_ok(), "the name is free again");
 
@@ -2241,6 +2701,184 @@ esac
         // Nobody's worker picks up a job afterwards.
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(app.jobs.lock().unwrap().iter().filter(|j| gone.contains(&j.crew)).all(|j| j.column != Column::Doing));
+    }
+
+    /// A stand-in for Claude that works in git where it runs, as the job
+    /// says: MAKE_DIRTY leaves a file uncommitted, MAKE_COMMIT commits one,
+    /// MAKE_PUSH pushes the branch, GO_SLOW takes its time.
+    fn git_claude(dir: &std::path::Path) -> String {
+        let p = dir.join("git-claude");
+        std::fs::write(
+            &p,
+            "#!/bin/sh\n\
+             echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"model\":\"fake\"}'\n\
+             while IFS= read -r line; do \
+             case \"$line\" in *MAKE_DIRTY*) echo draft > draft.txt;; esac; \
+             case \"$line\" in *MAKE_COMMIT*) echo $$ > \"work-$$.txt\"; git add . && git -c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -qm work;; esac; \
+             case \"$line\" in *MAKE_PUSH*) git push -q origin HEAD;; esac; \
+             case \"$line\" in *GO_SLOW*) sleep 4;; *) sleep 1;; esac; \
+             echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"result\\\":\\\"Done in $(pwd) on $(git branch --show-current 2>/dev/null)\\\",\\\"is_error\\\":false}\"; done\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    }
+
+    fn job(app: &Shared, id: &str) -> Job {
+        app.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned().unwrap()
+    }
+
+    /// A worktree per job: in a git repository each job runs on its own
+    /// branch in its own worktree (two at once on one repository: two);
+    /// clean, merged or pushed ones go when done, ones with unsaved work stay
+    /// (and say so) until removed on purpose; they come back for more work,
+    /// survive a restart, and ones deleted by hand are pruned.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_worktree_per_job() {
+        use crate::worktree::tests::{fixture, sh};
+        let dir = crate::test_dir().join(format!("awak-crew-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, _remote) = fixture(&dir.join("git"));
+        let (other, _) = fixture(&dir.join("git2"));
+        let plain = dir.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let data = std::fs::canonicalize(dir.join("data")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(data.clone(), git_claude(&dir), std::env::var("PATH").unwrap()).unwrap());
+        app.save_settings(crate::app::Settings { crew_max_subagents: 4, ..Default::default() });
+        assert!(app.settings().job_worktrees, "on by default");
+        tokio::spawn(run(app.clone()));
+        let c = hire(&app, Hire { name: "Rina".into(), cwd: repo.display().to_string(), ..Hire::default() }).await.unwrap();
+        assert!(app.get(&c.desk).unwrap().persona.contains("on its own branch, in its own worktree"), "the crew member knows");
+
+        // Two jobs at once on one repository: two branches, two worktrees.
+        let a = add_job(&app, "Rina", "Tidy the README", "Look around. GO_SLOW", None, None, None).unwrap();
+        let b = add_job(&app, "Rina", "Draft the cart", "Start it. MAKE_DIRTY GO_SLOW", None, None, None).unwrap();
+        wait_for("both started", || [&a.id, &b.id].iter().all(|id| job(&app, id).worker.is_some())).await;
+        let (ja, jb) = (job(&app, &a.id), job(&app, &b.id));
+        let (ta, tb) = (ja.tree.clone().unwrap(), jb.tree.clone().unwrap());
+        assert_ne!(ta.path, tb.path);
+        assert_eq!(ta.branch, format!("awak/{}-tidy-the-readme", &a.id[..6]));
+        assert!(ta.path.starts_with(&data.join("worktrees").display().to_string()), "under awak's data folder: {}", ta.path);
+        for (j, t) in [(&ja, &ta), (&jb, &tb)] {
+            let w = app.get(j.worker.as_ref().unwrap()).unwrap();
+            assert_eq!(w.cwd, t.cwd, "the worker runs in its worktree");
+            assert_eq!(w.branch.as_deref(), Some(t.branch.as_str()));
+            assert!(w.persona.contains(&format!("on branch {}", t.branch)) && w.persona.contains("Never switch"), "told where it works");
+        }
+        assert_eq!(sh(&repo, &["branch", "--show-current"]), "main", "the main checkout is untouched");
+        assert_eq!(sh(&repo, &["status", "--porcelain"]), "");
+
+        // Stopped while it has uncommitted work: kept, on the board.
+        wait_for("the draft written", || std::path::Path::new(&tb.path).join("draft.txt").exists()).await;
+        delete_job(&app, &b.id);
+        let jb = job(&app, &b.id);
+        assert!(jb.column == Column::Done && jb.failed, "stays on the board");
+        assert_eq!(jb.tree.as_ref().unwrap().kept.as_deref(), Some("1 uncommitted change"));
+        assert!(std::path::Path::new(&tb.path).join("draft.txt").exists());
+        // Removing it: not over its changes unless forced (the second "yes").
+        assert!(remove_tree(&app, &b.id, false).is_err());
+        assert!(std::path::Path::new(&tb.path).exists());
+        let jb = remove_tree(&app, &b.id, true).unwrap();
+        assert!(jb.tree.as_ref().unwrap().removed && !std::path::Path::new(&tb.path).exists());
+
+        // Done, clean, nothing of its own: the worktree and the branch go.
+        wait_for("tidy done and cleaned", || job(&app, &a.id).tree.is_some_and(|t| t.removed)).await;
+        assert!(!std::path::Path::new(&ta.path).exists());
+        assert!(sh(&repo, &["branch", "--list", &ta.branch]).is_empty(), "a branch with nothing of its own goes");
+
+        // Committed, not pushed: kept, and says so. Pushed: removed, the
+        // branch stays; a send-back brings the worktree back.
+        let k = add_job(&app, "Rina", "Keep it", "MAKE_COMMIT", None, None, None).unwrap();
+        let p = add_job(&app, "Rina", "Ship it", "MAKE_COMMIT MAKE_PUSH", None, None, None).unwrap();
+        wait_for("kept", || job(&app, &k.id).tree.is_some_and(|t| t.kept.is_some())).await;
+        let tk = job(&app, &k.id).tree.unwrap();
+        assert_eq!((tk.kept.as_deref(), tk.ahead, tk.unpushed, tk.removed), (Some("1 unpushed commit"), 1, 1, false));
+        wait_for("shipped and cleaned", || job(&app, &p.id).tree.is_some_and(|t| t.removed)).await;
+        let tp = job(&app, &p.id).tree.unwrap();
+        assert!(!sh(&repo, &["branch", "--list", &tp.branch]).is_empty(), "a pushed branch stays");
+        assert!(job(&app, &p.id).notes.iter().any(|n| n.starts_with("Worktree removed")));
+        send_back(&app, &p.id, "Also the changelog").await.unwrap();
+        wait_for("back in its worktree", || std::path::Path::new(&tp.path).is_dir()).await;
+        wait_for("done again", || job(&app, &p.id).column == Column::Done).await;
+        assert!(job(&app, &p.id).result.contains(&tp.branch), "it worked on its branch again: {}", job(&app, &p.id).result);
+
+        // Not a git repository: as before. Settings off; a crew member's
+        // and a job's own choice over it.
+        hire(&app, Hire { name: "Kai".into(), cwd: plain.display().to_string(), ..Hire::default() }).await.unwrap();
+        let n = add_job(&app, "Kai", "Plain", "", None, None, None).unwrap();
+        wait_for("plain started", || job(&app, &n.id).worker.is_some()).await;
+        assert!(job(&app, &n.id).tree.is_none());
+        assert_eq!(app.get(&job(&app, &n.id).worker.unwrap()).unwrap().cwd, std::fs::canonicalize(&plain).unwrap().display().to_string());
+        let mut s = app.settings();
+        s.job_worktrees = false;
+        app.save_settings(s);
+        let started = |id: &str| job(&app, id).worker.is_some();
+        let off = add_job(&app, "Rina", "Setting off", "", None, None, None).unwrap();
+        wait_for("off started", || started(&off.id)).await;
+        assert!(job(&app, &off.id).tree.is_none(), "the setting");
+        assert_eq!(app.get(&job(&app, &off.id).worker.unwrap()).unwrap().cwd, c.cwd, "in the folder itself");
+        let on = add_job(&app, "Rina", "Job says yes", "", None, None, Some(true)).unwrap();
+        wait_for("on started", || started(&on.id)).await;
+        assert!(job(&app, &on.id).tree.is_some(), "the job's own choice");
+        set_worktree(&app, &c.id, Some(true)).unwrap();
+        let mine = add_job(&app, "Rina", "Member says yes", "", None, None, None).unwrap();
+        let no = add_job(&app, "Rina", "Job says no", "", None, None, Some(false)).unwrap();
+        wait_for("both started", || started(&mine.id) && started(&no.id)).await;
+        assert!(job(&app, &mine.id).tree.is_some(), "the crew member's choice over the setting");
+        assert!(job(&app, &no.id).tree.is_none(), "the job's over the crew member's");
+        // Jobs from before worktrees keep working as they did.
+        let old: Job = serde_json::from_value(json!({"id": "old1", "crew": c.id, "title": "Old", "prompt": "x", "column": "backlog", "created_at": Utc::now()})).unwrap();
+        assert_eq!(old.worktree, Some(false));
+        assert!(!wants_worktree(&app, &get(&app, &c.id).unwrap(), &old));
+
+        // `awak new --cwd` another repository: a worktree of that one.
+        let r = crate::ipc::handle(&app, &json!({"op": "new_job", "cwd": other.display().to_string(), "prompt": "Bump it", "crew": "Rina"})).await.unwrap();
+        let id = r["id"].as_str().unwrap().to_string();
+        wait_for("other started", || started(&id)).await;
+        let t = job(&app, &id).tree.unwrap();
+        assert_eq!(t.repo, other.display().to_string());
+        let w = job(&app, &id).worker.unwrap();
+        // Sent just after the worker is attached.
+        wait_for("its first message", || !app.prompts(&w).is_empty()).await;
+        let first = app.prompts(&w).first().map(|x| x.0.clone()).unwrap_or_default();
+        assert!(first.starts_with(&format!("Work in {} (your own worktree of {}).", t.cwd, other.display())), "{first}");
+        // The CLI's flag.
+        let r = crate::ipc::handle(&app, &json!({"op": "job_add", "crew": "Rina", "title": "Flagged", "worktree": false})).await.unwrap();
+        assert_eq!(r["worktree"], false);
+
+        // Deleted by hand: seen as removed, and pruned.
+        wait_for("all done", || jobs_of(&app, &c.id).iter().all(|j| j.column == Column::Done)).await;
+        std::fs::remove_dir_all(&tk.path).unwrap();
+        tokio::task::spawn_blocking({
+            let app = app.clone();
+            move || refresh_trees(&app)
+        })
+        .await
+        .unwrap();
+        assert!(job(&app, &k.id).tree.unwrap().removed);
+        assert!(!sh(&repo, &["worktree", "list"]).contains(&tk.path), "pruned");
+
+        // A restart: the jobs keep their branches and worktrees.
+        app.save_crew();
+        let again = crate::app::App::load(data.clone(), git_claude(&dir), std::env::var("PATH").unwrap()).unwrap();
+        let reloaded = again.jobs.lock().unwrap().iter().find(|j| j.id == on.id).cloned().unwrap();
+        assert_eq!(reloaded.tree, job(&app, &on.id).tree);
+        assert!(reloaded.tree.is_some());
+        // Paused at its budget: it goes on later, so its worktree stays.
+        let slow = add_job(&app, "Rina", "Long one", "GO_SLOW", None, None, Some(true)).unwrap();
+        wait_for("long one started", || started(&slow.id)).await;
+        let pause = crate::budget::Pause { scope: format!("job:{}", slow.id), what: "this job's budget".into(), limit: 1.0, used: 1.2, day: String::new(), cut: true, held: vec![] };
+        pause_job(&app, &slow.id, pause);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let app2 = app.clone();
+        let id2 = slow.id.clone();
+        tokio::task::spawn_blocking(move || refresh_trees(&app2)).await.unwrap();
+        settle_tree(&app, &id2);
+        let t = job(&app, &slow.id).tree.unwrap();
+        assert!(job(&app, &slow.id).paused.is_some() && !t.removed && std::path::Path::new(&t.path).is_dir(), "kept for when it goes on");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -2347,7 +2985,7 @@ mod suggest_real {
         let mut j = super::Job {
             id: "j".into(), crew: "c".into(), title: "Fix login".into(), prompt: "Fix the login page".into(), column: super::Column::Backlog,
             failed: false, worker: None, result: String::new(), feedback: vec![], notes: vec![], created_at: chrono::Utc::now(),
-            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None,
+            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None, budget: None, paused: None,
         };
         assert_eq!(super::work_prompt(&j), "Fix the login page");
         j.jira = Some("PROJ".into());
