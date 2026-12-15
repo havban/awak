@@ -155,6 +155,82 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What to do with Claude's screen as it starts.
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    /// Its input box (or nothing asked): go on.
+    Ready,
+    /// A known question: press these keys (tmux send-keys names).
+    Keys(Vec<&'static str>),
+    /// A question awak does not know: its text, for the chat.
+    Unknown(String),
+}
+
+/// Claude's start screen read: a conversation from another account (its
+/// "Copy to … and continue"), a folder to trust ("Yes"), or another choice
+/// awak does not know (nothing is typed into it).
+pub fn on_start(screen: &str) -> Start {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let asking = lines.iter().any(|l| l.contains("enter to confirm") || l.contains("Enter to confirm"));
+    if !asking {
+        return Start::Ready;
+    }
+    let want = if screen.contains("belongs to another account") {
+        "Copy to"
+    } else if screen.to_lowercase().contains("trust") {
+        "Yes"
+    } else {
+        return Start::Unknown(lines.iter().rev().take(8).rev().copied().collect::<Vec<_>>().join(" / "));
+    };
+    // From the selected option (❯) down to the wanted one.
+    let sel = lines.iter().position(|l| l.starts_with('❯'));
+    let target = lines.iter().position(|l| l.trim_start_matches(['❯', ' ']).trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim_start().starts_with(want));
+    match (sel, target) {
+        (Some(a), Some(b)) if b >= a => {
+            let mut keys = vec!["Down"; b - a];
+            keys.push("Enter");
+            Start::Keys(keys)
+        }
+        (Some(a), Some(b)) => {
+            let mut keys = vec!["Up"; a - b];
+            keys.push("Enter");
+            Start::Keys(keys)
+        }
+        _ => Start::Unknown(lines.iter().rev().take(8).rev().copied().collect::<Vec<_>>().join(" / ")),
+    }
+}
+
+/// Waits for Claude's input box after a start, answering what it asks on
+/// the way (on_start); Err: it quit, or asks something awak does not know.
+fn settle(id: &str) -> Result<(), String> {
+    let mut last = String::new();
+    let mut answered = 0;
+    for i in 0..24 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !alive(id) {
+            let tail: Vec<&str> = last.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+            let tail = tail[tail.len().saturating_sub(6)..].join(" / ");
+            return Err(if tail.is_empty() { "Claude quit as it started.".into() } else { format!("Claude quit as it started (its screen: {tail}).") });
+        }
+        let screen = capture(id, 60);
+        match on_start(&screen) {
+            Start::Ready if i >= 7 => return Ok(()),
+            Start::Ready => {}
+            Start::Keys(keys) if answered < 3 => {
+                answered += 1;
+                for k in keys {
+                    let _ = tmux().args(["send-keys", "-t", &session(id), k]).status();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+            Start::Keys(_) => return Err("Claude kept asking the same question as it started.".into()),
+            Start::Unknown(text) => return Err(format!("Claude asked something awak cannot answer: {text}.")),
+        }
+        last = screen;
+    }
+    Ok(())
+}
+
 /// The Remote Control address in a terminal's text, if Claude printed one.
 pub fn remote_url(screen: &str) -> Option<String> {
     let i = screen.find("https://claude.ai/code/session_")?;
@@ -174,10 +250,18 @@ pub fn stop(app: &Shared, id: &str) {
 pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
     if !alive(&w.id) {
         start(app, w)?;
-        // Give the TUI time to draw its input box.
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        if !alive(&w.id) {
-            anyhow::bail!("Claude did not start in {}'s terminal (it quit at once): the message was not delivered", w.name);
+        // Claude may ask something before its input box (a folder to trust,
+        // a conversation from another account): answered here, or nothing
+        // is typed into a question that is not one.
+        if let Err(why) = settle(&w.id) {
+            if alive(&w.id) {
+                let _ = tmux().args(["kill-session", "-t", &session(&w.id)]).status();
+            }
+            // It goes on in chat mode, with the message.
+            app.record(&w.id, json!({"type": "awak_note", "text": format!("Remote Control could not start: {why} Going on here in chat mode.")}));
+            crate::ops::to_chat(app, &w.id)?;
+            let w = app.get(&w.id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+            return crate::chat::send(app, &w, text, None);
         }
     }
     let s = session(&w.id);
@@ -443,6 +527,22 @@ mod rc_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude's start screens: a conversation from another account (Copy to
+    /// … and continue), a folder to trust (Yes), anything else not answered.
+    #[test]
+    fn start_screens_are_answered_or_not_typed_into() {
+        let other = "Resumed conversation\n\nThis session belongs to another account\nStarted as    another account\nLogged in as  dana@example.com\n❯ Exit Claude Code\n  Change login\n  Copy to dana@example.com and continue\nenter to confirm · esc to exit\n";
+        assert_eq!(on_start(other), Start::Keys(vec!["Down", "Down", "Enter"]));
+        let trust = "Do you trust the files in this folder?\n\n/home/dev/projects/shop\n\n❯ 1. Yes, proceed\n  2. No, exit\n\nEnter to confirm · Esc to exit\n";
+        assert_eq!(on_start(trust), Start::Keys(vec!["Enter"]));
+        let trust_low = "Do you trust the files in this folder?\n  1. No, exit\n❯ 2. Yes, proceed\nEnter to confirm · Esc to exit";
+        assert_eq!(on_start(trust_low), Start::Keys(vec!["Enter"]));
+        let trust_up = "Do you trust the files in this folder?\n  1. Yes, proceed\n❯ 2. No, exit\nEnter to confirm · Esc to exit";
+        assert_eq!(on_start(trust_up), Start::Keys(vec!["Up", "Enter"]));
+        assert!(matches!(on_start("Pick a theme\n❯ Dark\n  Light\nenter to confirm"), Start::Unknown(t) if t.contains("Pick a theme")));
+        assert_eq!(on_start("╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts"), Start::Ready);
+    }
 
     #[test]
     fn a_permission_dialog_is_read_off_the_screen() {

@@ -585,6 +585,18 @@ pub fn compacting(app: &Shared, id: &str) -> bool {
     app.procs.lock().unwrap().get(id).is_some_and(|p| p.compacting)
 }
 
+/// The latest compaction note is its start ("Compacting…"), with no
+/// "Compacted" or failure after it.
+fn compacting_unanswered(events: &[Value]) -> bool {
+    events
+        .iter()
+        .rev()
+        .filter(|e| e["type"] == "awak_note")
+        .filter_map(|e| e["text"].as_str())
+        .find(|t| t.starts_with("Compact"))
+        .is_some_and(|t| t.starts_with("Compacting the conversation"))
+}
+
 /// Sends Claude's /compact (starting Claude if needed). With `then_account`,
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
@@ -1532,6 +1544,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 p.then_account.take()
             });
             if let Some(then) = compacted {
+                // Done without saying how much (no compact boundary came):
+                // its "Compacting…" line is not left as the chat's last word.
+                if !is_error && compacting_unanswered(&app.events(id, 40)) {
+                    app.record(id, json!({"type": "awak_note", "text": "Compacted."}));
+                }
                 if is_error {
                     let moving = if then.is_some() { " It moves as it is." } else { "" };
                     app.record(id, json!({"type": "awak_note", "text": format!("Compacting failed: {}.{moving}", shorten(&text, 200))}));
@@ -1745,6 +1762,17 @@ mod tests {
 
     /// The usage limit (or another API error) ends a turn as an error with
     /// its reason, for the sidebar, not as done; the next message clears it.
+    /// A compaction that ends without its boundary event still closes its
+    /// "Compacting…" line.
+    #[test]
+    fn a_compaction_always_says_it_is_done() {
+        let note = |t: &str| json!({"type": "awak_note", "text": t});
+        assert!(compacting_unanswered(&[note("Compacting the conversation first: 120k context…")]));
+        assert!(!compacting_unanswered(&[note("Compacting the conversation first: 120k context…"), note("Compacted: 120k → 9k context")]));
+        assert!(!compacting_unanswered(&[note("Compacting the conversation (62k context) before it moves to Work…"), note("Compacting failed: limit.")]));
+        assert!(!compacting_unanswered(&[note("Account: Work")]));
+    }
+
     #[test]
     fn limit_hit_is_a_problem_not_done() {
         let dir = crate::test_dir().join(format!("awak-limit-test-{}", std::process::id()));
