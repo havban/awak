@@ -331,6 +331,8 @@ export interface Reply {
   acked?: boolean
   /** A request for work: the job proposed (made once id is set). */
   job?: { title: string; prompt: string; id?: string | null; crew?: string | null }
+  /** The chat that drafted it (for a crew job, the job and who does it). */
+  by?: { chat: string; crew?: string | null; job?: string | null } | null
 }
 
 export interface Review {

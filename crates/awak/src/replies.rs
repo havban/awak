@@ -71,6 +71,120 @@ pub struct Reply {
     /// It always waits for the user, who picks the crew member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobIdea>,
+    /// The chat that drafted it (the inbox chat, or a job posting an
+    /// update of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Drafter>,
+}
+
+/// Who drafted a reply: the chat, and for a crew job, the job and its
+/// crew member.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Drafter {
+    pub chat: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+}
+
+/// The chat (name or id) that ran `awak reply draft`, as a Drafter.
+pub fn drafter(app: &Shared, key: &str) -> Option<Drafter> {
+    let w = app.resolve(key)?;
+    let crew = crate::crew::of_workspace(app, &w.id).map(|c| c.name);
+    let job = app.jobs.lock().unwrap().iter().find(|j| j.worker.as_deref() == Some(w.id.as_str())).map(|j| j.title.clone());
+    Some(Drafter { chat: w.name, crew, job })
+}
+
+impl Reply {
+    /// A post of its own (an update in a thread or channel), not an
+    /// answer to someone's message.
+    pub fn new_post(&self) -> bool {
+        self.from.is_empty() && self.message.is_empty()
+    }
+
+    /// The card's heading: who wrote the message it answers, or for a new
+    /// post, where it goes ("New post in Tech / ci-builds (thread)").
+    pub fn title(&self) -> String {
+        let app = match self.app.as_str() {
+            "slack" => "Slack",
+            "teams" => "Teams",
+            _ => "",
+        };
+        let thread = in_thread(&self.link);
+        if !self.from.is_empty() {
+            self.from.clone()
+        } else if !self.message.is_empty() {
+            "A message".into()
+        } else if !self.place.is_empty() {
+            format!("New post in {}{}", self.place, if thread { " (thread)" } else { "" })
+        } else if thread && !app.is_empty() {
+            format!("New post ({app} thread)")
+        } else if !app.is_empty() {
+            format!("New post ({app})")
+        } else {
+            "New post".into()
+        }
+    }
+
+    /// The line under the heading: the place and app for an answer; for a
+    /// new post (its place is in the heading), the app.
+    pub fn where_line(&self) -> String {
+        let place = if self.new_post() { "" } else { self.place.as_str() };
+        [self.app.as_str(), place, if self.kind == "dm" { "direct message" } else { "" }].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
+    }
+
+    /// Which chat drafted it ("from Akira's job: CI speed-up batch 2").
+    pub fn by_line(&self) -> Option<String> {
+        let b = self.by.as_ref()?;
+        Some(match (&b.crew, &b.job) {
+            (Some(c), Some(j)) => format!("from {c}'s job: {j}"),
+            (Some(c), None) => format!("from {c} ({})", b.chat),
+            (None, _) => format!("from the chat {}", b.chat),
+        })
+    }
+}
+
+/// A link to one message (a reply goes in its thread), not to a channel
+/// or chat.
+fn in_thread(link: &str) -> bool {
+    let slack_message = |p: &str| p.strip_prefix('p').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+    link.contains("teams.microsoft.com/l/message/") || (link.contains(".slack.com/archives/") && link.split(['/', '?']).any(slack_message))
+}
+
+/// Where a link posts, read from the link itself (no network): Teams
+/// message and channel links carry the team and channel ("Tech /
+/// ci-builds"); a Slack permalink, the channel's id.
+pub fn place_of(link: &str) -> String {
+    let Ok(u) = reqwest::Url::parse(link.trim()) else { return String::new() };
+    let host = u.host_str().unwrap_or("");
+    let parts: Vec<String> = u.path_segments().map(|s| s.map(crate::uploads::percent_decode).collect()).unwrap_or_default();
+    if host.ends_with("teams.microsoft.com") || host.ends_with("teams.cloud.microsoft") {
+        let q = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty());
+        // A channel link's last part is the channel's name.
+        let channel = q("channelName").or_else(|| (parts.get(1).map(String::as_str) == Some("channel")).then(|| parts.get(3).cloned()).flatten().filter(|c| !c.is_empty()));
+        return [q("teamName"), channel].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+    }
+    if host.ends_with("slack.com")
+        && let Some(i) = parts.iter().position(|p| p == "archives")
+    {
+        return parts.get(i + 1).cloned().unwrap_or_default();
+    }
+    String::new()
+}
+
+/// The place for a draft that named none: from its link, with a Slack
+/// channel's id swapped for the name an earlier reply or post gave it.
+fn place_for(app: &Shared, list: &[Reply], link: &str) -> String {
+    let place = place_of(link);
+    if place.is_empty() || !link.contains("slack.com") {
+        return place;
+    }
+    let key = format!("/archives/{place}/");
+    let known = list.iter().filter(|r| r.link.contains(&key) && !r.place.is_empty() && r.place != place).map(|r| r.place.clone()).next_back();
+    known
+        .or_else(|| crate::posts::load(app).into_iter().filter(|p| p.link.as_deref().is_some_and(|l| l.contains(&key)) && !p.place.is_empty() && p.place != place).map(|p| p.place).next_back())
+        .unwrap_or(place)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -125,6 +239,9 @@ pub struct Draft {
     pub job: Option<String>,
     #[serde(default)]
     pub job_prompt: Option<String>,
+    /// The chat that ran it (set by the caller, not read from the request).
+    #[serde(skip)]
+    pub by: Option<Drafter>,
 }
 
 /// Records a draft. Returns the reply and whether to post it now: a
@@ -145,11 +262,13 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         ..JobIdea::default()
     });
     let now_ok = job.is_none() && (d.kind == "dm" || d.replied_before || app.settings().auto_send_answers);
+    // None named: where the link points.
+    let place = if d.place.trim().is_empty() { place_for(app, &list, &link) } else { d.place.trim().to_string() };
     let r = Reply {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
         link,
         app: d.app.trim().to_lowercase(),
-        place: d.place.trim().to_string(),
+        place,
         kind: if d.kind == "dm" { "dm".into() } else { "channel".into() },
         from: d.from.trim().to_string(),
         message: d.message.trim().to_string(),
@@ -163,12 +282,14 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         sent_to: None,
         acked: false,
         job,
+        by: d.by,
     };
     list.push(r.clone());
     save(app, &list)?;
     let who = if r.from.is_empty() { "someone".to_string() } else { r.from.clone() };
     match &r.job {
         Some(j) => app.notify_urgent(None, format!("Job request from {who}"), crate::app::shorten(&j.title, 140)),
+        None if !now_ok && r.new_post() => app.notify_urgent(None, format!("Reply: {} for approval", r.title()), crate::app::shorten(&r.text, 140)),
         None if !now_ok => app.notify_urgent(None, format!("Reply to {who} for approval"), crate::app::shorten(&r.text, 140)),
         None => {}
     }
@@ -562,11 +683,70 @@ mod tests {
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();
         assert_eq!(named, ["5f052bfb"], "only waiting ones it names");
+    }
+
+    #[test]
+    fn a_link_says_where_it_posts() {
+        let msg = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&groupId=g1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds&createdTime=1797308287247";
+        assert_eq!(place_of(msg), "Tech / ci-builds");
+        assert_eq!(place_of("https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247"), "", "nothing in it to tell");
+        assert_eq!(place_of("https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/ci%20builds?groupId=g1&tenantId=t1"), "ci builds");
+        assert_eq!(place_of("https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General?groupId=g1&teamName=Tech"), "Tech / General");
+        assert_eq!(place_of("https://acme.slack.com/archives/C0123ABC/p1700000000123456"), "C0123ABC");
+        assert_eq!(place_of("not a link"), "");
+        assert!(in_thread(msg) && in_thread("https://acme.slack.com/archives/C0123ABC/p1700000000123456?thread_ts=1"));
+        assert!(!in_thread("https://teams.microsoft.com/l/channel/19%3Aabc/General") && !in_thread("https://acme.slack.com/archives/C0123ABC"));
+    }
+
+    #[test]
+    fn a_card_says_what_it_answers_or_where_it_posts() {
+        let r = |link: &str, place: &str, from: &str, message: &str| Reply {
+            id: "1".into(), link: link.into(), app: "teams".into(), place: place.into(), kind: "channel".into(), from: from.into(), message: message.into(),
+            text: "merged, thanks".into(), state: State::Pending, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
+        };
+        let thread = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1";
+        assert_eq!(r(thread, "Tech / ci-builds", "", "").title(), "New post in Tech / ci-builds (thread)");
+        assert_eq!(r(thread, "", "", "").title(), "New post (Teams thread)");
+        assert_eq!(r("https://teams.microsoft.com/l/channel/19%3Aabc/General", "General", "", "").title(), "New post in General");
+        assert_eq!(r(thread, "", "", "").where_line(), "teams");
+        let answer = r(thread, "Tech / ci-builds", "Lee", "Is CI green?");
+        assert!(!answer.new_post());
+        assert_eq!((answer.title(), answer.where_line()), ("Lee".into(), "teams · Tech / ci-builds".into()), "an answer, as before");
+        assert_eq!(r(thread, "", "", "Is CI green?").title(), "A message", "never Someone");
+        let mut post = r(thread, "", "", "");
+        assert_eq!(post.by_line(), None);
+        post.by = Some(Drafter { chat: "CI speed-up batch 2".into(), crew: Some("Akira".into()), job: Some("CI speed-up batch 2".into()) });
+        assert_eq!(post.by_line().as_deref(), Some("from Akira's job: CI speed-up batch 2"));
+        post.by = Some(Drafter { chat: "ops".into(), crew: None, job: None });
+        assert_eq!(post.by_line().as_deref(), Some("from the chat ops"));
+    }
+
+    /// A job's own post, drafted with neither --from nor --place: the place
+    /// comes from the link and the job that drafted it is kept; a Slack
+    /// channel's id gives way to a name awak saw for it before.
+    #[tokio::test]
+    async fn a_draft_keeps_its_place_and_who_drafted_it() {
+        let dir = crate::test_dir().join(format!("awak-replies-by-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let link = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds";
+        let by = Drafter { chat: "ci-batch-2".into(), crew: Some("Akira".into()), job: Some("CI speed-up batch 2".into()) };
+        let (r, _) = draft(&app, Draft { link: link.into(), app: "teams".into(), text: "merged, thanks".into(), by: Some(by.clone()), ..Draft::default() }).unwrap();
+        assert_eq!((r.place.as_str(), r.by.as_ref()), ("Tech / ci-builds", Some(&by)));
+        assert_eq!(load(&app)[0].by.as_ref(), Some(&by), "kept");
+        let named = |link: &str, place: &str| Draft { link: link.into(), app: "slack".into(), place: place.into(), from: "Lee".into(), text: "ok".into(), ..Draft::default() };
+        draft(&app, named("https://acme.slack.com/archives/C0123ABC/p1700000000000001", "#ci-builds")).unwrap();
+        let (r, _) = draft(&app, named("https://acme.slack.com/archives/C0123ABC/p1700000000000002", "")).unwrap();
+        assert_eq!(r.place, "#ci-builds");
+        let (r, _) = draft(&app, named("https://acme.slack.com/archives/C0999/p1700000000000003", "")).unwrap();
+        assert_eq!(r.place, "C0999", "the id, when no name is known");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 

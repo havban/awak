@@ -254,6 +254,9 @@ impl Gui {
                 None => self.empty_view(),
             },
         };
+        // Toasts on a page (not a chat, where they sit under its header): a
+        // margin of their own, so they never cover the page's buttons.
+        let main: Element<Msg> = if self.toasts.is_empty() || self.page == Page::Workspace { main } else { row![main, space().width(TOASTS_W + 14.0)].into() };
         let body = row![
             // Where the pointer is, for a job's menu (the sidebar starts at
             // the window's corner, so its points are the window's).
@@ -2551,11 +2554,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         ]
         .spacing(10)
         .max_width(820);
-        let head = |r: &crate::replies::Reply| -> iced::widget::Row<'_, Msg> {
-            let mut h = row![text(if r.from.is_empty() { "Someone".to_string() } else { r.from.clone() }).font(BOLD).size(14)].spacing(8).align_y(Alignment::Center);
-            let place = [r.app.as_str(), r.place.as_str(), if r.kind == "dm" { "direct message" } else { "" }].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
-            h = h.push(muted(place).size(12.5)).push(space().width(Length::Fill)).push(muted(when(r.at)).size(12));
-            h.push(small("Open", "ghost", Msg::OpenUrl(r.link.clone())))
+        // Who wrote what it answers, or where a new post goes; then which
+        // chat drafted it.
+        let head = |r: &crate::replies::Reply| -> Element<'_, Msg> {
+            let h = row![text(r.title()).font(BOLD).size(14), muted(r.where_line()).size(12.5), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.link.clone()))]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            match r.by_line() {
+                Some(by) => column![h, muted(by).size(12.5)].spacing(2).into(),
+                None => h.into(),
+            }
         };
         let waiting: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Pending | S::Failed)).collect();
         col = col.push(text(format!("Waiting for you ({})", waiting.len())).font(BOLD).size(16));
@@ -2622,7 +2630,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .align_y(Alignment::Center),
                 );
             } else {
-                card = card.push(text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style));
+                // As tall as its text (3 to 12 lines), then it scrolls.
+                card = card.push(match self.reply_boxes.get(&r.id) {
+                    Some(c) => Element::from(
+                        iced::widget::text_editor(c)
+                            .on_action(move |a| Msg::ReplyDraft(id.clone(), a))
+                            .size(14)
+                            .padding([6, 10])
+                            .height(Length::Fixed(reply_box_height(&draft)))
+                            .style(editor_style),
+                    ),
+                    None => text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style).into(),
+                });
                 card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
@@ -3829,7 +3848,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     }
 
     fn toasts_view(&self) -> Element<'_, Msg> {
-        let mut col = column![].spacing(8).width(340);
+        let mut col = column![].spacing(8).width(TOASTS_W);
         for (k, t) in self.toasts.iter().enumerate() {
             let head = row![
                 text(&t.title).font(BOLD).size(14).width(Length::Fill),
@@ -3874,6 +3893,17 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
         if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %H:%M").to_string() }
     });
     Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
+}
+
+/// The toasts' width (top right).
+const TOASTS_W: f32 = 340.0;
+
+/// A reply's text box: as tall as its lines (long ones wrapped, about 95
+/// characters to a line of the card), at least 3 and at most 12; then it
+/// scrolls.
+pub(super) fn reply_box_height(text: &str) -> f32 {
+    let lines: usize = text.split('\n').map(|l| l.chars().count().div_ceil(95).max(1)).sum();
+    lines.clamp(3, 12) as f32 * 14.0 * 1.3 + 14.0
 }
 
 fn ops_expand(p: &str) -> String {

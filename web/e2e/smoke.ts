@@ -120,6 +120,28 @@ try {
       check(back.replies?.filter((x: any) => x.state === 'pending').length === 2, 'Replies: Restore puts it back under Waiting for you')
       await page.locator('.card.asks button', { hasText: 'Discard' }).first().click()
       await Bun.sleep(800)
+      // A job's own post in a Teams thread, no --from/--message/--place: the
+      // card says where it goes (from the link), its two lines show in full.
+      await page.reload()
+      await page.waitForSelector('text=Waiting for you', { timeout: 10000 })
+      const teams = 'https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds'
+      spawnSync(bin, ['reply', 'draft', '--link', teams, '--app', 'teams', '--text', 'merged, thanks\n~ 🤖'], { env })
+      const bare = spawnSync(bin, ['reply', 'draft', '--link', 'https://teams.microsoft.com/l/message/19:abc@thread.tacv2/42', '--app', 'teams', '--text', 'done'], { env })
+      check(bare.stderr.toString().includes('Warning'), 'Replies: a draft with no message or place warns')
+      const post = page.locator('.card.asks', { hasText: 'New post in Tech / ci-builds (thread)' })
+      await post.waitFor({ timeout: 5000 }).catch(() => {})
+      // Their toasts (if shown) leave each card's Open link clickable.
+      const toasts = await page.locator('.toast').count()
+      const covered = await page.evaluate(() => [...document.querySelectorAll('.card.asks .head a')].filter((a) => {
+        const r = a.getBoundingClientRect()
+        return r.bottom > 0 && r.top < innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) !== a
+      }).length)
+      check(covered === 0, `Replies: toasts (${toasts}) cover no Open link`)
+      check(await post.count() === 1, 'Replies: a new post says where it goes')
+      check(await page.locator('.card.asks', { hasText: 'New post (Teams thread)' }).count() === 1, 'Replies: a new post with no place says what it is')
+      check(await page.locator('.card.asks .head b', { hasText: 'Someone' }).count() === 0, 'Replies: never "Someone"')
+      const box = await post.locator('textarea').evaluate((t: HTMLTextAreaElement) => ({ rows: t.rows, fits: t.scrollHeight <= t.clientHeight + 1, h: t.clientHeight }))
+      check(box.rows >= 3 && box.fits && box.h > 50, `Replies: the draft box shows its lines in full (${JSON.stringify(box)})`)
       // Search in a chat: Ctrl+F, the matches counted, Enter for the one before.
       const w = await api(token, 'POST', '/api/workspaces', { name: 'shop', cwd: data, kind: 'chat' })
       mkdirSync(join(data, 'logs'), { recursive: true })
