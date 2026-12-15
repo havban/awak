@@ -194,6 +194,10 @@ pub fn routine_from(from: Option<&str>) -> bool {
 /// reply says: it stays in the Routine panel.
 pub fn acted(events: &[Value]) -> bool {
     const DOES: &[&str] = &["awak reply draft", "awak reply sent", "awak job add", "awak notify", "awak review request", "awak send ", "awak new ", "awak review logged"];
+    // It asked the user something (a question, a permission).
+    if events.iter().any(|e| e["type"] == "awak_perm") {
+        return true;
+    }
     events.iter().filter(|e| e["type"] == "assistant").flat_map(|e| e["message"]["content"].as_array().cloned().unwrap_or_default()).filter(|b| b["type"] == "tool_use").any(|b| {
         let name = b["name"].as_str().unwrap_or("");
         crate::posts::posting(name, &b["input"]).is_some() || (name == "Bash" && b["input"]["command"].as_str().is_some_and(|c| DOES.iter().any(|d| c.contains(d))))
@@ -444,6 +448,10 @@ impl ChatLog {
         if let Some(held) = self.routine.as_mut() {
             if kind == "awak_user" {
                 // Someone wrote meanwhile: the check's turn shows after all.
+                self.flush_routine();
+            } else if kind == "awak_perm" {
+                // It asks the user (a question, a permission): the turn waits
+                // for them and cannot end, so it shows now, card and all.
                 self.flush_routine();
             } else {
                 held.push(ev.clone());
@@ -792,6 +800,33 @@ mod tests {
         log.push(&tool(11));
         log.push(&serde_json::json!({"seq": 12, "type": "awak_user", "text": "any update?"}));
         assert!(log.items.len() > before);
+    }
+
+    /// A routine check's turn that asks the user (a question or a
+    /// permission) waits for them and cannot end: it shows at once, its card
+    /// in the chat, also when the log is read again.
+    #[test]
+    fn a_routine_turn_that_asks_shows_at_once() {
+        let evs = vec![
+            serde_json::json!({"seq": 1, "type": "awak_user", "text": "New comment on #147", "from": "awak watch"}),
+            serde_json::json!({"seq": 2, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Close #147 as a duplicate?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}]}}),
+            serde_json::json!({"seq": 3, "type": "awak_perm", "request_id": "r1", "tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Close #147 as a duplicate?", "options": [{"label": "Yes"}, {"label": "No"}]}]}, "tool_use_id": "q1"}),
+        ];
+        let mut log = ChatLog::default();
+        for e in &evs {
+            log.push(e);
+        }
+        assert!(log.items.iter().any(|i| matches!(i, Item::Perm { .. })), "the question's card is in the chat");
+        assert!(log.items.iter().any(|i| matches!(i, Item::User { .. })), "and the watch's message that led to it");
+        let again = ChatLog::from_events(&evs);
+        assert!(again.items.iter().any(|i| matches!(i, Item::Perm { .. })), "read again: still there");
+        // A permission asked in a routine turn: the same.
+        let mut log = ChatLog::default();
+        log.push(&evs[0]);
+        log.push(&serde_json::json!({"seq": 4, "type": "awak_perm", "request_id": "r2", "tool_name": "Bash", "input": {"command": "rm -rf build"}, "tool_use_id": "b1"}));
+        assert!(log.items.iter().any(|i| matches!(i, Item::Perm { .. })));
+        // A turn that asked and then ended (answered) counts as having acted.
+        assert!(acted(&evs));
     }
 
     #[test]
