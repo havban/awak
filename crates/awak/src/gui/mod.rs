@@ -125,6 +125,8 @@ pub enum Msg {
     ReconnectTeams,
     AutoReply(bool),
     ReplyEdit(String, String),
+    /// Typing in a waiting reply's text box (many lines).
+    ReplyDraft(String, text_editor::Action),
     ReplySend(String),
     /// A job request answered by the user instead (their text), no job.
     ReplyAlt(String, String),
@@ -946,6 +948,8 @@ pub struct Gui {
     pub browser_step_at: Instant,
     /// Replies being edited before sending: id → text.
     pub reply_edits: HashMap<String, String>,
+    /// The text boxes of replies waiting for approval: id → its editor.
+    pub reply_boxes: HashMap<String, text_editor::Content>,
     pub reply_target: HashMap<String, String>,
     /// Slack and Teams signed in in the background browser, as last tested
     /// (Test): name → (signed in, what was wrong, when).
@@ -1163,6 +1167,7 @@ impl Gui {
             browser_step: String::new(),
             browser_step_at: Instant::now(),
             reply_edits: HashMap::new(),
+            reply_boxes: HashMap::new(),
             connections: HashMap::new(),
             testing_connections: false,
             reply_crew: HashMap::new(),
@@ -1197,6 +1202,7 @@ impl Gui {
         };
         g.browse(&last_cwd);
         g.load_snippets();
+        g.sync_reply_boxes();
         let task = match ui["selected"].as_str().filter(|id| g.workspaces.iter().any(|w| w.id == *id)) {
             Some(id) => g.select(id.to_string()),
             None => Task::none(),
@@ -1542,7 +1548,10 @@ impl Gui {
             Out::Notify { id, title, body, urgent } => return self.notify(id, title, body, urgent),
             Out::Scheds { list } => self.schedules = list,
             Out::Reviews { list } => self.reviews = list,
-            Out::Replies { list } => self.replies = list,
+            Out::Replies { list } => {
+                self.replies = list;
+                self.sync_reply_boxes();
+            }
             Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
             Out::Skills { drafts } => self.skill_drafts = drafts,
@@ -1693,6 +1702,19 @@ impl Gui {
             return Task::done(Msg::Restart);
         }
         Task::none()
+    }
+
+    /// A text box for each reply waiting for approval; one not being edited
+    /// follows its draft.
+    fn sync_reply_boxes(&mut self) {
+        use crate::replies::State as S;
+        let waiting: Vec<&crate::replies::Reply> = self.replies.iter().filter(|r| matches!(r.state, S::Pending | S::Failed) && !r.job.as_ref().is_some_and(|j| j.id.is_none())).collect();
+        self.reply_boxes.retain(|id, _| waiting.iter().any(|r| &r.id == id));
+        for r in waiting {
+            if !self.reply_edits.contains_key(&r.id) && self.reply_boxes.get(&r.id).is_none_or(|c| c.text().trim_end() != r.text) {
+                self.reply_boxes.insert(r.id.clone(), text_editor::Content::with_text(&r.text));
+            }
+        }
     }
 
     fn field(&mut self, f: Field) -> &mut text_editor::Content {
@@ -3118,6 +3140,15 @@ impl Gui {
             }
             Msg::ReplyEdit(id, t) => {
                 self.reply_edits.insert(id, t);
+            }
+            Msg::ReplyDraft(id, a) => {
+                if let Some(c) = self.reply_boxes.get_mut(&id) {
+                    let edit = a.is_edit();
+                    c.perform(a);
+                    if edit {
+                        self.reply_edits.insert(id, c.text());
+                    }
+                }
             }
             Msg::ReplyAlt(id, t) => {
                 self.reply_alts.insert(id, t);
@@ -4641,6 +4672,46 @@ mod tests {
         let (mut gui, _) = Gui::new(app);
         let _ = gui.update(Msg::Select("a1".into()));
         shot_sized(&gui, &out, "reply-table", 1500.0);
+    }
+
+    /// The Replies page with a job's own post in a Teams thread (no message
+    /// it answers, no --place): where it goes and which job drafted it, its
+    /// two lines in full; then a toast, beside the cards, not over their
+    /// Open buttons. PNGs in $AWAK_SNAPSHOTS/replies.
+    #[test]
+    fn replies_snapshots() {
+        use crate::replies::{Draft, Drafter};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("replies");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-replies-snapshot-data"));
+        let link = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds";
+        let by = Drafter { chat: "CI speed-up batch 2".into(), crew: Some("Akira".into()), job: Some("CI speed-up batch 2".into()) };
+        crate::replies::draft(&app, Draft { link: link.into(), app: "teams".into(), text: "merged, thanks\n~ 🤖".into(), by: Some(by), ..Draft::default() }).unwrap();
+        crate::replies::draft(&app, Draft {
+            link: "https://acme.slack.com/archives/C0123ABC/p1700000000000001".into(), app: "slack".into(), place: "#ci-builds".into(), from: "Lee".into(),
+            message: "Is CI green again?".into(), text: "Yes: the flaky e2e test is fixed in #412.\nThe nightly build passed too.\n🤖 Posted by Claude on my behalf".into(), ..Draft::default()
+        }).unwrap();
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::ShowReplies);
+        assert_eq!(gui.reply_boxes.len(), 2, "a text box for each");
+        assert_eq!(gui.reply_boxes.values().map(|c| c.line_count()).max(), Some(3));
+        assert_eq!(view::reply_box_height("one"), view::reply_box_height("a\nb\nc"), "3 lines at least");
+        assert!(view::reply_box_height("a\nb\nc\nd") > view::reply_box_height("a\nb\nc") && view::reply_box_height(&"x\n".repeat(40)) == view::reply_box_height(&"x\n".repeat(11)), "it grows, up to 12");
+        shot(&gui, &out, "replies-new-post");
+        // Typing in it: the edit is what gets sent.
+        let id = gui.replies.iter().find(|r| r.new_post()).unwrap().id.clone();
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Move(text_editor::Motion::DocumentEnd)));
+        let _ = gui.update(Msg::ReplyDraft(id.clone(), text_editor::Action::Edit(text_editor::Edit::Insert('!'))));
+        assert_eq!(gui.reply_edits.get(&id).map(String::as_str), Some("merged, thanks\n~ 🤖!"));
+        let _ = gui.update(Msg::Toast("Approved: the inbox chat posts it now.".into()));
+        assert!(!gui.toasts.is_empty());
+        shot(&gui, &out, "replies-toast");
+        // Each card's Open still takes the click.
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        sim.click("Open").unwrap();
+        let msgs: Vec<Msg> = sim.into_messages().collect();
+        assert!(msgs.iter().any(|m| matches!(m, Msg::OpenUrl(u) if u.contains("slack.com") || u.contains("teams"))), "{msgs:?}");
     }
 
     /// A pull request link in a reply opens beside the chat (its files and

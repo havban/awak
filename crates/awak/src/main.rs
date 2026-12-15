@@ -441,24 +441,29 @@ enum ReviewCmd {
 
 #[derive(Subcommand)]
 enum ReplyCmd {
-    /// A reply to a message that mentions you. Prints SEND <id> (post it
-    /// now), WAIT <id> (the user approves it first) or HAD <id> (answered
-    /// or waiting already).
+    /// A reply to a message that mentions you, or a new post of your own
+    /// in a thread or channel. Answering a message: pass --from and
+    /// --message; a new post: --place. Prints SEND <id> (post it now), WAIT
+    /// <id> (the user approves it first) or HAD <id> (answered or waiting
+    /// already).
     Draft {
-        /// The message's permalink.
+        /// The message's permalink (or the channel's link, for a new post).
         #[arg(long)]
         link: String,
         /// slack or teams.
         #[arg(long, default_value = "")]
         app: String,
-        /// The channel, group or person.
+        /// The channel, group or person ("Team / channel"); taken from the
+        /// link when it says. Always give it for a new post.
         #[arg(long, default_value = "")]
         place: String,
         /// dm or channel.
         #[arg(long, default_value = "channel")]
         kind: String,
+        /// Who wrote the message you answer.
         #[arg(long, default_value = "")]
         from: String,
+        /// What they wrote, shortened.
         #[arg(long, default_value = "")]
         message: String,
         #[arg(long)]
@@ -990,10 +995,16 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Reply { cmd } => match cmd {
             ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before, job, job_prompt } => {
+                let answers = !from.trim().is_empty() || !message.trim().is_empty();
                 let r = call(json!({"op": "reply", "do": "draft", "link": link, "app": app, "place": place, "kind": kind,
-                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt}))
+                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt, "by": me()}))
                 .await?;
                 let id = r["reply"]["id"].as_str().unwrap_or("");
+                // Neither what it answers nor where it goes: the user cannot
+                // tell on the Replies page.
+                if !answers && r["reply"]["place"].as_str().is_none_or(|p| p.is_empty()) {
+                    eprintln!("Warning: no --from/--message (the message it answers) and no --place (where a new post goes), and the link does not say: the user sees only the link. Pass them next time.");
+                }
                 match (r["had"] == true, r["send"] == true) {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
                     (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),

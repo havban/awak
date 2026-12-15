@@ -134,7 +134,7 @@
   <div class="shell" class:nav={s.nav}>
     <Sidebar />
     <button class="scrim" aria-label="Close the list" onclick={() => (s.nav = false)}></button>
-    <main>
+    <main class:toasting={s.toasts.length > 0 && v.k !== 'ws'}>
       {#if v.k === 'new'}
         <NewWorkspace />
       {:else if v.k === 'quick'}
@@ -196,6 +196,13 @@
   }
   .scrim {
     display: none;
+  }
+  /* Toasts over a page (not a chat): the page leaves them room on the
+     right, so they cover none of its buttons (Toasts.svelte: 340px wide). */
+  @media (min-width: 1000px) {
+    main.toasting :global(.page) {
+      padding-right: 350px;
+    }
   }
   .splash {
     height: 100%;

@@ -57,7 +57,29 @@
   }
 
   const when = (t: string) => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  const place = (r: Reply) => [r.app, r.place, r.kind === 'dm' ? 'direct message' : ''].filter(Boolean).join(' · ')
+  // As replies.rs (Reply::title, where_line, by_line): who wrote what it
+  // answers, or for a new post of its own, where it goes; and which chat
+  // drafted it.
+  const newPost = (r: Reply) => !r.from && !r.message
+  const inThread = (l: string) => l.includes('teams.microsoft.com/l/message/') || (l.includes('.slack.com/archives/') && l.split(/[/?]/).some((p) => /^p\d/.test(p)))
+  function title(r: Reply) {
+    const app = r.app === 'slack' ? 'Slack' : r.app === 'teams' ? 'Teams' : ''
+    const thread = inThread(r.link)
+    if (r.from) return r.from
+    if (r.message) return 'A message'
+    if (r.place) return `New post in ${r.place}${thread ? ' (thread)' : ''}`
+    if (thread && app) return `New post (${app} thread)`
+    return app ? `New post (${app})` : 'New post'
+  }
+  const place = (r: Reply) => [r.app, newPost(r) ? '' : r.place, r.kind === 'dm' ? 'direct message' : ''].filter(Boolean).join(' · ')
+  function byLine(r: Reply) {
+    const b = r.by
+    if (!b) return ''
+    if (b.crew && b.job) return `from ${b.crew}'s job: ${b.job}`
+    return b.crew ? `from ${b.crew} (${b.chat})` : `from the chat ${b.chat}`
+  }
+  // The draft box: as tall as its text (long lines wrapped), 3 to 12 lines.
+  const rows = (t: string) => Math.min(12, Math.max(3, t.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 80)), 0)))
 
   async function toggle() {
     if (!s.settings) return
@@ -90,7 +112,8 @@
   <h3>Waiting for you ({waiting.length})</h3>
   {#each waiting as r (r.id)}
     <div class="card asks">
-      <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       {#if r.error}<div class="err">Not sent: {r.error}</div>{/if}
       {#if r.job && !r.job.id}
@@ -116,7 +139,7 @@
           <button class="primary small" disabled={!crews.length} onclick={() => makeJob(r)}>Create job</button><button class="small" onclick={() => discard(r)}>Discard</button>
         </div>
       {:else}
-        <textarea rows="3" value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
+        <textarea rows={rows(edits[r.id] ?? r.text)} value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
         <div class="row"><button class="primary small" onclick={() => send(r)}>Send</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
       {/if}
     </div>
@@ -129,7 +152,8 @@
     {#if showGone}
       {#each gone as r (r.id)}
         <div class="card">
-          <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+          <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
           {#if r.message}<div class="msg">“{r.message}”</div>{/if}
           {#if r.job}<div class="jobtag">Job request: {r.job.title}</div><div class="msg">{r.job.prompt}</div>{/if}
           <div class="text">{r.text}</div>
@@ -159,7 +183,8 @@
   <h3>Auto replies sent ({done.length})</h3>
   {#each done as r (r.id)}
     <div class="card">
-      <div class="head"><b>{r.from || 'Someone'}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       <div class="text">{r.text}</div>
       <div class="state" class:ok={r.state === 'sent'}>{r.sent_to ? `sent to ${r.sent_to}` : r.job?.crew ? `job for ${r.job.crew}: ${r.job.title}` : r.state === 'sending' ? 'sending…' : r.auto ? 'sent by itself' : 'sent, approved'}</div>
@@ -186,7 +211,8 @@
   .jobtag { font-size: 12px; font-weight: 700; color: var(--accent, #e8a15c); }
   .check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
   .err { color: var(--red, #e06c6c); font-size: 13px; }
-  textarea { width: 100%; box-sizing: border-box; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+  .by { color: var(--muted); font-size: 12.5px; margin-top: -4px; }
   .switch i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
   .switch.on i { background: var(--green); }
 </style>
