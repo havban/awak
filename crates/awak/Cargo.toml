@@ -20,6 +20,8 @@ futures = "0.3"
 tokio-tungstenite = "0.29"
 mime_guess = "2"
 portable-pty = "0.9"
+# The terminal host's screens (the version iced_term uses).
+alacritty_terminal = "0.25.1"
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 base64 = "0.22"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }

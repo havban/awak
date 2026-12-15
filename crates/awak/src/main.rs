@@ -46,6 +46,7 @@ mod posts;
 mod privacy;
 mod prs;
 mod publish;
+mod pty;
 mod push;
 mod rag;
 mod savings;
@@ -348,6 +349,43 @@ enum Cmd {
     /// MCP server (stdio) with the `search` tool, started by Claude (internal).
     #[command(hide = true)]
     Mcp,
+    /// The terminal host: owns terminal workspaces' terminals, so they keep
+    /// running when awak quits (started by awak, internal).
+    #[command(hide = true)]
+    PtyHost {
+        /// Its folder (default: awak's data folder).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Take the sessions of the running host over.
+        #[arg(long)]
+        takeover: bool,
+    },
+    /// Terminal workspaces' terminals, in the terminal host.
+    #[command(hide = true)]
+    Pty {
+        #[command(subcommand)]
+        cmd: PtyCmd,
+        /// The host's folder (default: awak's data folder).
+        #[arg(long, global = true)]
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PtyCmd {
+    /// Show a session in this terminal and type into it (close the
+    /// terminal to leave it running).
+    Attach { id: String },
+    /// The sessions.
+    List,
+    /// A session's screen as text, with this many lines of scrollback.
+    Capture {
+        id: String,
+        #[arg(long, default_value_t = 0)]
+        lines: u64,
+    },
+    /// End a session.
+    Kill { id: String },
 }
 
 #[derive(Subcommand)]
@@ -755,6 +793,35 @@ fn main() -> anyhow::Result<()> {
             rt.block_on(serve(bind, ntfy))
         }
         Some(Cmd::Mcp) => rt.block_on(mcp()),
+        Some(Cmd::PtyHost { dir, takeover }) => {
+            unsafe { libc::umask(0o077) };
+            let r = pty::host::run(&dir.unwrap_or_else(data_dir), takeover);
+            if let Err(e) = &r {
+                eprintln!("awak pty-host: {e:#}");
+            }
+            // Its sessions' waiting threads end with it.
+            std::process::exit(r.is_err() as i32)
+        }
+        Some(Cmd::Pty { cmd, dir }) => {
+            let dir = dir.unwrap_or_else(data_dir);
+            match cmd {
+                PtyCmd::Attach { id } => std::process::exit(pty::attach_cli(&dir, &id)?),
+                PtyCmd::List => {
+                    let v = pty::call_running(&dir, json!({"op": "list"})).unwrap_or_else(|| json!({"sessions": []}));
+                    for s in v["sessions"].as_array().into_iter().flatten() {
+                        println!("{}\tpid {}\t{}x{}\t{} viewer(s)", s["id"].as_str().unwrap_or(""), s["pid"], s["cols"], s["rows"], s["viewers"]);
+                    }
+                }
+                PtyCmd::Capture { id, lines } => {
+                    let v = pty::Client::connect(&dir)?.call(&json!({"op": "capture", "id": id, "lines": lines}))?;
+                    println!("{}", v["text"].as_str().unwrap_or("").trim_end());
+                }
+                PtyCmd::Kill { id } => {
+                    pty::call_running(&dir, json!({"op": "kill", "id": id}));
+                }
+            }
+            Ok(())
+        }
         Some(Cmd::McpControl { only }) => rt.block_on(control::serve(&socket(), &only)),
         Some(Cmd::Token) => {
             println!("{}", web::token(&data_dir())?);
@@ -792,7 +859,7 @@ fn main() -> anyhow::Result<()> {
             // Let code called from the GUI thread spawn tokio tasks.
             let _guard = rt.enter();
             let path = login_path();
-            term::init(&path);
+            term::init(&path, &data_dir());
             backup::apply_pending(&data_dir());
             let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&path), path)?);
             let listener = rt.block_on(ipc::bind(&app.socket))?;
@@ -949,8 +1016,8 @@ fn init_tracing() {
 /// `awak serve`: the app without a window, served over HTTP.
 async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     let path = login_path();
-    term::init(&path);
     let data = data_dir();
+    term::init(&path, &data);
     backup::apply_pending(&data);
     let app = std::sync::Arc::new(app::App::load(data.clone(), find_claude(&path), path)?);
     let listener = ipc::bind(&app.socket).await?;
@@ -1549,7 +1616,7 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 .await;
             }
         }
-        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } | Cmd::Map { .. } => {
+        Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } | Cmd::Map { .. } | Cmd::PtyHost { .. } | Cmd::Pty { .. } => {
             unreachable!()
         }
     }

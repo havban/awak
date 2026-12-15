@@ -20,7 +20,7 @@ pub enum Kind {
     /// Claude in stream-json mode, rendered as a chat.
     #[default]
     Chat,
-    /// Claude's own TUI in a tmux session, rendered with xterm.js.
+    /// Claude's own TUI in awak's terminal host, rendered with xterm.js.
     Terminal,
 }
 
@@ -487,7 +487,7 @@ pub struct Settings {
     /// Hours between automatic backups (0: none).
     pub backup_hours: u32,
     /// The inbox chat runs with Claude's Remote Control, so the user can
-    /// talk to it from the Claude app on their phone (needs tmux).
+    /// talk to it from the Claude app on their phone.
     pub inbox_remote_control: bool,
     /// Claude in Chrome (browser control) in every chat, not only reviews.
     pub chrome_in_chats: bool,
@@ -749,7 +749,7 @@ impl App {
         std::fs::create_dir_all(data.join("logs"))?;
         let mut workspaces: Vec<Workspace> = read_json(&data.join("workspaces.json")).unwrap_or_default();
         for w in &mut workspaces {
-            // Chat processes died with the old server; tmux sessions may live on.
+            // Chat processes died with the old server; terminals live on in the host.
             if w.kind == Kind::Chat || !crate::term::alive(&w.id) {
                 w.status = Status::Stopped;
             }

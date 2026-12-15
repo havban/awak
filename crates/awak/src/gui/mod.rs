@@ -1476,7 +1476,7 @@ impl Gui {
                     self.prompts = self.app.prompts(&id);
                     self.follow = true;
                     // Its terminal widget only while the terminal is shown:
-                    // the chat needs none (awak types through tmux and reads
+                    // the chat needs none (awak types through the terminal host and reads
                     // Claude's file), and a hidden one only costs.
                     if !self.show_terminal.contains(&id) {
                         return Task::batch([iced::widget::operation::snap_to_end(view::LOG_ID), iced::widget::operation::focus(view::COMPOSER_ID)]);
@@ -1487,13 +1487,10 @@ impl Gui {
         }
     }
 
-    /// Opens a terminal widget on the workspace's tmux session.
+    /// Opens a terminal widget on the workspace's terminal (`awak pty attach`).
     fn attach(&mut self, w: &Workspace) -> Task<Msg> {
         if let Some(t) = self.terms.get(&w.id) {
             return iced_term::TerminalView::focus(t.term.widget_id().clone());
-        }
-        if !term::available() {
-            return Task::none();
         }
         if !term::alive(&w.id)
             && let Err(e) = term::start(&self.app, w) {
@@ -2261,15 +2258,8 @@ impl Gui {
             }
             Msg::AccountSignIn(id) => {
                 let app = self.app.clone();
-                // In awak's own terminal (tmux), else the system's Terminal;
-                // what went wrong shows here (Created shows errors on the
-                // New page only).
-                if !crate::term::available() {
-                    return Task::done(Msg::Toast(match ops::account_login_outside(&app, &id) {
-                        Ok(term) => format!("Sign in: Claude opened in {term} for this account. Sign in there, then close it; Settings shows the account signed in."),
-                        Err(e) => format!("Sign in: {e}"),
-                    }));
-                }
+                // In awak's own terminal; what went wrong shows here
+                // (Created shows errors on the New page only).
                 return Task::perform(async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
                     Ok(id) => Msg::Created(Ok(id)),
                     Err(e) => Msg::Toast(format!("Sign in: {e}")),
@@ -2365,10 +2355,6 @@ impl Gui {
                         self.settings_error = Some(format!("{f} is not a folder"));
                         return Task::none();
                     }
-                }
-                if s.kind == Kind::Terminal && !term::available() {
-                    self.settings_error = Some("Terminal workspaces need tmux (macOS: brew install tmux).".into());
-                    return Task::none();
                 }
                 if let Err(e) = ops::normalize_settings(&self.app, &mut s) {
                     self.settings_error = Some(e.to_string());

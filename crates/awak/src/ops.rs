@@ -115,9 +115,6 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     if b.oneshot && b.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
         bail!("a quick prompt needs a prompt");
     }
-    if kind == Kind::Terminal && !term::available() {
-        bail!("terminal workspaces need tmux (macOS: brew install tmux)");
-    }
     if kind == Kind::Terminal && agent != Agent::Claude {
         bail!("terminal workspaces run Claude's own interface: pick a Claude account, or make it a chat to use {agent}");
     }
@@ -1605,9 +1602,6 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
 /// workspace, and types `/mcp`, where the server's Authenticate is.
 pub async fn connect_mcp(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
     let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
-    if !term::available() {
-        bail!("connecting from awak needs tmux (macOS: brew install tmux); or run `claude` in a terminal and type /mcp");
-    }
     let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     let name = format!("connect-{account}");
     if let Some(t) = app.resolve(&name).filter(|t| t.kind == Kind::Terminal) {
@@ -1626,50 +1620,12 @@ pub async fn connect_mcp(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
 /// Signing in needs Claude's own interface: opens it in a terminal
 /// workspace for the account, where `/login` shows the link and takes the
 /// code. Reuses that workspace if it is still there.
-/// Signing in without tmux (the desktop app): the system's own terminal
-/// opens with Claude for the account, which asks to sign in on its first
-/// start. What it opened, to say.
-pub fn account_login_outside(app: &Shared, id: &str) -> anyhow::Result<String> {
-    let account = app.accounts().into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no such account"))?;
-    let dir = expand(account.config_dir.trim());
-    if dir.is_empty() {
-        bail!("the account has no config folder");
-    }
-    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let script = app.data.join(format!("login-{id}.command"));
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\n# awak: sign in to the Claude account \"{}\". Close this window when Claude says you are signed in.\nexport CLAUDE_CONFIG_DIR={}\nexec {}\n",
-            account.name,
-            q(&dir),
-            q(&app.claude)
-        ),
-    )?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
-    let s = script.display().to_string();
-    if cfg!(target_os = "macos") {
-        std::process::Command::new("open").args(["-a", "Terminal", &s]).spawn()?;
-        return Ok("Terminal".into());
-    }
-    for (term, args) in [("x-terminal-emulator", vec!["-e"]), ("gnome-terminal", vec!["--"]), ("konsole", vec!["-e"]), ("xterm", vec!["-e"])] {
-        if std::process::Command::new(term).args(&args).arg(&s).spawn().is_ok() {
-            return Ok(term.into());
-        }
-    }
-    bail!("no terminal found: run {s} in one, or install tmux and press Sign in again")
-}
-
 pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
     if !app.accounts().iter().any(|a| a.id == id) {
         bail!("no such account");
     }
     if app.agent_of(Some(id)) == Agent::Codex {
         bail!("a Codex account signs in with a code (codex::login_start)");
-    }
-    if !term::available() {
-        bail!("it opens Claude's sign-in in a terminal, which needs tmux: install it (brew install tmux) and press Sign in again");
     }
     let name = format!("login-{id}");
     if let Some(w) = app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {

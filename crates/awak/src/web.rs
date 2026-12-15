@@ -535,7 +535,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     Json(json!({
         "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "playbook_drafts": crate::learn::drafts(app), "repeats": crate::learn::suggestions(app).iter().map(crate::learn::to_json).collect::<Vec<_>>(), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "home": std::env::var("HOME").unwrap_or_default(),
-        "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
+        "host": hostname(), "version": crate::update::CURRENT, "terminal": true,
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),
         "accounts": app.accounts(), "usages": app.usages.lock().unwrap().clone(),
@@ -1955,7 +1955,8 @@ async fn ws_term(State(web): State<Web>, Path(id): Path<String>, up: WebSocketUp
     Ok(up.on_upgrade(move |s| term_loop(web.app, w.id, s)))
 }
 
-/// Attaches a browser terminal (xterm.js) to the workspace's tmux session.
+/// Attaches a browser terminal (xterm.js) to the workspace's terminal
+/// (`awak pty attach` on a PTY of its own).
 /// Messages from the browser: {"i": "keys"} and {"r": [cols, rows]}.
 async fn term_loop(app: Shared, id: String, socket: WebSocket) {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -1981,7 +1982,7 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
     let mut child = match pty.slave.spawn_command(cmd) {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!("attach tmux: {e}");
+            tracing::warn!("attach terminal: {e}");
             return;
         }
     };
@@ -2032,7 +2033,7 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
             let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
     }
-    // Detaching leaves Claude running in tmux.
+    // Detaching leaves Claude running in the terminal host.
     let _ = child.kill();
     send_task.abort();
 }

@@ -1,69 +1,73 @@
-//! Terminal workspaces: Claude's own TUI running in tmux on a private
-//! socket, so it keeps running when awak quits. The window shows it with a
-//! terminal widget attached to the tmux session.
+//! Terminal workspaces: Claude's own TUI in awak's terminal host (crate::pty),
+//! so it keeps running when awak quits. The window shows it with a terminal
+//! widget running `awak pty attach`. Sessions that awak 0.3 started in tmux
+//! (`tmux -L awak`, `awak-<id>`) are used through tmux until they end; new
+//! ones always start in the host.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 
 use crate::app::{Shared, Status, Workspace};
 
-const SOCKET: &str = "awak";
-
-fn session(id: &str) -> String {
-    format!("awak-{id}")
-}
-
-/// The PATH awak was given, and tmux found on it (None: not yet).
+/// The PATH awak was given, the host's folder (awak's data folder) and the
+/// awak binary that attaches to it.
 static PATH: OnceLock<String> = OnceLock::new();
-static TMUX: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+static BIN: OnceLock<PathBuf> = OnceLock::new();
 
-/// tmux on the PATH, else in Homebrew's folders (not on the PATH of apps
-/// started from Finder).
-fn find() -> Option<String> {
-    PATH.get()
-        .map(String::as_str)
-        .unwrap_or("")
-        .split(':')
-        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
-        .map(|d| std::path::Path::new(d).join("tmux"))
-        .find(|p| p.is_file())
-        .map(|p| p.display().to_string())
-}
-
-pub fn init(path: &str) {
+pub fn init(path: &str, data: &std::path::Path) {
     let _ = PATH.set(path.to_string());
-    *TMUX.lock().unwrap() = find();
+    let _ = DIR.set(data.to_path_buf());
+    let _ = BIN.set(std::env::current_exe().unwrap_or_else(|_| "awak".into()));
+    legacy::init(data);
+    // A host from an older awak hands its sessions to one of this version.
+    let d = data.to_path_buf();
+    std::thread::spawn(move || crate::pty::upgrade(&d));
 }
 
-/// Whether tmux is there: looked for again while it is not, so one
-/// installed while awak runs (brew install tmux) works without a restart.
-pub fn available() -> bool {
-    let mut t = TMUX.lock().unwrap();
-    if t.is_none() {
-        *t = find();
-    }
-    t.is_some()
+/// The terminal host's folder: awak's data folder (in tests, one of theirs).
+pub fn dir() -> PathBuf {
+    DIR.get_or_init(|| {
+        #[cfg(test)]
+        return crate::test_dir().join(format!("awak-pty-{}", std::process::id()));
+        #[cfg(not(test))]
+        crate::data_dir()
+    })
+    .clone()
 }
 
-fn tmux_bin() -> String {
-    TMUX.lock().unwrap().clone().unwrap_or_else(|| "tmux".into())
+/// A request to the host, which is started if it does not run.
+fn host(req: Value) -> anyhow::Result<Value> {
+    crate::pty::call(&dir(), req)
 }
 
-fn tmux() -> Command {
-    let mut c = Command::new(tmux_bin());
-    c.args(["-L", SOCKET]);
-    c
+/// A request to the host only if it runs (nothing to ask otherwise).
+fn host_if_running(req: Value) -> Option<Value> {
+    crate::pty::call_running(&dir(), req)
 }
 
 pub fn alive(id: &str) -> bool {
-    tmux()
-        .args(["has-session", "-t", &session(id)])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    host_if_running(json!({"op": "alive", "id": id})).is_some_and(|v| v["alive"] == true) || legacy::alive(id)
+}
+
+/// Presses named keys (tmux's names: Enter, Escape, Up, Down, C-c, …).
+fn press(id: &str, keys: &[&str]) -> anyhow::Result<()> {
+    if legacy::alive(id) {
+        return legacy::keys(id, keys);
+    }
+    host(json!({"op": "write", "id": id, "keys": keys})).map(|_| ())
+}
+
+/// Types text as is.
+fn type_text(id: &str, text: &str) -> anyhow::Result<()> {
+    if legacy::alive(id) {
+        return legacy::type_text(id, text);
+    }
+    host(json!({"op": "write", "id": id, "text": text})).map(|_| ())
 }
 
 /// Claude Code hooks that report status back to awak.
@@ -114,22 +118,14 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if remote {
         args.extend(["--remote-control".into(), format!("awak · {}", crate::crew::title_of(app, w))]);
     }
-    // tmux refuses a command line over about 16 KB, and a crew member's
-    // instructions alone are more: the environment and arguments go in a
-    // launcher script of the workspace's own, tmux runs only its path.
+    // The environment and arguments (a crew member's instructions alone are
+    // long, and the environment holds secrets) go in a launcher script of
+    // the workspace's own: the host runs only its path.
     let env: Vec<(String, String)> = app.child_env(w).into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let script = launcher(&env, crate::app::use_api_key(), &app.claude, &args);
     let path = app.data.join("term").join(format!("{}.sh", w.id));
     write_private(&path, &script)?;
-    let out = tmux()
-        .args(["new-session", "-d", "-s", &session(&w.id), "-x", "200", "-y", "50", "-c", &w.cwd, "-e", "TERM=xterm-256color"])
-        .arg(&path)
-        .output()?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        anyhow::bail!("tmux new-session failed{}", if why.is_empty() { String::new() } else { format!(": {why}") });
-    }
-    let _ = tmux().args(["set-option", "-t", &session(&w.id), "status", "off"]).status();
+    host(json!({"op": "spawn", "id": w.id, "cwd": crate::ops::expand(&w.cwd), "cmd": [path], "cols": 200, "rows": 50}))?;
     app.update(&w.id, |w| {
         w.status = Status::Idle;
         w.remote_url = None;
@@ -156,8 +152,8 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// The script that starts a terminal workspace's Claude: its environment
-/// (no API key unless asked for: a running tmux server keeps the
-/// environment it started with), then Claude with its arguments.
+/// (no API key unless asked for: the running host keeps the environment it
+/// started with), then Claude with its arguments.
 pub fn launcher(env: &[(String, String)], api_key: bool, claude: &str, args: &[String]) -> String {
     let mut s = String::from("#!/bin/sh\n# Written by awak for one terminal workspace; it starts its Claude.\n");
     if !api_key {
@@ -202,7 +198,7 @@ fn write_private(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
 pub enum Start {
     /// Its input box (or nothing asked): go on.
     Ready,
-    /// A known question: press these keys (tmux send-keys names).
+    /// A known question: press these keys (named as tmux names them).
     Keys(Vec<&'static str>),
     /// A question awak does not know: its text, for the chat.
     Unknown(String),
@@ -261,7 +257,7 @@ fn settle(id: &str) -> Result<(), String> {
             Start::Keys(keys) if answered < 3 => {
                 answered += 1;
                 for k in keys {
-                    let _ = tmux().args(["send-keys", "-t", &session(id), k]).status();
+                    let _ = press(id, &[k]);
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
             }
@@ -281,7 +277,7 @@ pub fn remote_url(screen: &str) -> Option<String> {
 }
 
 pub fn stop(app: &Shared, id: &str) {
-    let _ = tmux().args(["kill-session", "-t", &session(id)]).status();
+    kill(id);
     app.update(id, |w| {
         w.status = Status::Stopped;
         w.activity.clear();
@@ -296,9 +292,7 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
         // a conversation from another account): answered here, or nothing
         // is typed into a question that is not one.
         if let Err(why) = settle(&w.id) {
-            if alive(&w.id) {
-                let _ = tmux().args(["kill-session", "-t", &session(&w.id)]).status();
-            }
+            kill(&w.id);
             // It goes on in chat mode, with the message.
             app.record(&w.id, json!({"type": "awak_note", "text": format!("Remote Control could not start: {why} Going on here in chat mode.")}));
             crate::ops::to_chat(app, &w.id)?;
@@ -306,30 +300,17 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
             return crate::chat::send(app, &w, text, None);
         }
     }
-    let s = session(&w.id);
-    let buf = format!("awak-{}", w.id);
-    // tmux running is not tmux succeeding: a session gone meanwhile fails here.
-    let ok = |args: &[&str]| -> anyhow::Result<()> {
-        let st = tmux().args(args).status()?;
-        if !st.success() {
-            anyhow::bail!("{}'s terminal is gone (tmux {}): the message was not delivered", w.name, args[0]);
-        }
-        Ok(())
-    };
     // A fresh conversation after an account move: what was said here first.
     let text = crate::ops::with_brief(app, w, text);
-    // The text goes in on tmux's stdin, never on its command line.
-    {
-        use std::io::Write;
-        let mut child = tmux().args(["load-buffer", "-b", &buf, "-"]).stdin(std::process::Stdio::piped()).spawn()?;
-        child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin for tmux"))?.write_all(text.as_bytes())?;
-        if !child.wait()?.success() {
-            anyhow::bail!("{}'s terminal is gone (tmux load-buffer): the message was not delivered", w.name);
-        }
+    let gone = |e: anyhow::Error| anyhow::anyhow!("{}'s terminal is gone ({e}): the message was not delivered", w.name);
+    if legacy::alive(&w.id) {
+        legacy::paste(&w.id, &text).map_err(gone)?;
+    } else {
+        // As a paste, so its newlines stay in the input box.
+        host(json!({"op": "write", "id": w.id, "paste": text})).map_err(gone)?;
     }
-    ok(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", &s])?;
     std::thread::sleep(std::time::Duration::from_millis(300));
-    ok(&["send-keys", "-t", &s, "Enter"])?;
+    press(&w.id, &["Enter"]).map_err(gone)?;
     Ok(())
 }
 
@@ -414,7 +395,6 @@ fn screen_key(what: &str) -> String {
 /// Answers the question Claude's terminal shows (question_keys): each
 /// question's keys once it is on screen, then Submit. Blocking: seconds.
 pub fn answer_question(id: &str, input: &Value, answers: &serde_json::Map<String, Value>) -> anyhow::Result<()> {
-    let s = session(id);
     let late = || anyhow::anyhow!("Claude's question did not take the answer; answer it in the terminal");
     for (asked, keys) in question_keys(input, answers) {
         if !wait_for_screen(id, &asked) {
@@ -422,17 +402,16 @@ pub fn answer_question(id: &str, input: &Value, answers: &serde_json::Map<String
         }
         for k in keys {
             match k {
-                Key::Text(t) => tmux().args(["send-keys", "-t", &s, "-l", "--", &t]).status()?,
-                Key::Named(n) => tmux().args(["send-keys", "-t", &s, n]).status()?,
-            };
+                Key::Text(t) => type_text(id, &t)?,
+                Key::Named(n) => press(id, &[n])?,
+            }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
     if !wait_for_screen(id, "Submit answers") {
         return Err(late());
     }
-    tmux().args(["send-keys", "-t", &s, "-l", "1"]).status()?;
-    Ok(())
+    type_text(id, "1")
 }
 
 /// What Claude asks permission for in a terminal workspace, read off its
@@ -476,51 +455,171 @@ pub fn answer_permission(id: &str, allow: bool) -> anyhow::Result<()> {
         clear_asking(id);
         anyhow::bail!("Claude is not asking for a permission in the terminal now (it may have been answered on the phone)");
     }
-    let s = session(id);
     if allow {
-        tmux().args(["send-keys", "-t", &s, "-l", "1"]).status()?;
+        type_text(id, "1")?;
     } else {
-        tmux().args(["send-keys", "-t", &s, "Escape"]).status()?;
+        press(id, &["Escape"])?;
     }
     clear_asking(id);
     Ok(())
 }
 
 pub fn interrupt(id: &str) {
-    let _ = tmux().args(["send-keys", "-t", &session(id), "Escape"]).status();
+    let _ = press(id, &["Escape"]);
 }
 
-/// Runs a command in a terminal of its own (tmux, awak's server), apart from
-/// any workspace: for programs that need a terminal (`claude --cloud`).
+/// Runs a command (a shell line) in a terminal of its own in the host,
+/// apart from any workspace: for programs that need a terminal
+/// (`claude --cloud`). The environment goes over the host's socket.
 pub fn run_detached(id: &str, cwd: &str, env: &[(String, String)], cmd: &str) -> anyhow::Result<()> {
-    let mut c = tmux();
-    c.args(["new-session", "-d", "-s", &session(id), "-x", "200", "-y", "50", "-c", cwd]);
-    for (k, v) in env {
-        c.args(["-e", &format!("{k}={v}")]);
-    }
-    if !c.arg(cmd).status()?.success() {
-        anyhow::bail!("could not open a terminal for {id}");
-    }
+    host(json!({"op": "spawn", "id": id, "cwd": cwd, "cmd": ["/bin/sh", "-c", cmd], "env": env, "cols": 200, "rows": 50}))
+        .map_err(|e| anyhow::anyhow!("could not open a terminal for {id}: {e}"))?;
     Ok(())
 }
 
-/// Ends a terminal started with run_detached.
+/// Ends a terminal (a workspace's, or one started with run_detached).
 pub fn kill(id: &str) {
-    let _ = tmux().args(["kill-session", "-t", &session(id)]).status();
+    host_if_running(json!({"op": "kill", "id": id}));
+    legacy::kill(id);
 }
 
-/// The visible screen plus some scrollback, as plain text.
+/// The visible screen plus `lines` of scrollback, as plain text.
 pub fn capture(id: &str, lines: u32) -> String {
-    tmux()
-        .args(["capture-pane", "-p", "-J", "-t", &session(id), "-S", &format!("-{lines}")])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
-        .unwrap_or_default()
+    if legacy::alive(id) {
+        return legacy::capture(id, lines);
+    }
+    host_if_running(json!({"op": "capture", "id": id, "lines": lines})).and_then(|v| v["text"].as_str().map(|t| t.trim_end().to_string())).unwrap_or_default()
 }
 
-/// Program and arguments that attach a terminal widget to the workspace.
+/// Program and arguments that attach a terminal widget to the workspace:
+/// `awak pty attach` (tmux for a session from awak 0.3).
 pub fn attach_command(id: &str) -> (String, Vec<String>) {
-    (tmux_bin(), vec!["-L".into(), SOCKET.into(), "attach-session".into(), "-t".into(), session(id)])
+    if legacy::alive(id) {
+        return legacy::attach_command(id);
+    }
+    let bin = BIN.get().cloned().unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| "awak".into()));
+    (bin.display().to_string(), vec!["pty".into(), "attach".into(), id.into(), "--dir".into(), dir().display().to_string()])
+}
+
+/// Sessions awak 0.3 started in tmux, used through tmux until they end.
+mod legacy {
+    use super::*;
+
+    const SOCKET: &str = "awak";
+
+    /// Their workspace ids (found at start), and tmux.
+    static IDS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    static TMUX: OnceLock<Option<String>> = OnceLock::new();
+
+    fn session(id: &str) -> String {
+        format!("awak-{id}")
+    }
+
+    /// tmux on the PATH, else in Homebrew's folders (not on the PATH of
+    /// apps started from Finder).
+    fn find() -> Option<String> {
+        PATH.get()
+            .map(String::as_str)
+            .unwrap_or("")
+            .split(':')
+            .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
+            .map(|d| std::path::Path::new(d).join("tmux"))
+            .find(|p| p.is_file())
+            .map(|p| p.display().to_string())
+    }
+
+    fn tmux() -> Option<Command> {
+        let mut c = Command::new(TMUX.get()?.as_ref()?);
+        c.args(["-L", SOCKET]);
+        Some(c)
+    }
+
+    /// Finds the sessions still running in awak 0.3's tmux. Without tmux,
+    /// says once (on the command line) that any are out of reach.
+    pub fn init(data: &std::path::Path) {
+        let bin = TMUX.get_or_init(find);
+        let mut ids = HashSet::new();
+        if bin.is_some()
+            && let Some(out) = tmux().and_then(|mut c| c.args(["list-sessions", "-F", "#{session_name}"]).stderr(std::process::Stdio::null()).output().ok())
+        {
+            ids.extend(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("awak-")).map(String::from));
+        } else if bin.is_none() && data.join("term").is_dir() && !data.join("term/.tmux-told").exists() {
+            eprintln!("awak: tmux is not installed. awak no longer needs it; terminal workspaces that an older awak started in tmux, if any still run, cannot be reached and start anew.");
+            let _ = std::fs::write(data.join("term/.tmux-told"), "");
+        }
+        *IDS.lock().unwrap() = Some(ids);
+    }
+
+    /// Whether `id` is a tmux session still running (forgotten once it ended).
+    pub fn alive(id: &str) -> bool {
+        if !IDS.lock().unwrap().as_ref().is_some_and(|s| s.contains(id)) {
+            return false;
+        }
+        let up = tmux().is_some_and(|mut c| c.args(["has-session", "-t", &session(id)]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()));
+        if !up && let Some(s) = IDS.lock().unwrap().as_mut() {
+            s.remove(id);
+        }
+        up
+    }
+
+    fn run(args: &[&str]) -> anyhow::Result<()> {
+        let st = tmux().ok_or_else(|| anyhow::anyhow!("no tmux"))?.args(args).status()?;
+        if !st.success() {
+            anyhow::bail!("tmux {} failed", args[0]);
+        }
+        Ok(())
+    }
+
+    pub fn keys(id: &str, keys: &[&str]) -> anyhow::Result<()> {
+        let s = session(id);
+        let mut a = vec!["send-keys", "-t", &s];
+        a.extend(keys);
+        run(&a)
+    }
+
+    pub fn type_text(id: &str, text: &str) -> anyhow::Result<()> {
+        run(&["send-keys", "-t", &session(id), "-l", "--", text])
+    }
+
+    /// Pastes text, sent on tmux's stdin, never on its command line.
+    pub fn paste(id: &str, text: &str) -> anyhow::Result<()> {
+        use std::io::Write;
+        let buf = session(id);
+        let mut child = tmux().ok_or_else(|| anyhow::anyhow!("no tmux"))?.args(["load-buffer", "-b", &buf, "-"]).stdin(std::process::Stdio::piped()).spawn()?;
+        child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin for tmux"))?.write_all(text.as_bytes())?;
+        if !child.wait()?.success() {
+            anyhow::bail!("tmux load-buffer failed");
+        }
+        run(&["paste-buffer", "-p", "-d", "-b", &buf, "-t", &session(id)])
+    }
+
+    pub fn capture(id: &str, lines: u32) -> String {
+        tmux()
+            .and_then(|mut c| c.args(["capture-pane", "-p", "-J", "-t", &session(id), "-S", &format!("-{lines}")]).output().ok())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn kill(id: &str) {
+        if alive(id) {
+            let _ = run(&["kill-session", "-t", &session(id)]);
+            if let Some(s) = IDS.lock().unwrap().as_mut() {
+                s.remove(id);
+            }
+        }
+    }
+
+    pub fn attach_command(id: &str) -> (String, Vec<String>) {
+        let bin = TMUX.get().cloned().flatten().unwrap_or_else(|| "tmux".into());
+        (bin, vec!["-L".into(), SOCKET.into(), "attach-session".into(), "-t".into(), session(id)])
+    }
+
+    /// For a test: `id` as a session awak 0.3 started.
+    #[cfg(test)]
+    pub fn adopt(id: &str) {
+        TMUX.get_or_init(find);
+        IDS.lock().unwrap().get_or_insert_with(HashSet::new).insert(id.to_string());
+    }
 }
 
 #[cfg(test)]
