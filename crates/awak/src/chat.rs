@@ -848,6 +848,11 @@ fn send_held(app: &Shared, id: &str) {
     }
 }
 
+/// Messages wait in the chat for the turn under way.
+pub fn has_queued(app: &Shared, id: &str) -> bool {
+    app.procs.lock().unwrap().get(id).is_some_and(|p| !p.held.is_empty())
+}
+
 pub fn interrupt(app: &Shared, id: &str) -> bool {
     if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
         p.interrupted = true;
@@ -1041,10 +1046,20 @@ fn trim(mut v: Value) -> Value {
 
 fn handle(app: &Shared, id: &str, v: Value) {
     let ended = v["type"] == "result";
+    // The turn's spend, for its budgets (budget::after_turn, below).
+    let spent = if ended {
+        let (u, model) = (&v["usage"], app.get(id).map(|w| w.last_model).unwrap_or_default());
+        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+        crate::cost::turn_usd(&model, n("input_tokens"), n("cache_creation_input_tokens"), n("cache_read_input_tokens"), n("output_tokens"))
+    } else {
+        0.0
+    };
     handle_event(app, id, v);
     if !ended {
         return;
     }
+    // Counted: a budget it reached pauses it now, after the turn's reply.
+    crate::budget::after_turn(app, id, spent);
     // The turn hit the usage limit: on to another account (moving stops
     // this Claude: not from inside its own reader). What waits goes there.
     let limit = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| std::mem::take(&mut p.limit_hit));
@@ -1276,6 +1291,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                         p.limit_hit = true;
                     }
             }
+            // Its spend as it goes: a turn far over its budget stops here.
+            crate::budget::on_step(app, id, &v);
             let text = text_of(&v["message"]["content"]);
             // Everything Claude read for this reply: its context size.
             let u = &v["message"]["usage"];
@@ -1364,8 +1381,9 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // The account it runs on (a chat that moved away has a new
                 // Claude; a report from the old one is the old account's).
                 let account = app.procs.lock().unwrap().get(id).map(|p| p.account.clone()).unwrap_or_else(|| app.get(id).and_then(|w| w.account));
-                app.set_usage(account.as_deref(), usage);
+                app.set_usage(account.as_deref(), usage.clone());
                 let acct = account.unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                crate::budget::on_usage(app, &acct, &usage);
                 let a = app.clone();
                 tokio::spawn(async move { cap_check(&a, &acct) });
             }
@@ -1742,7 +1760,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1785,7 +1803,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1868,7 +1886,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -1970,7 +1988,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -2050,7 +2068,7 @@ mod tests {
             id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });
@@ -2657,7 +2675,7 @@ mod tests {
             id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
-            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
             tokens_in: 0, tokens_out: 0, tokens_cached: 0, tokens_cache_write: 0, api_usd: 0.0, last_model: String::new(), compacted_away: 0, saved_compact: 0, saved_compact_usd: 0.0, saved_model_usd: 0.0, search_calls: 0, grep_calls: 0,
             created_at: now, updated_at: now,
         });

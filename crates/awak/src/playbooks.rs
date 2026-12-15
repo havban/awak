@@ -942,7 +942,7 @@ pub fn pump(app: &Shared, id: &str) {
                 &c,
                 &format!("{} · {name}", run.playbook.name),
                 &prompt,
-                crate::crew::JobExtra { account: run.account.clone(), jira: Some(String::new()), cwd: Some(repo.clone()), model: run.model.clone(), run: Some(format!("{id}/{i}")), worktree: None },
+                crate::crew::JobExtra { account: run.account.clone(), jira: Some(String::new()), cwd: Some(repo.clone()), model: run.model.clone(), run: Some(format!("{id}/{i}")), budget: None, worktree: None },
             )
         });
         match made {

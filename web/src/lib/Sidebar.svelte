@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pluginColor, pluginsInOrder, api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, windowTags, statusLabel, wsById, type Job, type Review, type View, sidebarOrder } from './store.svelte'
+  import { pluginColor, pluginsInOrder, api, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, windowTags, statusLabel, wsById, shortOfReset, whenAt, type Job, type Review, type View, sidebarOrder } from './store.svelte'
   import Avatar from './Avatar.svelte'
   import Update from './Update.svelte'
 
@@ -410,8 +410,10 @@
               <div class="line small"><span>{tags[1]}</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
               <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
             {/if}
+            {@render forecast(a.id)}
           </div>
         {/each}
+        {@render dayBudget()}
       </div>
     {:else if s.usage?.five_hour || s.usage?.seven_day}
       <div class="usage" title="How much of your Claude plan is used">
@@ -425,8 +427,18 @@
             <span>week</span><div class="bar"><i class={level(pct(s.usage.seven_day))} style="width: {pct(s.usage.seven_day)}%"></i></div><span>{pct(s.usage.seven_day)}%</span>
           </div>
         {/if}
+        {@render forecast('default')}
+        {@render dayBudget()}
       </div>
     {/if}
+    {#snippet forecast(id: string)}
+      <!-- A window that runs out before it resets, at the current pace. -->
+      {@const f = s.forecasts?.accounts.find((a) => a.id === id)?.windows.find(shortOfReset)}
+      {#if f}<div class="forecast">⚠ {f.tag} {f.at ? `runs out ${whenAt(f.at)} at this pace` : 'at its cap'}</div>{/if}
+    {/snippet}
+    {#snippet dayBudget()}
+      {#if s.forecasts?.day}<div class="forecast" class:calm={s.forecasts.day.outlook !== 'runs_out' && s.forecasts.day.outlook !== 'at_cap'}>Day budget · {s.forecasts.day.text}</div>{/if}
+    {/snippet}
     <div class="links">
       <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
       <!-- Knowledge holds Skills too: a skill waiting to be saved shows here and opens there. -->
@@ -779,6 +791,13 @@
   }
   .acct-usage .line.small {
     font-size: 10.5px;
+  }
+  .forecast {
+    font-size: 10.5px;
+    color: var(--orange, #f0a04b);
+  }
+  .forecast.calm {
+    color: var(--muted);
   }
   .acct-usage .who {
     overflow: hidden;

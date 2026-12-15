@@ -108,6 +108,12 @@ app through its control socket.
   and compares the total with bare Claude CLI sessions; the search tool,
   compaction and the cheaper job model are shown as estimates of their own. How it is counted:
   [docs/usage-and-tokens.md](docs/usage-and-tokens.md).
+- **Budgets and forecasts**: a budget per job, per crew member (per job and
+  per day) and for all of awak's day, in dollars at API prices or in tokens.
+  Reached, work pauses instead of going over, with Raise by, Continue once and
+  Stop. Each plan window gets a forecast at the current pace ("at this pace
+  your week runs out Thu 14:00"), in the sidebar when it runs out before it
+  resets, in Settings → Accounts, on the Usage page and in `awak usage`.
 - **Playbooks** (Knowledge → Playbooks): saved multi-step workflows such
   as release, upgrade dependencies or add a feature flag (those three come
   with awak), run on one repository or on many at once. Each repository
@@ -257,6 +263,7 @@ awak notify "deploy finished"
 awak crew                          # the crew and their boards
 awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
 awak job add --no-worktree "title" "..."          # in the folder itself, not a worktree of its own
+awak job add "title" --budget '$5'                 # or 2M tokens: it pauses there
 awak job list --crew Rina
 awak playbook list                 # the playbooks (also show, export, import)
 awak playbook run upgrade-dependencies --repo ~/src/a --repo ~/src/b --param package=all

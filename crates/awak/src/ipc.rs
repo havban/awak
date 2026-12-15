@@ -224,7 +224,8 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         }
         "job_add" => {
             let crew = crew_of(app, req)?;
-            let mut j = crate::crew::add_job(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), s(req, "account").map(str::to_string), s(req, "jira").map(str::to_string), req["worktree"].as_bool())?;
+            let budget = crate::budget::parse(s(req, "budget").unwrap_or(""), crate::budget::rate(app)).map_err(|e| anyhow::anyhow!(e))?;
+            let mut j = crate::crew::add_job_with(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), crate::crew::JobExtra { account: s(req, "account").map(str::to_string), jira: s(req, "jira").map(str::to_string), budget, worktree: req["worktree"].as_bool(), ..Default::default() })?;
             if req["pin"] == true {
                 crate::crew::set_pinned(app, &j.id, true)?;
                 j.pinned = true;
@@ -242,7 +243,13 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             let j = crate::crew::adopt(app, need("chat")?, &crew.id, s(req, "title"))?;
             Ok(serde_json::to_value(j)?)
         }
-        "usage" => Ok(crate::savings::report(app)),
+        "usage" => {
+            let mut r = crate::savings::report(app);
+            r["budgets"] = crate::budget::report(app);
+            r["forecasts"] = crate::budget::forecasts(app);
+            r["outlook"] = json!(crate::budget::lines(app));
+            Ok(r)
+        }
         "posts" => {
             let since = chrono::Utc::now() - chrono::Duration::hours(req["hours"].as_i64().unwrap_or(24));
             let kind = s(req, "app").unwrap_or("");

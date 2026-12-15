@@ -16,6 +16,11 @@ use super::{Choice, CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_
 use crate::app::{Status, shorten};
 use crate::crew::{self, Column as Col, Crew, Gender, Handover, Job, PRESETS, TRAIT_LABELS};
 
+/// small() with a label made on the spot.
+fn small_owned<'a>(label: String, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+    button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
+}
+
 /// The crew member's portrait (see avatar.rs), round.
 pub fn avatar<'a>(name: &str, gender: Gender, look: u32, size: f32) -> Element<'a, Msg> {
     let handle = iced::widget::svg::Handle::from_memory(crate::avatar::svg(name, gender, look).into_bytes());
@@ -398,6 +403,42 @@ impl Gui {
                     Err(e) => format!("Worktree not removed: {e}"),
                 }));
             }
+            Msg::JobBudget(v) => self.job_budget = v,
+            Msg::CrewBudgetEdit => {
+                let c = self.crew().cloned();
+                self.crew_budget = match (&self.crew_budget, c) {
+                    (None, Some(c)) => Some((crate::budget::input(c.job_budget), crate::budget::input(c.day_budget))),
+                    _ => None,
+                };
+            }
+            Msg::CrewBudgetJob(v) => {
+                if let Some(b) = &mut self.crew_budget {
+                    b.0 = v;
+                }
+            }
+            Msg::CrewBudgetDay(v) => {
+                if let Some(b) = &mut self.crew_budget {
+                    b.1 = v;
+                }
+            }
+            Msg::CrewBudgetCancel => self.crew_budget = None,
+            Msg::CrewBudgetSave => {
+                let (Some(id), Some((job, day))) = (self.crew_sel.clone(), self.crew_budget.clone()) else { return Task::none() };
+                let rate = crate::budget::rate(&self.app);
+                let parsed = crate::budget::parse(&job, rate).and_then(|j| Ok((j, crate::budget::parse(&day, rate)?)));
+                match parsed.map_err(anyhow::Error::msg).and_then(|(j, d)| crew::set_budgets(&self.app, &id, j, d)) {
+                    Ok(c) => {
+                        self.crew_budget = None;
+                        self.crews = self.app.crews.lock().unwrap().clone();
+                        let said = match (c.job_budget, c.day_budget) {
+                            (None, None) => format!("{} has no budget now", c.name),
+                            (j, d) => format!("{}'s budget: {}", c.name, [j.map(|j| format!("{} per job", crate::budget::usd(j))), d.map(|d| format!("{} a day", crate::budget::usd(d)))].into_iter().flatten().collect::<Vec<_>>().join(", ")),
+                        };
+                        return Task::done(Msg::Toast(said));
+                    }
+                    Err(e) => return Task::done(Msg::Toast(e.to_string())),
+                }
+            }
             Msg::JobJira(on) => self.job_jira = on,
             Msg::JobJiraProject(p) => self.job_jira_project = p.trim().to_uppercase(),
             Msg::JobJiraDefault => {
@@ -422,8 +463,13 @@ impl Gui {
                 if self.job_jira && self.job_jira_project.trim().is_empty() {
                     return Task::done(Msg::Toast("Name the Jira project for the job's ticket (its key, e.g. PROJ)".into()));
                 }
-                match crew::add_job(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), self.job_account.clone(), Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), self.job_worktree) {
+                let budget = match crate::budget::parse(&self.job_budget, crate::budget::rate(&self.app)) {
+                    Ok(b) => b,
+                    Err(e) => return Task::done(Msg::Toast(e)),
+                };
+                match crew::add_job_with(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), crew::JobExtra { account: self.job_account.clone(), jira: Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), budget, worktree: self.job_worktree, ..Default::default() }) {
                     Ok(j) => {
+                        self.job_budget.clear();
                         if self.job_pin {
                             let _ = crew::set_pinned(&self.app, &j.id, true);
                         }
@@ -668,6 +714,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             header = header
                 .push(small("Character…", "ghost", Msg::CharEdit(self.char_edit.is_none())))
                 .push(small("Folder…", "ghost", Msg::CrewFolderEdit))
+                .push(small("Budget…", "ghost", Msg::CrewBudgetEdit))
                 .push(small("Let go…", "ghost", Msg::AskFire));
         }
         let mut top = column![header].spacing(10);
@@ -685,6 +732,45 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 ]
                 .spacing(4),
             );
+        }
+        if let Some((job, day)) = &self.crew_budget {
+            let rate = crate::budget::rate(&self.app);
+            let said = |t: &str| match crate::budget::parse(t, rate) {
+                Ok(Some(b)) => crate::budget::show(b, rate),
+                Ok(None) => "none".into(),
+                Err(_) => "say $5, or 2M tokens".into(),
+            };
+            top = top.push(
+                column![
+                    row![
+                        muted("Per job").size(13),
+                        text_input("none", job).on_input(Msg::CrewBudgetJob).on_submit(Msg::CrewBudgetSave).size(14).width(110).style(input_style),
+                        muted(said(job)).size(12),
+                        space().width(12),
+                        muted("Per day").size(13),
+                        text_input("none", day).on_input(Msg::CrewBudgetDay).on_submit(Msg::CrewBudgetSave).size(14).width(110).style(input_style),
+                        muted(said(day)).size(12),
+                        space().width(Length::Fill),
+                        small("Save", "primary", Msg::CrewBudgetSave),
+                        small("Cancel", "ghost", Msg::CrewBudgetCancel),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    muted(format!("At API prices ($5) or in tokens (2M). Per job: for each of {}'s jobs without a budget of its own. Per day: all of their work today (their chat and jobs). Reached, the work pauses instead of going over.", c.name)).size(12),
+                ]
+                .spacing(4),
+            );
+        } else if c.job_budget.is_some() || c.day_budget.is_some() {
+            let today = crate::usage_db::today();
+            let mut parts = vec![];
+            if let Some(j) = c.job_budget {
+                parts.push(format!("{} per job", crate::budget::usd(j)));
+            }
+            if let Some(d) = crate::budget::crew_day_limit(&self.app, c, &today) {
+                let used = crate::budget::day_used(&self.app, &today).1.get(&c.id).copied().unwrap_or(0.0);
+                parts.push(format!("{} of {} today", crate::budget::usd(used), crate::budget::usd(d)));
+            }
+            top = top.push(muted(format!("Budget: {}", parts.join(" · "))).size(12.5));
         }
         if let Some(e) = &self.char_edit {
             top = top.push(self.char_edit_view(c, e));
@@ -922,7 +1008,28 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
             c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(11.5));
         }
-        for n in &j.notes {
+        if let Some(limit) = crate::budget::job_budget(&self.app, j) {
+            let used = crate::budget::job_used(&self.app, &j.id);
+            // A finished job that used nothing of it: nothing to say.
+            if j.column != Col::Done || used > 0.0 {
+                c = c.push(text(format!("Budget: {} of {}", crate::budget::usd(used), crate::budget::usd(limit))).size(11.5).color(if used >= limit { ORANGE } else { MUTED }));
+            }
+        }
+        // Paused at a budget: what it reached, and the way on.
+        let paused = j.paused.clone().or_else(|| j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).and_then(|w| w.budget_pause.clone()).filter(|p| p.cut));
+        if let Some(p) = paused.filter(|_| editable && j.column != Col::Done) {
+            let step = p.step();
+            c = c.push(text(p.text()).size(12.5).font(BOLD).color(ORANGE));
+            c = c.push(
+                row![
+                    small_owned(format!("Raise by {}", crate::budget::usd(step)), "primary", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Raise(step))),
+                    small("Continue once", "", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Once)),
+                    small("Stop", "ghost", Msg::JobBudgetAct(j.id.clone(), crate::budget::Act::Stop)),
+                ]
+                .spacing(4),
+            );
+        }
+        for n in j.notes.iter().filter(|n| !n.starts_with("Paused: ")) {
             c = c.push(muted(n).size(11.5));
         }
         if !j.feedback.is_empty() {
@@ -1071,7 +1178,17 @@ Include the results of finished jobs. Use `awak job list` for your board."
             container(text("Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
             iced::widget::tooltip::Position::Bottom,
         );
-        let pin = row![pin, space().width(12), jira, space().width(12), tree].align_y(Alignment::Center);
+        // Its budget: dollars or tokens; empty, the crew member's per job.
+        let hint = match c.job_budget {
+            Some(b) => format!("{} (per job)", crate::budget::usd(b)),
+            None => "$ or tokens".into(),
+        };
+        let budget = iced::widget::tooltip(
+            row![muted("Budget").size(12.5), text_input(&hint, &self.job_budget).on_input(Msg::JobBudget).size(13).padding([3, 6]).width(120)].spacing(6).align_y(Alignment::Center),
+            container(text("At API prices: $5, or tokens: 2M, 500k. Reached, the job pauses instead of going over.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Top,
+        );
+        let pin = row![pin, space().width(12), jira, space().width(12), budget, space().width(12), tree].align_y(Alignment::Center).wrap().vertical_spacing(6);
         if self.app.accounts().len() < 2 {
             return pin.into();
         }

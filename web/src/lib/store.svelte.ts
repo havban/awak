@@ -22,6 +22,8 @@ export interface Ws {
   chat_view?: boolean
   /** Started with Claude's Remote Control. */
   remote_control?: boolean
+  /** Paused at a budget (budget.rs): no new turn until raised, let go on once, or stopped. */
+  budget_pause?: Pause | null
   /** MCP servers it could not use: [name, needs-auth | failed | missing]. */
   mcp_issues?: [string, string][]
   /** Remote Control address (terminal workspaces started with it). */
@@ -100,6 +102,95 @@ export interface Crew {
   look: number
   /** Their jobs get a worktree each; null: Settings. */
   worktree?: boolean | null
+  /** Budgets in dollars at API prices: per job (without its own) and per day. */
+  job_budget?: number | null
+  day_budget?: number | null
+}
+
+/** Why work paused at a budget. */
+export interface Pause {
+  /** "job:<id>", "crew:<id>" (a crew member's day) or "day" (awak's day). */
+  scope: string
+  what: string
+  limit: number
+  used: number
+  day: string
+  cut?: boolean
+  held?: [string, string | null][]
+}
+
+/** One plan window's forecast (budget.rs WindowForecast). */
+export interface WindowForecast {
+  name: string
+  tag: string
+  used: number
+  reset: number
+  target: number
+  outlook: 'idle' | 'until_reset' | 'runs_out' | 'at_cap'
+  at: number | null
+  text: string
+}
+
+export interface Forecasts {
+  accounts: { id: string; name: string; windows: WindowForecast[] }[]
+  day: { used: number; limit: number; outlook: string; at: number | null; text: string } | null
+  /** Dollars per token lately, to read a budget typed in tokens. */
+  rate: number
+}
+
+/** "$0.42", "$12.50", "$120" (as budget.rs usd). */
+export function usd(x: number): string {
+  x = x + 0 || 0
+  return x >= 100 ? `$${x.toFixed(0)}` : `$${x.toFixed(2)}`
+}
+
+/** A budget as typed, as budget.rs parse reads it: "$5" dollars, "2M" or
+ * "500k" tokens at `rate` dollars a token; empty or 0: none (null). */
+export function parseBudget(text: string, rate: number): number | null | Error {
+  const t = text.trim().toLowerCase().replace(/[,_]/g, '')
+  if (!t || t === '0' || t === 'none' || t === '$0') return null
+  const bad = new Error(`"${text}" is not a budget: say $5 for dollars, or 500k / 2M for tokens`)
+  if (t.startsWith('$') || t.endsWith('$') || t.endsWith('usd') || t.endsWith('dollars')) {
+    const v = Number(t.replace(/dollars$|usd$/, '').replace(/\$/g, '').trim())
+    return v > 0 && isFinite(v) ? v : bad
+  }
+  const n = t.replace(/tokens?$/, '').trim()
+  const mul = n.endsWith('k') ? 1e3 : n.endsWith('m') ? 1e6 : 1
+  const tokens = Number(mul === 1 ? n : n.slice(0, -1).trim()) * mul
+  if (!isFinite(tokens) || tokens < 1000) return bad
+  return tokens * rate
+}
+
+/** "Thu 14:00", or "14:00" today (as budget.rs when). */
+export function whenAt(t: number): string {
+  const d = new Date(t * 1000)
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`
+}
+
+/** A window that runs out before it resets: worth a line. */
+export function shortOfReset(w: WindowForecast): boolean {
+  return w.outlook === 'runs_out' || w.outlook === 'at_cap'
+}
+
+/** The Concierge's lines on plans and budgets (as budget.rs lines). */
+export function outlookLines(): string[] {
+  const f = s.forecasts
+  if (!f) return []
+  const out: string[] = []
+  const many = f.accounts.length > 1
+  for (const a of f.accounts) {
+    for (const w of a.windows.filter(shortOfReset)) out.push(many ? `${a.name}: ${w.text}.` : `${w.text[0].toUpperCase()}${w.text.slice(1)}.`)
+  }
+  if (f.day) out.push(`Day budget: ${f.day.text}.`)
+  const paused = s.workspaces.filter((w) => w.budget_pause).length + s.jobs.filter((j) => j.paused && !j.worker).length
+  if (paused) out.push(`${paused} paused at a budget, waiting for you.`)
+  return out
+}
+
+/** A budget in an input box, as parseBudget reads it back. */
+export function budgetInput(d: number | null | undefined): string {
+  return d && d > 0 ? `$${Math.round(d * 100) / 100}` : ''
 }
 
 export type Column = 'backlog' | 'doing' | 'review' | 'done'
@@ -125,6 +216,10 @@ export interface Job {
   pinned: boolean
   /** Its failure was seen (its chat opened); until then it stays in the sidebar. */
   error_seen?: boolean
+  /** Its own budget in dollars; null: its crew member's per job. */
+  budget?: number | null
+  /** Paused at a budget: waits in the backlog for the user. */
+  paused?: Pause | null
   /** Its own branch and worktree; null: the crew member's choice. */
   worktree?: boolean | null
   /** Its branch and worktree, once made. */
@@ -202,6 +297,12 @@ export interface Settings {
   nav_history: number
   chrome_in_chats: boolean
   background_browser: boolean
+  /** Budget for all of awak in a day, in dollars at API prices; 0: none. */
+  day_budget: number
+  /** Work paused by a day budget goes on at midnight. */
+  budget_resume_next_day: boolean
+  /** Warn when a week may run out this many hours before it resets; 0: never. */
+  forecast_warn_hours: number
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]
@@ -566,6 +667,7 @@ export const s = $state({
   usage: null as Usage | null,
   accounts: [] as Account[],
   usages: {} as Record<string, Usage>,
+  forecasts: null as Forecasts | null,
   presets: [] as { name: string; blurb: string; traits: Traits }[],
   traits: [] as { name: string; low: string; high: string }[],
   modes: [] as { id: string; label: string }[],
@@ -716,6 +818,7 @@ export async function loadState() {
   s.usage = st.usage
   s.accounts = st.accounts
   s.usages = st.usages ?? {}
+  s.forecasts = st.forecasts ?? null
   s.home = st.home
   s.host = st.host
   s.version = st.version
@@ -833,6 +936,9 @@ function onMessage(m: any) {
       break
     case 'usage':
       s.usage = m.usage
+      break
+    case 'forecasts':
+      s.forecasts = m.forecasts
       break
     case 'accountusage':
       s.usages[safe(m.account)] = m.usage

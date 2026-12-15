@@ -276,6 +276,9 @@ pub fn router(web: Web) -> Router {
         .route("/api/crew/{id}/folder", post(crew_folder))
         .route("/api/crew/{id}/account", post(crew_account))
         .route("/api/crew/{id}/worktree", post(crew_worktree))
+        .route("/api/crew/{id}/budget", post(crew_budget))
+        .route("/api/workspaces/{id}/budget", post(ws_budget))
+        .route("/api/jobs/{id}/budget", post(job_budget))
         .route("/api/crew/random-name", post(random_name))
         .route("/api/avatar/{id}", get(avatar))
         .route("/api/avatar-preview", get(avatar_preview))
@@ -532,6 +535,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),
         "accounts": app.accounts(), "usages": app.usages.lock().unwrap().clone(),
+        "forecasts": crate::budget::forecasts(app),
     }))
 }
 
@@ -1003,6 +1007,66 @@ async fn crew_worktree(State(web): State<Web>, Path(id): Path<String>, Json(b): 
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
 }
 
+#[derive(Deserialize)]
+struct CrewBudgets {
+    /// As typed ("$5", "2M"); empty: none.
+    #[serde(default)]
+    job: String,
+    #[serde(default)]
+    day: String,
+}
+
+/// A crew member's budgets: per job and per day.
+async fn crew_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<CrewBudgets>) -> Res<Json<Value>> {
+    let rate = crate::budget::rate(&web.app);
+    let (job, day) = (crate::budget::parse(&b.job, rate).map_err(bad)?, crate::budget::parse(&b.day, rate).map_err(bad)?);
+    let c = crew::set_budgets(&web.app, &id, job, day).map_err(bad)?;
+    Ok(Json(serde_json::to_value(c).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+struct BudgetAct {
+    /// "raise", "once" or "stop".
+    act: String,
+    /// For "raise": by how much, as typed ("$2", "1M"); empty: the pause's step.
+    #[serde(default)]
+    by: String,
+}
+
+fn budget_act(app: &Shared, b: &BudgetAct, step: f64) -> anyhow::Result<crate::budget::Act> {
+    Ok(match b.act.as_str() {
+        "raise" => crate::budget::Act::Raise(crate::budget::parse(&b.by, crate::budget::rate(app)).map_err(|e| anyhow::anyhow!(e))?.unwrap_or(step)),
+        "once" => crate::budget::Act::Once,
+        "stop" => crate::budget::Act::Stop,
+        a => anyhow::bail!("unknown budget action {a}"),
+    })
+}
+
+/// Raise, go on once or stop a chat paused at its budget.
+async fn ws_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<BudgetAct>) -> Res<StatusCode> {
+    let w = web.app.get(&id).ok_or_else(|| bad("no such chat"))?;
+    let job = w.job.as_deref().and_then(|j| crew::find_job(&web.app, j)).and_then(|j| j.paused);
+    let step = w.budget_pause.or(job).map(|p| p.step()).unwrap_or(0.0);
+    let act = budget_act(&web.app, &b, step).map_err(bad)?;
+    crate::budget::act(&web.app, &id, act).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The same for a job paused at its budget.
+async fn job_budget(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<BudgetAct>) -> Res<StatusCode> {
+    let j = crew::find_job(&web.app, &id).ok_or_else(|| bad("no such job"))?;
+    let step = j.paused.clone().or_else(|| j.worker.as_deref().and_then(|w| web.app.get(w)).and_then(|w| w.budget_pause)).map(|p| p.step()).unwrap_or(0.0);
+    // A job not paused: its own budget set (`by` as the new budget).
+    if step == 0.0 && b.act == "set" {
+        let v = crate::budget::parse(&b.by, crate::budget::rate(&web.app)).map_err(bad)?;
+        crew::set_job_budget(&web.app, &id, v).map_err(bad)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let act = budget_act(&web.app, &b, step).map_err(bad)?;
+    crate::budget::act_job(&web.app, &j.id, act).await.map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn new_look(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let c = crew::new_look(&web.app, &id).map_err(bad)?;
     Ok(Json(serde_json::to_value(c).unwrap_or_default()))
@@ -1053,13 +1117,17 @@ struct JobBody {
     /// Its own branch and worktree or not; absent: the crew member's choice.
     #[serde(default)]
     worktree: Option<bool>,
+    /// Its budget as typed ("$5", "2M"); empty: the crew member's per job.
+    #[serde(default)]
+    budget: String,
 }
 
 async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<JobBody>) -> Res<Json<Value>> {
     if b.title.trim().is_empty() {
         return Err(bad("a job needs a title"));
     }
-    let mut j = crew::add_job(&web.app, &id, &b.title, &b.prompt, b.account, b.jira, b.worktree).map_err(bad)?;
+    let budget = crate::budget::parse(&b.budget, crate::budget::rate(&web.app)).map_err(bad)?;
+    let mut j = crew::add_job_with(&web.app, &id, &b.title, &b.prompt, crew::JobExtra { account: b.account, jira: b.jira, budget, worktree: b.worktree, ..Default::default() }).map_err(bad)?;
     if b.pinned {
         crew::set_pinned(&web.app, &j.id, true).map_err(bad)?;
         j.pinned = true;
@@ -1226,7 +1294,10 @@ async fn usage(State(web): State<Web>, body: Option<Json<Value>>) -> Json<Value>
         (None, None) => None,
         (f, t) => Some((f.unwrap_or_else(|| "0000-01-01".into()), t.unwrap_or_else(|| "9999-12-31".into()))),
     };
-    Json(crate::savings::report_in(&web.app, range))
+    let mut r = crate::savings::report_in(&web.app, range);
+    r["budgets"] = crate::budget::report(&web.app);
+    r["forecasts"] = crate::budget::forecasts(&web.app);
+    Json(r)
 }
 
 /// A plugin's page: its blocks (plugins::page).
