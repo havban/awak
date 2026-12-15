@@ -358,6 +358,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             s(req, "what").unwrap_or("")
         )?)),
         "skill" => Ok(json!(crate::skills::propose(app, need("workspace")?, need("text")?)?)),
+        "playbook" => crate::playbooks::ipc(app, req).await,
         "goal" => Ok(json!(crate::ops::goal(app, need("workspace")?, serde_json::from_value(req.clone())?)?)),
         "watch" if s(req, "cmd").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_cmd(
             app,

@@ -654,6 +654,9 @@ pub enum Out {
     Watches { list: Vec<crate::pagewatch::PageWatch> },
     /// Skill drafts changed (one handed over, saved or discarded).
     Skills { drafts: Vec<crate::skills::Draft> },
+    /// Playbook runs, drafts waiting for review, or the repetitive work
+    /// awak noticed changed (playbooks.rs, learn.rs).
+    Playbooks { runs: Vec<crate::playbooks::Run>, drafts: Vec<crate::learn::Draft>, suggestions: Vec<crate::learn::Suggestion> },
     /// A chat's log was rewritten (replies filled in at their place): views
     /// load it again.
     Reload { id: String },
@@ -688,6 +691,8 @@ pub struct App {
     pub settings: Mutex<Settings>,
     pub crews: Mutex<Vec<crate::crew::Crew>>,
     pub jobs: Mutex<Vec<crate::crew::Job>>,
+    /// Playbook runs (playbooks.rs), newest last.
+    pub playbook_runs: Mutex<Vec<crate::playbooks::Run>>,
     /// Slash commands per folder, for completion (complete.rs).
     pub commands: Mutex<crate::complete::Commands>,
     /// Running plugins (plugins.rs).
@@ -723,6 +728,7 @@ impl App {
         let settings: Settings = read_json(&data.join("settings.json")).unwrap_or_default();
         let crews: Vec<crate::crew::Crew> = read_json(&data.join("crews.json")).unwrap_or_default();
         let jobs: Vec<crate::crew::Job> = read_json(&data.join("jobs.json")).unwrap_or_default();
+        let playbook_runs: Vec<crate::playbooks::Run> = read_json(&data.join("playbook-runs.json")).unwrap_or_default();
         let usages: HashMap<String, Usage> = read_json(&data.join("usage.json")).unwrap_or_default();
         let connectors = read_json(&data.join("connectors.json")).unwrap_or_default();
         let commands = crate::complete::load(&data);
@@ -746,6 +752,7 @@ impl App {
             settings: Mutex::new(settings),
             crews: Mutex::new(crews),
             jobs: Mutex::new(jobs),
+            playbook_runs: Mutex::new(playbook_runs),
             commands: Mutex::new(commands),
             plugins: crate::plugins::Plugins::default(),
             browser: Default::default(),
@@ -1471,11 +1478,11 @@ pub fn shorten(s: &str, n: usize) -> String {
     out
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
 
-fn write_json<T: Serialize>(p: &Path, v: &T) {
+pub(crate) fn write_json<T: Serialize>(p: &Path, v: &T) {
     let tmp = p.with_extension("tmp");
     if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() {
         let _ = std::fs::rename(tmp, p);

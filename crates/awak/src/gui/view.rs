@@ -248,6 +248,7 @@ impl Gui {
             Page::Team => self.team_view(),
             Page::Replies => self.replies_view(),
             Page::Skills => self.skills_view(),
+            Page::Playbooks => self.playbooks_view(),
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
@@ -340,7 +341,7 @@ impl Gui {
             link("Schedules".into(), self.page == Page::Schedules, FG, Msg::ShowSchedules),
             link(
                 knowledge,
-                matches!(self.page, Page::Knowledge | Page::Skills),
+                matches!(self.page, Page::Knowledge | Page::Skills | Page::Playbooks),
                 if drafts == 0 { FG } else { ORANGE },
                 if drafts == 0 { Msg::ShowKnowledge } else { Msg::ShowSkills }
             ),
@@ -3591,7 +3592,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// Skills: drafts waiting to be saved, then every skill (all projects,
     /// then each project's), each with its text, Use and Delete.
     /// Knowledge's two tabs: what agents search, and their skills.
-    fn knowledge_tabs(&self) -> Element<'_, Msg> {
+    pub(super) fn knowledge_tabs(&self) -> Element<'_, Msg> {
         let tab = |t: String, on: bool, m: Msg| button(text(t).size(14)).padding([4, 12]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
         row![
@@ -3600,6 +3601,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             space().width(12),
             tab("Search".into(), self.page == Page::Knowledge, Msg::ShowKnowledge),
             tab(skills, self.page == Page::Skills, Msg::ShowSkills),
+            tab(
+                if self.pb.drafts.is_empty() && self.pb.suggestions.is_empty() { "Playbooks".to_string() } else { format!("Playbooks · {}", self.pb.drafts.len() + self.pb.suggestions.len()) },
+                self.page == Page::Playbooks,
+                Msg::Pb(super::playbook_view::PbMsg::Show)
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center)

@@ -307,6 +307,15 @@ pub fn router(web: Web) -> Router {
         .route("/api/extension/status", post(extension_status))
         .route("/api/restore", post(restore))
         .route("/api/workspaces/{id}/written", post(written_file))
+        .route("/api/playbooks", post(playbooks_list))
+        .route("/api/playbooks/text", post(playbook_text))
+        .route("/api/playbooks/save", post(playbook_save))
+        .route("/api/playbooks/delete", post(playbook_delete))
+        .route("/api/playbooks/dialog", post(playbook_dialog))
+        .route("/api/playbooks/run", post(playbook_run))
+        .route("/api/playbooks/runs/{id}/{what}", post(playbook_run_do))
+        .route("/api/playbooks/suggestions/{key}/{what}", post(playbook_suggestion))
+        .route("/api/playbooks/drafts/{id}/{what}", post(playbook_draft))
         .route("/api/skills", post(skills_list))
         .route("/api/skills/read", post(skill_read))
         .route("/api/skills/delete", post(skill_delete))
@@ -515,7 +524,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     let genders: Vec<Value> =
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
-        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
+        "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "playbook_drafts": crate::learn::drafts(app), "repeats": crate::learn::suggestions(app).iter().map(crate::learn::to_json).collect::<Vec<_>>(), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "home": std::env::var("HOME").unwrap_or_default(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": term::available(),
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -1452,6 +1461,137 @@ async fn skill_save(State(web): State<Web>, Path(id): Path<String>, Json(b): Jso
 async fn skill_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<StatusCode> {
     crate::skills::discard(&web.app, &id).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Knowledge → Playbooks: the playbooks, runs (with each repository's
+/// cost so far), drafts to review and repetitive work noticed.
+async fn playbooks_list(State(web): State<Web>) -> Json<Value> {
+    let app = web.app.clone();
+    let (list, bad, suggestions) = tokio::task::spawn_blocking(move || {
+        let (l, b) = crate::playbooks::list_all(&app.data);
+        (l, b, crate::learn::suggestions(&app))
+    })
+    .await
+    .unwrap_or_default();
+    let runs = crate::playbooks::runs(&web.app);
+    let costs: serde_json::Map<String, Value> = runs.iter().map(|r| (r.id.clone(), json!(r.lanes.iter().map(|l| crate::playbooks::lane_cost(&web.app, l)).collect::<Vec<_>>()))).collect();
+    let bad: Vec<Value> = bad.iter().map(|(n, e)| json!({"name": n, "error": e})).collect();
+    Json(json!({"playbooks": list, "bad": bad, "runs": runs, "costs": costs, "drafts": crate::learn::drafts(&web.app), "suggestions": suggestions.iter().map(crate::learn::to_json).collect::<Vec<_>>()}))
+}
+
+#[derive(Deserialize)]
+struct PlaybookName {
+    name: String,
+}
+
+async fn playbook_text(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<Json<Value>> {
+    Ok(Json(json!({"text": crate::playbooks::text(&web.app.data, &b.name).map_err(bad)?})))
+}
+
+#[derive(Deserialize)]
+struct PlaybookSave {
+    text: String,
+    #[serde(default)]
+    previous: Option<String>,
+    /// Only check it.
+    #[serde(default)]
+    check: bool,
+}
+
+async fn playbook_save(State(web): State<Web>, Json(b): Json<PlaybookSave>) -> Res<Json<Value>> {
+    if b.check {
+        return Ok(Json(json!({"error": crate::playbooks::parse(&b.text).err().map(|e| e.to_string())})));
+    }
+    Ok(Json(serde_json::to_value(crate::playbooks::save(&web.app.data, &b.text, b.previous.as_deref()).map_err(bad)?).map_err(bad)?))
+}
+
+async fn playbook_delete(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<StatusCode> {
+    crate::playbooks::delete(&web.app.data, &b.name).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The run dialog's starting point: the repositories learning left ticked,
+/// the others offered, the parameters' defaults, the model.
+async fn playbook_dialog(State(web): State<Web>, Json(b): Json<PlaybookName>) -> Res<Json<Value>> {
+    let p = crate::playbooks::load(&web.app.data, &b.name).map_err(bad)?;
+    let app = web.app.clone();
+    let p2 = p.clone();
+    let (pre, known) = tokio::task::spawn_blocking(move || (crate::playbooks::preselect(&app, &p2), crate::playbooks::known_repos(&app))).await.map_err(bad)?;
+    let mut repos: Vec<Value> = pre.iter().map(|r| json!({"path": r, "on": true})).collect();
+    repos.extend(known.iter().filter(|r| !pre.contains(r)).map(|r| json!({"path": r, "on": false})));
+    let s = web.app.settings();
+    Ok(Json(json!({
+        "playbook": p, "repos": repos,
+        "params": p.params.iter().map(|x| (x.name.clone(), json!(x.default))).collect::<serde_json::Map<_, _>>(),
+        "model": p.model.clone().unwrap_or(s.crew_worker_model),
+        "concurrency": p.concurrency.unwrap_or(s.crew_max_subagents.max(1)),
+        "pilot": p.pilot.unwrap_or(if pre.len() > 3 { 2 } else { 0 }),
+    })))
+}
+
+async fn playbook_run(State(web): State<Web>, Json(b): Json<crate::playbooks::RunAsk>) -> Res<Json<Value>> {
+    Ok(Json(serde_json::to_value(crate::playbooks::start(&web.app, b).map_err(bad)?).map_err(bad)?))
+}
+
+#[derive(Deserialize, Default)]
+struct RunDo {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+async fn playbook_run_do(State(web): State<Web>, Path((id, what)): Path<(String, String)>, b: Option<Json<RunDo>>) -> Res<Json<Value>> {
+    let b = b.map(|j| j.0).unwrap_or_default();
+    let n = match what.as_str() {
+        "ok" => crate::playbooks::approve(&web.app, &id, b.repo.as_deref()).map_err(bad)?,
+        "continue" => crate::playbooks::go_on(&web.app, &id).map_err(bad)?,
+        "stop" => crate::playbooks::stop(&web.app, &id).map(|_| 0).map_err(bad)?,
+        "forget" => crate::playbooks::forget(&web.app, &id).map(|_| 0).map_err(bad)?,
+        _ => return Err(missing("action")),
+    };
+    Ok(Json(json!({"n": n})))
+}
+
+/// A suggestion: what learning it costs, learn it (one agent turn), dismiss it.
+async fn playbook_suggestion(State(web): State<Web>, Path((key, what)): Path<(String, String)>) -> Res<Json<Value>> {
+    match what.as_str() {
+        "cost" => {
+            let app = web.app.clone();
+            let r = tokio::task::spawn_blocking(move || {
+                let s = crate::learn::suggestions(&app).into_iter().find(|s| s.key == key)?;
+                Some(crate::learn::estimate(&app, &crate::learn::prompt(&app, &s)))
+            })
+            .await
+            .map_err(bad)?
+            .ok_or_else(|| missing("suggestion"))?;
+            Ok(Json(json!({"tokens": r.0, "usd": r.1})))
+        }
+        "learn" => Ok(Json(json!({"workspace": crate::learn::learn(&web.app, &key).await.map_err(bad)?.id}))),
+        "dismiss" => {
+            crate::learn::dismiss(&web.app, &key);
+            Ok(Json(json!({})))
+        }
+        _ => Err(missing("action")),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DraftSave {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+async fn playbook_draft(State(web): State<Web>, Path((id, what)): Path<(String, String)>, b: Option<Json<DraftSave>>) -> Res<Json<Value>> {
+    match what.as_str() {
+        "save" => {
+            let b = b.map(|j| j.0).unwrap_or_default();
+            Ok(Json(serde_json::to_value(crate::learn::save_draft(&web.app, &id, b.text.as_deref()).map_err(bad)?).map_err(bad)?))
+        }
+        "discard" => {
+            crate::learn::discard_draft(&web.app, &id);
+            Ok(Json(json!({})))
+        }
+        _ => Err(missing("action")),
+    }
 }
 
 /// The chat drafts a skill of what it did (skills::ASK).
