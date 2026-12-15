@@ -297,6 +297,11 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
         r.reply_to = reply_to.clone();
         r.blockers = None;
     });
+    // Asked in a thread: say so there first, so the asker knows it is
+    // being looked at (a review takes a while).
+    if let Some(l) = &reply_to {
+        crate::ops::deliver(app, &ws.id, &ack(&canonical, l), Some("awak review")).await?;
+    }
     crate::ops::deliver(app, &ws.id, &format!("/code-review {canonical}"), None).await?;
     crate::ops::deliver(app, &ws.id, &after_review(&canonical, reply_to.as_deref()), Some("awak review")).await?;
     Ok(ws)
@@ -337,6 +342,17 @@ not sure, do not send: open the link (`open` on macOS, `xdg-open` on Linux), cop
 `wl-copy` or `xclip`) and say it is ready to paste. Sending to the wrong person is worse than not sending. If a Slack or \
 Teams tool says it is not signed in, or Claude in Chrome says its extension is not connected, say exactly that, so the user \
 knows what to connect (awak shows them how)."
+    )
+}
+
+/// Before a review asked for in a thread: a one-line note there that it
+/// has started, with the PR link, and nothing else yet.
+fn ack(url: &str, thread: &str) -> String {
+    format!(
+        "Before reviewing {url}: post one short line to {thread} saying you are reviewing it now, with the PR link \
+(e.g. \"👀 Reviewing {url} now, I'll post the result here.\"). Post only that; no review yet, no findings, no \
+verdict. {}\nThen stop: the review itself comes next.",
+        how_to_post(thread)
     )
 }
 
@@ -381,7 +397,8 @@ and where>\"`, reply to the user with what you found and why it needs them, and 
 it is approved. With blocking findings posted, you may still run `awak review hold` so the user is asked once they are \
 fixed. awak tells the user; you approve only once they say \
 so. To take back an offer to approve (the user asks, or it is not ready after all), run `awak review unhold {url}`; \
-`awak review list` shows which reviews wait for the user's OK. Reply with the verdict and the link.{post}\n{REVIEW_SHELL}"
+`awak review list` shows which reviews wait for the user's OK. Reply with the verdict, the PR link ({url}){thread}.{post}\n{REVIEW_SHELL}",
+        thread = reply_to.map(|l| format!(" and the link of the thread it was asked in ({l})")).unwrap_or_default()
     )
 }
 
@@ -1499,6 +1516,34 @@ mod tests {
         assert_eq!(parse_pr("https://github.com/a/b/issues/3"), None);
     }
 
+    /// A review asked for in a thread: the chat first posts there that it
+    /// has started (with the PR link), then reviews.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_hears_first_that_the_review_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir().join(format!("awak-review-ack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), String::new()).unwrap());
+        let thread = "https://team.slack.com/archives/C1/p2";
+        let w = open(&app, "https://github.com/a/b/pull/7", Some(thread.into())).await.unwrap();
+        let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert!(sent[0].contains("Before reviewing https://github.com/a/b/pull/7: post one short line to https://team.slack.com/archives/C1/p2"), "{sent:?}");
+        assert_eq!(sent[1], "/code-review https://github.com/a/b/pull/7");
+        // From the window, with no thread: no note, straight to the review.
+        let w = open(&app, "https://github.com/a/c/pull/9", None).await.unwrap();
+        let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(sent[0], "/code-review https://github.com/a/c/pull/9");
+        for id in [w.id.clone()] {
+            crate::chat::stop(&app, &id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The review chat gets `/code-review <link>` and then how to act on it.
     #[test]
     fn what_a_review_chat_is_told() {
@@ -1506,6 +1551,9 @@ mod tests {
         assert!(t.contains("gh pr review https://github.com/a/b/pull/7 --approve") && t.contains("--verdict changes") && !t.contains("post the verdict"), "{t}");
         let t = after_review("https://github.com/a/b/pull/7", Some("https://team.slack.com/archives/C1/p2"));
         assert!(t.contains("post the verdict, in a few lines with the PR link, to https://team.slack.com/archives/C1/p2"), "{t}");
+        assert!(t.contains("Reply with the verdict, the PR link (https://github.com/a/b/pull/7) and the link of the thread it was asked in (https://team.slack.com/archives/C1/p2)"), "both links in the reply");
+        let a = ack("https://github.com/a/b/pull/7", "https://team.slack.com/archives/C1/p2");
+        assert!(a.contains("post one short line to https://team.slack.com/archives/C1/p2") && a.contains("Reviewing https://github.com/a/b/pull/7 now") && a.contains("no review yet"), "{a}");
         assert!(t.contains("browser, where they are signed in") && t.contains("pbcopy"), "no tool: the browser, else the clipboard");
         assert!(t.contains("Close that tab when you are done"), "no idle tabs");
         assert!(t.contains("Posted by Claude on my behalf"), "marked as Claude's");
