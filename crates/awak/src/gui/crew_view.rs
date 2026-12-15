@@ -1285,7 +1285,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .spacing(10),
         )
         .padding([12, 14]);
-        column![head, self.columns(jobs, true, true)].into()
+        // Repetitive work awak noticed: learn it here too.
+        let mut col = column![head];
+        if !self.pb.suggestions.is_empty() {
+            col = col.push(container(self.suggestion_cards()).padding([0, 14]));
+        }
+        col.push(self.columns(jobs, true, true)).into()
     }
 
     // ---------- sidebar ----------

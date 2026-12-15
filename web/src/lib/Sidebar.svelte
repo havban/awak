@@ -426,7 +426,7 @@
     <div class="links">
       <button class="ghost small" class:on={active({ k: 'schedules' })} onclick={() => go({ k: 'schedules' })}>⏱ Schedules</button>
       <!-- Knowledge holds Skills too: a skill waiting to be saved shows here and opens there. -->
-      <button class="ghost small" class:on={active({ k: 'knowledge' }) || active({ k: 'skills' })} class:due={s.skillDrafts.length > 0} onclick={() => go({ k: s.skillDrafts.length ? 'skills' : 'knowledge' })} title={s.skillDrafts.length ? `${s.skillDrafts.length} skill draft${s.skillDrafts.length === 1 ? '' : 's'} to save` : undefined}>⌕ Knowledge{s.skillDrafts.length ? ` · ${s.skillDrafts.length}` : ''}</button>
+      <button class="ghost small" class:on={active({ k: 'knowledge' }) || active({ k: 'skills' }) || active({ k: 'playbooks' })} class:due={s.skillDrafts.length > 0} onclick={() => go({ k: s.skillDrafts.length ? 'skills' : 'knowledge' })} title={s.skillDrafts.length ? `${s.skillDrafts.length} skill draft${s.skillDrafts.length === 1 ? '' : 's'} to save` : undefined}>⌕ Knowledge{s.skillDrafts.length ? ` · ${s.skillDrafts.length}` : ''}</button>
       <button class="ghost small" class:on={active({ k: 'usage' })} onclick={() => go({ k: 'usage' })}>◔ Usage</button>
       <button class="ghost small" class:on={active({ k: 'settings' })} onclick={() => go({ k: 'settings' })}>⚙ Settings</button>
     </div>

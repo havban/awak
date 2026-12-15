@@ -4,6 +4,7 @@ mod clip;
 mod control;
 mod crew_view;
 mod log;
+mod playbook_view;
 mod plugin_view;
 mod item_view;
 mod pr_view;
@@ -217,6 +218,8 @@ pub enum Msg {
     ShowSchedules,
     ShowKnowledge,
     ShowSkills,
+    /// Knowledge → Playbooks (playbook_view.rs).
+    Pb(playbook_view::PbMsg),
     /// Ask the open chat to draft a skill of what it did.
     MakeSkill,
     /// Save a draft: for all projects (true) or its chat's project.
@@ -539,6 +542,8 @@ pub enum Page {
     Replies,
     /// Claude Code skills, and drafts waiting to be saved.
     Skills,
+    /// Playbooks, their runs, drafts learned from repetitive work.
+    Playbooks,
 }
 
 /// A crew member's character change, asked in words (crew page).
@@ -935,6 +940,8 @@ pub struct Gui {
     pub pr_full: std::collections::HashSet<String>,
     pub skill_open: Vec<String>,
     pub skill_delete: Option<std::path::PathBuf>,
+    /// Knowledge → Playbooks.
+    pub pb: playbook_view::PbState,
     /// Answers typed instead of a job request's job, by reply id.
     pub reply_alts: HashMap<String, String>,
     /// Everything agents posted in Slack and Teams (Replies → Posted).
@@ -1159,6 +1166,7 @@ impl Gui {
             pr_full: Default::default(),
             skill_open: vec![],
             skill_delete: None,
+            pb: playbook_view::PbState { drafts: crate::learn::drafts(&app), runs: crate::playbooks::runs(&app), ..Default::default() },
             reply_alts: HashMap::new(),
             reply_target: HashMap::new(),
             posts: crate::posts::load(&app),
@@ -1556,6 +1564,11 @@ impl Gui {
             Out::Posts { list } => self.posts = list,
             Out::Watches { list } => self.watches = list,
             Out::Skills { drafts } => self.skill_drafts = drafts,
+            Out::Playbooks { runs, drafts, suggestions } => {
+                self.pb.runs = runs;
+                self.pb.drafts = drafts;
+                self.pb.suggestions = suggestions;
+            }
             Out::BrowserStep { text } => {
                 self.browser_step = text;
                 self.browser_step_at = Instant::now();
@@ -1877,6 +1890,7 @@ impl Gui {
             }
             Msg::SettingsTab(t) => self.settings_tab = t,
             Msg::SidebarMove(i, up) => self.settings.sidebar_order = self.settings.sidebar_moved(i, up),
+            Msg::Pb(m) => return self.pb_update(m),
             Msg::ShowSkills => {
                 self.menu = false;
                 self.page = Page::Skills;
@@ -4582,6 +4596,124 @@ mod tests {
     /// /tmp/awak-codex-snapshots): a Codex chat streaming its reply with an
     /// approval card, its account menu open (both agents' accounts), and
     /// Settings with Codex accounts.
+    /// Knowledge → Playbooks: the list (with repetitive work noticed, a
+    /// draft and a run), the editor, the run dialog, a run (repository ×
+    /// step), the draft review, and the suggestion on the Team board.
+    /// Written to $AWAK_SNAPSHOTS/playbook-snaps.
+    #[test]
+    fn playbook_snapshots() {
+        use crate::playbooks::{Lane, LaneState, Learned, Run, StepLog, StepState};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("playbook-snaps");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = crate::test_dir().join("awak-playbook-snapshot-data");
+        let app = sample_app(&dir);
+        let src = dir.join("home/dev/projects");
+        let mut s = app.settings();
+        s.crew_worker_model = "small".into();
+        app.save_settings(s);
+        // A learned playbook, with what is left to do.
+        let todo: Vec<String> = ["docs-site", "mobile-app", "infra"].iter().map(|r| src.join(r).display().to_string()).collect();
+        let mut text = String::from("---\nname: upgrade-http-client\ndescription: Upgrades the HTTP client to 1.x and fixes its callers.\nparam.version: The version | 1.7.0\nmodel: small\nlearned_from:\n  - /home/dev/projects/shop\n  - /home/dev/projects/shop-api\nlearned_usd: 2.05\nlearned_tokens: 52000\ntodo:\n");
+        for t in &todo {
+            text.push_str(&format!("  - {t}\n"));
+        }
+        text.push_str("---\nUpgrade the HTTP client in {repo_name}.\n\n## Bump it\n@run: sh {scripts}/bump.sh {version}\n\n## Fix the callers\nFix what the new interceptors API broke.\n\n## Test\nRun the tests.\n\n## Commit\n@gate\nCommit on deps/http-{version}.\n");
+        crate::playbooks::save(&app.data, &text, None).unwrap();
+        let p = crate::playbooks::load(&app.data, "upgrade-http-client").unwrap();
+        let step = |st: StepState, usd: f64| StepLog { state: st, usd, tokens: (usd * 20000.0) as u64, ..StepLog::default() };
+        let lane = |r: &str, state: LaneState, steps: Vec<StepLog>, at: usize| Lane { repo: src.join(r).display().to_string(), state, step: at, steps, ..Lane::default() };
+        app.playbook_runs.lock().unwrap().push(Run {
+            id: "a1b2c3d4".into(),
+            params: [("version".to_string(), "1.7.0".to_string())].into(),
+            crew: None,
+            model: Some("small".into()),
+            account: None,
+            concurrency: 2,
+            pilot: 0,
+            pilot_ok: false,
+            pilot_told: false,
+            stopped: false,
+            lanes: vec![
+                lane("shop", LaneState::Done, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.31), step(StepState::Done, 0.12), step(StepState::Done, 0.05)], 4),
+                lane("shop-api", LaneState::Gate, vec![step(StepState::Scripted, 0.0), step(StepState::Done, 0.42), step(StepState::Done, 0.09), step(StepState::Pending, 0.0)], 3),
+                lane("docs-site", LaneState::Running, vec![step(StepState::Scripted, 0.0), step(StepState::Running, 0.0), step(StepState::Pending, 0.0), step(StepState::Pending, 0.0)], 1),
+                lane("infra", LaneState::Queued, vec![StepLog::default(); 4], 0),
+            ],
+            created_at: chrono::Utc::now(),
+            playbook: p.clone(),
+        });
+        for (i, usd) in [(0, 0.48), (1, 0.51)] {
+            app.playbook_runs.lock().unwrap()[0].lanes[i].usd = usd;
+            app.playbook_runs.lock().unwrap()[0].lanes[i].tokens = (usd * 60000.0) as u64;
+        }
+        // A draft learned from repetitive work.
+        let draft = crate::learn::Draft {
+            id: "d1".into(),
+            name: "rotate-log-config".into(),
+            description: "Moves a service's logging to the shared JSON format.".into(),
+            text: "---\nname: rotate-log-config\ndescription: Moves a service's logging to the shared JSON format.\n---\n## Rewrite the config\n@run: sh {scripts}/logs.sh\n\n## Check\nStart the service and check one log line is JSON.\n".into(),
+            scripts: vec![("logs.sh".into(), "#!/bin/sh\nset -e\nsed -i 's/format: text/format: json/' config/logging.yml\n".into())],
+            skill: Some("---\nname: rotate-log-config\ndescription: The shared JSON log format. Use when changing a service's logging.\n---\n## Pitfalls\n- Old services read LOG_FORMAT first.\n".into()),
+            workspace: "a1".into(),
+            chat: "learn-rotate-the-logs-config".into(),
+            key: Some("k1".into()),
+            learned: Some(Learned { from: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/infra".into()], usd: 1.10, tokens: 31000 }),
+            todo: todo.clone(),
+            model: Some("small".into()),
+            recommend: "Run the rest on the crew worker model: its scripts do the mechanical part, so the agent only does the rest and checks it.".into(),
+            at: chrono::Utc::now(),
+        };
+        std::fs::write(app.data.join("playbook-drafts.json"), serde_json::to_string(&vec![draft]).unwrap()).unwrap();
+        let sugg = crate::learn::Suggestion {
+            key: "j9".into(),
+            title: "Upgrade the HTTP client to 1.x in shop".into(),
+            repos: vec!["/home/dev/projects/shop".into(), "/home/dev/projects/shop-api".into(), "/home/dev/projects/infra".into()],
+            times: 3,
+            finished: 3,
+            usd_each: 4.10 / 3.0,
+            tokens_each: 52_000,
+            remaining: (0..27).map(|i| format!("/home/dev/projects/svc-{i}")).collect(),
+            members: vec![],
+            learning: None,
+            draft: None,
+            text: String::new(),
+        };
+        let sugg = crate::learn::Suggestion { text: sugg.line(), ..sugg };
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Show));
+        gui.pb.suggestions = vec![sugg.clone()];
+        assert_eq!(gui.pb.list.len(), 4, "the starters and the learned one");
+        shot_sized(&gui, &out, "playbooks-list", 1300.0);
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Learn("j9".into())));
+        assert!(gui.pb.learn_ask.is_some(), "learning asks first, with its cost");
+        shot(&gui, &out, "suggestion-learn-cost");
+        gui.pb.learn_ask = None;
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Edit("release".into())));
+        shot(&gui, &out, "playbook-editor");
+        // A mistake shows under the text as it is typed.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Move(text_editor::Motion::DocumentEnd))));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::EditAction(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new("\n## Extra\nUse {nope}.\n".into()))))));
+        assert!(gui.pb.error.as_deref().is_some_and(|e| e.contains("{nope}")));
+        shot(&gui, &out, "playbook-editor-problem");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        // The run dialog: the repositories left ticked, the cheaper model.
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::RunDialog("upgrade-http-client".into())));
+        let f = gui.pb.dialog.as_ref().unwrap();
+        let ticked: Vec<&String> = f.repos.iter().filter(|x| x.1).map(|x| &x.0).collect();
+        assert_eq!(ticked, todo.iter().collect::<Vec<_>>());
+        assert_eq!((f.model.as_str(), f.params["version"].as_str()), ("small", "1.7.0"));
+        shot(&gui, &out, "playbook-run-dialog");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::List));
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::ShowRun("a1b2c3d4".into())));
+        shot(&gui, &out, "playbook-run-view");
+        let _ = gui.update(Msg::Pb(playbook_view::PbMsg::Review("d1".into())));
+        shot_sized(&gui, &out, "playbook-draft-review", 1300.0);
+        let _ = gui.update(Msg::ShowTeam);
+        gui.pb.suggestions = vec![sugg];
+        shot(&gui, &out, "team-suggestion");
+    }
+
     #[test]
     fn codex_snapshots() {
         const ACCOUNT_MENU_X: f32 = 848.0;
