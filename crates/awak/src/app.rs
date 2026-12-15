@@ -1149,6 +1149,51 @@ impl App {
         (c5 < 1.0 && five >= c5) || (cw < 1.0 && week >= cw) || week >= 0.99
     }
 
+    /// When an account can take work again (Unix seconds): the end of its
+    /// usage limit, or the reset of the window that is over its cap; None:
+    /// it can now, or no reset is known.
+    pub fn free_at(&self, account: &str) -> Option<i64> {
+        let now = Utc::now().timestamp();
+        let u = self.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
+        let (five, week) = self.used(account);
+        let reset = |w: Option<(f64, i64)>| w.map(|(_, r)| r).filter(|r| *r > now);
+        let mut at = self.limited.lock().unwrap().get(account).copied().filter(|t| *t > now);
+        if week >= 0.99 || week >= self.week_cap(account) {
+            at = at.max(reset(u.seven_day));
+        } else if five >= self.cap(account) && at.is_none() {
+            at = reset(u.five_hour);
+        }
+        at
+    }
+
+    /// What a chat waiting at a usage limit says (its sidebar line and the
+    /// chat), e.g. "Usage limit: waiting: Default and Work are at their
+    /// limits; goes on at 15:10 (Work resets)".
+    pub fn limit_wait(&self, from: &str) -> String {
+        let accounts = self.accounts_of(self.agent_of(Some(from)));
+        let blocked: Vec<(String, Option<i64>)> = accounts
+            .iter()
+            .filter(|a| a.id == from || self.is_limited(&a.id) || self.at_cap(&a.id) || self.room(&a.id) <= 0.0)
+            .map(|a| (a.name.clone(), self.free_at(&a.id)))
+            .collect();
+        let names: Vec<&str> = blocked.iter().map(|(n, _)| n.as_str()).collect();
+        let who = match names.as_slice() {
+            [one] => format!("{one} is at its limit"),
+            [rest @ .., last] => format!("{} and {last} are at their limits", rest.join(", ")),
+            [] => "the account is at its limit".into(),
+        };
+        let next = blocked.iter().filter_map(|(n, t)| t.map(|t| (t, n))).min();
+        let when = match next {
+            Some((t, n)) => {
+                let local = chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local));
+                let day = local.map(|d| if d.date_naive() == chrono::Local::now().date_naive() { d.format("%H:%M").to_string() } else { d.format("%a %H:%M").to_string() }).unwrap_or_default();
+                format!("goes on at {day} ({n} resets)")
+            }
+            None => "goes on after a reset".into(),
+        };
+        format!("{}: {who}; {when}, or pick another account", crate::ops::LIMIT_WAIT)
+    }
+
     /// An account hit its usage limit: until its 5-hour window resets (as
     /// it last reported), or an hour.
     /// The account hit its usage limit and has not reset since.
@@ -1490,6 +1535,31 @@ pub fn git_branch(cwd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Every account at its limit or over its cap: the chat says which, and
+    /// when the first of them can take work again.
+    #[test]
+    fn a_chat_waiting_at_limits_says_until_when() {
+        let dir = crate::test_dir().join(format!("awak-limitwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = App::load(dir.clone(), "claude".into(), String::new()).unwrap();
+        let mut s = app.settings();
+        s.accounts = vec![Account { id: "work".into(), name: "Work".into(), config_dir: dir.join("w").display().to_string(), ..Default::default() }];
+        s.account_caps.insert("work".into(), 90);
+        app.save_settings(s);
+        let now = Utc::now().timestamp();
+        app.set_usage(Some("default"), Usage { five_hour: Some((1.0, now + 7200)), seven_day: Some((0.5, now + 86400)), ..Default::default() });
+        app.set_usage(Some("work"), Usage { five_hour: Some((0.95, now + 3600)), seven_day: Some((0.4, now + 86400)), ..Default::default() });
+        app.mark_limited("default");
+        assert!(app.fresh_account_for("default", &[]).is_none(), "Work is over its cap");
+        let t = app.limit_wait("default");
+        let at = chrono::DateTime::from_timestamp(now + 3600, 0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string();
+        assert!(t.starts_with(crate::ops::LIMIT_WAIT), "resume_after_limit still finds it: {t}");
+        assert!(t.contains("Default and Work are at their limits") && t.contains(&format!("goes on at {at} (Work resets)")), "{t}");
+        assert_eq!(app.free_at("work"), Some(now + 3600));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 
     #[test]
     fn plugins_go_in_the_users_order() {

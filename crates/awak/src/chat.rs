@@ -473,8 +473,8 @@ pub fn cap_move(app: &Shared, id: &str, from: &str) {
         None => {
             if CAP_TOLD.lock().unwrap().insert(id.to_string()) {
                 app.record(id, json!({"type": "awak_note", "text": format!(
-                    "{} is past the cap set for it in {}, but no other account can take this chat: {}. It stays on {}; raise a cap in Settings → Accounts, or wait for a reset.",
-                    name(from), app.cap_window(from), app.why_none_fresh(from), name(from))}));
+                    "{} is past the cap set for it in {}, but no other account can take this chat: {}. It stays on {}: {}; raise a cap in Settings → Accounts.",
+                    name(from), app.cap_window(from), app.why_none_fresh(from), name(from), app.limit_wait(from).split("; ").nth(1).unwrap_or("it goes on after a reset").trim_end_matches(", or pick another account"))}));
             }
         }
     }
@@ -513,7 +513,8 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
     }
     let name = |a: &str| app.account(Some(a)).map(|x| x.name).unwrap_or_else(|| "Default".into());
     let Some(to) = app.fresh_account_for(&from, &app.needs(id)) else {
-        app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit, and so has every other account: wait for a reset.", name(&from))}));
+        let wait = app.limit_wait(&from);
+        app.record(id, json!({"type": "awak_note", "text": wait.trim_start_matches(crate::ops::LIMIT_WAIT).trim_start_matches(':').trim().to_string()}));
         return;
     };
     app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit: moving to {}, the account with the most plan left, and carrying on.", name(&from), name(&to))}));
@@ -1041,6 +1042,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
         let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
         let moving = app.settings().auto_switch_account && app.accounts_of(app.agent_of(Some(&from))).len() > 1 && app.fresh_account_for(&from, &app.needs(id)).is_some();
         if !moving {
+            let wait = app.limit_wait(&from);
             if let Some(p) = app.procs.lock().unwrap().get_mut(id) {
                 p.busy = false;
                 p.in_tool = false;
@@ -1048,7 +1050,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
             }
             app.update(id, |w| {
                 w.status = Status::Idle;
-                w.activity = format!("{} for a reset, or pick another account", crate::ops::LIMIT_WAIT);
+                w.activity = wait;
                 w.limit_paused = true;
             });
         }
@@ -1606,9 +1608,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // itself once one has, ops::resume_after_limit). Not done, not an
             // error: a job stays in progress, not failed.
             if app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) {
+                let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+                let wait = app.limit_wait(&from);
                 app.update(id, |w| {
                     w.status = Status::Idle;
-                    w.activity = format!("{} for a reset, or pick another account", crate::ops::LIMIT_WAIT);
+                    w.activity = wait;
                     w.pending.clear();
                     w.limit_paused = true;
                 });

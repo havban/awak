@@ -415,6 +415,9 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
             "checks": kinds_map.values().map(|k| k.checks).sum::<u64>(),
             "tokens": saved_tokens,
             "usd": saved_usd,
+            // Of what the same work would cost without awak (bare CLI
+            // sessions: what awak used plus what it saved), in dollars.
+            "percent": if used.usd + saved_usd > 0.0 { (saved_usd / (used.usd + saved_usd) * 100.0).round() } else { 0.0 },
             "kinds": kinds,
             "estimates": estimates,
         },
@@ -454,6 +457,9 @@ mod tests {
         assert_eq!(r["used"]["tokens"].as_u64(), Some(1110), "today's turn only: {}", r["used"]);
         assert!((r["used"]["usd"].as_f64().unwrap() - 0.5).abs() < 1e-9);
         assert_eq!(r["saved"]["checks"].as_u64(), Some(1));
+        // The share saved: of what the work would cost without awak.
+        let (u, sv) = (r["used"]["usd"].as_f64().unwrap(), r["saved"]["usd"].as_f64().unwrap());
+        assert_eq!(r["saved"]["percent"].as_f64().unwrap(), if u + sv > 0.0 { (sv / (u + sv) * 100.0).round() } else { 0.0 });
         assert_eq!(r["accounts"].as_array().unwrap().iter().find(|a| a["id"] == "work").map(|a| a["tokens"].as_u64()), None, "no such account in settings: not listed");
         let jan = report_in(&app, Some(("2026-01-01".into(), "2026-01-31".into())));
         assert!((jan["used"]["usd"].as_f64().unwrap() - 2.0).abs() < 1e-9 && jan["saved"]["checks"].as_u64() == Some(0));

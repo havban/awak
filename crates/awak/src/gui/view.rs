@@ -3477,7 +3477,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         col = col.push(
             row![
                 tile("Used", usd(&used["usd"]), format!("at API prices{since} · {} tokens{}", k(&used["tokens"]), if ranged { "" } else { " all time" }), false),
-                tile("Saved by awak", usd(&saved["usd"]), format!("at API prices{since} · {} tokens", k(&saved["tokens"])), true),
+                tile(
+                    "Saved by awak",
+                    format!("{} · {}%", usd(&saved["usd"]), saved["percent"].as_f64().unwrap_or(0.0)),
+                    format!("{}% less than without awak, at API prices{since} · {} tokens", saved["percent"].as_f64().unwrap_or(0.0), k(&saved["tokens"])),
+                    true,
+                ),
                 tile("Checks without AI", saved["checks"].as_u64().unwrap_or(0).to_string(), "Claude turns not needed".into(), false),
             ]
             .spacing(10),

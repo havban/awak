@@ -409,7 +409,9 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         bail!("{} is already switching account", w.name);
     }
     let same_agent = app.agent_of(Some(&to)) == app.agent(&w);
-    if same_agent && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
+    // An account at its limit cannot compact (Claude refuses): it moves as it is.
+    let can_compact = !app.is_limited(&from) && app.used(&from).0 < 0.97 && app.used(&from).1 < 0.99;
+    if same_agent && can_compact && app.agent(&w) == Agent::Claude && app.settings().compact_on_switch && w.session_id.is_some() && w.context_tokens > COMPACT_BEFORE_MOVE {
         app.update(id, |x| x.moving_to = Some(to.clone()));
         if let Err(e) = chat::compact(app, &w, Some(to)) {
             app.update(id, |x| x.moving_to = None);
