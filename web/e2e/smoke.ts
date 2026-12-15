@@ -59,6 +59,19 @@ writeFileSync(join(data, 'jobs.json'), JSON.stringify([
   { id: 'k1a2b3c4', crew: 'c1', title: 'Draft the cart', prompt: 'Draft it.', column: 'done', result: 'Drafted the cart.', created_at: now, finished_at: now, worktree: null, tree: kept },
   { id: 'p9q8r7s6', crew: 'c1', title: 'Ship the docs', prompt: 'Ship them.', column: 'done', result: 'Pushed.', created_at: now, finished_at: now, worktree: null, tree: { ...tree('p9q8r7', 'ship-the-docs'), removed: true, ahead: 1 } },
 ]))
+// Repetitive work: the same ask in three repositories' chats (two finished),
+// and a playbook learned before, with repositories left to do.
+const src = mkdtempSync(join(tmpdir(), 'awr-'))
+const chats = ['shop', 'shop-api', 'billing'].map((r, i) => {
+  mkdirSync(join(src, r, '.git'), { recursive: true })
+  return { id: `rep${i}`, name: `upgrade-${r}`, cwd: join(src, r), kind: 'chat', permission_mode: 'default', status: 'stopped', preview: i < 2 ? 'Upgraded; tests pass.' : '', created_at: now, updated_at: now }
+})
+for (const r of ['search', 'mail']) mkdirSync(join(src, r, '.git'), { recursive: true })
+writeFileSync(join(data, 'workspaces.json'), JSON.stringify(chats))
+mkdirSync(join(data, 'prompts'), { recursive: true })
+chats.forEach((c, i) => writeFileSync(join(data, 'prompts', `${c.id}.jsonl`), JSON.stringify({ text: `Upgrade the http client to 1.x in ${['shop', 'shop-api', 'billing'][i]} and fix its callers`, seq: 1797000000000000 + i }) + '\n'))
+writeFileSync(join(data, 'learned.md'), `---\nname: upgrade-http-client\ndescription: Upgrades the HTTP client and fixes its callers.\nparam.version: The version | 1.7.0\nlearned_usd: 2.05\ntodo:\n  - ${join(src, 'search')}\n  - ${join(src, 'mail')}\n---\n## Bump it\n@run: echo bump {version}\n\n## Check\n@gate\nRun the tests.\n`)
+spawnSync(bin, ['playbook', 'import', join(data, 'learned.md')], { env })
 const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
 try {
   // Up and answering (a slow CI machine can take several seconds).
@@ -175,6 +188,30 @@ try {
       check(back.replies?.filter((x: any) => x.state === 'pending').length === 2, 'Replies: Restore puts it back under Waiting for you')
       await page.locator('.card.asks button', { hasText: 'Discard' }).first().click()
       await Bun.sleep(800)
+      // A job's own post in a Teams thread, no --from/--message/--place: the
+      // card says where it goes (from the link), its two lines show in full.
+      await page.reload()
+      await page.waitForSelector('text=Waiting for you', { timeout: 10000 })
+      const teams = 'https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1797308287247?tenantId=t1&parentMessageId=1797308287247&teamName=Tech&channelName=ci-builds'
+      spawnSync(bin, ['reply', 'draft', '--link', teams, '--app', 'teams', '--text', 'merged, thanks\n~ 🤖'], { env })
+      const bare = spawnSync(bin, ['reply', 'draft', '--link', 'https://teams.microsoft.com/l/message/19:abc@thread.tacv2/42', '--app', 'teams', '--text', 'done'], { env })
+      check(bare.stderr.toString().includes('Warning'), 'Replies: a draft with no message or place warns')
+      const post = page.locator('.card.asks', { hasText: 'New post in Tech / ci-builds (thread)' })
+      await post.waitFor({ timeout: 5000 }).catch(() => {})
+      // Their toasts (if shown) leave each card's Open link clickable.
+      const toasts = await page.locator('.toast').count()
+      const covered = await page.evaluate(() => [...document.querySelectorAll('.card.asks .head a')].filter((a) => {
+        const r = a.getBoundingClientRect()
+        return r.bottom > 0 && r.top < innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) !== a
+      }).length)
+      check(covered === 0, `Replies: toasts (${toasts}) cover no Open link`)
+      check(await post.count() === 1, 'Replies: a new post says where it goes')
+      // The second draft's card may come a moment after the first.
+      await page.locator('.card.asks', { hasText: 'New post (Teams thread)' }).waitFor({ timeout: 10000 }).catch(() => {})
+      check(await page.locator('.card.asks', { hasText: 'New post (Teams thread)' }).count() === 1, 'Replies: a new post with no place says what it is')
+      check(await page.locator('.card.asks .head b', { hasText: 'Someone' }).count() === 0, 'Replies: never "Someone"')
+      const box = await post.locator('textarea').evaluate((t: HTMLTextAreaElement) => ({ rows: t.rows, fits: t.scrollHeight <= t.clientHeight + 1, h: t.clientHeight }))
+      check(box.rows >= 3 && box.fits && box.h > 50, `Replies: the draft box shows its lines in full (${JSON.stringify(box)})`)
       // Search in a chat: Ctrl+F, the matches counted, Enter for the one before.
       const w = await api(token, 'POST', '/api/workspaces', { name: 'shop', cwd: data, kind: 'chat' })
       mkdirSync(join(data, 'logs'), { recursive: true })
@@ -308,6 +345,35 @@ try {
       await page.locator('.draft button', { hasText: 'Save for' }).nth(1).click()
       await page.waitForSelector('.skill >> text=release-shop', { timeout: 5000 }).catch(() => {})
       check(await page.locator('.skill', { hasText: 'release-shop' }).count() === 1 && (await page.locator('.draft').count()) === 0, 'Skills: saved for the project, listed')
+      // Playbooks: the starters and the learned one, the repetitive work noticed
+      // (learning shows its cost first: never started here), the run dialog
+      // with the repositories left ticked, and the card on the Team board.
+      await page.goto(base + '/playbooks')
+      await page.waitForSelector('.pb', { timeout: 10000 }).catch(() => {})
+      const pbs = await page.locator('.pb code.name').allInnerTexts()
+      check(['add-feature-flag', 'release', 'upgrade-dependencies', 'upgrade-http-client'].every((n) => pbs.includes(n)) && (await page.locator('.tabs .tab.on', { hasText: 'Playbooks' }).count()) === 1, `Playbooks: listed under Knowledge (${pbs.join(', ')})`)
+      const card = page.locator('.repeat', { hasText: 'Upgrade the http client' })
+      check(await card.count() === 1 && (await card.innerText()).includes('in 3 repos') && (await card.innerText()).includes('3 similar repos left?'), 'Playbooks: the repetitive work is noticed, with the repos left')
+      await card.locator('button', { hasText: 'Learn it' }).click()
+      await page.waitForSelector('.repeat >> text=at API prices', { timeout: 10000 }).catch(() => {})
+      check(await card.locator('.cost', { hasText: 'One agent turn' }).count() === 1, 'Playbooks: learning shows its cost before it starts')
+      await card.locator('button', { hasText: 'Not now' }).click()
+      await page.locator('.pb', { hasText: 'upgrade-http-client' }).locator('button', { hasText: 'Run…' }).click()
+      await page.waitForSelector('.dialog', { timeout: 5000 }).catch(() => {})
+      const ticked = await page.locator('.dialog .repos input:checked').count()
+      check(ticked === 2 && (await page.locator('.dialog button', { hasText: 'Run on 2 repositories' }).count()) === 1 && (await page.locator('.dialog .param input').inputValue()) === '1.7.0', `Playbooks: the run dialog ticks the repos left (${ticked}) and fills the defaults`)
+      await page.locator('.dialog button', { hasText: 'Cancel' }).click()
+      check(await page.locator('.dialog').count() === 0, 'Playbooks: the run dialog closes')
+      await page.locator('.pb', { hasText: 'release' }).first().locator('button', { hasText: 'Edit' }).click()
+      await page.locator('textarea.editor').fill('---\nname: release\ndescription: x\n---\n## Go\nShip {nope}.\n')
+      await page.waitForSelector('pre.err-text', { timeout: 5000 }).catch(() => {})
+      check((await page.locator('pre.err-text').innerText().catch(() => '')).includes('{nope}'), 'Playbooks: the editor shows a problem as it is typed')
+      await page.goto(base + '/board')
+      await page.waitForSelector('.repeat', { timeout: 10000 }).catch(() => {})
+      check(await page.locator('.repeat', { hasText: 'Repetitive work' }).count() === 1, 'Team board: the repetitive-work card')
+      await page.locator('.repeat button', { hasText: 'Dismiss' }).click()
+      await Bun.sleep(800)
+      check(await page.locator('.repeat').count() === 0 && (await api(token, 'POST', '/api/playbooks', {})).suggestions.length === 0, 'Team board: Dismiss puts it away')
       // Settings → Plugins, the extension's state, and the update line.
       await page.goto(base + '/settings')
       await page.locator('.tabs .tab', { hasText: 'Plugins' }).click()
@@ -321,6 +387,9 @@ try {
       await page.goto(base + '/skills')
       await page.waitForSelector('h1, .topbar', { timeout: 10000 }).catch(() => {})
       await noSideScroll(page, 'Skills')
+      await page.goto(base + '/playbooks')
+      await page.waitForSelector('.pb', { timeout: 10000 }).catch(() => {})
+      await noSideScroll(page, 'Playbooks')
     }
     await page.close()
   }
@@ -328,6 +397,7 @@ try {
 } finally {
   server.kill()
   rmSync(data, { recursive: true, force: true })
+  rmSync(src, { recursive: true, force: true })
 }
 console.log(failures ? `${failures} failed` : 'all passed')
 process.exit(failures ? 1 : 0)

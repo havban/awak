@@ -30,10 +30,12 @@ mod follow;
 mod ipc;
 mod items;
 mod jira;
+mod learn;
 mod leak;
 mod map;
 mod ops;
 mod pagewatch;
+mod playbooks;
 mod outputs;
 mod ownpr;
 mod plugin_sync;
@@ -295,6 +297,14 @@ enum Cmd {
         #[arg(long)]
         file: Option<std::path::PathBuf>,
     },
+    /// Playbooks: saved multi-step workflows (release, upgrade
+    /// dependencies, add a feature flag…) run on one repository or many at
+    /// once, each as a crew job: list, show, run, runs, status, ok,
+    /// continue, stop, export, import, suggestions.
+    Playbook {
+        #[command(subcommand)]
+        cmd: PlaybookCmd,
+    },
     /// Show a desktop notification.
     Notify {
         #[arg(long)]
@@ -448,24 +458,29 @@ enum ReviewCmd {
 
 #[derive(Subcommand)]
 enum ReplyCmd {
-    /// A reply to a message that mentions you. Prints SEND <id> (post it
-    /// now), WAIT <id> (the user approves it first) or HAD <id> (answered
-    /// or waiting already).
+    /// A reply to a message that mentions you, or a new post of your own
+    /// in a thread or channel. Answering a message: pass --from and
+    /// --message; a new post: --place. Prints SEND <id> (post it now), WAIT
+    /// <id> (the user approves it first) or HAD <id> (answered or waiting
+    /// already).
     Draft {
-        /// The message's permalink.
+        /// The message's permalink (or the channel's link, for a new post).
         #[arg(long)]
         link: String,
         /// slack or teams.
         #[arg(long, default_value = "")]
         app: String,
-        /// The channel, group or person.
+        /// The channel, group or person ("Team / channel"); taken from the
+        /// link when it says. Always give it for a new post.
         #[arg(long, default_value = "")]
         place: String,
         /// dm or channel.
         #[arg(long, default_value = "channel")]
         kind: String,
+        /// Who wrote the message you answer.
         #[arg(long, default_value = "")]
         from: String,
+        /// What they wrote, shortened.
         #[arg(long, default_value = "")]
         message: String,
         #[arg(long)]
@@ -491,6 +506,75 @@ enum ReplyCmd {
     List {
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PlaybookCmd {
+    /// The playbooks (works without the app running).
+    List,
+    /// A playbook's file.
+    Show { name: String },
+    /// Run a playbook on repositories: one crew job each, its steps in order.
+    Run {
+        name: String,
+        /// A repository's folder; repeat for several.
+        #[arg(long = "repo", required = true)]
+        repos: Vec<String>,
+        /// A parameter: --param version=1.4.0 (repeat for several).
+        #[arg(long = "param")]
+        params: Vec<String>,
+        /// The crew member whose board gets the jobs (default: the least busy, per job).
+        #[arg(long)]
+        crew: Option<String>,
+        /// The model the jobs use (default: the playbook's, else the crew worker model).
+        #[arg(long)]
+        model: Option<String>,
+        /// The account the jobs use (an id, or "auto").
+        #[arg(long)]
+        account: Option<String>,
+        /// Repositories at work at once.
+        #[arg(long)]
+        concurrency: Option<u8>,
+        /// Run this many repositories first, then wait for `awak playbook continue`.
+        #[arg(long)]
+        pilot: Option<u8>,
+    },
+    /// The runs and how far each got.
+    Runs,
+    /// One run: each repository's steps and cost.
+    Status { run: String },
+    /// OK the gate a run waits at (every repository's, or --repo's).
+    Ok {
+        run: String,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// After a pilot: run the other repositories.
+    Continue { run: String },
+    /// Stop a run.
+    Stop { run: String },
+    /// Write a playbook (with its scripts and skill) to a .tar.gz to share.
+    Export {
+        name: String,
+        /// A file or folder (default: this folder).
+        #[arg(long, default_value = ".")]
+        to: PathBuf,
+    },
+    /// Add a playbook from a .tar.gz, a folder or a playbook.md.
+    Import {
+        file: PathBuf,
+        /// Replace a playbook of the same name.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Repetitive work awak noticed, worth learning as a playbook.
+    Suggestions,
+    /// Hand a drafted playbook to the user (run by the agent learning one):
+    /// a folder with playbook.md, scripts/ and optionally SKILL.md.
+    Draft {
+        #[arg(long)]
+        dir: PathBuf,
     },
 }
 
@@ -663,6 +747,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
+            rt.spawn(learn::run(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(update::whats_new(app.clone()));
             rt.spawn(plugin_sync::run(app.clone()));
@@ -708,6 +793,31 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::List }) => {
+            let (list, bad) = playbooks::list_all(&data_dir());
+            for p in list {
+                let params: Vec<String> = p.params.iter().map(|x| format!("{{{}}}", x.name)).collect();
+                println!("{:<24} {} step{}{}\n    {}", p.name, p.steps.len(), if p.steps.len() == 1 { "" } else { "s" }, if params.is_empty() { String::new() } else { format!(", {}", params.join(" ")) }, p.description);
+            }
+            for (name, why) in bad {
+                println!("{name:<24} (has problems: {})", why.replace('\n', "; "));
+            }
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Show { name } }) => {
+            print!("{}", playbooks::text(&data_dir(), &name)?);
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Export { name, to } }) => {
+            let file = playbooks::export(&data_dir(), &name, &to)?;
+            println!("Exported {name} to {}", file.display());
+            Ok(())
+        }
+        Some(Cmd::Playbook { cmd: PlaybookCmd::Import { file, replace } }) => {
+            let p = playbooks::import(&data_dir(), &file, replace)?;
+            println!("Imported {} ({} steps{}).", p.name, p.steps.len(), if p.scripts.is_empty() { String::new() } else { format!(", scripts: {}", p.scripts.join(", ")) });
+            Ok(())
+        }
         Some(cmd) => rt.block_on(client(cmd)),
     }
 }
@@ -729,6 +839,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
+    tokio::spawn(learn::run(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(update::whats_new(app.clone()));
     tokio::spawn(plugin_sync::run(app.clone()));
@@ -1013,10 +1124,16 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Reply { cmd } => match cmd {
             ReplyCmd::Draft { link, app, place, kind, from, message, text, replied_before, job, job_prompt } => {
+                let answers = !from.trim().is_empty() || !message.trim().is_empty();
                 let r = call(json!({"op": "reply", "do": "draft", "link": link, "app": app, "place": place, "kind": kind,
-                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt}))
+                    "from": from, "message": message, "text": text, "replied_before": replied_before, "job": job, "job_prompt": job_prompt, "by": me()}))
                 .await?;
                 let id = r["reply"]["id"].as_str().unwrap_or("");
+                // Neither what it answers nor where it goes: the user cannot
+                // tell on the Replies page.
+                if !answers && r["reply"]["place"].as_str().is_none_or(|p| p.is_empty()) {
+                    eprintln!("Warning: no --from/--message (the message it answers) and no --place (where a new post goes), and the link does not say: the user sees only the link. Pass them next time.");
+                }
                 match (r["had"] == true, r["send"] == true) {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
                     (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),
@@ -1166,6 +1283,77 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let r = call(json!({"op": "skill", "workspace": ws, "text": text})).await?;
             println!("{}", r.as_str().unwrap_or(""));
         }
+        Cmd::Playbook { cmd } => match cmd {
+            PlaybookCmd::List | PlaybookCmd::Show { .. } | PlaybookCmd::Export { .. } | PlaybookCmd::Import { .. } => unreachable!("handled before"),
+            PlaybookCmd::Run { name, repos, params, crew, model, account, concurrency, pilot } => {
+                let mut map = serde_json::Map::new();
+                for p in params {
+                    let (k, v) = p.split_once('=').ok_or_else(|| anyhow::anyhow!("--param takes name=value (got {p})"))?;
+                    map.insert(k.trim().to_string(), json!(v));
+                }
+                let repos: Vec<String> = repos.into_iter().map(|r| std::fs::canonicalize(&r).map(|p| p.display().to_string()).unwrap_or(r)).collect();
+                let r = call(json!({"op": "playbook", "do": "run", "playbook": name, "repos": repos, "params": map, "crew": crew,
+                    "model": model, "account": account, "concurrency": concurrency, "pilot": pilot})).await?;
+                let n = r["lanes"].as_array().map_or(0, |l| l.len());
+                println!("Run {} of {name} on {n} repositor{}: one crew job each, {} at a time{}. `awak playbook status {}` shows how far it got.",
+                    r["id"].as_str().unwrap_or(""), if n == 1 { "y" } else { "ies" }, r["concurrency"],
+                    if r["pilot"].as_u64().unwrap_or(0) > 0 { format!(", the first {} as a pilot", r["pilot"]) } else { String::new() }, r["id"].as_str().unwrap_or(""));
+            }
+            PlaybookCmd::Runs => {
+                let list: Vec<playbooks::Run> = serde_json::from_value(call(json!({"op": "playbook", "do": "runs"})).await?)?;
+                if list.is_empty() {
+                    println!("No playbook runs yet.");
+                }
+                for r in list.iter().rev() {
+                    println!("{}  {:<24} {}  {}", r.id, r.playbook.name, r.created_at.with_timezone(&chrono::Local).format("%d %b %H:%M"), r.summary());
+                }
+            }
+            PlaybookCmd::Status { run } => {
+                let r: playbooks::Run = serde_json::from_value(call(json!({"op": "playbook", "do": "status", "run": run})).await?)?;
+                println!("{} ({}): {}", r.playbook.name, r.id, r.summary());
+                if r.pilot_waiting() {
+                    println!("The pilot is done: `awak playbook continue {}` runs the rest.", r.id);
+                }
+                for l in &r.lanes {
+                    let marks: String = l.steps.iter().map(|s| match s.state {
+                        playbooks::StepState::Done => '✓',
+                        playbooks::StepState::Scripted => '⚙',
+                        playbooks::StepState::Running => '…',
+                        playbooks::StepState::Failed => '✗',
+                        playbooks::StepState::Pending => '·',
+                    }).collect();
+                    let cost = playbooks::cost_line(l.steps.iter().map(|s| s.usd).sum::<f64>().max(l.usd), l.tokens.max(l.steps.iter().map(|s| s.tokens).sum()), r.playbook.learned.as_ref());
+                    println!("  {marks}  {:<8} {}  {cost}", format!("{:?}", l.state).to_lowercase(), l.repo);
+                }
+            }
+            PlaybookCmd::Ok { run, repo } => {
+                let r = call(json!({"op": "playbook", "do": "ok", "run": run, "repo": repo})).await?;
+                println!("{} repositor{} go on.", r["approved"], if r["approved"] == 1 { "y" } else { "ies" });
+            }
+            PlaybookCmd::Continue { run } => {
+                let r = call(json!({"op": "playbook", "do": "continue", "run": run})).await?;
+                println!("The other {} repositories go, as the run has room.", r["started"]);
+            }
+            PlaybookCmd::Stop { run } => {
+                call(json!({"op": "playbook", "do": "stop", "run": run})).await?;
+                println!("Stopped.");
+            }
+            PlaybookCmd::Suggestions => {
+                let list = call(json!({"op": "playbook", "do": "suggestions"})).await?;
+                if list.as_array().is_none_or(|a| a.is_empty()) {
+                    println!("No repetitive work noticed yet.");
+                }
+                for s in list.as_array().into_iter().flatten() {
+                    println!("{}\n    learn it in the awak window: Knowledge → Playbooks", s["line"].as_str().unwrap_or(""));
+                }
+            }
+            PlaybookCmd::Draft { dir } => {
+                let ws = me().ok_or_else(|| anyhow::anyhow!("awak playbook draft is for agents running in awak (AWAK_WORKSPACE is not set)"))?;
+                let dir = std::fs::canonicalize(&dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
+                let r = call(json!({"op": "playbook", "do": "draft", "workspace": ws, "dir": dir})).await?;
+                println!("{}", r.as_str().unwrap_or(""));
+            }
+        },
         Cmd::Notify { title, text } => {
             let text = joined_or_stdin(text)?;
             call(json!({"op": "notify", "title": title, "text": text, "workspace": me()})).await?;

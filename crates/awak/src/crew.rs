@@ -256,12 +256,20 @@ pub struct Job {
     /// member's choice. Jobs from before worktrees have none (absent: false).
     #[serde(default = "no_worktree")]
     pub worktree: Option<bool>,
-    /// The folder it works in, when not the crew member's (`awak new --cwd`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
     /// Its branch and worktree, once made (when it first starts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<crate::worktree::Tree>,
+    /// The folder the job works in; None: the crew member's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The model for this job; None: the crew worker model (or the crew
+    /// member's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The playbook run this job is one repository of (playbooks.rs): its
+    /// steps are sent one at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 fn no_worktree() -> Option<bool> {
@@ -272,6 +280,19 @@ fn no_worktree() -> Option<bool> {
 /// member's, else the setting.
 pub fn wants_worktree(app: &Shared, c: &Crew, j: &Job) -> bool {
     j.worktree.or(c.worktree).unwrap_or_else(|| app.settings().job_worktrees)
+}
+
+/// What else a new job can carry besides its title and instructions.
+#[derive(Clone, Debug, Default)]
+pub struct JobExtra {
+    pub account: Option<String>,
+    /// The Jira project ("" for none; None: the setting).
+    pub jira: Option<String>,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub run: Option<String>,
+    /// Its own branch and worktree or not; None: the crew member's choice.
+    pub worktree: Option<bool>,
 }
 
 /// What the hire form sends.
@@ -532,7 +553,7 @@ fn broadcast(app: &Shared) {
     app.emit(Out::Crews { crews, jobs });
 }
 
-fn update_job(app: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
+pub(crate) fn update_job(app: &Shared, id: &str, f: impl FnOnce(&mut Job)) -> Option<Job> {
     let j = {
         let mut list = app.jobs.lock().unwrap();
         let j = list.iter_mut().find(|j| j.id == id)?;
@@ -850,11 +871,12 @@ pub fn set_character(app: &Shared, id: &str, ch: &Character) -> anyhow::Result<C
 /// setting (a ticket for every job, or none). `worktree`: its own branch
 /// and worktree or not; None: the crew member's choice.
 pub fn add_job(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>, worktree: Option<bool>) -> anyhow::Result<Job> {
-    add_job_in(app, crew, title, prompt, account, jira, worktree, None)
+    add_job_with(app, crew, title, prompt, JobExtra { account, jira, worktree, ..JobExtra::default() })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_job_in(app: &Shared, crew: &str, title: &str, prompt: &str, account: Option<String>, jira: Option<String>, worktree: Option<bool>, folder: Option<String>) -> anyhow::Result<Job> {
+/// A job with its own folder, model or playbook run (and the rest of
+/// `add_job`).
+pub fn add_job_with(app: &Shared, crew: &str, title: &str, prompt: &str, x: JobExtra) -> anyhow::Result<Job> {
     let c = resolve(app, crew).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {crew}"))?;
     let title = title.trim();
     if title.is_empty() {
@@ -875,13 +897,15 @@ fn add_job_in(app: &Shared, crew: &str, title: &str, prompt: &str, account: Opti
         created_at: Utc::now(),
         started_at: None,
         finished_at: None,
-        account: account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
+        account: x.account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
         pinned: false,
         error_seen: true,
-        jira: jira_of(app, jira),
-        worktree,
-        folder,
+        jira: jira_of(app, x.jira),
+        worktree: x.worktree,
         tree: None,
+        cwd: x.cwd,
+        model: x.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
+        run: x.run,
     };
     app.jobs.lock().unwrap().push(j.clone());
     broadcast(app);
@@ -899,20 +923,23 @@ pub fn new_job(app: &Shared, from: Option<&str>, crew: Option<&str>, cwd: &str, 
         Some(n) => resolve(app, n).filter(|c| c.active()).ok_or_else(|| anyhow!("no crew member named {n}"))?,
         None => match from.and_then(|f| app.resolve(f)).and_then(|w| of_workspace(app, &w.id)).filter(|c| c.active()) {
             Some(c) => c,
-            None => {
-                let busy = |c: &Crew| app.jobs.lock().unwrap().iter().filter(|j| j.crew == c.id && matches!(j.column, Column::Doing | Column::Backlog)).count();
-                let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
-                crews.into_iter().min_by_key(busy).ok_or_else(|| anyhow!("`awak new` adds a job for the crew, and there is no crew yet: hire a crew member first, or use the awak window for a plain chat"))?
-            }
+            None => least_busy(app).ok_or_else(|| anyhow!("`awak new` adds a job for the crew, and there is no crew yet: hire a crew member first, or use the awak window for a plain chat"))?,
         },
     };
     let title = name.map(|n| n.replace(['-', '_'], " ")).unwrap_or_else(|| crate::app::shorten(prompt, 60));
     let elsewhere = std::fs::canonicalize(cwd).ok() != std::fs::canonicalize(crate::ops::expand(&c.cwd)).ok();
     let prompt = if elsewhere { format!("Work in {cwd}.\n\n{prompt}") } else { prompt.to_string() };
-    // Its worktree is made from that folder's repository.
-    let folder = elsewhere.then(|| std::fs::canonicalize(cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| cwd.to_string()));
-    let j = add_job_in(app, &c.id, &title, &prompt, account, None, worktree, folder)?;
+    // It works there (in its own worktree of that folder's repository).
+    let cwd = elsewhere.then(|| std::fs::canonicalize(cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| cwd.to_string()));
+    let j = add_job_with(app, &c.id, &title, &prompt, JobExtra { account, cwd, worktree, ..JobExtra::default() })?;
     Ok((c, j))
+}
+
+/// The active crew member with the fewest jobs in progress or waiting.
+pub fn least_busy(app: &Shared) -> Option<Crew> {
+    let busy = |c: &Crew| app.jobs.lock().unwrap().iter().filter(|j| j.crew == c.id && matches!(j.column, Column::Doing | Column::Backlog)).count();
+    let crews: Vec<Crew> = app.crews.lock().unwrap().iter().filter(|c| c.active()).cloned().collect();
+    crews.into_iter().min_by_key(busy)
 }
 
 /// An existing chat made a crew member's job (one started as a plain chat
@@ -946,8 +973,10 @@ pub fn adopt(app: &Shared, chat: &str, crew: &str, title: Option<&str>) -> anyho
         jira: None,
         // It keeps working where it was.
         worktree: Some(false),
-        folder: None,
         tree: None,
+        cwd: None,
+        model: None,
+        run: None,
     };
     app.update(&w.id, |x| {
         x.crew = Some(c.id.clone());
@@ -973,7 +1002,7 @@ fn jira_of(app: &Shared, asked: Option<String>) -> Option<String> {
 /// to find or make its ticket first.
 fn work_prompt(j: &Job) -> String {
     // "Work in <folder>." means its worktree of that folder now.
-    let prompt = match (&j.tree, &j.folder) {
+    let prompt = match (&j.tree, &j.cwd) {
         (Some(t), Some(f)) if !t.removed => match j.prompt.strip_prefix(&format!("Work in {f}.")) {
             Some(rest) => format!("Work in {} (your own worktree of {f}).{rest}", t.cwd),
             None => j.prompt.clone(),
@@ -1038,7 +1067,7 @@ async fn prepare_tree(app: &Shared, c: &Crew, j: &Job) -> Job {
         return j.clone();
     }
     let root = app.data.join("worktrees");
-    let folder = PathBuf::from(ops::expand(j.folder.as_deref().unwrap_or(&c.cwd)));
+    let folder = PathBuf::from(ops::expand(j.cwd.as_deref().unwrap_or(&c.cwd)));
     let (tree, id, title) = (j.tree.clone(), j.id.clone(), j.title.clone());
     let made = tokio::task::spawn_blocking(move || {
         let _one = tree_lock();
@@ -1071,14 +1100,19 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     let c = get(app, &j.crew).ok_or_else(|| anyhow!("crew member is gone"))?;
     let j = &prepare_tree(app, &c, j).await;
     let tree = j.tree.clone().filter(|t| !t.removed);
-    // Routine jobs can run on a cheaper model than the crew member's chat.
+    // Routine jobs can run on a cheaper model than the crew member's chat;
+    // a job may name its own (a playbook's).
     let worker_model = app.settings().crew_worker_model;
-    let model = if worker_model.trim().is_empty() { c.model.clone() } else { Some(worker_model) };
+    let model = match &j.model {
+        Some(m) => Some(m.clone()),
+        None if worker_model.trim().is_empty() => c.model.clone(),
+        None => Some(worker_model),
+    };
     let w = ops::create(
         app,
         NewWs {
             name: Some(job_ws_name(&c.name, &j.title)),
-            cwd: tree.as_ref().map(|t| t.cwd.clone()).unwrap_or_else(|| c.cwd.clone()),
+            cwd: tree.as_ref().map(|t| t.cwd.clone()).or_else(|| j.cwd.clone()).unwrap_or_else(|| c.cwd.clone()),
             kind: Some(Kind::Chat),
             model,
             permission_mode: Some(c.permission_mode.clone()),
@@ -1122,7 +1156,15 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
         return Ok(());
     }
     broadcast(app);
-    ops::deliver(app, &w.id, &work_prompt(j), None).await?;
+    // A playbook's job gets its steps one at a time (some run by awak
+    // itself); the first may wait for the user's OK.
+    let first = match &j.run {
+        Some(_) => crate::playbooks::begin(app, &j.id).await,
+        None => Some(work_prompt(j)),
+    };
+    if let Some(first) = first {
+        ops::deliver(app, &w.id, &first, None).await?;
+    }
     Ok(())
 }
 
@@ -1141,7 +1183,7 @@ pub fn error_seen(app: &Shared, worker: &str) {
     }
 }
 
-fn finish(app: &Shared, job: &str, result: String, failed: bool) {
+pub(crate) fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     let Some(j) = update_job(app, job, |j| {
         j.column = Column::Done;
         j.result = result;
@@ -1161,6 +1203,9 @@ fn finish(app: &Shared, job: &str, result: String, failed: bool) {
     if j.tree.as_ref().is_some_and(|t| !t.removed) {
         let (app, id) = (app.clone(), j.id.clone());
         tokio::task::spawn_blocking(move || settle_tree(&app, &id));
+    }
+    if j.run.is_some() {
+        crate::playbooks::job_finished(app, &j);
     }
     dispatch(app);
 }
@@ -1612,7 +1657,14 @@ pub async fn run(app: Shared) {
                     let doing = job.as_ref().is_some_and(|j| app.jobs.lock().unwrap().iter().any(|x| &x.id == j && x.column == Column::Doing));
                     if let (Some(job), true) = (job, doing) {
                         let failed = app.get(&id).is_some_and(|w| w.status == Status::Error);
-                        finish(&app, &job, text, failed);
+                        let playbook = app.jobs.lock().unwrap().iter().any(|x| x.id == job && x.run.is_some());
+                        if playbook && !failed {
+                            // A playbook's step is done: the next one goes, or the job finishes.
+                            let app = app.clone();
+                            tokio::spawn(async move { crate::playbooks::step_done(&app, &job, &text).await });
+                        } else {
+                            finish(&app, &job, text, failed);
+                        }
                     }
                 }
                 // A finished job's chat at work again (a message, or Claude
@@ -1774,7 +1826,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false, error_seen: true, jira: None, worktree: None, folder: None, tree: None,
+            account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -2684,6 +2736,8 @@ esac
         let t = job(&app, &id).tree.unwrap();
         assert_eq!(t.repo, other.display().to_string());
         let w = job(&app, &id).worker.unwrap();
+        // Sent just after the worker is attached.
+        wait_for("its first message", || !app.prompts(&w).is_empty()).await;
         let first = app.prompts(&w).first().map(|x| x.0.clone()).unwrap_or_default();
         assert!(first.starts_with(&format!("Work in {} (your own worktree of {}).", t.cwd, other.display())), "{first}");
         // The CLI's flag.
@@ -2815,7 +2869,7 @@ mod suggest_real {
         let mut j = super::Job {
             id: "j".into(), crew: "c".into(), title: "Fix login".into(), prompt: "Fix the login page".into(), column: super::Column::Backlog,
             failed: false, worker: None, result: String::new(), feedback: vec![], notes: vec![], created_at: chrono::Utc::now(),
-            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, worktree: None, folder: None, tree: None,
+            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None,
         };
         assert_eq!(super::work_prompt(&j), "Fix the login page");
         j.jira = Some("PROJ".into());

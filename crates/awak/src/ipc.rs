@@ -265,7 +265,9 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 let had = |link: &str| crate::replies::load(app).into_iter().any(|r| r.link == link.trim());
                 let link = need("link")?.to_string();
                 let before = had(&link);
-                let d: crate::replies::Draft = serde_json::from_value(req.clone())?;
+                let mut d: crate::replies::Draft = serde_json::from_value(req.clone())?;
+                // `from` is who wrote the message; `by`, the chat asking.
+                d.by = s(req, "by").and_then(|k| crate::replies::drafter(app, k));
                 let (mut r, mut send) = crate::replies::draft(app, d)?;
                 // Jobs made without asking (Replies: Make jobs for): made now,
                 // and the acknowledgement posted by the asking chat.
@@ -358,6 +360,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             s(req, "what").unwrap_or("")
         )?)),
         "skill" => Ok(json!(crate::skills::propose(app, need("workspace")?, need("text")?)?)),
+        "playbook" => crate::playbooks::ipc(app, req).await,
         "goal" => Ok(json!(crate::ops::goal(app, need("workspace")?, serde_json::from_value(req.clone())?)?)),
         "watch" if s(req, "cmd").is_some() && req["stop"] != true => Ok(json!(crate::ops::watch_cmd(
             app,

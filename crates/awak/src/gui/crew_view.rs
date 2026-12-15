@@ -107,14 +107,17 @@ impl Gui {
         }
         let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();
         let n = |col| jobs.iter().filter(|j| j.column == col).count();
-        let waiting_perm = jobs
+        // One of theirs waits for you: a question, or a permission.
+        let waiting: Vec<&crate::app::Workspace> = jobs
             .iter()
             .filter(|j| j.column == Col::Doing)
             .filter_map(|j| j.worker.as_ref())
             .chain(std::iter::once(&c.desk))
-            .any(|w| self.workspaces.iter().any(|x| &x.id == w && x.status == Status::Waiting));
-        if waiting_perm {
-            return ("needs your permission".into(), ORANGE);
+            .filter_map(|w| self.workspaces.iter().find(|x| &x.id == w && x.status == Status::Waiting))
+            .collect();
+        if !waiting.is_empty() {
+            let question = waiting.iter().any(|w| w.pending.first().is_some_and(|p| p["tool_name"] == "AskUserQuestion"));
+            return (if question { "has a question" } else { "needs your permission" }.into(), ORANGE);
         }
         // Their chat could not go on (the usage limit, an error).
         if let Some(p) = self.workspaces.iter().find(|x| x.id == c.desk).filter(|x| !matches!(x.status, Status::Working | Status::Waiting)).and_then(|x| x.problem.clone())
@@ -1403,7 +1406,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .spacing(10),
         )
         .padding([12, 14]);
-        column![head, self.columns(jobs, true, true)].into()
+        // Repetitive work awak noticed: learn it here too.
+        let mut col = column![head];
+        if !self.pb.suggestions.is_empty() {
+            col = col.push(container(self.suggestion_cards()).padding([0, 14]));
+        }
+        col.push(self.columns(jobs, true, true)).into()
     }
 
     // ---------- sidebar ----------
