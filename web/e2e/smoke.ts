@@ -138,6 +138,8 @@ try {
       }).length)
       check(covered === 0, `Replies: toasts (${toasts}) cover no Open link`)
       check(await post.count() === 1, 'Replies: a new post says where it goes')
+      // The second draft's card may come a moment after the first.
+      await page.locator('.card.asks', { hasText: 'New post (Teams thread)' }).waitFor({ timeout: 10000 }).catch(() => {})
       check(await page.locator('.card.asks', { hasText: 'New post (Teams thread)' }).count() === 1, 'Replies: a new post with no place says what it is')
       check(await page.locator('.card.asks .head b', { hasText: 'Someone' }).count() === 0, 'Replies: never "Someone"')
       const box = await post.locator('textarea').evaluate((t: HTMLTextAreaElement) => ({ rows: t.rows, fits: t.scrollHeight <= t.clientHeight + 1, h: t.clientHeight }))
