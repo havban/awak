@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** Each chat's side panel as it was left (this page's life). */
+  const panels: Record<string, { outputs: boolean; prompts: boolean; routine: boolean; tabs: string[]; tab: string | null }> = {}
+</script>
+
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import { accountName, api, cronWords, go, isConcierge, kTokens, run, s, shortPath, splitRoutine, toast, tokensLine, wsTitle, type Ws } from './store.svelte'
@@ -143,12 +148,11 @@
    * the one bare ticket keys link to. */
   const jiraSites = $derived(outputs.jira)
   const jiraSite = $derived(outputs.jira[0] ?? null)
-  let outputsOpen = $state((() => { try { return localStorage.getItem('awak.outputs') === '1' } catch { return false } })())
+  let outputsOpen = $state(untrack(() => panels[ws.id]?.outputs ?? false))
   function toggleOutputs() {
     outputsOpen = !outputsOpen
     promptsOpen = false
     routineOpen = false
-    try { localStorage.setItem('awak.outputs', outputsOpen ? '1' : '0') } catch { /* private mode */ }
   }
 
   // The side panel's widths (dragged by its edge; kept in this browser):
@@ -179,16 +183,27 @@
   }
 
   // Pull requests, issues and tickets beside the chat: tabs next to Outputs (this chat's only).
-  let itemTabs = $state<string[]>([])
-  let itemTab = $state<string | null>(null)
+  let itemTabs = $state<string[]>(untrack(() => panels[ws.id]?.tabs ?? []))
+  let itemTab = $state<string | null>(untrack(() => panels[ws.id]?.tab ?? null))
   let prMenu = $state<{ url: string; x: number; y: number } | null>(null)
+  // Each chat its own side panel: another chat's comes back as it was left.
+  let panelFor = untrack(() => ws.id)
   $effect(() => {
-    void ws.id
+    const id = ws.id
     untrack(() => {
-      itemTabs = []
-      itemTab = null
+      if (id === panelFor) return
+      panels[panelFor] = { outputs: outputsOpen, prompts: promptsOpen, routine: routineOpen, tabs: itemTabs, tab: itemTab }
+      const p = panels[id]
+      outputsOpen = p?.outputs ?? false
+      promptsOpen = p?.prompts ?? false
+      routineOpen = p?.routine ?? false
+      itemTabs = p?.tabs ?? []
+      itemTab = p?.tab ?? null
+      panelFor = id
     })
   })
+  // Left with the page (another page, not another chat): kept too.
+  $effect(() => () => untrack(() => { panels[panelFor] = { outputs: outputsOpen, prompts: promptsOpen, routine: routineOpen, tabs: itemTabs, tab: itemTab } }))
   /** A pull request, issue or ticket link in one form; null for any other link. */
   const prOf = (href: string): string | null => linkItem(href, jiraSites)?.url ?? null
   const itemName = (u: string) => linkItem(u, jiraSites)?.short ?? u
@@ -324,7 +339,7 @@
   }
 
   /** The Your prompts panel: every message you sent here, newest first, to find one and jump to it. */
-  let promptsOpen = $state(false)
+  let promptsOpen = $state(untrack(() => panels[ws.id]?.prompts ?? false))
   let promptsFilter = $state('')
   let promptsBox = $state<HTMLInputElement>()
   function togglePrompts() {
@@ -396,7 +411,7 @@
   const mySchedules = $derived(s.schedules.filter((x) => x.workspace === ws.id && x.enabled))
   const myWatches = $derived(s.watches.filter((x) => x.workspace === ws.id))
   const routineTrouble = $derived(mySchedules.some((x) => x.last_error) || myWatches.some((x) => x.problem))
-  let routineOpen = $state(false)
+  let routineOpen = $state(untrack(() => panels[ws.id]?.routine ?? false))
   function toggleRoutine() {
     routineOpen = !routineOpen
     if (routineOpen) {

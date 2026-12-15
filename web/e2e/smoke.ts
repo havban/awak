@@ -188,6 +188,23 @@ try {
       // As wide as dragged, or as the window allows; never narrower.
       const most = Math.max(w0, (await page.evaluate(() => window.innerWidth)) - 300 - 44 - 320)
       check(Math.abs(w1 - Math.min(w0 + 200, most)) < 3, `Side panel: dragged wider (${Math.round(w0)} → ${Math.round(w1)})`)
+      // The PR's file list: a file picked shows only its diff; All files, all.
+      const files = await page.locator('.outputs .names .pick').count()
+      if (files > 2) {
+        await page.locator('.outputs .names .pick').nth(1).click()
+        check(await page.locator('.outputs .file').count() === 1, 'PR: a file picked in the list shows its diff alone')
+        await page.locator('.outputs .names .pick', { hasText: 'All files' }).click()
+      }
+      // Each chat its own side panel: another chat's is closed, and this
+      // one's comes back as it was left (its PR tab open).
+      const other = await api(token, 'POST', '/api/workspaces', { name: 'other', cwd: data, kind: 'chat' })
+      const nav = (id: string) => page.evaluate((p) => { history.pushState({ awak: 1 }, '', p); dispatchEvent(new PopStateEvent('popstate')) }, `/w/${id}`)
+      await nav(other.id)
+      await page.waitForTimeout(500)
+      check(await page.locator('.outputs').count() === 0, 'Side panel: another chat starts with it closed')
+      await nav(w.id)
+      await page.waitForSelector('.outputs .otab', { timeout: 5000 }).catch(() => {})
+      check(await page.locator('.outputs .otab', { hasText: 'web#412' }).count() === 1, 'Side panel: back on the chat, open on its PR as it was left')
       const prBad = await fetch(`${base}/api/pr`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/x' }) })
       check(prBad.status === 400, `PR: only GitHub pull request links (${prBad.status})`)
       // Tickets and issues: a Jira key in a reply (on the site the chat

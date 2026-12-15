@@ -477,6 +477,8 @@ pub enum Msg {
     /// Settings, on its Jira tab (from a ticket without a token).
     JiraSettings,
     PrFiles(String, Result<Vec<crate::prs::FileDiff>, String>),
+    /// A file picked in a pull request's list (its key; None: all files).
+    PrFile(String, Option<String>),
     /// A file's diff folded or unfolded (key: PR key and path).
     PrFold(String),
     /// A long file's diff shown whole.
@@ -499,6 +501,16 @@ impl Gui {
         let w = if pr { self.pr_w } else { self.panel_w };
         w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
     }
+}
+
+/// A chat's side panel as it was left: which one was open, and its tabs.
+#[derive(Default)]
+struct SidePanel {
+    outputs: bool,
+    prompts: bool,
+    routine: bool,
+    tabs: Vec<String>,
+    tab: Option<String>,
 }
 
 /// A PR's files, by head commit: read again once it moves.
@@ -896,6 +908,10 @@ pub struct Gui {
     /// Pull requests, issues and tickets open beside the chat (their
     /// links), and the one shown (None: Outputs).
     pub item_tabs: Vec<String>,
+    /// The file picked in each pull request's list (by its key).
+    pub pr_file: HashMap<String, String>,
+    /// The other chats' side panels, as each was left.
+    panels: HashMap<String, SidePanel>,
     pub item_tab: Option<String>,
     /// Each pull request's, issue's and ticket's details, by link.
     pub pr_info: HashMap<String, Result<crate::prs::Pr, String>>,
@@ -1123,6 +1139,8 @@ impl Gui {
             win_w: 1280.0,
             agent_switch: None,
             item_tabs: vec![],
+            pr_file: HashMap::new(),
+            panels: HashMap::new(),
             item_tab: None,
             pr_info: HashMap::new(),
             issue_info: HashMap::new(),
@@ -1316,9 +1334,24 @@ impl Gui {
         // Opened: its waiting toast has done its job.
         self.toasts.retain(|t| !(t.sticky && t.ws.as_deref() == Some(id.as_str())));
         if self.selected.as_deref() != Some(id.as_str()) {
-            // Another chat: its own pull requests, not this one's.
-            self.item_tabs.clear();
-            self.item_tab = None;
+            // Another chat: its own side panel (open or not, its tabs), as
+            // it was left; this one's is kept for when it is back.
+            let mine = SidePanel {
+                outputs: self.outputs_open,
+                prompts: self.prompts_open,
+                routine: self.routine_open,
+                tabs: std::mem::take(&mut self.item_tabs),
+                tab: self.item_tab.take(),
+            };
+            if let Some(old) = self.selected.clone() {
+                self.panels.insert(old, mine);
+            }
+            let theirs = self.panels.remove(&id).unwrap_or_default();
+            self.outputs_open = theirs.outputs;
+            self.prompts_open = theirs.prompts;
+            self.routine_open = theirs.routine;
+            self.item_tabs = theirs.tabs;
+            self.item_tab = theirs.tab;
         }
         self.page = Page::Workspace;
         self.title_edit = false;
@@ -3397,6 +3430,13 @@ impl Gui {
                 }
             }
             Msg::ItemTab(t) => self.item_tab = t,
+            Msg::PrFile(key, file) => {
+                match file {
+                    Some(f) => self.pr_file.insert(key, f),
+                    None => self.pr_file.remove(&key),
+                };
+                return iced::widget::operation::snap_to(pr_view::pr_scroll_id(), iced::widget::scrollable::RelativeOffset::START);
+            }
             Msg::ItemClose(url) => {
                 self.item_tabs.retain(|u| *u != url);
                 if self.item_tab.as_deref() == Some(url.as_str()) {
@@ -4631,6 +4671,13 @@ mod tests {
         let _ = gui.update(Msg::LinkOpen(url.into()));
         assert!(gui.outputs_open && gui.item_tab.as_deref() == Some(url) && gui.item_tabs.len() == 1);
         shot(&gui, &out, "pr-beside-the-chat");
+        // A file picked in the list: only its diff below, the list still there.
+        let key = gui.pr_info.get(url).and_then(|r| r.as_ref().ok()).map(pr_key).unwrap();
+        let _ = gui.update(Msg::PrFile(key.clone(), Some("src/lib/cart.ts".into())));
+        assert_eq!(gui.pr_file.get(&key).map(String::as_str), Some("src/lib/cart.ts"));
+        shot(&gui, &out, "pr-one-file");
+        let _ = gui.update(Msg::PrFile(key.clone(), None));
+        assert!(!gui.pr_file.contains_key(&key), "All files");
         // Its edge dragged 300 to the left: 300 wider, kept within the window.
         gui.win_w = 2000.0;
         let w0 = gui.pr_w;
@@ -4664,7 +4711,10 @@ mod tests {
         assert!(gui.item_tab.is_none() && gui.item_tabs.is_empty());
         let _ = gui.update(Msg::ItemShow(url.into()));
         let _ = gui.update(Msg::Select("b2".into()));
-        assert!(gui.item_tabs.is_empty(), "the next chat starts without this one's PRs");
+        assert!(gui.item_tabs.is_empty() && !gui.outputs_open, "the next chat starts without this one's panel");
+        let _ = gui.update(Msg::Select("a1".into()));
+        assert!(gui.outputs_open && gui.item_tab.as_deref() == Some(url) && gui.item_tabs.len() == 1, "back on the first chat: its panel as it was left");
+        let _ = gui.update(Msg::Select("b2".into()));
         // Set to the browser: a click does not open it beside the chat.
         let mut s = app.settings();
         s.items_in_browser = true;

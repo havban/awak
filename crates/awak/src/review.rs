@@ -1534,11 +1534,12 @@ mod tests {
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert!(sent[0].contains("Before reviewing https://github.com/a/b/pull/7: post one short line to https://team.slack.com/archives/C1/p2"), "{sent:?}");
         assert_eq!(sent[1], "/code-review https://github.com/a/b/pull/7");
+        let first = w.id.clone();
         // From the window, with no thread: no note, straight to the review.
         let w = open(&app, "https://github.com/a/c/pull/9", None).await.unwrap();
         let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
         assert_eq!(sent[0], "/code-review https://github.com/a/c/pull/9");
-        for id in [w.id.clone()] {
+        for id in [first, w.id.clone()] {
             crate::chat::stop(&app, &id);
         }
         let _ = std::fs::remove_dir_all(&dir);

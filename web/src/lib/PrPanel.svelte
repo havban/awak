@@ -16,6 +16,8 @@
   let data = $state<{ pr: Pr; files: FileDiff[] } | null>(null)
   let error = $state('')
   let toggled = $state<Record<string, boolean>>({})
+  /** The file picked in the list: only its diff shows (null: all). */
+  let picked = $state<string | null>(null)
   let full = $state<Record<string, boolean>>({})
 
   async function load() {
@@ -79,11 +81,13 @@
         <span class="muted">· {p.files} file{p.files === 1 ? '' : 's'}</span>
       </div>
     </div>
+    <!-- The files stay in view while the diffs scroll; each opens its own. -->
     <div class="names">
-      {#each data.files as f (f.path)}<div class="line small"><span class="mk {mark(f.status)[1]}">{mark(f.status)[0]}</span><span class="grow">{f.path}</span><span class="plus">+{f.additions}</span><span class="minus">−{f.deletions}</span></div>{/each}
+      <button class="line small pick" class:on={picked === null} onclick={() => (picked = null)}><span class="grow">All files ({data.files.length})</span><span class="plus">+{p.additions}</span><span class="minus">−{p.deletions}</span></button>
+      {#each data.files as f (f.path)}<button class="line small pick" class:on={picked === f.path} onclick={() => { picked = f.path; document.querySelector('.outputs')?.scrollTo({ top: 0 }) }}><span class="mk {mark(f.status)[1]}">{mark(f.status)[0]}</span><span class="grow">{f.path}</span><span class="plus">+{f.additions}</span><span class="minus">−{f.deletions}</span></button>{/each}
     </div>
-    {#each data.files as f (f.path)}
-      {@const big = f.additions + f.deletions > BIG}
+    {#each data.files.filter((f) => picked === null || f.path === picked) as f (f.path)}
+      {@const big = f.additions + f.deletions > BIG && picked === null}
       {@const open = big === !!toggled[f.path]}
       <div class="file">
         <button class="fh" onclick={() => (toggled[f.path] = !toggled[f.path])}>
@@ -128,7 +132,10 @@
   .mk.d { color: var(--red, #f07272); }
   .mk.r { color: var(--blue, #7fb5ff); }
   .mk.m { color: var(--orange, #f0a04b); }
-  .names { display: flex; flex-direction: column; gap: 1px; }
+  .names { display: flex; flex-direction: column; gap: 1px; position: sticky; top: -10px; z-index: 2; background: var(--panel); max-height: 230px; overflow-y: auto; padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
+  .pick { width: 100%; background: none; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+  .pick:hover { background: var(--panel2, #252933); }
+  .pick.on { background: var(--panel2, #252933); border-color: var(--border); }
   .file { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
   .fh { display: flex; gap: 8px; align-items: center; width: 100%; background: none; border: 0; padding: 5px 8px; color: inherit; text-align: left; cursor: pointer; font-size: 12.5px; }
   .diff { overflow-x: auto; font-family: ui-monospace, monospace; font-size: 11.5px; line-height: 1.5; }

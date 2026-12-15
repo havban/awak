@@ -4,7 +4,7 @@
 //! files start folded.
 
 use iced::border::Radius;
-use iced::widget::{Column, button, column, container, row, scrollable, space, text};
+use iced::widget::{Column, button, column, container, row, rule, scrollable, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, color};
 
 use super::view::{BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL, PURPLE, RED, btn, muted, small};
@@ -102,43 +102,73 @@ impl Gui {
                     .spacing(4),
                 );
                 let key = pr_key(p);
-                col = match self.pr_files.get(&key) {
-                    None => col.push(muted("Reading the files…").size(13)),
-                    Some(Err(e)) => col.push(text(format!("Could not read the files: {e}")).size(13).color(RED)),
+                match self.pr_files.get(&key) {
+                    None => col = col.push(muted("Reading the files…").size(13)),
+                    Some(Err(e)) => col = col.push(text(format!("Could not read the files: {e}")).size(13).color(RED)),
                     Some(Ok(list)) => {
-                        // The files first, as a list; then their diffs.
-                        let mut names = Column::new().spacing(1);
+                        // The files as a list that stays in view (its own
+                        // scroll), each opening its diff below; "All files"
+                        // shows them all again.
+                        let chosen = self.pr_file.get(&key);
+                        let pick = |label: Element<'a, Msg>, on: bool, m: Msg| button(label).width(Length::Fill).padding([2, 6]).style(btn(if on { "" } else { "ghost" })).on_press(m);
+                        let mut names = Column::new().spacing(1).push(pick(
+                            row![text(format!("All files ({})", list.len())).size(12.5).width(Length::Fill), plus_minus(p.additions, p.deletions, 11.5)].spacing(6).into(),
+                            chosen.is_none(),
+                            Msg::PrFile(key.clone(), None),
+                        ));
                         for f in list {
                             let (mark, c) = mark(&f.status);
-                            names = names.push(
+                            names = names.push(pick(
                                 row![text(mark).font(BOLD).size(12).color(c), text(f.path.clone()).size(12.5).width(Length::Fill), plus_minus(f.additions, f.deletions, 11.5)]
                                     .spacing(6)
-                                    .align_y(Alignment::Center),
-                            );
+                                    .align_y(Alignment::Center)
+                                    .into(),
+                                chosen == Some(&f.path),
+                                Msg::PrFile(key.clone(), Some(f.path.clone())),
+                            ));
                         }
-                        let mut c = col.push(names);
-                        for f in list {
-                            c = c.push(self.file_view(&key, f));
+                        let height = (list.len() as f32 + 1.0) * 27.0;
+                        col = col.push(scrollable(names).height(Length::Fixed(height.min(230.0))));
+                        let mut diffs = Column::new().spacing(8);
+                        for f in list.iter().filter(|f| chosen.is_none_or(|c| *c == f.path)) {
+                            diffs = diffs.push(self.file_view(&key, f, chosen.is_some()));
                         }
-                        c
+                        let top = container(col).padding(Padding { top: 12.0, right: 12.0, bottom: 6.0, left: 12.0 });
+                        return panel_box(
+                            column![top, rule::horizontal(1), scrollable(container(diffs).padding([8, 12])).id(pr_scroll_id()).height(Length::Fill)].into(),
+                            self.side_w(true),
+                        );
                     }
                 };
             }
         }
-        container(scrollable(container(col).padding([12, 12])).height(Length::Fill))
-            .width(self.side_w(true))
-            .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(PANEL.into()),
-                border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
-                ..container::Style::default()
-            })
-            .into()
+        panel_box(scrollable(container(col).padding([12, 12])).height(Length::Fill).into(), self.side_w(true))
     }
+}
 
-    fn file_view<'a>(&'a self, pr: &str, f: &'a crate::prs::FileDiff) -> Element<'a, Msg> {
+/// The diffs' scroll, back to the top when another file is picked.
+pub(super) fn pr_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("pr-diffs")
+}
+
+/// The side panel's frame around a pull request.
+fn panel_box<'a>(body: Element<'a, Msg>, width: f32) -> Element<'a, Msg> {
+    container(body)
+        .width(width)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PANEL.into()),
+            border: Border { color: BORDER, width: 1.0, radius: Radius::default() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+impl Gui {
+    /// A file's diff; `picked`: the one chosen in the list, open whatever its size.
+    fn file_view<'a>(&'a self, pr: &str, f: &'a crate::prs::FileDiff, picked: bool) -> Element<'a, Msg> {
         let key = format!("{pr}:{}", f.path);
-        let big = f.additions + f.deletions > BIG;
+        let big = f.additions + f.deletions > BIG && !picked;
         let open = big == self.pr_toggled.contains(&key);
         let (m, mark_color) = mark(&f.status);
         let path = match &f.previous {
