@@ -338,10 +338,47 @@ pub fn upgrade(dir: &Path) {
     }
 }
 
+/// The detach key: ctrl-b, then d (as tmux); ctrl-b twice types one.
+const PREFIX: u8 = 0x02;
+
+/// Keys typed into `awak pty attach`, with ctrl-b d taken out.
+#[derive(Default)]
+struct Keys {
+    prefixed: bool,
+}
+
+impl Keys {
+    /// What to type in, and whether to detach.
+    fn feed(&mut self, b: &[u8]) -> (Vec<u8>, bool) {
+        let mut out = Vec::with_capacity(b.len());
+        for &c in b {
+            if self.prefixed {
+                self.prefixed = false;
+                match c {
+                    b'd' => return (out, true),
+                    PREFIX => out.push(PREFIX),
+                    c => out.extend_from_slice(&[PREFIX, c]),
+                }
+            } else if c == PREFIX {
+                self.prefixed = true;
+            } else {
+                out.push(c);
+            }
+        }
+        (out, false)
+    }
+}
+
 /// `awak pty attach`: this terminal shows the session and types into it,
-/// until it ends (its exit code) or the user detaches by closing the
-/// terminal. A host that restarts meanwhile is attached again.
-pub fn attach_cli(dir: &Path, id: &str) -> anyhow::Result<i32> {
+/// until it ends (its exit code), the user detaches (ctrl-b d) or closes
+/// the terminal. A host that restarts meanwhile is attached again.
+/// `hint`: say how to detach (not in awak's own terminal widget).
+pub fn attach_cli(dir: &Path, id: &str, hint: bool) -> anyhow::Result<i32> {
+    if hint {
+        eprintln!("awak: attached to {id}; ctrl-b d detaches (it keeps running).");
+        // In the window's title too: the screen is drawn over this line.
+        eprint!("\x1b]2;awak {id} · ctrl-b d detaches\x07");
+    }
     use std::os::unix::io::AsRawFd;
     let tty = std::io::stdin().as_raw_fd();
     let size = || {
@@ -365,10 +402,23 @@ pub fn attach_cli(dir: &Path, id: &str) -> anyhow::Result<i32> {
     };
     let r = attach_loop(dir, id, size);
     restore();
-    r
+    if let Ok(Detach::Detached) = r {
+        eprintln!("\r\n[detached from {id}: it keeps running]");
+    }
+    r.map(|d| match d {
+        Detach::Exited(c) => c,
+        Detach::Detached => 0,
+    })
 }
 
-fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy + 'static) -> anyhow::Result<i32> {
+enum Detach {
+    /// The session ended (its exit code), or attaching failed (1).
+    Exited(i32),
+    /// ctrl-b d, or this terminal closed.
+    Detached,
+}
+
+fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy + 'static) -> anyhow::Result<Detach> {
     let (in_tx, in_rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
     // Keys from this terminal; None: it closed.
     {
@@ -401,13 +451,13 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
                 // No such session (it ended, or never was).
                 Err(e) if e.downcast_ref::<std::io::Error>().is_none() => {
                     eprintln!("\r\nawak: {e}\r");
-                    return Ok(1);
+                    return Ok(Detach::Exited(1));
                 }
                 Err(e) => {
                     tries += 1;
                     if tries > 50 {
                         eprintln!("\r\nawak: {id}: {e}\r");
-                        return Ok(1);
+                        return Ok(Detach::Exited(1));
                     }
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
@@ -418,7 +468,7 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
                 // A host being replaced: a few seconds to come back.
                 if tries > 50 {
                     eprintln!("\r\nawak: {id}: {e}\r");
-                    return Ok(1);
+                    return Ok(Detach::Exited(1));
                 }
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
@@ -433,16 +483,27 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
             std::thread::spawn(move || {
                 let mut last = size();
                 let rx = rx.lock().unwrap();
+                let mut keys = Keys::default();
+                // Detaching or a closed terminal: the connection closes too,
+                // so the reading below ends.
+                let leave = |w: &UnixStream| {
+                    let _ = w.shutdown(std::net::Shutdown::Both);
+                    true
+                };
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     match rx.recv_timeout(Duration::from_millis(200)) {
                         Ok(Some(b)) => {
-                            if write_frame(&mut w, DATA, &b).is_err() {
+                            let (b, detach) = keys.feed(&b);
+                            if !b.is_empty() && write_frame(&mut w, DATA, &b).is_err() {
                                 return false;
                             }
+                            if detach {
+                                return leave(&w);
+                            }
                         }
-                        Ok(None) => return true,
+                        Ok(None) => return leave(&w),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(_) => return true,
+                        Err(_) => return leave(&w),
                     }
                     let now = size();
                     if now != last {
@@ -471,11 +532,11 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = s.shutdown(std::net::Shutdown::Both);
         let closed = up.join().unwrap_or(false);
-        if let Some(code) = exit {
-            return Ok(code);
-        }
         if closed {
-            return Ok(0);
+            return Ok(Detach::Detached);
+        }
+        if let Some(code) = exit {
+            return Ok(Detach::Exited(code));
         }
         // The host went away without saying the session ended: it is being
         // replaced, or the session is gone (the next attach says which).
@@ -485,6 +546,16 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_b_d_detaches() {
+        let mut k = Keys::default();
+        assert_eq!(k.feed(b"ab"), (b"ab".to_vec(), false));
+        assert_eq!(k.feed(b"x\x02\x02y"), (b"x\x02y".to_vec(), false), "ctrl-b twice types one");
+        assert_eq!(k.feed(b"\x02c"), (b"\x02c".to_vec(), false), "another key after it goes in as is");
+        assert_eq!(k.feed(b"z\x02"), (b"z".to_vec(), false));
+        assert_eq!(k.feed(b"d"), (vec![], true), "ctrl-b, then d, even split across reads");
+    }
 
     #[test]
     fn keys_and_replies() {
