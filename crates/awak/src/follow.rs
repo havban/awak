@@ -57,6 +57,25 @@ fn transcript(app: &Shared, w: &Workspace) -> Option<PathBuf> {
     std::fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())
 }
 
+/// The prompts in a conversation's file (what was typed or sent, not tool
+/// results or Claude's own bookkeeping), with when each was written.
+pub fn prompts(app: &Shared, w: &Workspace) -> Vec<(chrono::DateTime<chrono::Utc>, String)> {
+    let Some(text) = transcript(app, w).and_then(|f| std::fs::read_to_string(f).ok()) else { return vec![] };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "user" && v["isMeta"] != true && v["isSidechain"] != true)
+        .filter_map(|v| {
+            let at = chrono::DateTime::parse_from_rfc3339(v["timestamp"].as_str()?).ok()?.with_timezone(&chrono::Utc);
+            let c = &v["message"]["content"];
+            let text = match c.as_str() {
+                Some(t) => t.to_string(),
+                None => c.as_array()?.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+            };
+            (!text.trim().is_empty()).then_some((at, text))
+        })
+        .collect()
+}
+
 /// Whether a conversation's last turn is over, from its file's end: Claude's
 /// last reply finished (end_turn and the like) or was an API error, or the
 /// user interrupted it. A reply asking for a tool, or a message it has not

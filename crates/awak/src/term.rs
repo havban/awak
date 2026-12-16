@@ -51,9 +51,14 @@ fn tmux_bin() -> String {
     TMUX.lock().unwrap().clone().unwrap_or_else(|| "tmux".into())
 }
 
+/// awak's tmux server; tests run one of their own.
+fn socket() -> String {
+    if cfg!(test) { format!("{SOCKET}-test-{}", std::process::id()) } else { SOCKET.into() }
+}
+
 fn tmux() -> Command {
     let mut c = Command::new(tmux_bin());
-    c.args(["-L", SOCKET]);
+    c.args(["-L", &socket()]);
     c
 }
 
@@ -210,36 +215,39 @@ pub enum Start {
 
 /// Claude's start screen read: a conversation from another account (its
 /// "Copy to … and continue"), a folder to trust ("Yes"), or another choice
-/// awak does not know (nothing is typed into it).
+/// awak does not know (nothing is typed into it). Only the question itself
+/// counts: from its header to "enter to confirm", at the screen's end. A
+/// resumed conversation's past prompts above it ("❯ …") are not options.
 pub fn on_start(screen: &str) -> Start {
     let lines: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let asking = lines.iter().any(|l| l.contains("enter to confirm") || l.contains("Enter to confirm"));
-    if !asking {
+    // The question's last line, with at most a line or two after it (one
+    // pushed up into the scrollback is answered already).
+    let Some(end) = lines.iter().rposition(|l| l.to_lowercase().contains("enter to confirm")).filter(|e| lines.len() - e <= 3) else {
         return Start::Ready;
-    }
-    let want = if screen.contains("belongs to another account") {
-        "Copy to"
-    } else if screen.to_lowercase().contains("trust") {
-        "Yes"
-    } else {
-        return Start::Unknown(lines.iter().rev().take(8).rev().copied().collect::<Vec<_>>().join(" / "));
     };
-    // From the selected option (❯) down to the wanted one.
-    let sel = lines.iter().position(|l| l.starts_with('❯'));
-    let target = lines.iter().position(|l| l.trim_start_matches(['❯', ' ']).trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim_start().starts_with(want));
-    match (sel, target) {
-        (Some(a), Some(b)) if b >= a => {
-            let mut keys = vec!["Down"; b - a];
-            keys.push("Enter");
-            Start::Keys(keys)
+    let unknown = || Start::Unknown(lines[..=end].iter().rev().take(8).rev().copied().collect::<Vec<_>>().join(" / "));
+    let option = |l: &str| l.trim_start_matches(['❯', ' ']).trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim_start().to_string();
+    let numbered = |l: &str| l.trim_start_matches(['❯', ' ']).split_once('.').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    // The header nearest the end (a past prompt, "❯ …", is not one).
+    let head = lines[..end].iter().enumerate().rev().filter(|(_, l)| !l.starts_with('❯') && !numbered(l)).find_map(|(i, l)| {
+        if l.contains("belongs to another account") {
+            Some((i, "Copy to"))
+        } else if l.to_lowercase().contains("trust") {
+            Some((i, "Yes"))
+        } else {
+            None
         }
-        (Some(a), Some(b)) => {
-            let mut keys = vec!["Up"; a - b];
-            keys.push("Enter");
-            Start::Keys(keys)
-        }
-        _ => Start::Unknown(lines.iter().rev().take(8).rev().copied().collect::<Vec<_>>().join(" / ")),
-    }
+    });
+    let Some((head, want)) = head else { return unknown() };
+    // From the selected option (❯) to the wanted one, both in the question:
+    // never more keys than it has options.
+    let block = &lines[head + 1..end];
+    let sel = block.iter().position(|l| l.starts_with('❯'));
+    let target = block.iter().position(|l| option(l).starts_with(want));
+    let (Some(a), Some(b)) = (sel, target) else { return unknown() };
+    let mut keys = if b >= a { vec!["Down"; b - a] } else { vec!["Up"; a - b] };
+    keys.push("Enter");
+    Start::Keys(keys)
 }
 
 /// Waits for Claude's input box after a start, answering what it asks on
@@ -288,20 +296,75 @@ pub fn stop(app: &Shared, id: &str) {
     });
 }
 
-/// Types a prompt into Claude's input box and submits it.
+/// Workspaces whose Claude is starting (settle): messages wait for it.
+static SETTLING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// A workspace marked as starting, until this is dropped.
+pub struct Settling(String);
+
+impl Settling {
+    /// Marks it, unless it is starting already.
+    pub fn claim(id: &str) -> Option<Settling> {
+        SETTLING.lock().unwrap().insert(id.to_string()).then(|| Settling(id.to_string()))
+    }
+}
+
+impl Drop for Settling {
+    fn drop(&mut self) {
+        SETTLING.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Waits (up to a minute) while its Claude starts; false: still starting.
+fn wait_settled(id: &str) -> bool {
+    for _ in 0..600 {
+        if !SETTLING.lock().unwrap().contains(id) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// After a start: waits for Claude's input box, answering what it asks on
+/// the way (settle). Err: it quit, or asks what awak cannot answer; its
+/// terminal is closed then.
+pub fn settle_started(id: &str) -> Result<(), String> {
+    let r = settle(id);
+    if r.is_err() {
+        kill(id);
+    }
+    r
+}
+
+/// Types a prompt into Claude's input box and submits it. While its Claude
+/// starts, the prompt waits; if it could not start and the workspace went
+/// back to chat mode, the prompt goes there.
 pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
-    if !alive(&w.id) {
+    let starting = loop {
+        if !wait_settled(&w.id) {
+            anyhow::bail!("{}'s Claude is still starting: the message was not delivered", w.name);
+        }
+        if let Some(x) = app.get(&w.id).filter(|x| x.kind == crate::app::Kind::Chat) {
+            return crate::chat::send(app, &x, text, None);
+        }
+        if alive(&w.id) {
+            break None;
+        }
+        if let Some(g) = Settling::claim(&w.id) {
+            break Some(g);
+        }
+    };
+    if let Some(guard) = starting {
         start(app, w)?;
         // Claude may ask something before its input box (a folder to trust,
         // a conversation from another account): answered here, or nothing
         // is typed into a question that is not one.
-        if let Err(why) = settle(&w.id) {
-            if alive(&w.id) {
-                let _ = tmux().args(["kill-session", "-t", &session(&w.id)]).status();
-            }
+        if let Err(why) = settle_started(&w.id) {
             // It goes on in chat mode, with the message.
             app.record(&w.id, json!({"type": "awak_note", "text": format!("Remote Control could not start: {why} Going on here in chat mode.")}));
             crate::ops::to_chat(app, &w.id)?;
+            drop(guard);
             let w = app.get(&w.id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
             return crate::chat::send(app, &w, text, None);
         }
@@ -520,7 +583,7 @@ pub fn capture(id: &str, lines: u32) -> String {
 
 /// Program and arguments that attach a terminal widget to the workspace.
 pub fn attach_command(id: &str) -> (String, Vec<String>) {
-    (tmux_bin(), vec!["-L".into(), SOCKET.into(), "attach-session".into(), "-t".into(), session(id)])
+    (tmux_bin(), vec!["-L".into(), socket(), "attach-session".into(), "-t".into(), session(id)])
 }
 
 #[cfg(test)]
@@ -629,6 +692,34 @@ mod tests {
         assert_eq!(on_start(trust_up), Start::Keys(vec!["Up", "Enter"]));
         assert!(matches!(on_start("Pick a theme\n❯ Dark\n  Light\nenter to confirm"), Start::Unknown(t) if t.contains("Pick a theme")));
         assert_eq!(on_start("╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts"), Start::Ready);
+    }
+
+    /// A resumed conversation shows its past prompts ("❯ …") above the
+    /// question: only the question's own options count, and never more keys
+    /// than it has.
+    #[test]
+    fn past_prompts_above_a_start_question_are_not_options() {
+        let past = "❯ what are you watching at?\n  Watching PR 12 and the deploy.\n❯ check slack\n  Nothing new.\n❯ go on\n  Done.\n";
+        let other = format!("{past}\nThis session belongs to another account\nStarted as    another account\nLogged in as  dana@example.com\n❯ Exit Claude Code\n  Change login\n  Copy to dana@example.com and continue\nenter to confirm · esc to exit\n");
+        assert_eq!(on_start(&other), Start::Keys(vec!["Down", "Down", "Enter"]));
+        let on_copy = format!("{past}\nThis session belongs to another account\n  Exit Claude Code\n  Change login\n❯ Copy to dana@example.com and continue\nenter to confirm · esc to exit");
+        assert_eq!(on_start(&on_copy), Start::Keys(vec!["Enter"]));
+        // A past prompt that names the question is not its header.
+        let trust = format!("{past}❯ why does it say this session belongs to another account?\n  It was started elsewhere.\nDo you trust the files in this folder?\n/home/dev/shop\n  1. No, exit\n❯ 2. Yes, proceed\nEnter to confirm · Esc to exit");
+        assert_eq!(on_start(&trust), Start::Keys(vec!["Enter"]));
+        let trust_up = format!("{past}Do you trust the files in this folder?\n  1. Yes, I trust this folder\n❯ 2. No, exit\nEnter to confirm · Esc to exit");
+        assert_eq!(on_start(&trust_up), Start::Keys(vec!["Up", "Enter"]));
+        // A question with no option awak wants: not answered.
+        let no_copy = format!("{past}This session belongs to another account\n❯ Exit Claude Code\n  Change login\nenter to confirm · esc to exit");
+        assert!(matches!(on_start(&no_copy), Start::Unknown(t) if t.contains("Change login") && !t.contains("watching")));
+        // Answered and gone up into the scrollback, the input box below: ready.
+        let answered = format!("{other}\n❯ Copy to dana@example.com and continue\n\n╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts\n  remote control active");
+        assert_eq!(on_start(&answered), Start::Ready);
+        for screen in [other, on_copy, trust, trust_up] {
+            if let Start::Keys(k) = on_start(&screen) {
+                assert!(k.len() <= 3, "at most one key per option, then Enter: {k:?}");
+            }
+        }
     }
 
     #[test]

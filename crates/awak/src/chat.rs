@@ -414,6 +414,37 @@ pub fn undelivered(app: &Shared, id: &str) -> Vec<(String, String, Option<String
     out
 }
 
+/// Unread messages (undelivered) that are in Claude's conversation all the
+/// same, written there after they were sent: Claude read them, but stopped
+/// before awak heard so (a move to the phone). Marked as taken, so they are
+/// not sent again (an old prompt answered anew). Their number.
+pub fn taken_in_conversation(app: &Shared, id: &str) -> usize {
+    let unread = undelivered(app, id);
+    let Some(w) = app.get(id).filter(|_| !unread.is_empty()) else { return 0 };
+    let mut prompts = crate::follow::prompts(app, &w);
+    if prompts.is_empty() {
+        return 0;
+    }
+    let sent: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> = std::fs::read_to_string(app.log_path(id))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["type"] == "awak_user")
+        .filter_map(|v| Some((v["uuid"].as_str()?.to_string(), chrono::DateTime::parse_from_rfc3339(v["ts"].as_str()?).ok()?.with_timezone(&chrono::Utc))))
+        .collect();
+    let mut n = 0;
+    for (u, text, _) in unread {
+        // Each prompt in the file stands for one message, sent before it.
+        let after = sent.get(&u).map(|t| *t - chrono::TimeDelta::seconds(5));
+        if let Some(i) = prompts.iter().position(|(t, p)| after.is_none_or(|a| *t >= a) && crate::ops::same_prompt(p, &text)) {
+            prompts.remove(i);
+            app.record(id, json!({"type": "awak_taken", "uuid": u}));
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Sends the messages Claude never read again (each is taken back, then
 /// sent anew), starting Claude. Their number.
 pub fn redeliver(app: &Shared, id: &str) -> usize {
@@ -421,6 +452,7 @@ pub fn redeliver(app: &Shared, id: &str) -> usize {
     if w.kind != Kind::Chat {
         return 0;
     }
+    taken_in_conversation(app, id);
     // A Claude started again already: what the last one never got goes to
     // this one (what waits in its queue goes when its turn ends).
     if running(app, id) {
