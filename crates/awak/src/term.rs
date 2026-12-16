@@ -539,8 +539,8 @@ mod legacy {
     /// apps started from Finder).
     fn find() -> Option<String> {
         PATH.get()
-            .map(String::as_str)
-            .unwrap_or("")
+            .cloned()
+            .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
             .split(':')
             .chain(["/opt/homebrew/bin", "/usr/local/bin"])
             .map(|d| std::path::Path::new(d).join("tmux"))
