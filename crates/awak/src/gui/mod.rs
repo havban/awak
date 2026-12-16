@@ -5702,6 +5702,15 @@ mod tests {
         gui.show_old_reviews = true;
         shot(&gui, &out, "reviews");
         gui.review_box = None;
+        // Long names, titles and reasons wrap: nothing cut off or drawn
+        // under the buttons.
+        let mut long = rv(1287, "waiting_fix", "Prod gateway authorization change (39 access page VIEW-role rules per service, stockholm-v2 and marunda)", "dana", json!([2, 2]));
+        long.repo = "acme/prod-deployment-gateway-internal-api".into();
+        long.hold = Some("Prod gateway authorization change; needs your OK before approving once the open comments are resolved".into());
+        gui.reviews.insert(0, long);
+        gui.show_old_reviews = false;
+        shot(&gui, &out, "reviews-long");
+        gui.reviews.remove(0);
         // Renaming from the title.
         let _ = gui.update(Msg::EditTitle(true));
         shot(&gui, &out, "title-edit");
