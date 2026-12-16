@@ -187,8 +187,8 @@ fn targets() -> anyhow::Result<Vec<PathBuf>> {
 }
 
 /// Where a release's files are: awak's site, else its GitHub release (the
-/// site keeps only the newest version, so a version seen a while ago may
-/// be gone from it).
+/// site keeps only the newest stable version and beta, so a version seen
+/// a while ago may be gone from it).
 fn sources(latest: &Latest) -> [String; 2] {
     [latest.url.trim_end_matches('/').to_string(), format!("https://github.com/havban/awak/releases/download/v{}", latest.version)]
 }
