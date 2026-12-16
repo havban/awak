@@ -1,10 +1,21 @@
 #!/bin/sh
 # Installs the latest awak: curl -fsSL https://awak.sh/install.sh | sh
+# The newest beta instead (early versions, may have bugs):
+#   curl -fsSL https://awak.sh/install.sh | sh -s -- --beta
+# (only this install; the app's release channel stays as it is, Stable
+# unless set in Settings or with `awak update --channel beta`).
 # Downloads the binary for this machine, checks its SHA-256, then runs
 # `awak install` (binary in ~/.local/bin, plus the app on macOS / a menu
 # entry on Linux).
 set -eu
 SITE=https://awak.sh
+feed=latest.json
+for a in "$@"; do
+  case "$a" in
+    --beta) feed=beta.json ;;
+    *) echo "unknown option: $a (the only one is --beta)" >&2; exit 2 ;;
+  esac
+done
 
 case "$(uname -s)" in
   Darwin)
@@ -23,7 +34,9 @@ case "$(uname -s)" in
   *) echo "awak runs on macOS and Linux" >&2; exit 1 ;;
 esac
 
-latest=$(curl -fsSL "$SITE/latest.json?t=$(date +%s)")
+# beta.json: the newest beta, or the stable version when none is newer; a
+# site without it falls back to latest.json.
+latest=$(curl -fsSL "$SITE/$feed?t=$(date +%s)" 2>/dev/null || curl -fsSL "$SITE/latest.json?t=$(date +%s)")
 version=$(printf '%s' "$latest" | sed -n 's/.*"version"[^"]*"\([^"]*\)".*/\1/p')
 [ -n "$version" ] || { echo "could not read the latest version" >&2; exit 1; }
 name="awak-$version-$platform"

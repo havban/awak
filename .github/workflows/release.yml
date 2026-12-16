@@ -3,14 +3,17 @@
 #   a v* tag      → macOS (Apple Silicon), Linux x86_64 and Linux ARM64, each
 #                   with signed build provenance, then the GitHub release with
 #                   them, the Teams extension and SHA256SUMS; the notes are the
-#                   tag's message (git tag -a v0.2.56 -m "…").
+#                   tag's message (git tag -a v0.2.56 -m "…"). A tag with a
+#                   "-" (v0.4.0-beta.1) is a beta: a prerelease, not marked
+#                   Latest, so the repository's latest release stays stable.
 #   main, PRs     → the checks, on Linux: clippy (warnings fail), the
 #                   Rust tests, svelte-check, the browser tests, and the
 #                   security checks (security.yml).
 # A tag is released only when every check passes (the builds run beside them).
 #   by hand       → the tests and the builds, no release.
-# The site (awak.sh) is deployed by hand afterwards:
-# deploy/site/build.sh <tag>.
+# The site (awak.sh) is deployed by hand afterwards: deploy/site/build.sh
+# (it picks the newest stable release and the newest beta). See
+# docs/releasing.md.
 name: release
 on:
   push:
@@ -164,6 +167,11 @@ jobs:
         run: |
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
           test "$(git cat-file -t "$GITHUB_REF_NAME")" = tag
-          gh release create "$GITHUB_REF_NAME" dist/* --title "awak ${GITHUB_REF_NAME#v}" --notes-from-tag --latest
+          case "$GITHUB_REF_NAME" in
+            *-*) kind="--prerelease --latest=false" title="awak ${GITHUB_REF_NAME#v} (beta)" ;;
+            *) kind="--latest" title="awak ${GITHUB_REF_NAME#v}" ;;
+          esac
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$title" --notes-from-tag $kind
         env:
           GH_TOKEN: ${{ github.token }}

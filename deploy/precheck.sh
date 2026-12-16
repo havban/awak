@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The release's checks, run here before a tag, so a release does not fail
 # on GitHub for something a local run would have caught: the web app
-# (svelte-check, build), clippy, the Rust tests, the browser tests and
+# (svelte-check, build), the site build's choice of versions, clippy, the Rust tests, the browser tests and
 # Semgrep with the rules CI uses (read from security.yml). CodeQL runs on
 # GitHub only. Needs cargo, bun and semgrep (uv tool install semgrep).
 set -euo pipefail
@@ -9,6 +9,8 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
 step() { printf '\n== %s\n' "$1"; }
 
+step "site build: which versions latest.json and beta.json name"
+deploy/site/test-build.sh
 step "web app"
 (cd web && bun run check && bun run build)
 step "clippy"
