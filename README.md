@@ -273,6 +273,7 @@ awak usage                         # tokens used (at API prices) and what awak s
 awak map find hold                 # where a name is defined (the project map; also outline, uses, tree, brief, build, stats)
 awak backup                        # chats, memory and sessions in one .tar.gz
 awak update [--check]              # install the latest release
+awak update --beta                 # the newest beta, this once (--channel beta|stable: from now on)
 ```
 
 Inside a workspace, `awak send` marks the message as coming from that
@@ -324,6 +325,24 @@ Requirements:
 - tmux for terminal workspaces (macOS: `brew install tmux`). Chat
   workspaces work without it.
 
+### Beta versions
+
+New features can come out first as betas (versions like `0.4.0-beta.1`):
+early versions that may have bugs. Betas reach only people who opt in;
+everyone else, and the install script, gets stable versions only.
+
+- Opt in: Settings → General → Updates → Release channel: **Beta**, or
+  `awak update --channel beta`. The Update button then also offers betas
+  (it says "beta"), and moves you on to the stable release when it is out.
+- Try one beta without opting in: `awak update --beta`, or install it with
+  `curl -fsSL https://awak.sh/install.sh | sh -s -- --beta`.
+- Opt out: the channel back to **Stable** (`awak update --channel stable`).
+  Nothing is downgraded: you stay on your beta until a newer stable version
+  is out, then the Update button offers it.
+
+`awak --version` and the sidebar say "(beta)" on a beta. Each beta's notes
+are on its GitHub release (marked Pre-release).
+
 ## Download statistics
 
 `awak install` (which the install script runs) and `awak update` (also the
@@ -348,16 +367,18 @@ Linux needs the usual windowing libraries at run time (Wayland or X11,
 libxkbcommon). GitHub Actions (`.github/workflows/release.yml`) runs the
 tests and the security checks (`security.yml`) on every push; an annotated
 tag `v*` also builds the Apple Silicon macOS binary and the Linux binaries,
-with build provenance, and publishes them as a GitHub release. Then publish the website and the
-update feed (needs the `ployin` CLI, logged in):
+with build provenance, and publishes them as a GitHub release (a tag like
+`v0.4.0-beta.1` as a pre-release). Then publish the website and the update
+feed (needs `gh` and the `ployin` CLI, logged in):
 
 ```
-deploy/site/build.sh v0.2.4
+deploy/site/build.sh
 ```
 
 It lays out https://awak.sh (page, `install.sh`, `latest.json`,
-`v<version>/` binaries and `SHA256SUMS`) and deploys it as the Ployin
-project `awak`. Running apps see the new version within 6 hours, or at
+`beta.json`, `v<version>/` binaries and `SHA256SUMS`) for the newest stable
+release and, if newer, the newest beta, and deploys it as the Ployin
+project `awak`. How to cut a beta and promote it: [docs/releasing.md](docs/releasing.md). Running apps see the new version within 6 hours, or at
 their next start.
 
 `cargo test --profile deploy` renders the main screens headlessly into
