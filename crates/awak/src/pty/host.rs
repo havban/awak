@@ -26,6 +26,13 @@ pub const CLOSING: &str = "the terminal host is closing";
 const FIRST_GRACE: Duration = Duration::from_secs(10);
 const EMPTY_GRACE: Duration = Duration::from_secs(2);
 
+/// Ended sessions' exit statuses kept for `alive`: this many, this long.
+const EXITED_KEEP: usize = 256;
+const EXITED_FOR: Duration = Duration::from_secs(3600);
+
+/// How long a host handing its sessions over waits for the new one's "k".
+const HANDOVER_WAIT: Duration = Duration::from_secs(5);
+
 /// Scrollback a new viewer gets with the screen, and a new host.
 const VIEWER_HISTORY: usize = 1000;
 const HANDOVER_HISTORY: usize = 5000;
@@ -47,12 +54,23 @@ struct Session {
     _pty: Mutex<Option<Box<dyn portable_pty::MasterPty + Send>>>,
     /// Started by another host: no child to wait for, only its pid to watch.
     adopted: bool,
-    /// Bytes to type into it, in order (its writer thread).
-    input: Sender<Vec<u8>>,
+    /// Bytes to type into it, in order (its writer thread); taken at its
+    /// end, which ends that thread.
+    input: Mutex<Option<Sender<Vec<u8>>>>,
     inner: Mutex<Inner>,
-    /// Its reader stops (a handover, or the end).
+    /// It ended: its threads stop.
     stop: AtomicBool,
+    /// Its reader pauses (a handover in progress).
+    pause: AtomicBool,
     reader: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The host's count of sessions in memory (down when this one is freed).
+    live: Arc<AtomicU64>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Session {
@@ -66,8 +84,19 @@ impl Session {
             r
         };
         if !replies.is_empty() {
-            let _ = self.input.send(replies);
+            self.send(replies);
         }
+    }
+
+    /// Types bytes in (false: it ended).
+    fn send(&self, b: Vec<u8>) -> bool {
+        self.input.lock().unwrap().as_ref().is_some_and(|tx| tx.send(b).is_ok())
+    }
+
+    /// Its writer and its viewers let go: nothing keeps it in memory.
+    fn close(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.input.lock().unwrap().take();
     }
 
     fn resize(&self, cols: u16, rows: u16) {
@@ -88,8 +117,12 @@ pub struct Host {
     /// This host's id, so `restart` knows the new one from the old.
     uid: String,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
-    exited: Mutex<HashMap<String, Option<i32>>>,
+    exited: Mutex<HashMap<String, (Option<i32>, Instant)>>,
     closing: AtomicBool,
+    /// Handing its sessions over: no new ones meanwhile.
+    handing: AtomicBool,
+    /// Sessions in memory, ended or not (tests look for leaks with it).
+    live: Arc<AtomicU64>,
     handed_over: AtomicBool,
     /// The new host has the sessions (this one may end).
     handover_done: AtomicBool,
@@ -110,6 +143,8 @@ pub fn run(dir: &Path, takeover: bool) -> anyhow::Result<()> {
         sessions: Default::default(),
         exited: Default::default(),
         closing: AtomicBool::new(false),
+        handing: AtomicBool::new(false),
+        live: Default::default(),
         handed_over: AtomicBool::new(false),
         handover_done: AtomicBool::new(false),
         viewer_ids: AtomicU64::new(1),
@@ -117,10 +152,9 @@ pub fn run(dir: &Path, takeover: bool) -> anyhow::Result<()> {
         started: Instant::now(),
     });
     if takeover {
+        // Failed: the old host keeps its sessions and goes on; this one ends.
+        host.take_over().map_err(|e| anyhow!("takeover: {e:#}"))?;
         // The old host lets go of the lock as it ends, right after.
-        if let Err(e) = host.take_over() {
-            tracing::warn!("pty host: takeover: {e:#}");
-        }
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
             bail!("could not lock {}", dir.join("pty.lock").display());
         }
@@ -207,12 +241,19 @@ impl Host {
                 return;
             }
             all.remove(&s.id);
-            self.exited.lock().unwrap().insert(s.id.clone(), status);
+            let mut ex = self.exited.lock().unwrap();
+            ex.retain(|_, (_, t)| t.elapsed() < EXITED_FOR);
+            if ex.len() >= EXITED_KEEP
+                && let Some(old) = ex.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone())
+            {
+                ex.remove(&old);
+            }
+            ex.insert(s.id.clone(), (status, Instant::now()));
             if all.is_empty() {
                 *self.empty_since.lock().unwrap() = Some(Instant::now());
             }
         }
-        s.stop.store(true, Ordering::SeqCst);
+        s.close();
         let viewers = std::mem::take(&mut s.inner.lock().unwrap().viewers);
         for (_, tx) in viewers {
             let _ = tx.try_send((EXIT, status.unwrap_or(0).to_string().into_bytes()));
@@ -246,7 +287,7 @@ impl Host {
     fn request(self: &Arc<Self>, op: &str, req: &Value) -> anyhow::Result<Value> {
         let id = req["id"].as_str().unwrap_or("");
         Ok(match op {
-            "hello" => json!({"host": self.uid, "pid": std::process::id(), "version": crate::update::CURRENT, "proto": super::PROTO}),
+            "hello" => json!({"host": self.uid, "pid": std::process::id(), "version": crate::update::CURRENT, "proto": super::PROTO, "live": self.live.load(Ordering::SeqCst)}),
             "spawn" => self.spawn(req)?,
             "write" => {
                 let s = self.get(id)?;
@@ -270,7 +311,9 @@ impl Host {
                 for k in req["keys"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                     b.extend(super::key_bytes(k, mode.contains(alacritty_terminal::term::TermMode::APP_CURSOR)).ok_or_else(|| anyhow!("no such key: {k}"))?);
                 }
-                s.input.send(b).map_err(|_| anyhow!("the session is gone"))?;
+                if !s.send(b) {
+                    bail!("the session is gone");
+                }
                 json!({"ok": true})
             }
             "resize" => {
@@ -286,7 +329,7 @@ impl Host {
             }
             "alive" => match self.sessions.lock().unwrap().get(id) {
                 Some(s) => json!({"alive": true, "pid": s.pid}),
-                None => json!({"alive": false, "status": self.exited.lock().unwrap().get(id).copied().flatten()}),
+                None => json!({"alive": false, "status": self.exited.lock().unwrap().get(id).and_then(|e| e.0)}),
             },
             "list" => {
                 let all = self.sessions.lock().unwrap();
@@ -314,7 +357,7 @@ impl Host {
         use portable_pty::{CommandBuilder, PtySize, native_pty_system};
         let id = req["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("no id"))?.to_string();
         let mut all = self.sessions.lock().unwrap();
-        if self.closing.load(Ordering::SeqCst) {
+        if self.closing.load(Ordering::SeqCst) || self.handing.load(Ordering::SeqCst) {
             bail!(CLOSING);
         }
         if all.contains_key(&id) {
@@ -361,31 +404,43 @@ impl Host {
     #[allow(clippy::too_many_arguments)]
     fn add(self: &Arc<Self>, id: String, pid: u32, fd: OwnedFd, pty: Option<Box<dyn portable_pty::MasterPty + Send>>, screen: Screen, size: (u16, u16), adopted: bool) -> Arc<Session> {
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        self.live.fetch_add(1, Ordering::SeqCst);
         let s = Arc::new(Session {
             id,
             pid,
             fd,
             _pty: Mutex::new(pty),
             adopted,
-            input: tx,
+            input: Mutex::new(Some(tx)),
             inner: Mutex::new(Inner { screen, viewers: vec![], size }),
             stop: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
             reader: Mutex::new(None),
+            live: self.live.clone(),
         });
-        let wfd = s.fd.as_raw_fd();
-        let w = s.clone();
+        // The writer holds the session weakly: it ends with its channel
+        // (taken at the session's end), or once the session is gone.
+        let w = Arc::downgrade(&s);
         std::thread::spawn(move || {
             while let Ok(b) = rx.recv() {
-                if w.stop.load(Ordering::SeqCst) || write_all(wfd, &b).is_err() {
+                let Some(s) = w.upgrade() else { return };
+                if s.stop.load(Ordering::SeqCst) || write_all(s.fd.as_raw_fd(), &b).is_err() {
                     return;
                 }
             }
         });
+        self.read(&s);
+        s
+    }
+
+    /// Starts (or resumes) a session's reader: what its program writes,
+    /// until it ends or pauses.
+    fn read(self: &Arc<Self>, s: &Arc<Session>) {
         let (r, h) = (s.clone(), self.clone());
         let reader = std::thread::spawn(move || {
             let mut buf = vec![0u8; 16384];
             let fd = r.fd.as_raw_fd();
-            while !r.stop.load(Ordering::SeqCst) {
+            while !r.stop.load(Ordering::SeqCst) && !r.pause.load(Ordering::SeqCst) {
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 let n = unsafe { libc::poll(&mut p, 1, 100) };
                 if n == 0 || (n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted) {
@@ -409,7 +464,6 @@ impl Host {
             }
         });
         *s.reader.lock().unwrap() = Some(reader);
-        s
     }
 
     /// `attach`: the session sized to the viewer, which gets the answer
@@ -441,26 +495,51 @@ impl Host {
     }
 
     /// Hands every session to the host asking (a new one): their screens
-    /// and PTYs. This host ends; their programs go on.
-    fn hand_over(&self, s: &UnixStream) {
-        self.hand_over_to(s);
-        self.handover_done.store(true, Ordering::SeqCst);
-    }
-
-    fn hand_over_to(&self, s: &UnixStream) {
+    /// and PTYs. Once it says it has them all, this host ends and their
+    /// programs go on there; if anything fails first, this host keeps them.
+    fn hand_over(self: &Arc<Self>, s: &UnixStream) {
         let all: Vec<Arc<Session>> = {
-            let mut m = self.sessions.lock().unwrap();
-            self.closing.store(true, Ordering::SeqCst);
-            m.drain().map(|(_, v)| v).collect()
+            let m = self.sessions.lock().unwrap();
+            if self.handing.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            m.values().cloned().collect()
         };
+        // Readers paused, so nothing the programs write is lost meanwhile.
         for x in &all {
-            x.stop.store(true, Ordering::SeqCst);
+            x.pause.store(true, Ordering::SeqCst);
         }
         for x in &all {
             if let Some(r) = x.reader.lock().unwrap().take() {
                 let _ = r.join();
             }
         }
+        if self.offer(s, &all) {
+            self.handed_over.store(true, Ordering::SeqCst);
+            let gone: Vec<Arc<Session>> = self.sessions.lock().unwrap().drain().map(|(_, v)| v).collect();
+            for x in gone {
+                // Its viewers attach again, to the new host.
+                x.inner.lock().unwrap().viewers.clear();
+                x.close();
+            }
+            self.closing.store(true, Ordering::SeqCst);
+            self.handover_done.store(true, Ordering::SeqCst);
+            return;
+        }
+        tracing::warn!("pty host: the new host did not take the sessions over; keeping them");
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        for x in &all {
+            x.pause.store(false, Ordering::SeqCst);
+            if !x.stop.load(Ordering::SeqCst) {
+                self.read(x);
+            }
+        }
+        self.handing.store(false, Ordering::SeqCst);
+    }
+
+    /// Sends the sessions' screens and PTYs; true once the new host says it
+    /// has them all ("k").
+    fn offer(&self, s: &UnixStream, all: &[Arc<Session>]) -> bool {
         let list: Vec<Value> = all
             .iter()
             .map(|x| {
@@ -469,31 +548,21 @@ impl Host {
                 json!({"id": x.id, "pid": x.pid, "cols": i.size.0, "rows": i.size.1, "screen": String::from_utf8_lossy(&i.screen.redraw(HANDOVER_HISTORY))})
             })
             .collect();
-        let mut w = match s.try_clone() {
-            Ok(w) => w,
-            Err(_) => return,
-        };
-        self.handed_over.store(true, Ordering::SeqCst);
+        let Ok(mut w) = s.try_clone() else { return false };
         if super::write_frame(&mut w, JSON, json!({"sessions": list}).to_string().as_bytes()).is_err() {
-            return;
+            return false;
         }
-        for x in &all {
-            if super::send_fd(s, x.fd.as_raw_fd()).is_err() {
-                return;
-            }
+        if all.iter().any(|x| super::send_fd(s, x.fd.as_raw_fd()).is_err()) {
+            return false;
         }
-        // Its viewers attach again, to the new host.
-        for x in &all {
-            x.inner.lock().unwrap().viewers.clear();
-        }
-        // Wait for the new host to have them all before this one lets go.
         let mut b = [0u8; 1];
-        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = s.set_read_timeout(Some(HANDOVER_WAIT));
         let mut r = s;
-        let _ = std::io::Read::read(&mut r, &mut b);
+        matches!(std::io::Read::read(&mut r, &mut b), Ok(1)) && b[0] == b'k'
     }
 
-    /// Asks the running host for its sessions and adopts them.
+    /// Asks the running host for its sessions and adopts them. Everything
+    /// arrives before it says "k"; after that, nothing here can fail.
     fn take_over(self: &Arc<Self>) -> anyhow::Result<()> {
         let mut c = super::Client::connect(&self.dir)?;
         let s = c.s.try_clone()?;
@@ -503,8 +572,14 @@ impl Host {
             bail!("unexpected answer to a handover");
         }
         let v: Value = serde_json::from_slice(&p)?;
-        for x in v["sessions"].as_array().into_iter().flatten() {
-            let fd = super::recv_fd(&s)?;
+        let list: Vec<Value> = v["sessions"].as_array().cloned().unwrap_or_default();
+        let mut fds = vec![];
+        for _ in &list {
+            fds.push(super::recv_fd(&s)?);
+        }
+        // Done: the old host lets them go. If it gave up waiting, this fails.
+        std::io::Write::write_all(&mut c.s, b"k")?;
+        for (x, fd) in list.iter().zip(fds) {
             let (cols, rows) = (x["cols"].as_u64().unwrap_or(100) as u16, x["rows"].as_u64().unwrap_or(40) as u16);
             let mut screen = Screen::new(cols, rows);
             screen.feed(x["screen"].as_str().unwrap_or("").as_bytes());
@@ -512,8 +587,6 @@ impl Host {
             let sess = self.add(id.clone(), x["pid"].as_u64().unwrap_or(0) as u32, fd, None, screen, (cols, rows), true);
             self.sessions.lock().unwrap().insert(id, sess);
         }
-        // Done: the old host may end.
-        let _ = std::io::Write::write_all(&mut c.s, b"k");
         Ok(())
     }
 }
@@ -523,7 +596,7 @@ fn view(s: &Session, mut c: UnixStream, vid: u64) {
     while let Ok((k, b)) = super::read_frame(&mut c) {
         match k {
             DATA if !super::is_reply(&b) => {
-                let _ = s.input.send(b);
+                s.send(b);
             }
             SIZE if b.len() == 4 => s.resize(u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]])),
             _ => {}
@@ -707,6 +780,67 @@ mod tests {
         until("after", || screen(&d, "r1").contains("got:after"));
         until("the old viewer let go", || !seen(&ov).is_empty());
         call(&d, json!({"op": "kill", "id": "r1"})).unwrap();
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn live(d: &std::path::Path) -> u64 {
+        call(d, json!({"op": "hello"})).unwrap()["live"].as_u64().unwrap()
+    }
+
+    /// Sessions that end (killed, with a viewer or not, or by themselves)
+    /// are freed: their threads, PTY and screen. One stays running.
+    #[test]
+    fn ended_sessions_are_freed() {
+        let d = dir("leak");
+        spawn(&d, "keep");
+        assert_eq!(live(&d), 1);
+        for i in 0..6 {
+            let id = format!("gone{i}");
+            spawn(&d, &id);
+            let v = (i % 2 == 0).then(|| viewer(&d, &id, 80, 24));
+            call(&d, json!({"op": "write", "id": id, "text": "x\r"})).unwrap();
+            call(&d, json!({"op": "kill", "id": id})).unwrap();
+            if let Some((_s, o)) = v {
+                until("the viewer told", || seen(&o).ends_with("<exit>"));
+            }
+        }
+        call(&d, json!({"op": "spawn", "id": "quits", "cmd": ["/bin/sh", "-c", "echo bye"]})).unwrap();
+        until("quits ended", || call_running(&d, json!({"op": "alive", "id": "quits"})).unwrap()["alive"] == false);
+        until("all but one freed", || live(&d) == 1);
+        call(&d, json!({"op": "write", "id": "keep", "text": "still\r"})).unwrap();
+        until("the one left runs", || screen(&d, "keep").contains("got:still"));
+        call(&d, json!({"op": "kill", "id": "keep"})).unwrap();
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A new host that fails partway through a takeover (gone after the
+    /// list, or after its PTYs without saying "k"): the old host keeps its
+    /// sessions running and goes on.
+    #[test]
+    fn a_failed_takeover_keeps_the_sessions() {
+        let d = dir("failover");
+        spawn(&d, "f1");
+        for (n, take_fds) in [(1, false), (2, true)] {
+            let mut c = Client::connect(&d).unwrap();
+            write_frame(&mut c.s, super::super::JSON, json!({"op": "handover"}).to_string().as_bytes()).unwrap();
+            let (_, p) = read_frame(&mut c.s).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&p).unwrap();
+            assert_eq!(v["sessions"][0]["id"], "f1");
+            if take_fds {
+                let fd = super::super::recv_fd(&c.s).unwrap();
+                drop(fd);
+            }
+            drop(c);
+            call(&d, json!({"op": "write", "id": "f1", "text": format!("after{n}\r")})).unwrap();
+            until("still running in the old host", || screen(&d, "f1").contains(&format!("got:after{n}")));
+        }
+        spawn(&d, "f2");
+        assert_eq!(call(&d, json!({"op": "list"})).unwrap()["sessions"].as_array().unwrap().len(), 2, "and it takes new ones");
+        for id in ["f1", "f2"] {
+            call(&d, json!({"op": "kill", "id": id})).unwrap();
+        }
         until("host ended", || Client::connect(&d).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }

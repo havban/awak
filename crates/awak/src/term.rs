@@ -510,7 +510,7 @@ pub fn attach_command(id: &str) -> (String, Vec<String>) {
         return legacy::attach_command(id);
     }
     let bin = BIN.get().cloned().unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| "awak".into()));
-    (bin.display().to_string(), vec!["pty".into(), "attach".into(), id.into(), "--dir".into(), dir().display().to_string()])
+    (bin.display().to_string(), vec!["pty".into(), "attach".into(), id.into(), "--quiet".into(), "--dir".into(), dir().display().to_string()])
 }
 
 /// Sessions awak 0.3 started in tmux, used through tmux until they end.

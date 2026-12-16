@@ -380,9 +380,14 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum PtyCmd {
-    /// Show a session in this terminal and type into it (close the
-    /// terminal to leave it running).
-    Attach { id: String },
+    /// Show a session in this terminal and type into it (ctrl-b d, or
+    /// closing the terminal, leaves it running).
+    Attach {
+        id: String,
+        /// No "ctrl-b d detaches" line (awak's own terminal widget).
+        #[arg(long)]
+        quiet: bool,
+    },
     /// The sessions.
     List,
     /// A session's screen as text, with this many lines of scrollback.
@@ -812,7 +817,7 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Pty { cmd, dir }) => {
             let dir = dir.unwrap_or_else(data_dir);
             match cmd {
-                PtyCmd::Attach { id } => std::process::exit(pty::attach_cli(&dir, &id)?),
+                PtyCmd::Attach { id, quiet } => std::process::exit(pty::attach_cli(&dir, &id, !quiet)?),
                 PtyCmd::List => {
                     let v = pty::call_running(&dir, json!({"op": "list"})).unwrap_or_else(|| json!({"sessions": []}));
                     for s in v["sessions"].as_array().into_iter().flatten() {
