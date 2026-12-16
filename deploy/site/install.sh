@@ -40,12 +40,15 @@ latest=$(curl -fsSL "$SITE/$feed?t=$(date +%s)" 2>/dev/null || curl -fsSL "$SITE
 version=$(printf '%s' "$latest" | sed -n 's/.*"version"[^"]*"\([^"]*\)".*/\1/p')
 [ -n "$version" ] || { echo "could not read the latest version" >&2; exit 1; }
 name="awak-$version-$platform"
+# Where its files are: the site for a stable version, GitHub for a beta.
+url=$(printf '%s' "$latest" | sed -n 's/.*"url"[^"]*"\([^"]*\)".*/\1/p')
+[ -n "$url" ] || url="$SITE/v$version"
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 echo "Downloading awak $version ($platform)…"
-curl -fsSL "$SITE/v$version/$name" -o "$dir/awak"
-curl -fsSL "$SITE/v$version/SHA256SUMS" -o "$dir/SHA256SUMS"
+curl -fsSL "$url/$name" -o "$dir/awak"
+curl -fsSL "$url/SHA256SUMS" -o "$dir/SHA256SUMS"
 want=$(awk -v n="$name" '$2 == n { print $1 }' "$dir/SHA256SUMS")
 if command -v sha256sum >/dev/null 2>&1; then
   got=$(sha256sum "$dir/awak" | awk '{ print $1 }')
