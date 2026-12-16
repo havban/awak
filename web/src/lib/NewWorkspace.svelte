@@ -76,7 +76,7 @@
   <fieldset>
     <legend>Interface</legend>
     <label class="radio"><input type="radio" bind:group={kind} value="chat" /> <b>Chat</b> — rendered messages, permission buttons, works well on a phone</label>
-    {#if s.terminal}<label class="radio"><input type="radio" bind:group={kind} value="terminal" /> <b>Terminal</b> — Claude Code's own interface in tmux, keeps running when you close the page</label>{/if}
+    {#if s.terminal}<label class="radio"><input type="radio" bind:group={kind} value="terminal" /> <b>Terminal</b> — Claude Code's own interface, keeps running when you close the page</label>{/if}
   </fieldset>
 
   <label>Permissions

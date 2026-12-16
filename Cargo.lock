@@ -386,6 +386,7 @@ name = "awak"
 version = "0.3.19"
 dependencies = [
  "aes-gcm",
+ "alacritty_terminal",
  "anyhow",
  "axum",
  "base64 0.22.1",

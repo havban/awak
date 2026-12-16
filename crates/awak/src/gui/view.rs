@@ -2522,7 +2522,6 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     fn term_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let body: Element<Msg> = match self.terms.get(&w.id) {
             Some(t) => iced_term::TerminalView::show(&t.term).map(Msg::Term),
-            None if !crate::term::available() => container(muted("Terminal workspaces need tmux. On macOS: brew install tmux").size(14)).center(Length::Fill).into(),
             None => container(column![muted("Claude is not running here.").size(14), small("Start Claude", "primary", Msg::StartTerminal)].spacing(10).align_x(Alignment::Center))
                 .center(Length::Fill)
                 .into(),
@@ -2552,7 +2551,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let label = |s: &'static str| muted(s).size(13);
         let kinds = column![
             radio("Chat: rendered messages, permission buttons, tool output", Kind::Chat, Some(f.kind), Msg::NewKind).size(16).text_size(14),
-            radio("Terminal: Claude Code's own interface (runs in tmux, keeps running when awak quits)", Kind::Terminal, Some(f.kind), Msg::NewKind).size(16).text_size(14),
+            radio("Terminal: Claude Code's own interface (keeps running when awak quits)", Kind::Terminal, Some(f.kind), Msg::NewKind).size(16).text_size(14),
         ]
         .spacing(8);
         let mut col = column![
@@ -3451,7 +3450,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .align_y(Alignment::Center)
                 .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             check(s.inbox_remote_control, "Inbox on your phone (Remote Control)", SettingsField::InboxRemoteControl),
-            note("Talk to the inbox chat from the Claude app on your phone: ask what came in, or have it add or steer jobs. Needs tmux."),
+            note("Talk to the inbox chat from the Claude app on your phone: ask what came in, or have it add or steer jobs."),
             check(s.slack_with_teams, "Check Slack together with Teams", SettingsField::SlackWithTeams),
             note("Each time Teams is checked, Slack is too, through its connector (a short Claude turn each time)."),
             if s.slack_with_teams {

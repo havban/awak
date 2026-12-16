@@ -160,7 +160,7 @@
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>The Concierge</h3><p>The inbox greets you with what waits for you and answers at once, written by awak itself, without AI tokens. Talk to it from the Claude app on your phone.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Slack and Teams</h3><p>Mentions are answered, or wait on Replies for your OK. Requests for work become jobs. Every post says Claude wrote it, and Posted lists them all.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--accent)"></span>Permission prompts as buttons</h3><p>Allow, Always allow or Deny right in the chat. Questions show their options; plans show up for approval.</p></div>
-        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chats render replies, diffs and tool output. Remote Control chats run Claude Code's own interface in tmux and keep running when you quit awak.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chats render replies, diffs and tool output. Remote Control chats run Claude Code's own interface in awak's built-in terminal and keep running when you quit awak.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Usage and savings</h3><p>Every chat and job shows its tokens and their API price. The Usage page counts the checks awak did without AI and compares the total with bare Claude CLI sessions.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Plugins</h3><p>Add pages, a sidebar section, settings and tools for agents with a small program, like the Jenkins plugin. The plugin library is MIT.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a chat on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
@@ -268,7 +268,7 @@ error handling: …</span>
 <pre><span class="p">$</span> awak                                   <span class="c"># open the app</span>
 <span class="p">$</span> awak ask "why does the build fail?"    <span class="c"># one-time prompt in this folder, prints the reply</span>
 <span class="p">$</span> awak new --name api --cwd ~/shop "add a discount field to the cart"
-<span class="p">$</span> awak new --terminal --cwd ~/shop       <span class="c"># Claude Code's own interface, in tmux</span>
+<span class="p">$</span> awak new --terminal --cwd ~/shop       <span class="c"># Claude Code's own interface</span>
 <span class="p">$</span> awak send api "also update the changelog"
 <span class="p">$</span> awak send reviewer --wait "review the diff"   <span class="c"># prints the reply</span>
 <span class="p">$</span> awak read api -n 3                     <span class="c"># last 3 replies</span>
@@ -307,7 +307,6 @@ xattr -d com.apple.quarantine awak-__VERSION__-macos
       <h3 style="margin:36px 0 6px">Requirements</h3>
       <ul class="req">
         <li><b>Claude Code</b> installed and logged in with your Claude account. awak finds it on your shell's PATH.</li>
-        <li><b>tmux</b> for Remote Control chats (macOS: <code>brew install tmux</code>). Other chats work without it.</li>
         <li>A Mac with Apple Silicon (macOS 11 or later), or Linux (x86_64 or ARM64) with Wayland or X11. Intel Macs can build awak from source with Rust: <code>cargo build --release</code>.</li>
       </ul>
     </div>
