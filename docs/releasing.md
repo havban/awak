@@ -5,6 +5,22 @@ annotated tag; the site, https://awak.sh, is deployed by hand afterwards
 with `deploy/site/build.sh`. Before tagging, run `deploy/precheck.sh` (it
 must pass).
 
+## Branches
+
+- `main` is the stable line: stable versions (`v0.3.20`) are tagged on it.
+- `beta` is the next version: betas (`v0.4.0-beta.1`) are tagged on it.
+
+A fix for both goes on `main` (and a stable patch release if it is urgent),
+then `main` is merged into `beta`:
+
+```
+git switch main && git commit …          # the fix
+git switch beta && git merge main        # beta gets it too
+```
+
+A fix only the beta needs goes on `beta` alone. Never merge `beta` into
+`main` except to promote it (below).
+
 ## A stable release
 
 1. Bump `version` in `crates/awak/Cargo.toml` (e.g. `0.3.19`), commit.
@@ -53,9 +69,10 @@ people on the beta channel (Settings → General → Updates, or
    ```
 
    It finds the newest stable release and the newest pre-release, builds
-   `v<stable>/` and `v<beta>/`, and writes `latest.json` (the stable one:
-   existing users, older apps and `install.sh` read only that) and
-   `beta.json` (the beta). The page keeps offering the stable version, with
+   `v<stable>/` (the beta's files stay on its GitHub release: two versions'
+   files are too large for one site upload), and writes `latest.json` (the
+   stable one: existing users, older apps and `install.sh` read only that)
+   and `beta.json` (the beta, pointing at its GitHub release). The page keeps offering the stable version, with
    a small "Beta: …" link.
 
 The next beta is the same with `0.4.0-beta.2`. A stable fix meanwhile
@@ -63,8 +80,9 @@ The next beta is the same with `0.4.0-beta.2`. A stable fix meanwhile
 
 ## Promoting a beta
 
-Release the same code as a stable version: set `version = "0.4.0"`, tag
-`v0.4.0`, push it, then run `deploy/site/build.sh`. Now both `latest.json`
+Merge `beta` into `main` (`git switch main && git merge beta`), set
+`version = "0.4.0"`, tag `v0.4.0` on `main`, push both, then run
+`deploy/site/build.sh`. `beta` then starts the next version from `main`. Now both `latest.json`
 and `beta.json` name 0.4.0 (a pre-release is only offered while it is newer
 than the stable release), so beta users move to it as well.
 
