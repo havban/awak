@@ -505,7 +505,15 @@ pub fn attach_command(id: &str) -> (String, Vec<String>) {
 mod legacy {
     use super::*;
 
-    const SOCKET: &str = "awak";
+    /// awak 0.3's tmux socket (a test's own in tests).
+    #[cfg(not(test))]
+    fn socket() -> String {
+        "awak".into()
+    }
+    #[cfg(test)]
+    fn socket() -> String {
+        format!("awak-legacy-test-{}", std::process::id())
+    }
 
     /// Their workspace ids (found at start), and tmux.
     static IDS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -530,7 +538,7 @@ mod legacy {
 
     fn tmux() -> Option<Command> {
         let mut c = Command::new(TMUX.get()?.as_ref()?);
-        c.args(["-L", SOCKET]);
+        c.args(["-L", &socket()]);
         Some(c)
     }
 
@@ -611,7 +619,7 @@ mod legacy {
 
     pub fn attach_command(id: &str) -> (String, Vec<String>) {
         let bin = TMUX.get().cloned().flatten().unwrap_or_else(|| "tmux".into());
-        (bin, vec!["-L".into(), SOCKET.into(), "attach-session".into(), "-t".into(), session(id)])
+        (bin, vec!["-L".into(), socket(), "attach-session".into(), "-t".into(), session(id)])
     }
 
     /// For a test: `id` as a session awak 0.3 started.
@@ -670,8 +678,8 @@ mod tests {
     use super::*;
 
     /// A terminal Claude's launcher: long arguments and odd characters
-    /// survive the shell, the API key is dropped unless wanted, and tmux
-    /// starts a workspace whose instructions are far over its 16 KB limit.
+    /// survive the shell, the API key is dropped unless wanted, and the host
+    /// starts a workspace whose instructions are far over a command line's.
     #[test]
     fn a_long_command_starts_through_its_launcher() {
         let long = format!("It's \"quoted\" $HOME `x` \\ {}", "y".repeat(40_000));
@@ -696,21 +704,18 @@ mod tests {
         assert_eq!(lines[0], "--append-system-prompt");
         assert!(got.contains(&long), "the long argument arrives whole");
         assert!(got.contains("a b'c") && got.trim_end().ends_with("none"), "env set, API key dropped: {}", &got[got.len().saturating_sub(40)..]);
-        // Through tmux, as a terminal workspace starts (where tmux is installed).
-        if std::process::Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success()) {
-            let _ = std::fs::remove_file(&out);
-            let sock = format!("awak-test-{}", std::process::id());
-            let st = std::process::Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", "t", "-x", "80", "-y", "20"]).arg(&path).status().unwrap();
-            assert!(st.success(), "tmux starts it: its command line is only the script's path");
-            for _ in 0..40 {
-                if out.exists() && std::fs::read_to_string(&out).is_ok_and(|s| s.contains(&long)) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+        // Through the terminal host, as a terminal workspace starts: only the script's path.
+        let _ = std::fs::remove_file(&out);
+        let id = format!("launch-{}", std::process::id());
+        host(json!({"op": "spawn", "id": id, "cwd": dir, "cmd": [path], "cols": 80, "rows": 20})).unwrap();
+        for _ in 0..50 {
+            if std::fs::read_to_string(&out).is_ok_and(|s| s.contains(&long)) {
+                break;
             }
-            let _ = std::process::Command::new("tmux").args(["-L", &sock, "kill-server"]).status();
-            assert!(std::fs::read_to_string(&out).unwrap_or_default().contains(&long));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        kill(&id);
+        assert!(std::fs::read_to_string(&out).unwrap_or_default().contains(&long));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -736,5 +741,149 @@ mod tests {
         let what = permission_on(screen).unwrap();
         assert_eq!(what, "Bash command\ngh pr merge 272 --merge\nMerge the PR\nDo you want to proceed?");
         assert!(permission_on("❯ working on it\nDo you want to know more? I can explain.").is_none(), "not a dialog without its options");
+    }
+
+    /// A fake `claude`: its trust question (not with Remote Control), then an input box that answers
+    /// lines: "ask" opens a permission dialog, "question" a picker, "work"
+    /// waits for Escape; with --remote-control it prints its address.
+    const FAKE_CLAUDE: &str = r#"#!/bin/bash
+stty raw -echo
+p() { printf '%s\r\n' "$@"; }
+rc=""; for a in "$@"; do [ "$a" = "--remote-control" ] && rc=1; done
+if [ -z "$rc" ]; then
+  p "Do you trust the files in this folder?" "" "❯ 1. Yes, proceed" "  2. No, exit" "" "Enter to confirm · Esc to exit"
+  c=$(dd bs=1 count=1 2>/dev/null)
+  printf '\033[6A\r\033[J'
+fi
+p "╭────────────╮" "│ >          │" "╰────────────╯" "? for shortcuts"
+[ -n "$rc" ] && p "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01FakeRemote42"
+line=""
+while c=$(dd bs=1 count=1 2>/dev/null); do
+  if [ "$c" = $'\r' ]; then
+    case "$line" in
+      ask) p "╭──────────────────────────╮" "│ Bash command             │" "│   rm -rf build           │" "│ Do you want to proceed?  │" "│ ❯ 1. Yes                 │" "│   2. No (esc)            │" "╰──────────────────────────╯"
+           k=$(dd bs=1 count=1 2>/dev/null); printf '\033[7A\r\033[J'; if [ "$k" = 1 ]; then p "allowed"; else p "denied"; fi ;;
+      question) p "Which color?" " 1. Red" " 2. Green" " 3. Blue" " 4. Type something"
+           k=$(dd bs=1 count=1 2>/dev/null); p "picked:$k" "Submit answers"; IFS= read -rsn1 k; p "submitted:$k" ;;
+      work) p "working…"; k=$(dd bs=1 count=1 2>/dev/null); [ "$k" = $'\033' ] && p "interrupted" ;;
+      *) p "you said: $line" ;;
+    esac
+    line=""
+  else
+    line="$line$c"
+  fi
+done
+"#;
+
+    fn wait_screen(id: &str, what: &str) {
+        for _ in 0..100 {
+            if capture(id, 200).contains(what) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{what:?} never showed; the screen: {}", capture(id, 200));
+    }
+
+    /// Terminal workspaces through the host with a fake Claude: its start
+    /// screen answered, a message sent, a permission and a question
+    /// answered, an interrupt, and Remote Control's address read off the
+    /// screen as a chat moves to the phone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fake_claude_runs_in_the_host() {
+        use crate::app::Kind;
+        use crate::ops::{self, NewWs};
+        let dir = crate::test_dir().join(format!("awak-term-flow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (cfg, work) = (dir.join("cfg"), dir.join("work"));
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let fake = dir.join("claude");
+        std::fs::write(&fake, FAKE_CLAUDE).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An account of the test's own, trusting the folder (nothing of the user's is read or written).
+        let work_s = work.display().to_string();
+        std::fs::write(cfg.join(".claude.json"), json!({"projects": {&work_s: {"hasTrustDialogAccepted": true}}}).to_string()).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap_or_default()).unwrap());
+        let mut st = app.settings();
+        st.accounts = vec![crate::app::Account { id: "t".into(), name: "t".into(), config_dir: cfg.display().to_string(), ..Default::default() }];
+        app.save_settings(st);
+        let w = ops::create(&app, NewWs { name: Some("tw".into()), cwd: work_s.clone(), kind: Some(Kind::Terminal), account: Some("t".into()), ..NewWs::default() }).await.unwrap();
+        assert!(alive(&w.id), "started in the host");
+        wait_screen(&w.id, "Do you trust the files");
+        // Stopped, then a message: Claude starts, its trust question is
+        // answered, then the message typed and sent.
+        stop(&app, &w.id);
+        assert!(!alive(&w.id));
+        let (a, w2) = (app.clone(), app.get(&w.id).unwrap());
+        tokio::task::spawn_blocking(move || send(&a, &w2, "hello there")).await.unwrap().unwrap();
+        assert_eq!(app.get(&w.id).unwrap().kind, Kind::Terminal, "still a terminal: {}", app.events(&w.id, 20).iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"));
+        wait_screen(&w.id, "you said: hello there");
+        let id = w.id.clone();
+        tokio::task::spawn_blocking(move || {
+            // A permission dialog, read off the screen and allowed.
+            type_text(&id, "ask").unwrap();
+            press(&id, &["Enter"]).unwrap();
+            wait_screen(&id, "Do you want to proceed?");
+            note_asking(&id);
+            assert!(asking(&id).is_some_and(|t| t.contains("rm -rf build")));
+            answer_permission(&id, true).unwrap();
+            wait_screen(&id, "allowed");
+            assert!(answer_permission(&id, true).is_err(), "no dialog open now");
+            // A question: Green is its second option, then Submit.
+            type_text(&id, "question").unwrap();
+            press(&id, &["Enter"]).unwrap();
+            let input = json!({"questions": [{"question": "Which color?", "options": [{"label": "Red"}, {"label": "Green"}, {"label": "Blue"}]}]});
+            answer_question(&id, &input, json!({"Which color?": "Green"}).as_object().unwrap()).unwrap();
+            wait_screen(&id, "picked:2");
+            wait_screen(&id, "submitted:1");
+            // Interrupted at work.
+            type_text(&id, "work").unwrap();
+            press(&id, &["Enter"]).unwrap();
+            wait_screen(&id, "working");
+            interrupt(&id);
+            wait_screen(&id, "interrupted");
+            let (prog, args) = attach_command(&id);
+            assert!(!prog.contains("tmux") && args[..3] == ["pty", "attach", id.as_str()], "attached through awak itself");
+        })
+        .await
+        .unwrap();
+        stop(&app, &w.id);
+        // A chat moves to the phone: a terminal with Remote Control, whose
+        // address is read off its screen.
+        let c = ops::create(&app, NewWs { name: Some("tc".into()), cwd: work_s, kind: Some(Kind::Chat), account: Some("t".into()), ..NewWs::default() }).await.unwrap();
+        ops::to_phone(&app, &c.id).await.unwrap();
+        for _ in 0..100 {
+            if app.get(&c.id).and_then(|w| w.remote_url).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(app.get(&c.id).and_then(|w| w.remote_url).as_deref(), Some("https://claude.ai/code/session_01FakeRemote42"));
+        stop(&app, &c.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session awak 0.3 started in tmux (where tmux is installed) is
+    /// used through tmux until it ends; nothing new goes there.
+    #[test]
+    fn a_tmux_session_from_before_keeps_working() {
+        if !Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let id = format!("old{}", std::process::id());
+        let sock = format!("awak-legacy-test-{}", std::process::id());
+        let st = Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", &format!("awak-{id}"), "-x", "80", "-y", "20", "sh -c 'stty -echo; while IFS= read -r l; do echo got:$l; done'"]).status().unwrap();
+        assert!(st.success());
+        legacy::adopt(&id);
+        assert!(alive(&id));
+        type_text(&id, "older").unwrap();
+        press(&id, &["Enter"]).unwrap();
+        wait_screen(&id, "got:older");
+        assert!(attach_command(&id).0.contains("tmux"));
+        kill(&id);
+        assert!(!alive(&id), "ended, and forgotten");
+        let _ = Command::new("tmux").args(["-L", &sock, "kill-server"]).stderr(std::process::Stdio::null()).status();
     }
 }

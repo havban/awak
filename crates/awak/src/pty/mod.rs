@@ -301,12 +301,12 @@ pub fn ensure(dir: &Path) -> anyhow::Result<Client> {
     wait_for(dir, None)
 }
 
-/// Waits (up to 10 s) for a host to answer, `pid` that one if given.
-fn wait_for(dir: &Path, pid: Option<u64>) -> anyhow::Result<Client> {
+/// Waits (up to 10 s) for a host to answer, one other than `not` if given.
+fn wait_for(dir: &Path, not: Option<&str>) -> anyhow::Result<Client> {
     for _ in 0..200 {
         if let Ok(mut c) = Client::connect(dir)
             && let Ok(v) = c.call(&json!({"op": "hello"}))
-            && pid.is_none_or(|p| v["pid"].as_u64() != Some(p))
+            && not.is_none_or(|h| v["host"].as_str() != Some(h))
         {
             return Client::connect(dir).map_err(Into::into);
         }
@@ -322,7 +322,7 @@ pub fn restart(dir: &Path) -> anyhow::Result<()> {
     let _lock = start_lock(dir)?;
     launch(dir, true)?;
     // Up once one other than the old one answers.
-    wait_for(dir, old["pid"].as_u64())?;
+    wait_for(dir, old["host"].as_str())?;
     Ok(())
 }
 
@@ -394,9 +394,24 @@ fn attach_loop(dir: &Path, id: &str, size: impl Fn() -> (u16, u16) + Send + Copy
     let mut tries = 0;
     loop {
         let (cols, rows) = size();
-        let conn = Client::connect(dir).and_then(|mut c| c.call(&json!({"op": "attach", "id": id, "cols": cols, "rows": rows})).map(|_| c).map_err(std::io::Error::other));
-        let s = match conn {
-            Ok(c) => c.stream(),
+        let s = match Client::connect(dir) {
+            Ok(mut c) => match c.call(&json!({"op": "attach", "id": id, "cols": cols, "rows": rows})) {
+                Ok(_) => c.stream(),
+                // No such session (it ended, or never was).
+                Err(e) if e.downcast_ref::<std::io::Error>().is_none() => {
+                    eprintln!("\r\nawak: {e}\r");
+                    return Ok(1);
+                }
+                Err(e) => {
+                    tries += 1;
+                    if tries > 50 {
+                        eprintln!("\r\nawak: {id}: {e}\r");
+                        return Ok(1);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            },
             Err(e) => {
                 tries += 1;
                 // A host being replaced: a few seconds to come back.

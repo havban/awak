@@ -575,3 +575,139 @@ fn write_all(fd: RawFd, mut b: &[u8]) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Client, DATA, EXIT, SIZE, call, call_running, read_frame, restart, size_payload, write_frame};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = crate::test_dir().join(format!("awak-pty-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A shell that answers each line it reads: "got:<line>", or its size.
+    const ECHO: &str = "stty -echo; echo ready; while IFS= read -r l; do if [ \"$l\" = size ]; then echo \"size:$(stty size)\"; else echo \"got:$l\"; fi; done";
+
+    fn until(what: &str, mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn screen(d: &std::path::Path, id: &str) -> String {
+        call_running(d, json!({"op": "capture", "id": id, "lines": 100})).and_then(|v| v["text"].as_str().map(String::from)).unwrap_or_default()
+    }
+
+    fn spawn(d: &std::path::Path, id: &str) {
+        call(d, json!({"op": "spawn", "id": id, "cwd": d, "cmd": ["/bin/sh", "-c", ECHO], "cols": 80, "rows": 24})).unwrap();
+        until("the shell", || screen(d, id).contains("ready"));
+    }
+
+    /// A viewer: attached, then reads what it is sent into `out`.
+    fn viewer(d: &std::path::Path, id: &str, cols: u16, rows: u16) -> (std::os::unix::net::UnixStream, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+        let mut c = Client::connect(d).unwrap();
+        c.call(&json!({"op": "attach", "id": id, "cols": cols, "rows": rows})).unwrap();
+        let s = c.stream();
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (mut r, o) = (s.try_clone().unwrap(), out.clone());
+        r.set_read_timeout(None).unwrap();
+        std::thread::spawn(move || {
+            while let Ok((k, b)) = read_frame(&mut r) {
+                if k == DATA || k == EXIT {
+                    o.lock().unwrap().extend_from_slice(if k == EXIT { b"<exit>" } else { &b });
+                }
+            }
+        });
+        (s, out)
+    }
+
+    fn seen(o: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+        String::from_utf8_lossy(&o.lock().unwrap()).into_owned()
+    }
+
+    #[test]
+    fn sessions_write_capture_resize_and_viewers() {
+        let d = dir("basic");
+        spawn(&d, "s1");
+        assert_eq!(call(&d, json!({"op": "spawn", "id": "s1", "cmd": ["/bin/true"]})).unwrap()["existed"], true, "a running session is not started twice");
+        call(&d, json!({"op": "write", "id": "s1", "text": "hello\r"})).unwrap();
+        until("hello echoed", || screen(&d, "s1").contains("got:hello"));
+        call(&d, json!({"op": "resize", "id": "s1", "cols": 100, "rows": 30})).unwrap();
+        call(&d, json!({"op": "write", "id": "s1", "text": "size", "keys": ["Enter"]})).unwrap();
+        until("the new size", || screen(&d, "s1").contains("size:30 100"));
+        // Two viewers: each gets the screen drawn first, then the same output.
+        let (mut a, oa) = viewer(&d, "s1", 100, 30);
+        let (b, ob) = viewer(&d, "s1", 100, 30);
+        until("both drawn", || seen(&oa).contains("got:hello") && seen(&ob).contains("got:hello"));
+        write_frame(&mut a, DATA, b"from-a\r").unwrap();
+        until("both see a's line", || seen(&oa).contains("got:from-a") && seen(&ob).contains("got:from-a"));
+        // A viewer's answer to a terminal query is not typed in.
+        write_frame(&mut a, DATA, b"\x1b[5;1R").unwrap();
+        write_frame(&mut a, SIZE, &size_payload(90, 20)).unwrap();
+        write_frame(&mut a, DATA, b"size\r").unwrap();
+        until("a's size", || screen(&d, "s1").contains("size:20 90"));
+        assert!(!screen(&d, "s1").contains("5;1R"));
+        assert_eq!(call(&d, json!({"op": "list"})).unwrap()["sessions"][0]["viewers"], 2);
+        // Viewers go; the session goes on.
+        a.shutdown(std::net::Shutdown::Both).unwrap();
+        b.shutdown(std::net::Shutdown::Both).unwrap();
+        until("viewers gone", || call(&d, json!({"op": "list"})).unwrap()["sessions"][0]["viewers"] == 0);
+        call(&d, json!({"op": "write", "id": "s1", "text": "still\r"})).unwrap();
+        until("still running", || screen(&d, "s1").contains("got:still"));
+        // A viewer that comes later sees the scrollback too.
+        let (_c, oc) = viewer(&d, "s1", 90, 20);
+        until("redrawn", || seen(&oc).contains("got:hello") && seen(&oc).contains("got:still"));
+        // Killed: gone at once, its viewer told; the host ends when empty.
+        call(&d, json!({"op": "kill", "id": "s1"})).unwrap();
+        assert_eq!(call_running(&d, json!({"op": "alive", "id": "s1"})).unwrap()["alive"], false);
+        until("viewer told", || seen(&oc).ends_with("<exit>"));
+        until("host ended", || Client::connect(&d).is_err());
+        assert!(!super::super::socket(&d).exists(), "its socket removed");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_exit_status_is_kept_and_the_socket_is_private() {
+        let d = dir("exit");
+        spawn(&d, "keep");
+        call(&d, json!({"op": "spawn", "id": "x", "cmd": ["/bin/sh", "-c", "exit 3"]})).unwrap();
+        until("exited", || call_running(&d, json!({"op": "alive", "id": "x"})).unwrap()["alive"] == false);
+        assert_eq!(call_running(&d, json!({"op": "alive", "id": "x"})).unwrap()["status"], 3);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(super::super::socket(&d)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(call(&d, json!({"op": "write", "id": "nope", "text": "x"})).is_err());
+        call(&d, json!({"op": "kill", "id": "keep"})).unwrap();
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A new host takes the sessions over: same process, same screen, and
+    /// a viewer of the old host can attach again.
+    #[test]
+    fn a_host_restart_keeps_its_sessions() {
+        let d = dir("restart");
+        spawn(&d, "r1");
+        call(&d, json!({"op": "write", "id": "r1", "text": "before\r"})).unwrap();
+        until("before", || screen(&d, "r1").contains("got:before"));
+        let pid = call(&d, json!({"op": "alive", "id": "r1"})).unwrap()["pid"].clone();
+        let old = call(&d, json!({"op": "hello"})).unwrap()["host"].clone();
+        let (_v, ov) = viewer(&d, "r1", 80, 24);
+        restart(&d).unwrap();
+        let new = call(&d, json!({"op": "hello"})).unwrap();
+        assert_ne!(new["host"], old, "another host answers");
+        assert_eq!(call(&d, json!({"op": "alive", "id": "r1"})).unwrap()["pid"], pid, "the same process");
+        assert!(screen(&d, "r1").contains("got:before"), "its screen came along");
+        call(&d, json!({"op": "write", "id": "r1", "text": "after\r"})).unwrap();
+        until("after", || screen(&d, "r1").contains("got:after"));
+        until("the old viewer let go", || !seen(&ov).is_empty());
+        call(&d, json!({"op": "kill", "id": "r1"})).unwrap();
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
