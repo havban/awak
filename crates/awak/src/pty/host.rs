@@ -30,8 +30,20 @@ const EMPTY_GRACE: Duration = Duration::from_secs(2);
 const EXITED_KEEP: usize = 256;
 const EXITED_FOR: Duration = Duration::from_secs(3600);
 
-/// How long a host handing its sessions over waits for the new one's "k".
+/// How long a host handing its sessions over waits for the new one's "k",
+/// and how long the new one waits for the old one's ack of it ("A").
 const HANDOVER_WAIT: Duration = Duration::from_secs(5);
+const ACK_WAIT: Duration = Duration::from_secs(10);
+
+/// A takeover's timings, changed only by tests: the new host's wait before
+/// its "k"; the old host's wait for it, and how long it keeps the
+/// connection open after giving up (so a late "k" still gets through).
+#[derive(Default, Clone, Copy)]
+pub struct Timings {
+    pub k_delay: Duration,
+    pub old_wait: Option<Duration>,
+    pub old_linger: Duration,
+}
 
 /// Scrollback a new viewer gets with the screen, and a new host.
 const VIEWER_HISTORY: usize = 1000;
@@ -135,6 +147,10 @@ pub struct Host {
 /// Returns at once if another host runs there. `takeover`: the running
 /// host's sessions move to this one first.
 pub fn run(dir: &Path, takeover: bool) -> anyhow::Result<()> {
+    run_with(dir, takeover, Timings::default())
+}
+
+pub fn run_with(dir: &Path, takeover: bool, t: Timings) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("pty.lock"))?;
     let host = Arc::new(Host {
@@ -153,7 +169,7 @@ pub fn run(dir: &Path, takeover: bool) -> anyhow::Result<()> {
     });
     if takeover {
         // Failed: the old host keeps its sessions and goes on; this one ends.
-        host.take_over().map_err(|e| anyhow!("takeover: {e:#}"))?;
+        host.take_over(t).map_err(|e| anyhow!("takeover: {e:#}"))?;
         // The old host lets go of the lock as it ends, right after.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
             bail!("could not lock {}", dir.join("pty.lock").display());
@@ -275,7 +291,7 @@ impl Host {
                     Ok((sess, vid)) => return view(&sess, s, vid),
                     Err(e) => json!({"error": e.to_string()}),
                 },
-                "handover" => return self.hand_over(&s),
+                "handover" => return self.hand_over(&s, &req),
                 _ => self.request(op, &req).unwrap_or_else(|e| json!({"error": e.to_string()})),
             };
             if super::write_frame(&mut s, JSON, reply.to_string().as_bytes()).is_err() {
@@ -495,9 +511,11 @@ impl Host {
     }
 
     /// Hands every session to the host asking (a new one): their screens
-    /// and PTYs. Once it says it has them all, this host ends and their
-    /// programs go on there; if anything fails first, this host keeps them.
-    fn hand_over(self: &Arc<Self>, s: &UnixStream) {
+    /// and PTYs. A two-step commit: the new host says it has them all ("k"),
+    /// in time; this host acks that ("A") and from then on is done: it ends
+    /// and their programs go on there. The new host adopts them only once it
+    /// has the ack. If anything fails before the ack, this host keeps them.
+    fn hand_over(self: &Arc<Self>, s: &UnixStream, req: &Value) {
         let all: Vec<Arc<Session>> = {
             let m = self.sessions.lock().unwrap();
             if self.handing.swap(true, Ordering::SeqCst) {
@@ -514,7 +532,8 @@ impl Host {
                 let _ = r.join();
             }
         }
-        if self.offer(s, &all) {
+        let wait = req["wait_ms"].as_u64().map(|m| Duration::from_millis(m.clamp(100, 5000))).unwrap_or(HANDOVER_WAIT);
+        if self.offer(s, &all, wait) {
             self.handed_over.store(true, Ordering::SeqCst);
             let gone: Vec<Arc<Session>> = self.sessions.lock().unwrap().drain().map(|(_, v)| v).collect();
             for x in gone {
@@ -527,6 +546,7 @@ impl Host {
             return;
         }
         tracing::warn!("pty host: the new host did not take the sessions over; keeping them");
+        std::thread::sleep(Duration::from_millis(req["linger_ms"].as_u64().unwrap_or(0).min(2000)));
         let _ = s.shutdown(std::net::Shutdown::Both);
         for x in &all {
             x.pause.store(false, Ordering::SeqCst);
@@ -537,9 +557,10 @@ impl Host {
         self.handing.store(false, Ordering::SeqCst);
     }
 
-    /// Sends the sessions' screens and PTYs; true once the new host says it
-    /// has them all ("k").
-    fn offer(&self, s: &UnixStream, all: &[Arc<Session>]) -> bool {
+    /// Sends the sessions' screens and PTYs; true once the new host said it
+    /// has them all ("k") within `wait` and this host's ack went out. A "k"
+    /// later than that is not read, so never acked.
+    fn offer(&self, s: &UnixStream, all: &[Arc<Session>], wait: Duration) -> bool {
         let list: Vec<Value> = all
             .iter()
             .map(|x| {
@@ -555,18 +576,27 @@ impl Host {
         if all.iter().any(|x| super::send_fd(s, x.fd.as_raw_fd()).is_err()) {
             return false;
         }
+        let deadline = Instant::now() + wait;
         let mut b = [0u8; 1];
-        let _ = s.set_read_timeout(Some(HANDOVER_WAIT));
+        let _ = s.set_read_timeout(Some(wait));
         let mut r = s;
-        matches!(std::io::Read::read(&mut r, &mut b), Ok(1)) && b[0] == b'k'
+        let k = matches!(std::io::Read::read(&mut r, &mut b), Ok(1)) && b[0] == b'k' && Instant::now() < deadline;
+        // A failed ack never reaches the new host, which then adopts
+        // nothing: this host keeps them. Sent, this host is committed.
+        k && std::io::Write::write_all(&mut r, b"A").is_ok()
     }
 
-    /// Asks the running host for its sessions and adopts them. Everything
-    /// arrives before it says "k"; after that, nothing here can fail.
-    fn take_over(self: &Arc<Self>) -> anyhow::Result<()> {
+    /// Asks the running host for its sessions and adopts them: everything
+    /// arrives, it says "k", and adopts only once the old host acked that.
+    fn take_over(self: &Arc<Self>, t: Timings) -> anyhow::Result<()> {
         let mut c = super::Client::connect(&self.dir)?;
         let s = c.s.try_clone()?;
-        super::write_frame(&mut c.s, JSON, json!({"op": "handover"}).to_string().as_bytes())?;
+        let mut req = json!({"op": "handover"});
+        if let Some(w) = t.old_wait {
+            req["wait_ms"] = json!(w.as_millis() as u64);
+            req["linger_ms"] = json!(t.old_linger.as_millis() as u64);
+        }
+        super::write_frame(&mut c.s, JSON, req.to_string().as_bytes())?;
         let (k, p) = super::read_frame(&mut c.s)?;
         if k != JSON {
             bail!("unexpected answer to a handover");
@@ -577,8 +607,14 @@ impl Host {
         for _ in &list {
             fds.push(super::recv_fd(&s)?);
         }
-        // Done: the old host lets them go. If it gave up waiting, this fails.
+        std::thread::sleep(t.k_delay);
+        // Has them all; adopted once the old host acks (it lets go then).
         std::io::Write::write_all(&mut c.s, b"k")?;
+        c.s.set_read_timeout(Some(ACK_WAIT))?;
+        let mut a = [0u8; 1];
+        if !matches!(std::io::Read::read(&mut c.s, &mut a), Ok(1)) || a[0] != b'A' {
+            bail!("the old host did not ack the handover: it keeps its sessions");
+        }
         for (x, fd) in list.iter().zip(fds) {
             let (cols, rows) = (x["cols"].as_u64().unwrap_or(100) as u16, x["rows"].as_u64().unwrap_or(40) as u16);
             let mut screen = Screen::new(cols, rows);
@@ -841,6 +877,31 @@ mod tests {
         for id in ["f1", "f2"] {
             call(&d, json!({"op": "kill", "id": id})).unwrap();
         }
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A "k" that arrives after the old host stopped waiting (while it still
+    /// has the connection open): the old host does not ack it and keeps its
+    /// sessions with one reader each; the new host adopts nothing and ends.
+    #[test]
+    fn a_late_k_is_not_acked() {
+        let d = dir("lateack");
+        spawn(&d, "a1");
+        let old = call(&d, json!({"op": "hello"})).unwrap()["host"].clone();
+        let (_v, o) = viewer(&d, "a1", 80, 24);
+        let t = super::Timings { k_delay: Duration::from_millis(700), old_wait: Some(Duration::from_millis(300)), old_linger: Duration::from_millis(1500) };
+        let e = super::run_with(&d, true, t).unwrap_err().to_string();
+        assert!(e.contains("did not ack"), "its k was sent, then no ack came: {e}");
+        assert_eq!(call(&d, json!({"op": "hello"})).unwrap()["host"], old, "the old host still serves");
+        // One reader: every line reaches the old host's viewer and screen.
+        for i in 0..20 {
+            call(&d, json!({"op": "write", "id": "a1", "text": format!("l{i}\r")})).unwrap();
+        }
+        until("all lines seen", || (0..20).all(|i| seen(&o).contains(&format!("got:l{i}\r"))));
+        until("all lines on screen", || (0..20).all(|i| screen(&d, "a1").contains(&format!("got:l{i}\n"))));
+        assert_eq!(live(&d), 1, "nothing adopted twice");
+        call(&d, json!({"op": "kill", "id": "a1"})).unwrap();
         until("host ended", || Client::connect(&d).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
