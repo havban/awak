@@ -12,7 +12,8 @@
 #                                         a prerelease) instead of asking gh
 # Needs gh and the ployin CLI (logged in); run inside the repository.
 # Layout: index.html, install.sh, latest.json, beta.json, icon.svg, img/,
-#         v<version>/awak-<version>-{macos,linux-x86_64,linux-aarch64}, SHA256SUMS
+#         v<stable>/awak-<stable>-{macos,linux-x86_64,linux-aarch64}, SHA256SUMS
+#         (a beta's files stay on its GitHub release: beta.json points there)
 # latest.json is the newest stable version: what existing users, older apps
 # and install.sh read, so they never get a beta. beta.json is the newest
 # prerelease when it is newer than that, else the same as latest.json (so
@@ -92,7 +93,14 @@ VERSION=${STABLE#v}
 # The beta only when it is newer than the stable release.
 if [ -n "$BETA" ] && newer "$BETA" "$STABLE"; then BETA_VERSION=${BETA#v}; else BETA_VERSION=; fi
 
-json() { printf '{"version":"%s","url":"https://awak.sh/v%s"}\n' "$1" "$1"; }
+# The stable version's files are on the site; a beta's stay on its GitHub
+# release (both would be too large for one site upload).
+json() {
+  case $1 in
+    *-*) printf '{"version":"%s","url":"https://github.com/havban/awak/releases/download/v%s"}\n' "$1" "$1" ;;
+    *) printf '{"version":"%s","url":"https://awak.sh/v%s"}\n' "$1" "$1" ;;
+  esac
+}
 if [ -n "$PLAN" ]; then
   echo "stable: $VERSION"
   echo "beta: ${BETA_VERSION:-none newer}"
@@ -105,7 +113,7 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT/img"
-for v in $VERSION $BETA_VERSION; do
+for v in $VERSION; do
   mkdir -p "$OUT/v$v"
   gh release download "v$v" --dir "$OUT/v$v" --pattern 'awak-*'
   (cd "$OUT/v$v" && chmod +x awak-$v-* && sha256sum awak-* > SHA256SUMS && cat SHA256SUMS)
