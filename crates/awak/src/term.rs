@@ -530,7 +530,7 @@ mod legacy {
             .map(String::as_str)
             .unwrap_or("")
             .split(':')
-            .chain(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
+            .chain(["/opt/homebrew/bin", "/usr/local/bin"])
             .map(|d| std::path::Path::new(d).join("tmux"))
             .find(|p| p.is_file())
             .map(|p| p.display().to_string())

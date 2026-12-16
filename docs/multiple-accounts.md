@@ -25,8 +25,8 @@ in.
 
 1. **Settings → Accounts → + Add account**: a name (e.g. "Work") and a config
    folder (e.g. `~/.claude-work`; a new folder is fine). Save.
-2. **Sign in**: opens Claude for that account in a terminal (in awak, or your
-   system's Terminal when tmux is not installed). Claude asks you to sign in
+2. **Sign in**: opens Claude for that account in a terminal in awak.
+   Claude asks you to sign in
    on its first start; follow the link, paste the code back.
 3. Settings then shows the account as signed in, with its email.
 

@@ -7,7 +7,7 @@
 // page (a job request, Discard) and that no page scrolls sideways on a phone.
 import { chromium, type Page } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -117,7 +117,37 @@ writeFileSync(join(data, 'workspaces.json'), JSON.stringify([
 ]))
 writeFileSync(join(data, 'crews.json'), JSON.stringify([{ id: 'c1', name: 'Rina', gender: 'female', preset: 'Balanced', traits: { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 2, updates: 5 }, cwd: repo, model: null, permission_mode: 'default', desk: 'deskr', created_at: at }]))
 writeFileSync(join(data, 'jobs.json'), JSON.stringify([{ id: 'jb1', crew: 'c1', title: 'Port the parser', prompt: 'Port the parser', column: 'backlog', created_at: at, budget: 2, paused: { scope: 'job:jb1', what: "this job's budget", limit: 2, used: 2.3, day } }, ...treeJobs]))
-const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
+// Terminal workspaces: a fake claude, its own config folder (trusting the
+// folder it runs in) and a PATH with no tmux anywhere on it.
+const termDir = join(data, 'termwork')
+const claudeCfg = join(data, 'claude-cfg')
+mkdirSync(termDir, { recursive: true })
+mkdirSync(claudeCfg, { recursive: true })
+writeFileSync(join(claudeCfg, '.claude.json'), JSON.stringify({ projects: { [termDir]: { hasTrustDialogAccepted: true } } }))
+const fakeClaude = join(data, 'fake-claude')
+writeFileSync(fakeClaude, String.raw`#!/bin/bash
+stty raw -echo
+p() { printf '%s
+' "$@"; }
+p "╭────────────╮" "│ >          │" "╰────────────╯" "? for shortcuts"
+for a in "$@"; do [ "$a" = "--remote-control" ] && p "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01E2eRemote7"; done
+line=""
+while c=$(dd bs=1 count=1 2>/dev/null); do
+  if [ "$c" = $'
+' ]; then p "you said: $line"; line=""; else line="$line$c"; fi
+done
+`, { mode: 0o755 })
+const noTmux = join(data, 'path-no-tmux')
+mkdirSync(noTmux)
+for (const d of (process.env.PATH ?? '').split(':')) {
+  let names: string[] = []
+  try { names = readdirSync(d) } catch { continue }
+  for (const n of names) {
+    if (n === 'tmux' || existsSync(join(noTmux, n))) continue
+    try { symlinkSync(join(d, n), join(noTmux, n)) } catch {}
+  }
+}
+const server = spawn(bin, ['serve'], { env: { ...env, PATH: noTmux, AWAK_CLAUDE: fakeClaude, CLAUDE_CONFIG_DIR: claudeCfg }, stdio: 'ignore' })
 try {
   // Up and answering (a slow CI machine can take several seconds).
   let token = ''
@@ -137,6 +167,30 @@ try {
   // check discards one, the phone check sees the other).
   for (const n of [1, 2]) {
     spawnSync(bin, ['reply', 'draft', '--link', `https://teams.microsoft.com/l/message/${n}`, '--app', 'teams', '--from', 'Lee', '--message', 'Can you fix the widget?', '--text', 'On it.', '--job', `Fix widget ${n}`, '--job-prompt', 'Find why the widget is empty.'], { env })
+  }
+
+  // A terminal workspace and phone mode with no tmux: awak's own terminal host.
+  {
+    const screen = (name: string) => spawnSync(bin, ['read', name, '--screen'], { env }).stdout.toString()
+    const until = async (f: () => boolean | Promise<boolean>) => { for (let i = 0; i < 100; i++) { if (await f()) return true; await Bun.sleep(100) } return false }
+    const t = await api(token, 'POST', '/api/workspaces', { name: 'term-e2e', cwd: termDir, kind: 'terminal' })
+    check(await until(() => screen('term-e2e').includes('? for shortcuts')), 'Terminal: Claude runs with no tmux on the PATH')
+    check(spawnSync(bin, ['pty', 'list'], { env }).stdout.toString().includes(t.id), "Terminal: in awak's own terminal host")
+    await api(token, 'POST', `/api/workspaces/${t.id}/send`, { text: 'hello host' })
+    check(await until(() => screen('term-e2e').includes('you said: hello host')), 'Terminal: a message typed into it')
+    // The browser's terminal: the screen drawn, then keys typed through it.
+    let got = ''
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/term/${t.id}`, { headers: { Authorization: `Bearer ${token}` } } as any)
+    ws.binaryType = 'arraybuffer'
+    ws.onmessage = (e) => { got += typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data) }
+    ws.onopen = () => { ws.send(JSON.stringify({ r: [100, 30] })); ws.send(JSON.stringify({ i: 'from browser\r' })) }
+    check(await until(() => got.includes('you said: hello host') && got.includes('you said: from browser')), 'Terminal: the browser terminal shows it and types into it')
+    ws.close()
+    const c = await api(token, 'POST', '/api/workspaces', { name: 'phone-e2e', cwd: termDir, kind: 'chat' })
+    await api(token, 'POST', `/api/workspaces/${c.id}/do/phone`)
+    const url = async () => (await api(token, 'POST', '/api/state', {})).workspaces.find((x: any) => x.id === c.id)?.remote_url
+    check(await until(async () => (await url()) === 'https://claude.ai/code/session_01E2eRemote7'), 'Phone mode: Remote Control\'s address read off its terminal')
+    for (const id of [t.id, c.id]) await api(token, 'POST', `/api/workspaces/${id}/do/stop`)
   }
 
   const browser = await chromium.launch()
@@ -500,6 +554,11 @@ try {
   await browser.close()
 } finally {
   server.kill()
+  // Terminals left running in the host end with it.
+  for (const l of spawnSync(bin, ['pty', 'list'], { env }).stdout.toString().split('\n')) {
+    const id = l.split('\t')[0]
+    if (id) spawnSync(bin, ['pty', 'kill', id], { env })
+  }
   rmSync(data, { recursive: true, force: true })
   rmSync(src, { recursive: true, force: true })
 }

@@ -167,9 +167,10 @@ app through its control socket.
   Permission prompts are **Allow / Always allow / Deny** buttons;
   `AskUserQuestion` shows its options and `ExitPlanMode` shows the plan.
 - **Remote Control chats** (the inbox, or any chat moved to the phone) run
-  Claude Code's own interface in tmux (private
-  socket `tmux -L awak`) inside a native terminal widget (alacritty's
-  terminal core). They keep running when awak quits. Claude Code hooks
+  Claude Code's own interface in awak's own terminal host (`awak pty-host`,
+  a background process on a private socket in awak's data folder) inside a
+  native terminal widget (alacritty's terminal core). They keep running
+  when awak quits; nothing else (no tmux) is needed. Claude Code hooks
   report status back, so the sidebar and notifications work there too.
 - **Agents talk to each other.** Every Claude started by awak gets `awak` on
   its PATH, `AWAK_WORKSPACE` and `AWAK_SOCKET` in its environment and a
@@ -321,8 +322,6 @@ Requirements:
   environment so an API key in your shell is never billed by accident; set
   `AWAK_USE_API_KEY=1` to use an API key on purpose. The sidebar shows how
   much of the plan's 5-hour and weekly limits is used.
-- tmux for terminal workspaces (macOS: `brew install tmux`). Chat
-  workspaces work without it.
 
 ## Download statistics
 

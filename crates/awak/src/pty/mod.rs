@@ -279,11 +279,12 @@ fn start_lock(dir: &Path) -> anyhow::Result<std::fs::File> {
     Ok(f)
 }
 
-/// The folder ready: there, and only the user's.
+/// The folder ready: made (only the user's) if it is not there.
 fn prepare(dir: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir)?;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    use std::os::unix::fs::DirBuilderExt;
+    if !dir.is_dir() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
     Ok(())
 }
 

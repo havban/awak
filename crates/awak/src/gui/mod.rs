@@ -5893,7 +5893,7 @@ mod tests {
         gui.page = Page::Workspace;
         let _ = gui.notify(Some("b2".into()), "reviewer finished".into(), "The diff looks good.".into(), false);
         let _ = gui.select("c3".into());
-        shot(&gui, &out, "terminal-no-tmux");
+        shot(&gui, &out, "terminal-stopped");
     }
 
     /// Budgets and forecasts, drawn: the sidebar's forecast line, a chat and
