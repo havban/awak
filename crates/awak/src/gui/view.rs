@@ -771,7 +771,7 @@ impl Gui {
 
     fn update_view(&self) -> Element<'_, Msg> {
         use super::Update;
-        let version = muted(format!("awak v{}", crate::update::CURRENT)).size(11.5);
+        let version = muted(format!("awak v{}", crate::update::LABEL)).size(11.5);
         let check = || button(text("Check for updates").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CheckNow);
         let body: Element<Msg> = match &self.update {
             // Just updated: what is new in it, until dismissed.
@@ -795,10 +795,10 @@ impl Gui {
             }
             Update::None => row![version, space().width(Length::Fill), check()].align_y(Alignment::Center).into(),
             Update::Checking => muted("Checking for updates…").size(11.5).into(),
-            Update::UpToDate => row![text(format!("v{} is the latest", crate::update::CURRENT)).size(11.5).color(GREEN), space().width(Length::Fill), check()]
+            Update::UpToDate => row![text(format!("v{} is the latest", crate::update::LABEL)).size(11.5).color(GREEN), space().width(Length::Fill), check()]
                 .align_y(Alignment::Center)
                 .into(),
-            Update::Available(l) => button(text(format!("Update to v{}", l.version)).font(BOLD).size(13))
+            Update::Available(l) => button(text(format!("Update to v{}{}", l.version, if crate::update::is_beta(&l.version) { " (beta)" } else { "" })).font(BOLD).size(13))
                 .width(Length::Fill)
                 .padding([6, 10])
                 .style(btn("primary"))
@@ -2920,6 +2920,22 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         .into()
     }
 
+    /// Settings → General: which releases updates offer.
+    fn updates_section(&self) -> Element<'_, Msg> {
+        use super::SettingsField as F;
+        let on = if crate::update::beta_channel(&self.settings) { "beta" } else { "stable" };
+        let pick = |c: &'static str| Msg::SetField(F::UpdateChannel(c));
+        column![
+            column![text("Updates").font(BOLD).size(16), muted(format!("This is awak v{}. awak checks for a new version every hour; the button under the sidebar installs it.", crate::update::LABEL)).size(12.5)].spacing(2),
+            text("Release channel").size(14),
+            radio("Stable", "stable", Some(on), pick).size(16).text_size(14),
+            radio("Beta: early versions, may have bugs", "beta", Some(on), pick).size(16).text_size(14),
+            muted("Back to Stable: you stay on your version until a newer stable one is out (never an older one).").size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     fn settings_view(&self) -> Element<'_, Msg> {
         use super::SettingsField as F;
         let s = &self.settings;
@@ -3015,7 +3031,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .spacing(6),
                 )
                 .push(rule::horizontal(1))
-                .push(self.web_section()),
+                .push(self.web_section())
+                .push(rule::horizontal(1))
+                .push(self.updates_section()),
         };
         if let Some(e) = &self.settings_error {
             col = col.push(text(e).color(RED).size(13));

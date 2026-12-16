@@ -778,6 +778,8 @@ impl SchedForm {
 
 #[derive(Debug, Clone)]
 pub enum SettingsField {
+    /// "stable" or "beta".
+    UpdateChannel(&'static str),
     Account(String),
     ReviewAccount(String),
     ChromeInChats(bool),
@@ -2309,6 +2311,7 @@ impl Gui {
                     SettingsField::ServeWeb(on) => s.serve_web = on,
                     SettingsField::ItemsInBrowser(on) => s.items_in_browser = on,
                     SettingsField::ServeBind(b) => s.serve_bind = b,
+                    SettingsField::UpdateChannel(c) => s.update_channel = c.into(),
                     SettingsField::BackupHours(v) => {
                         if let Ok(n) = v.trim().parse() {
                             s.backup_hours = n;
@@ -2394,6 +2397,14 @@ impl Gui {
                     Task::none()
                 };
                 self.app.save_settings(s.clone());
+                // Another release channel: what the old one offered goes, and
+                // the new one is asked.
+                let channel = if before.update_channel != s.update_channel && matches!(self.update, Update::None | Update::UpToDate | Update::Failed(_) | Update::Available(_)) {
+                    self.update = Update::None;
+                    Task::done(Msg::CheckUpdate)
+                } else {
+                    Task::none()
+                };
                 // A new extension folder: written at once.
                 let saved_note = match crate::ext::settings_saved(&self.app, &before) {
                     Some(Ok((dir, v))) => format!("Settings saved. The Teams extension {v} is in {}: point Chrome's Load unpacked at it.", dir.display()),
@@ -2407,7 +2418,7 @@ impl Gui {
                 crate::crew::dispatch(&self.app);
                 // New accounts got ids and folders: check their sign-in.
                 let checks = self.check_accounts();
-                return Task::batch([checks, serve, Task::done(Msg::Toast(saved_note))]);
+                return Task::batch([checks, serve, channel, Task::done(Msg::Toast(saved_note))]);
             }
             Msg::LeaveSettings(save) => {
                 if save {
@@ -3067,14 +3078,16 @@ impl Gui {
                 // Also while one waits or is installed: a newer release takes its place.
                 if matches!(self.update, Update::None | Update::UpToDate | Update::Failed(_) | Update::Available(_) | Update::Ready(_)) {
                     self.last_check = Instant::now();
-                    return Task::perform(async { crate::update::check().await.ok().flatten() }, Msg::UpdateChecked);
+                    let beta = crate::update::beta_channel(&self.app.settings());
+                    return Task::perform(async move { crate::update::check(beta).await.ok().flatten() }, Msg::UpdateChecked);
                 }
             }
             Msg::CheckNow => {
                 if !matches!(self.update, Update::Installing(_) | Update::Ready(_)) {
                     self.update = Update::Checking;
                     self.last_check = Instant::now();
-                    return Task::perform(async { crate::update::check().await.map_err(|e| e.to_string()) }, Msg::CheckedNow);
+                    let beta = crate::update::beta_channel(&self.app.settings());
+                    return Task::perform(async move { crate::update::check(beta).await.map_err(|e| e.to_string()) }, Msg::CheckedNow);
                 }
             }
             Msg::CheckedNow(r) => {
@@ -3107,8 +3120,9 @@ impl Gui {
                 if let Update::Available(l) = &self.update {
                     let l = l.clone();
                     self.update = Update::Installing(l.version.clone());
+                    let beta = crate::update::beta_channel(&self.app.settings());
                     return Task::perform(
-                        async move { crate::update::install(&l).await.map(|i| i.version).map_err(|e| e.to_string()) },
+                        async move { crate::update::install(&l, beta).await.map(|i| i.version).map_err(|e| e.to_string()) },
                         Msg::Updated,
                     );
                 }
@@ -5424,6 +5438,29 @@ mod tests {
         }
     }
 
+    /// Settings → General → Updates: the release channel, picked and saved.
+    #[test]
+    fn release_channel_setting() {
+        let app = sample_app(&crate::test_dir().join("awak-channel-test"));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::ShowSettings);
+        assert!(!crate::update::beta_channel(&gui.settings), "stable by default");
+        {
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 2400.0), gui.view());
+            assert!(sim.find("Release channel").is_ok());
+        }
+        // (The simulator does not see radio labels: picked as a click would.)
+        let _ = gui.update(Msg::SetField(SettingsField::UpdateChannel("beta")));
+        assert!(crate::update::beta_channel(&gui.settings));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let _ = gui.update(Msg::SaveSettings);
+        assert_eq!(gui.app.settings().update_channel, "beta");
+        let _ = gui.update(Msg::SetField(SettingsField::UpdateChannel("stable")));
+        let _ = gui.update(Msg::SaveSettings);
+        assert_eq!(gui.app.settings().update_channel, "stable");
+    }
+
     #[test]
     fn snapshots() {
         let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into()));
@@ -5683,6 +5720,9 @@ mod tests {
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SetField(SettingsField::WorkerModel("haiku-test".into())));
         shot(&gui, &out, "settings");
+        // The release channel, under Updates: Beta picked.
+        let _ = gui.update(Msg::SetField(SettingsField::UpdateChannel("beta")));
+        shot_sized(&gui, &out, "settings-updates", 1700.0);
         // Leaving with that change not saved: asked first; Discard goes on.
         let _ = gui.update(Msg::ShowSchedules);
         assert_eq!((gui.page, gui.leaving.as_ref().map(|l| l.0)), (Page::Settings, Some(Page::Schedules)), "stays, and asks");

@@ -303,6 +303,8 @@ export interface Settings {
   budget_resume_next_day: boolean
   /** Warn when a week may run out this many hours before it resets; 0: never. */
   forecast_warn_hours: number
+  /** Which releases updates offer: 'stable' or 'beta'. */
+  update_channel: string
   auto_approve_readonly: boolean
   remote_control: boolean
   knowledge: string[]

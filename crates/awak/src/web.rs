@@ -875,6 +875,10 @@ async fn settings(State(web): State<Web>, Json(mut s): Json<Settings>) -> Res<Js
     ops::normalize_settings(&web.app, &mut s).map_err(bad)?;
     let before = web.app.settings();
     web.app.save_settings(s.clone());
+    // Another release channel: the release seen on the old one goes.
+    if before.update_channel != s.update_channel {
+        set_web_update(|u| u.latest = None);
+    }
     // A new extension folder: written at once.
     if let Some(Err(e)) = crate::ext::settings_saved(&web.app, &before) {
         return Err(bad(e));
@@ -1440,6 +1444,8 @@ async fn plugins_reload(State(web): State<Web>) -> StatusCode {
 #[derive(Default, Clone, serde::Serialize)]
 struct WebUpdate {
     latest: Option<String>,
+    /// The release channel the check read ("stable" or "beta").
+    channel: String,
     installing: Option<String>,
     ready: Option<String>,
     error: Option<String>,
@@ -1463,8 +1469,10 @@ fn update_json(app: &Shared) -> Value {
 
 /// What the server runs and the newest release (`check`: look again now).
 async fn update_status(State(web): State<Web>, Json(b): Json<Value>) -> Json<Value> {
+    let beta = crate::update::beta_channel(&web.app.settings());
+    set_web_update(|u| u.channel = if beta { "beta" } else { "stable" }.into());
     if b["check"] == true && web_update().installing.is_none() {
-        match crate::update::check().await {
+        match crate::update::check(beta).await {
             Ok(l) => set_web_update(|u| {
                 u.latest = l.map(|l| l.version);
                 u.error = None;
@@ -1481,13 +1489,14 @@ async fn update_install(State(web): State<Web>) -> Res<Json<Value>> {
     if web_update().installing.is_some() {
         return Ok(Json(update_json(&web.app)));
     }
-    let latest = crate::update::check().await.map_err(bad)?.ok_or_else(|| bad("this is the newest version"))?;
+    let beta = crate::update::beta_channel(&web.app.settings());
+    let latest = crate::update::check(beta).await.map_err(bad)?.ok_or_else(|| bad("this is the newest version"))?;
     set_web_update(|u| {
         u.installing = Some(latest.version.clone());
         u.error = None;
     });
     tokio::spawn(async move {
-        let r = crate::update::install(&latest).await;
+        let r = crate::update::install(&latest, beta).await;
         set_web_update(|u| {
             u.installing = None;
             match r {

@@ -502,6 +502,9 @@ pub struct Settings {
     /// Warn when a plan's long window (its week) will run out this many
     /// hours or more before it resets, at the current pace; 0: never.
     pub forecast_warn_hours: u32,
+    /// Which releases updates offer: "stable" or "beta" (prereleases too;
+    /// update.rs).
+    pub update_channel: String,
 }
 
 impl Workspace {
@@ -632,6 +635,7 @@ impl Default for Settings {
             day_budget: 0.0,
             budget_resume_next_day: true,
             forecast_warn_hours: 12,
+            update_channel: "stable".into(),
         }
     }
 }

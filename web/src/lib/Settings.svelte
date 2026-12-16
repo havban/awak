@@ -207,7 +207,7 @@
   <span><b>{label}</b><span class="note2">{note}</span></span>
 {/snippet}
 
-<TopBar title="Settings" sub={`awak ${s.version} on ${s.host}`} />
+<TopBar title="Settings" sub={`awak ${s.version}${s.version?.includes('-') ? ' (beta)' : ''} on ${s.host}`} />
 {#if pending}
   <div class="unsaved">
     <span>You changed settings without saving them.</span>
@@ -469,6 +469,12 @@
     <section class="card">
       <h3>Pull requests, issues and tickets</h3>
       <label class="check"><input type="checkbox" bind:checked={f.items_in_browser} />{@render opt('Open pull requests, issues and tickets in the browser', 'Off: a click opens them in awak, beside the chat. Right-clicking a link offers both.')}</label>
+    </section>
+    <section class="card">
+      <h3>Updates</h3>
+      <p class="muted small">Release channel: which versions the update button under the sidebar offers.</p>
+      <label class="check"><input type="radio" name="update_channel" value="stable" bind:group={f.update_channel} />{@render opt('Stable', 'Released versions only.')}</label>
+      <label class="check"><input type="radio" name="update_channel" value="beta" bind:group={f.update_channel} />{@render opt('Beta', 'Early versions, may have bugs. Back to Stable: you stay on your version until a newer stable one is out (never an older one).')}</label>
     </section>
     {/if}
     {#if tab === 'plugins'}

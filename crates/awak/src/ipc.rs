@@ -241,6 +241,13 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 d => anyhow::bail!("unknown plugin action {d}"),
             }
         }
+        // `awak update --channel`.
+        "update_channel" => {
+            let mut st = app.settings();
+            st.update_channel = if need("channel")? == "beta" { "beta" } else { "stable" }.into();
+            app.save_settings(st);
+            Ok(json!({}))
+        }
         // Things only the open window can do (gui/control.rs).
         "ui" => app.ui(req["call"].clone()).await,
         "plugin_call" => Ok(crate::plugins::call_tool(app, need("tool")?, req["arguments"].clone(), s(req, "workspace")).await),

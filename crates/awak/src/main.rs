@@ -77,7 +77,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "awak", version, about = "A crew of Claude Code agents: jobs, code reviews, Slack and Teams")]
+#[command(name = "awak", version = update::LABEL, about = "A crew of Claude Code agents: jobs, code reviews, Slack and Teams")]
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -328,9 +328,16 @@ enum Cmd {
         /// Only report whether an update is available.
         #[arg(long)]
         check: bool,
-        /// Reinstall even if this is the latest version.
+        /// Reinstall even if this is the latest version (never an older one).
         #[arg(long)]
         force: bool,
+        /// Take the newest beta this once, whatever the release channel.
+        #[arg(long, conflicts_with = "channel")]
+        beta: bool,
+        /// Set the release channel updates use from now on (Settings →
+        /// General → Updates): stable, or beta (early versions, may have bugs).
+        #[arg(long, value_parser = ["stable", "beta"])]
+        channel: Option<String>,
     },
     /// Called by Claude Code hooks (internal).
     #[command(hide = true)]
@@ -834,7 +841,18 @@ fn main() -> anyhow::Result<()> {
             rt.block_on(stats::report("install", update::CURRENT, None));
             Ok(())
         }
-        Some(Cmd::Update { check, force }) => rt.block_on(update::cli(check, force)),
+        // The channel: through a running awak (it would write its own settings
+        // over the file), else in the file.
+        Some(Cmd::Update { channel: Some(c), .. }) => {
+            if std::os::unix::net::UnixStream::connect(socket()).is_ok() {
+                rt.block_on(call(json!({"op": "update_channel", "channel": c})))?;
+            } else {
+                update::save_channel(&data_dir(), &c)?;
+            }
+            println!("Release channel: {c}. {}", if c == "beta" { "Updates now offer beta versions (early versions, may have bugs)." } else { "Updates offer stable versions only; a beta you run stays until a newer stable version is out." });
+            Ok(())
+        }
+        Some(Cmd::Update { check, force, beta, .. }) => rt.block_on(update::cli(check, force, beta || update::saved_beta(&data_dir()))),
         // Installing works without a running awak (it starts the plugin when
         // it starts); with one, it starts it now.
         Some(Cmd::Plugin { cmd: PluginCmd::Install { folder, link, git, git_ref, path, no_auto_update } }) => {
@@ -1692,5 +1710,21 @@ fn joined_or_stdin(words: Vec<String>) -> anyhow::Result<String> {
         Ok(s)
     } else {
         Ok(words.join(" "))
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn update_takes_beta_and_channel() {
+        let parse = |a: &[&str]| Cli::try_parse_from([&["awak", "update"], a].concat());
+        assert!(matches!(parse(&["--beta"]).unwrap().cmd, Some(Cmd::Update { beta: true, channel: None, .. })));
+        assert!(matches!(parse(&["--channel", "beta"]).unwrap().cmd, Some(Cmd::Update { beta: false, channel: Some(c), .. }) if c == "beta"));
+        assert!(matches!(parse(&["--channel", "stable"]).unwrap().cmd, Some(Cmd::Update { channel: Some(c), .. }) if c == "stable"));
+        assert!(parse(&["--channel", "nightly"]).is_err());
+        assert!(parse(&["--beta", "--channel", "stable"]).is_err());
+        assert!(matches!(parse(&[]).unwrap().cmd, Some(Cmd::Update { beta: false, channel: None, check: false, force: false })));
     }
 }

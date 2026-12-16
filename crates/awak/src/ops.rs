@@ -1515,6 +1515,9 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
     for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
         *f = f.trim().to_string();
     }
+    if s.update_channel != "beta" {
+        s.update_channel = "stable".into();
+    }
     // The Jira site: its address without a trailing slash, http(s) only.
     s.jira_site = crate::jira::norm_site(&s.jira_site);
     if !s.jira_site.is_empty() && !(s.jira_site.starts_with("https://") || s.jira_site.starts_with("http://")) {

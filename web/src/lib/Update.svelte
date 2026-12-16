@@ -7,7 +7,7 @@
   type Status = {
     current: string
     busy: number
-    state: { latest: string | null; installing: string | null; ready: string | null; error: string | null }
+    state: { latest: string | null; channel: string; installing: string | null; ready: string | null; error: string | null }
     progress: { version: string; stage: string; done: number; total: number | null } | null
     /** Just updated: the version and its release notes, until dismissed. */
     whats_new: { version: string; notes: string } | null
@@ -20,12 +20,34 @@
   let st = $state<Status | null>(null)
   let checking = $state(false)
   let restarting = $state(false)
-  const newer = (a: string, b: string) => {
-    const v = (x: string) => x.replace(/^v/, '').split('.').map((p) => parseInt(p) || 0)
-    const [x, y] = [v(a), v(b)]
-    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0)
-    return false
+  // As the server compares them (update.rs): numbers first, then a
+  // prerelease (0.4.0-beta.1) before its release.
+  const cmp = (a: (number | string)[], b: (number | string)[]) => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const [x, y] = [a[i], b[i]]
+      if (x === y) continue
+      if (x === undefined) return -1
+      if (y === undefined) return 1
+      if (typeof x !== typeof y) return typeof x === 'number' ? -1 : 1
+      return x < y ? -1 : 1
+    }
+    return 0
   }
+  const newer = (a: string, b: string) => {
+    const v = (x: string) => {
+      const [core, pre] = x.replace(/^v/, '').split('+')[0].split(/-(.*)/)
+      const ids = pre ? pre.split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : null
+      return [core.split('.').map((p) => parseInt(p) || 0), ids] as const
+    }
+    const [[xc, xp], [yc, yp]] = [v(a), v(b)]
+    const n = Math.max(xc.length, yc.length)
+    const pad = (c: number[]) => [...c, ...Array(n - c.length).fill(0)]
+    const c = cmp(pad(xc), pad(yc))
+    if (c) return c > 0
+    if (!xp || !yp) return !xp && !!yp
+    return cmp(xp, yp) > 0
+  }
+  const beta = (v: string) => (v.includes('-') ? ' (beta)' : '')
   const offered = $derived(st?.state.latest && newer(st.state.latest, st.current) && st.state.latest !== st.state.ready ? st.state.latest : null)
 
   async function load(check = false) {
@@ -89,9 +111,9 @@
       <div class="row"><span class="small ok grow">Updated to v{st.whats_new.version}</span><button class="small ghost" onclick={() => (notesOpen = !notesOpen)}>{notesOpen ? 'Hide' : "What's new"}</button><button class="small ghost" onclick={dismiss} aria-label="Dismiss">✕</button></div>
       {#if notesOpen}<div class="notes small muted">{st.whats_new.notes || 'The release notes could not be fetched.'}</div>{/if}
     {:else if offered}
-      <button class="small primary wide" onclick={install}>Update to v{offered}</button>
+      <button class="small primary wide" onclick={install}>Update to v{offered}{beta(offered)}</button>
     {:else}
-      <div class="row"><span class="muted small grow">awak v{st.current}{s.host ? ` on ${s.host}` : ''}</span><button class="small ghost" disabled={checking} onclick={() => load(true)}>{checking ? 'Checking…' : 'Check for updates'}</button></div>
+      <div class="row"><span class="muted small grow">awak v{st.current}{beta(st.current)}{s.host ? ` on ${s.host}` : ''}{st.state.channel === 'beta' ? ' · beta channel' : ''}</span><button class="small ghost" disabled={checking} onclick={() => load(true)}>{checking ? 'Checking…' : 'Check for updates'}</button></div>
     {/if}
     {#if st.state.error && !st.state.installing}<div class="small err">Update failed: {st.state.error}</div>{/if}
   </div>
