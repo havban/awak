@@ -291,7 +291,9 @@ try {
       // marked. Picking the Codex one switches the chat to Codex; a Claude
       // one brings it back.
       const menu = page.locator('header select', { has: page.locator('option[value="codex"]') })
-      check((await menu.locator('option').allInnerTexts()).join() === 'Claude · Default,Claude · work,Codex · Codex', `Chat: the account menu lists both agents (${(await menu.locator('option').allInnerTexts()).join()})`)
+      // (Without the plan usage this machine's own ~/.codex may add: " · 0% of 30 days".)
+      const accounts = (await menu.locator('option').allInnerTexts()).map((t) => t.replace(/ · \d+% of .*$/, '')).join()
+      check(accounts === 'Claude · Default,Claude · work,Codex · Codex', `Chat: the account menu lists both agents (${accounts})`)
       await menu.selectOption('codex')
       // Another agent: a warning first, nothing moves until Switch.
       await page.waitForSelector('.agentwarn', { timeout: 5000 }).catch(() => {})
