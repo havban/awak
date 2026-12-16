@@ -557,11 +557,12 @@ impl Gui {
             let (label, color) = if asks { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
             let ring = asks || needs_ok;
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
-            let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 60) };
+            let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 160) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
             // Name on the first line, where it stands on the second: a narrow
-            // sidebar has no room for both side by side.
-            let mut top = row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5).wrapping(iced::widget::text::Wrapping::None), space().width(Length::Fill)]
+            // sidebar has no room for both side by side. Everything wraps
+            // (a long repository name too), so nothing is cut off.
+            let mut top = row![text(mark).size(13).color(color), text(name).font(BOLD).size(13.5).wrapping(iced::widget::text::Wrapping::WordOrGlyph).width(Length::Fill)]
                 .spacing(7)
                 .align_y(Alignment::Center);
             if let Some(w) = chat.filter(|w| w.unread > 0) {
@@ -576,7 +577,7 @@ impl Gui {
                 iced::widget::span(if title.is_empty() && by.is_empty() { String::new() } else { format!(" · {title}{by}") }).color(MUTED),
             ])
             .size(11.5)
-            .wrapping(iced::widget::text::Wrapping::None);
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
             let mut body = column![top, state].spacing(2);
             if let Some(why) = &r.hold {
                 body = body.push(text(crate::app::shorten(why, 140)).size(11.5).color(ORANGE));
@@ -585,10 +586,10 @@ impl Gui {
                 // Waiting: the label already says so; the line only for what it asks.
                 Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
                     let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
-                    body = body.push(text(crate::app::shorten(&t, 70)).size(11.5).color(status_color(w.status)).wrapping(iced::widget::text::Wrapping::None));
+                    body = body.push(text(crate::app::shorten(&t, 140)).size(11.5).color(status_color(w.status)).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
                 }
                 Some(w) if w.problem.is_some() => {
-                    body = body.push(text(crate::app::shorten(w.problem.as_deref().unwrap_or(""), 70)).size(11.5).color(RED).wrapping(iced::widget::text::Wrapping::None));
+                    body = body.push(text(crate::app::shorten(w.problem.as_deref().unwrap_or(""), 140)).size(11.5).color(RED).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
                 }
                 _ => {}
             }
