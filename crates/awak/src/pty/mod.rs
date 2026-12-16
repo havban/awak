@@ -80,7 +80,7 @@ pub fn peer_uid(s: &UnixStream) -> Option<u32> {
 pub fn send_fd(s: &UnixStream, fd: std::os::unix::io::RawFd) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
     unsafe {
-        let mut byte = [b'F'];
+        let mut byte = *b"F";
         let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
         let space = libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as usize;
         let mut buf = vec![0u8; space];

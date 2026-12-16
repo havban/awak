@@ -1166,10 +1166,10 @@ pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     }
     let ws = inbox_chat(app).await?;
     // Reachable from the phone (Settings): Remote Control, once it is idle.
-    if s.inbox_remote_control && !ws.remote_control && matches!(ws.status, crate::app::Status::Idle | crate::app::Status::Stopped) && ws.pending.is_empty() {
-        if let Err(e) = crate::ops::to_phone(app, &ws.id).await {
-            tracing::warn!("inbox Remote Control: {e:#}");
-        }
+    if s.inbox_remote_control && !ws.remote_control && matches!(ws.status, crate::app::Status::Idle | crate::app::Status::Stopped) && ws.pending.is_empty()
+        && let Err(e) = crate::ops::to_phone(app, &ws.id).await
+    {
+        tracing::warn!("inbox Remote Control: {e:#}");
     }
     // With the background browser, awak looks at Teams' and Slack's
     // Activity itself (no AI) and wakes the inbox chat only with what is
