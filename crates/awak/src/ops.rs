@@ -288,13 +288,17 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
         Kind::Terminal => {
             let (a, w2, b) = (app.clone(), w.clone(), body.clone());
             tokio::task::spawn_blocking(move || term::send(&a, &w2, &b)).await??;
-            app.record(&w.id, json!({"type": "awak_user", "text": body, "from": from}));
-            // The message it waited for (`awak wait`) came: no longer waiting,
-            // so this turn's end is the end (as chat::send does for chats).
-            app.update(&w.id, |w| {
-                w.status = Status::Working;
-                w.waiting_for = None;
-            });
+            // Its Claude could not start and it went back to chat mode: the
+            // message went there, recorded by the chat.
+            if app.get(&w.id).is_some_and(|x| x.kind == Kind::Terminal) {
+                app.record(&w.id, json!({"type": "awak_user", "text": body, "from": from}));
+                // The message it waited for (`awak wait`) came: no longer waiting,
+                // so this turn's end is the end (as chat::send does for chats).
+                app.update(&w.id, |w| {
+                    w.status = Status::Working;
+                    w.waiting_for = None;
+                });
+            }
         }
     }
     // The user asked the Concierge (the inbox): a word at once, from awak
@@ -687,6 +691,11 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     }
     // It stays a chat to look at (follow.rs): its replies keep coming in here.
     crate::follow::reset(id);
+    // Messages the chat's Claude read without awak hearing so (it stopped
+    // first) are not sent again later.
+    chat::taken_in_conversation(app, id);
+    // Messages wait while Claude starts (term::send), until its input box is up.
+    let starting = term::Settling::claim(id).ok_or_else(|| anyhow::anyhow!("{} is starting already", w.name))?;
     let w = app.update(id, |w| {
         w.kind = Kind::Terminal;
         w.remote_control = true;
@@ -695,36 +704,41 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let a = app.clone();
     let w2 = w.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || term::start(&a, &w2)).await? {
+    // Claude may ask first (a conversation from another account): answered
+    // before anything is typed into it (term::settle).
+    let started = tokio::task::spawn_blocking(move || {
+        term::start(&a, &w2)?;
+        term::settle_started(&w2.id).map_err(|why| anyhow::anyhow!(why))
+    })
+    .await?;
+    if let Err(e) = started {
         // It could not start there: back to chat mode, and the work it was
-        // doing goes on, not left cut short.
+        // doing goes on, not left cut short. Messages that waited go there.
         app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.")}));
         app.update(id, |w| {
             w.kind = Kind::Chat;
             w.remote_control = false;
             w.chat_view = false;
+            w.remote_url = None;
             w.status = Status::Stopped;
         });
+        drop(starting);
         if busy && let Some(w) = app.get(id) {
             chat::send(app, &w, "Go on with the task where you stopped: you were interrupted to move to Remote Control, which could not start.", Some("awak"))?;
         }
         return Err(e);
     }
+    drop(starting);
+    // Messages the chat had not given Claude yet go to its terminal.
+    for (u, text, from) in chat::undelivered(app, id) {
+        app.record(id, json!({"type": "awak_unqueued", "uuid": u}));
+        let (a, w2, t) = (app.clone(), w.clone(), text.clone());
+        tokio::task::spawn_blocking(move || term::send(&a, &w2, &t)).await??;
+        app.record(id, json!({"type": "awak_user", "text": text, "from": from}));
+    }
     if busy {
         let a = app.clone();
-        tokio::task::spawn_blocking(move || {
-            // Once Claude's input box is up (its Remote Control address shows
-            // then), tell it to go on.
-            for _ in 0..40 {
-                if a.get(&w.id).is_some_and(|x| x.remote_url.is_some()) {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            term::send(&a, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in Remote Control.")
-        })
-        .await??;
+        tokio::task::spawn_blocking(move || term::send(&a, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in Remote Control.")).await??;
     }
     Ok(())
 }
@@ -1408,7 +1422,7 @@ static BACKING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// Two prompts with the same words: Claude Code wraps a long paste in
 /// <pasted_content …> tags and may change the spacing.
-fn same_prompt(a: &str, b: &str) -> bool {
+pub fn same_prompt(a: &str, b: &str) -> bool {
     let words = |s: &str| {
         let mut t = s.trim();
         if t.starts_with("<pasted_content") {
@@ -1867,4 +1881,161 @@ mod tests {
         assert!(!same_prompt(sent, "[from schedule Slack check] Check Teams."));
     }
 
+
+    /// A chat that went to the phone once already: the conversation file has
+    /// its past prompts, and the log has one Claude read without awak
+    /// hearing so (it was stopped for the move).
+    fn phone_chat(name: &str, question: &str) -> (Shared, std::path::PathBuf) {
+        let dir = crate::test_dir().join(format!("awak-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = dir.join("cfg");
+        let proj = dir.join("data/proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        // A fake Claude. `-p`: the chat, which logs what it is given. Else the
+        // terminal: a resumed conversation's past prompts, then `question`;
+        // Enter on its third option (Copy to …) goes on to the input box,
+        // which logs what is typed; any other option quits.
+        let fake = dir.join("fake-claude");
+        let script = format!(
+            r#"#!/bin/sh
+case " $* " in
+  *" -p "*) echo '{{"type":"system","subtype":"init","session_id":"s1","model":"fake"}}'
+     while IFS= read -r l; do printf '%s\n' "$l" >> '{chat}'; echo '{{"type":"result","subtype":"success","result":"ok","is_error":false}}'; done ;;
+  *) stty -echo
+     i=0; while [ $i -lt 20 ]; do echo "earlier output $i"; i=$((i+1)); done
+     printf '❯ what are you watching at?\n  PR 12 and the deploy.\n❯ check slack\n  Nothing new.\n❯ go on\n  Done.\n\n'
+     sleep 1
+     printf '{question}'
+     IFS= read -r keys
+     d=$(printf '%s' "$keys" | grep -o -E '\[B|OB' | wc -l); u=$(printf '%s' "$keys" | grep -o -E '\[A|OA' | wc -l)
+     [ $(( ((d - u) % 3 + 3) % 3 )) -eq 2 ] || exit 0
+     printf '\033[2J\033[H╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts\n'
+     while IFS= read -r l; do printf '%s\n' "$l" >> '{typed}'; done ;;
+esac
+"#,
+            chat = dir.join("chat.log").display(),
+            typed = dir.join("typed.log").display(),
+        );
+        std::fs::write(&fake, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        app.save_settings(crate::app::Settings {
+            accounts: vec![crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: cfg.display().to_string(), agent: Default::default() }],
+            ..Default::default()
+        });
+        let now = Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": name, "name": "inbox", "cwd": proj.display().to_string(), "kind": "chat", "permission_mode": "default",
+            "status": "idle", "account": "work", "session_id": "s1", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        let t = |m: i64| (now - chrono::TimeDelta::minutes(60 - m)).to_rfc3339();
+        let log = [
+            json!({"type": "awak_user", "text": "check slack", "uuid": "u0", "held": false, "ts": t(0)}),
+            json!({"type": "awak_taken", "uuid": "u0", "ts": t(0)}),
+            json!({"type": "result", "result": "Nothing new.", "ts": t(1)}),
+            json!({"type": "awak_user", "text": "what are you watching at?", "uuid": "u1", "held": false, "ts": t(10)}),
+            json!({"type": "awak_exit", "ok": true, "ts": t(11)}),
+        ];
+        std::fs::create_dir_all(app.log_path(name).parent().unwrap()).unwrap();
+        std::fs::write(app.log_path(name), log.iter().map(|v| v.to_string() + "\n").collect::<String>()).unwrap();
+        let file = cfg.join("projects").join(project_slug(&proj.display().to_string())).join("s1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let prompt = |m: i64, text: &str| json!({"type": "user", "timestamp": t(m), "message": {"role": "user", "content": text}}).to_string();
+        std::fs::write(&file, [prompt(0, "check slack"), prompt(10, "what are you watching at?")].join("\n") + "\n").unwrap();
+        (app, dir)
+    }
+
+    fn count(path: &std::path::Path, what: &str) -> usize {
+        std::fs::read_to_string(path).unwrap_or_default().matches(what).count()
+    }
+
+    async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+        for _ in 0..300 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    const ACCOUNT_QUESTION: &str = "This session belongs to another account\nStarted as    another account\nLogged in as  dana@example.com\n❯ Exit Claude Code\n  Change login\n  Copy to dana@example.com and continue\nenter to confirm · esc to exit\n";
+
+    /// 📱 Phone on a conversation from another account, past prompts above
+    /// its question: the question is answered (Copy to …), and a message
+    /// sent while Claude starts waits, then arrives in its input box, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_answers_the_account_question_before_a_message() {
+        if !term::available() {
+            return;
+        }
+        let id = "phone-copy";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        let phone = tokio::spawn({
+            let app = app.clone();
+            async move { to_phone(&app, id).await }
+        });
+        wait_until("a terminal", || app.get(id).is_some_and(|w| w.kind == Kind::Terminal) && term::alive(id)).await;
+        deliver(&app, id, "ignore PR 23, let them do the merge", None).await.unwrap();
+        phone.await.unwrap().unwrap();
+        let typed = dir.join("typed.log");
+        assert_eq!(count(&typed, "ignore PR 23, let them do the merge"), 1, "typed into the input box once: {:?}", std::fs::read_to_string(&typed));
+        assert_eq!(count(&typed, "what are you watching"), 0, "no old prompt");
+        let w = app.get(id).unwrap();
+        assert!(w.kind == Kind::Terminal && term::alive(id), "Remote Control goes on");
+        let said: Vec<String> = app.events(id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(said.iter().filter(|t| t.contains("ignore PR 23")).count(), 1, "recorded once: {said:?}");
+        assert!(chat::undelivered(&app, id).is_empty(), "the old prompt counts as read");
+        term::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 📱 Phone where Claude asks what awak cannot answer: back to chat mode,
+    /// and the message sent meanwhile goes there once, no old prompt with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_that_cannot_start_sends_the_message_to_the_chat() {
+        if !term::available() {
+            return;
+        }
+        let id = "phone-fallback";
+        let (app, dir) = phone_chat(id, "This session belongs to another account\n❯ Exit Claude Code\n  Change login\nenter to confirm · esc to exit\n");
+        let phone = tokio::spawn({
+            let app = app.clone();
+            async move { to_phone(&app, id).await }
+        });
+        wait_until("a terminal", || app.get(id).is_some_and(|w| w.kind == Kind::Terminal) && term::alive(id)).await;
+        deliver(&app, id, "ignore PR 23, let them do the merge", None).await.unwrap();
+        assert!(phone.await.unwrap().is_err(), "Remote Control could not start");
+        let w = app.get(id).unwrap();
+        assert!(w.kind == Kind::Chat && !term::alive(id), "back in chat mode");
+        let chat_log = dir.join("chat.log");
+        wait_until("the chat got it", || count(&chat_log, "ignore PR 23") > 0).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(count(&chat_log, "ignore PR 23, let them do the merge"), 1, "{:?}", std::fs::read_to_string(&chat_log));
+        assert_eq!(count(&chat_log, "what are you watching"), 0, "the old prompt is not sent again");
+        assert_eq!(count(&dir.join("typed.log"), "ignore"), 0, "nothing typed into the question");
+        let said: Vec<String> = app.events(id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(said.iter().filter(|t| t.contains("ignore PR 23")).count(), 1, "recorded once: {said:?}");
+        assert!(app.events(id, 50).iter().any(|e| e["type"] == "awak_note" && e["text"].as_str().is_some_and(|t| t.contains("could not start"))));
+        chat::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Back in chat mode, a message Claude read before it stopped (it is in
+    /// its conversation, though awak never heard so) is not sent again with
+    /// the next one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prompt_read_before_a_stop_is_not_sent_again() {
+        let id = "phone-stale";
+        let (app, dir) = phone_chat(id, "");
+        let w = app.get(id).unwrap();
+        chat::send(&app, &w, "ignore PR 23", None).unwrap();
+        let chat_log = dir.join("chat.log");
+        wait_until("the chat got it", || count(&chat_log, "ignore PR 23") > 0).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(count(&chat_log, "what are you watching"), 0, "{:?}", std::fs::read_to_string(&chat_log));
+        assert_eq!(count(&chat_log, "ignore PR 23"), 1);
+        chat::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
