@@ -4796,6 +4796,26 @@ mod tests {
         assert!(gui.toasts.is_empty());
     }
 
+    /// A toast on a page never moves it: in a wide window it sits beside the
+    /// page; in a narrow one the page keeps room for it all along.
+    #[test]
+    fn a_toast_does_not_move_a_wide_page() {
+        let app = sample_app(&crate::test_dir().join(format!("awak-toast-page-{}", std::process::id())));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::ShowSettings);
+        let x = |gui: &Gui, w: f32| {
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (w, 900.0), gui.view());
+            sim.find("Release channel").expect("on the page").visible_bounds().map(|b| b.x)
+        };
+        for w in [2000.0, 1700.0, 1100.0] {
+            gui.win_w = w;
+            gui.toasts.clear();
+            let before = x(&gui, w);
+            let _ = gui.notify(None, "awak".into(), "Settings saved".into(), false);
+            assert_eq!(x(&gui, w), before, "a {w} px window");
+        }
+    }
+
     /// Under the Concierge's section: the Concierge and the daily log, never
     /// a review's chat whose review was removed.
     #[test]

@@ -255,9 +255,15 @@ impl Gui {
                 None => self.empty_view(),
             },
         };
-        // Toasts on a page (not a chat, where they sit under its header): a
-        // margin of their own, so they never cover the page's buttons.
-        let main: Element<Msg> = if self.toasts.is_empty() || self.page == Page::Workspace { main } else { row![main, space().width(TOASTS_W + 14.0)].into() };
+        // Toasts on a page (not a chat, where they sit under its header) never
+        // cover its buttons. A centered page keeps room for them whether or
+        // not one shows (so it never jumps left as one appears), unless the
+        // window is wide enough for them beside it; a page as wide as the
+        // window makes room only while they show.
+        let centered = !matches!(self.page, Page::Crew | Page::Team | Page::Plugin);
+        let beside = (self.win_w - 300.0 - PAGE_W) / 2.0 >= TOASTS_W + 28.0;
+        let room = self.page != Page::Workspace && if centered { !beside } else { !self.toasts.is_empty() };
+        let main: Element<Msg> = if room { row![main, space().width(TOASTS_W + 14.0)].into() } else { main };
         let body = row![
             // Where the pointer is, for a job's menu (the sidebar starts at
             // the window's corner, so its points are the window's).
@@ -4124,6 +4130,8 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
 
 /// The toasts' width (top right).
 const TOASTS_W: f32 = 340.0;
+/// The widest page as drawn (its column and padding).
+const PAGE_W: f32 = 860.0;
 
 /// A reply's text box: as tall as its lines (long ones wrapped, about 95
 /// characters to a line of the card), at least 3 and at most 12; then it
