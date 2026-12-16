@@ -127,14 +127,12 @@ writeFileSync(join(claudeCfg, '.claude.json'), JSON.stringify({ projects: { [ter
 const fakeClaude = join(data, 'fake-claude')
 writeFileSync(fakeClaude, String.raw`#!/bin/bash
 stty raw -echo
-p() { printf '%s
-' "$@"; }
+p() { printf '%s\r\n' "$@"; }
 p "╭────────────╮" "│ >          │" "╰────────────╯" "? for shortcuts"
 for a in "$@"; do [ "$a" = "--remote-control" ] && p "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01E2eRemote7"; done
 line=""
 while c=$(dd bs=1 count=1 2>/dev/null); do
-  if [ "$c" = $'
-' ]; then p "you said: $line"; line=""; else line="$line$c"; fi
+  if [ "$c" = $'\r' ]; then p "you said: $line"; line=""; else line="$line$c"; fi
 done
 `, { mode: 0o755 })
 const noTmux = join(data, 'path-no-tmux')

@@ -1955,11 +1955,10 @@ async fn ws_term(State(web): State<Web>, Path(id): Path<String>, up: WebSocketUp
     Ok(up.on_upgrade(move |s| term_loop(web.app, w.id, s)))
 }
 
-/// Attaches a browser terminal (xterm.js) to the workspace's terminal
-/// (`awak pty attach` on a PTY of its own).
-/// Messages from the browser: {"i": "keys"} and {"r": [cols, rows]}.
+/// Attaches a browser terminal (xterm.js) to the workspace's terminal: as
+/// a viewer of the terminal host (a session from awak 0.3: tmux, on a PTY
+/// of its own). Messages from the browser: {"i": "keys"} and {"r": [cols, rows]}.
 async fn term_loop(app: Shared, id: String, socket: WebSocket) {
-    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     let Some(w) = app.get(&id) else { return };
     if !term::alive(&id) {
         let (a, w2) = (app.clone(), w.clone());
@@ -1968,44 +1967,25 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
             return;
         }
     }
-    let pty = match native_pty_system().openpty(PtySize { rows: 40, cols: 100, pixel_width: 0, pixel_height: 0 }) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("openpty: {e}");
-            return;
-        }
-    };
-    let (prog, args) = term::attach_command(&id);
-    let mut cmd = CommandBuilder::new(prog);
-    cmd.args(args);
-    cmd.env("TERM", "xterm-256color");
-    let mut child = match pty.slave.spawn_command(cmd) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("attach terminal: {e}");
-            return;
-        }
-    };
-    drop(pty.slave);
-    let master = pty.master;
-    let (Ok(mut reader), Ok(mut writer)) = (master.try_clone_reader(), master.take_writer()) else {
-        let _ = child.kill();
-        return;
-    };
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
+    let (mut input, mut resize, stop): Viewer = {
+        let id2 = id.clone();
+        match tokio::task::spawn_blocking(move || term::viewer(&id2, 100, 40)).await {
+            Ok(Ok(Some(s))) => match host_viewer(s, out_tx) {
+                Some(v) => v,
+                None => return,
+            },
+            Ok(Ok(None)) => match pty_viewer(&id, out_tx) {
+                Some(v) => v,
+                None => return,
+            },
+            Ok(Err(e)) => {
+                tracing::warn!("attach terminal: {e}");
+                return;
             }
+            Err(_) => return,
         }
-    });
+    };
     let (mut sink, mut stream) = socket.split();
     let send_task = tokio::spawn(async move {
         while let Some(chunk) = out_rx.recv().await {
@@ -2024,18 +2004,83 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
         };
         let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
         if let Some(s) = v["i"].as_str() {
-            if writer.write_all(s.as_bytes()).is_err() {
+            if !input(s.as_bytes()) {
                 break;
             }
         } else if let Some(r) = v["r"].as_array() {
             let cols = r.first().and_then(Value::as_u64).unwrap_or(100).clamp(20, 500) as u16;
             let rows = r.get(1).and_then(Value::as_u64).unwrap_or(40).clamp(5, 200) as u16;
-            let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+            resize(cols, rows);
         }
     }
     // Detaching leaves Claude running in the terminal host.
-    let _ = child.kill();
+    stop();
     send_task.abort();
+}
+
+type Viewer = (Box<dyn FnMut(&[u8]) -> bool + Send>, Box<dyn FnMut(u16, u16) + Send>, Box<dyn FnOnce() + Send>);
+
+/// A viewer of the terminal host: its output to `out`; keys and sizes to it.
+fn host_viewer(s: std::os::unix::net::UnixStream, out: tokio::sync::mpsc::Sender<Vec<u8>>) -> Option<Viewer> {
+    use crate::pty::{DATA, EXIT, SIZE, read_frame, size_payload, write_frame};
+    let mut r = s.try_clone().ok()?;
+    let _ = r.set_read_timeout(None);
+    std::thread::spawn(move || {
+        while let Ok((k, b)) = read_frame(&mut r) {
+            if k == EXIT || (k == DATA && out.blocking_send(b).is_err()) {
+                break;
+            }
+        }
+    });
+    let (mut w1, mut w2, w3) = (s.try_clone().ok()?, s.try_clone().ok()?, s);
+    Some((
+        Box::new(move |b: &[u8]| write_frame(&mut w1, DATA, b).is_ok()),
+        Box::new(move |c, r| {
+            let _ = write_frame(&mut w2, SIZE, &size_payload(c, r));
+        }),
+        Box::new(move || {
+            let _ = w3.shutdown(std::net::Shutdown::Both);
+        }),
+    ))
+}
+
+/// A tmux session from awak 0.3: its attach command on a PTY of its own.
+fn pty_viewer(id: &str, out: tokio::sync::mpsc::Sender<Vec<u8>>) -> Option<Viewer> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    let pty = native_pty_system().openpty(PtySize { rows: 40, cols: 100, pixel_width: 0, pixel_height: 0 }).map_err(|e| tracing::warn!("openpty: {e}")).ok()?;
+    let (prog, args) = term::attach_command(id);
+    let mut cmd = CommandBuilder::new(prog);
+    cmd.args(args);
+    cmd.env("TERM", "xterm-256color");
+    let mut child = pty.slave.spawn_command(cmd).map_err(|e| tracing::warn!("attach terminal: {e}")).ok()?;
+    drop(pty.slave);
+    let master = pty.master;
+    let (Ok(mut reader), Ok(mut writer)) = (master.try_clone_reader(), master.take_writer()) else {
+        let _ = child.kill();
+        return None;
+    };
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16384];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    Some((
+        Box::new(move |b: &[u8]| writer.write_all(b).is_ok()),
+        Box::new(move |cols, rows| {
+            let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }),
+        Box::new(move || {
+            let _ = child.kill();
+        }),
+    ))
 }
 
 #[cfg(test)]

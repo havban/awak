@@ -491,6 +491,18 @@ pub fn capture(id: &str, lines: u32) -> String {
     host_if_running(json!({"op": "capture", "id": id, "lines": lines})).and_then(|v| v["text"].as_str().map(|t| t.trim_end().to_string())).unwrap_or_default()
 }
 
+/// A viewer's connection to the workspace's terminal in the host, after
+/// its screen at `cols`×`rows` (crate::pty's frames); None: a tmux session
+/// from awak 0.3 (attach_command then).
+pub fn viewer(id: &str, cols: u16, rows: u16) -> anyhow::Result<Option<std::os::unix::net::UnixStream>> {
+    if legacy::alive(id) {
+        return Ok(None);
+    }
+    let mut c = crate::pty::ensure(&dir())?;
+    c.call(&json!({"op": "attach", "id": id, "cols": cols, "rows": rows}))?;
+    Ok(Some(c.stream()))
+}
+
 /// Program and arguments that attach a terminal widget to the workspace:
 /// `awak pty attach` (tmux for a session from awak 0.3).
 pub fn attach_command(id: &str) -> (String, Vec<String>) {
