@@ -887,6 +887,7 @@ fn main() -> anyhow::Result<()> {
             backup::apply_pending(&data_dir());
             let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&path), path)?);
             let listener = rt.block_on(ipc::bind(&app.socket))?;
+            chat::note_cut_off(&app);
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
@@ -915,7 +916,9 @@ fn main() -> anyhow::Result<()> {
                 });
             }
             let socket = app.socket.clone();
-            let res = gui::run(app);
+            let res = gui::run(app.clone());
+            // Its chats' Claudes end with it (not left running unseen).
+            chat::end_all(&app);
             web::stop_window();
             let _ = std::fs::remove_file(socket);
             res.map_err(|e| anyhow::anyhow!("{e}"))
@@ -1056,6 +1059,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     backup::apply_pending(&data);
     let app = std::sync::Arc::new(app::App::load(data.clone(), find_claude(&path), path)?);
     let listener = ipc::bind(&app.socket).await?;
+    chat::note_cut_off(&app);
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));

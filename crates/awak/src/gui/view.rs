@@ -1221,7 +1221,14 @@ impl Gui {
         bar = bar.push(small("⋯", "ghost", Msg::ToggleMenu));
         let mut col = column![bar].spacing(8);
         if self.menu {
-            let mut actions = row![
+            // Remote Control's own action first: at the end of a long row it
+            // was past the window's edge, so the row seemed to have none.
+            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+            if w.kind == Kind::Terminal {
+                // Shown as a chat already: what it does is end the phone.
+                actions = actions.push(small(if w.chat_view { "Stop Remote Control" } else { "Back to chat mode" }, "", Msg::ToChat));
+            }
+            let actions = actions.push(row![
                 text_input(if w.job.is_some() { "job title" } else { "name" }, &self.rename)
                     .on_input(Msg::RenameInput)
                     .on_submit(Msg::RenameSave)
@@ -1231,12 +1238,13 @@ impl Gui {
                 small(if w.job.is_some() { "Rename job" } else { "Rename" }, "", Msg::RenameSave),
                 text_input("model (opus, sonnet…)", &self.model).on_input(Msg::ModelInput).on_submit(Msg::ModelSave).size(13).width(170).style(input_style),
                 small("Set model", "", Msg::ModelSave),
-                small("Schedule…", "", Msg::ShowSchedules),
-                small("New conversation", "", Msg::Clear),
-                if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) },
             ]
             .spacing(6)
-            .align_y(Alignment::Center);
+            .align_y(Alignment::Center));
+            let mut actions = actions
+                .push(small("Schedule…", "", Msg::ShowSchedules))
+                .push(small("New conversation", "", Msg::Clear))
+                .push(if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) });
             if w.oneshot {
                 actions = actions.push(small("Keep as workspace", "", Msg::Keep));
             }
@@ -1246,10 +1254,6 @@ impl Gui {
             if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
-            if w.kind == Kind::Terminal {
-                // Shown as a chat already: what it does is end the phone.
-                actions = actions.push(small(if w.chat_view { "Stop Remote Control" } else { "Back to chat mode" }, "", Msg::ToChat));
-            }
             if w.status != Status::Stopped {
                 actions = actions.push(small("Stop process", "", Msg::StopProcess));
             }
@@ -1258,7 +1262,8 @@ impl Gui {
             } else {
                 small("Delete", "danger", Msg::AskDelete)
             });
-            col = col.push(scrollable(actions).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))));
+            // Wrapped, not scrolled sideways: every action in sight.
+            col = col.push(actions.wrap().vertical_spacing(6));
             if self.confirm_trust {
                 col = col.push(
                     row![

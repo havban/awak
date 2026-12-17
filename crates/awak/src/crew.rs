@@ -1715,7 +1715,9 @@ fn migrate(app: &Shared) {
 }
 
 /// What a job cut off by awak's quit is told after the restart.
-pub const RESUME: &str = "awak restarted. Continue the job where you left off.";
+pub const RESUME: &str = "awak restarted, which cut your turn off. Continue the job where you left off. Sub-agents and \
+background tasks you started stopped with it: if a sub-agent's result is not in this conversation, start that sub-agent \
+again. Do not repeat steps that already went through (posts, comments, pushes): check first.";
 
 /// The jobs in progress at a restart: those without a chat go back to the
 /// queue; returns the chats of those whose turn the quit cut off (only
@@ -1747,7 +1749,9 @@ pub async fn run(app: Shared) {
     for w in after_restart(&app) {
         let app = app.clone();
         tokio::spawn(async move {
-            let _ = ops::deliver(&app, &w, RESUME, None).await;
+            if let Err(e) = ops::deliver(&app, &w, RESUME, None).await {
+                app.record(&w, serde_json::json!({"type": "awak_note", "text": format!("Not told to carry on after the restart: {e:#}")}));
+            }
         });
     }
     dispatch(&app);
@@ -2249,6 +2253,9 @@ esac
     /// on: by the status saved at the quit, or, for a chat whose Claude
     /// ended with an error as awak quit, by its log. Idle, watching and
     /// waiting jobs are left alone; a job without its chat is queued again.
+    /// A job whose turn ended while a sub-agent ran (an interim result last)
+    /// was cut off too, even when it also waits for a message: the
+    /// sub-agent stopped with Claude, and its report never comes.
     #[test]
     fn only_cut_off_jobs_resume_after_a_restart() {
         let dir = crate::test_dir().join(format!("awak-restart-test-{}", std::process::id()));
@@ -2270,6 +2277,8 @@ esac
             ws("waits", "working", json!({"waiting_for": "the build"})),
             ws("killed", "error", json!({})),
             ws("failed", "error", json!({})),
+            ws("subagent", "working", json!({"waiting_for": "the research agent", "activity": "Waiting for 1 background task"})),
+            ws("subagent-err", "error", json!({})),
         ]);
         std::fs::write(data.join("workspaces.json"), list.to_string()).unwrap();
         let log = |id: &str, lines: &[serde_json::Value]| {
@@ -2281,14 +2290,24 @@ esac
         // The turn ended with an error before awak quit.
         log("failed", &[json!({"type": "awak_user", "text": "go", "held": false}), json!({"type": "result", "result": "API error", "is_error": true}),
             json!({"type": "awak_exit", "ok": false})]);
+        // Waiting on a sub-agent (Claude carried on by itself after an earlier one).
+        let interim = json!({"type": "result", "subtype": "interim", "result": "Waiting on the research agent.", "background": 1});
+        log("subagent", &[json!({"type": "awak_user", "text": "go", "held": false}), json!({"type": "result", "result": "done"}), interim.clone()]);
+        log("subagent-err", &[json!({"type": "awak_user", "text": "go", "held": false}), json!({"type": "result", "result": "done"}), interim,
+            json!({"type": "awak_exit", "ok": false})]);
         let job = |id: &str, worker: &str| json!({"id": id, "crew": "c1", "title": id, "prompt": "", "column": "doing", "worker": worker, "created_at": now});
-        let mut jobs: Vec<serde_json::Value> = ["working", "asking", "idle", "watching", "waits", "killed", "failed"].iter().map(|w| job(&format!("j-{w}"), w)).collect();
+        let mut jobs: Vec<serde_json::Value> = ["working", "asking", "idle", "watching", "waits", "killed", "failed", "subagent", "subagent-err"].iter().map(|w| job(&format!("j-{w}"), w)).collect();
         jobs.push(job("j-gone", "nowhere"));
         std::fs::write(data.join("jobs.json"), serde_json::Value::Array(jobs).to_string()).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(data, "claude".into(), String::new()).unwrap());
         let mut resumed = after_restart(&app);
         resumed.sort();
-        assert_eq!(resumed, ["asking", "killed", "working"]);
+        assert_eq!(resumed, ["asking", "killed", "subagent", "subagent-err", "working"]);
+        assert!(RESUME.contains("sub-agent") && RESUME.contains("start that sub-agent again"), "{RESUME}");
+        // Their chats say why their Claude stopped; the others say nothing.
+        crate::chat::note_cut_off(&app);
+        let noted = |id: &str| app.events(id, 20).iter().any(|e| e["type"] == "awak_note" && e["text"].as_str().is_some_and(|t| t.contains("cut off")));
+        assert!(noted("subagent") && noted("working") && !noted("idle") && !noted("waits"));
         let column = |id: &str| app.jobs.lock().unwrap().iter().find(|j| j.id == id).unwrap().column;
         assert_eq!(column("j-gone"), Column::Backlog, "no chat: queued again");
         assert_eq!(column("j-idle"), Column::Doing, "left as it was");
