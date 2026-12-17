@@ -271,6 +271,7 @@ awak playbook run upgrade-dependencies --repo ~/src/a --repo ~/src/b --param pac
 awak playbook status <run>         # each repository's steps and cost (also runs, ok, continue, stop)
 awak interrupt api
 awak usage                         # tokens used (at API prices) and what awak saved
+awak usage --why                   # the costliest chats, by what woke them (a watch, a schedule, you…)
 awak map find hold                 # where a name is defined (the project map; also outline, uses, tree, brief, build, stats)
 awak backup                        # chats, memory and sessions in one .tar.gz
 awak update [--check]              # install the latest release

@@ -1659,7 +1659,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // no "finished", no Done event, and a one-time session stays
                 // open (closing it would kill the background work).
                 app.record(id, json!({"type": "result", "subtype": "interim", "result": text, "is_error": false,
-                       "duration_ms": v["duration_ms"], "num_turns": v["num_turns"], "background": background}));
+                       "duration_ms": v["duration_ms"], "num_turns": v["num_turns"], "background": background,
+                       "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}));
                 app.update(id, |w| {
                     w.status = Status::Working;
                     w.activity = waiting_for(background);
@@ -1673,7 +1674,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 id,
                 json!({"type": "result", "subtype": v["subtype"], "result": text, "is_error": is_error,
                        "total_cost_usd": v["total_cost_usd"], "duration_ms": v["duration_ms"],
-                       "num_turns": v["num_turns"], "no_answer": lost}),
+                       "num_turns": v["num_turns"], "no_answer": lost,
+                       "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}),
             );
             // The usage limit, and another account will take over (handle ->
             // switch_after_limit): not an error and not done (a job is not
