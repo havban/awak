@@ -117,7 +117,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
     if remote {
-        args.extend(["--remote-control".into(), format!("awak · {}", crate::crew::title_of(app, w))]);
+        args.extend(["--remote-control".into(), crate::ops::remote_name(app, w)]);
     }
     // tmux refuses a command line over about 16 KB, and a crew member's
     // instructions alone are more: the environment and arguments go in a
@@ -135,9 +135,11 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         anyhow::bail!("tmux new-session failed{}", if why.is_empty() { String::new() } else { format!(": {why}") });
     }
     let _ = tmux().args(["set-option", "-t", &session(&w.id), "status", "off"]).status();
+    let name = remote.then(|| crate::ops::remote_name(app, w));
     app.update(&w.id, |w| {
         w.status = Status::Idle;
-        w.remote_url = None;
+        crate::ops::retire_remote(w);
+        w.remote_name = name;
     });
     if remote {
         // Claude prints the session's address once it is connected.
@@ -146,7 +148,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             for _ in 0..60 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if let Some(url) = remote_url(&capture(&id, 200)) {
-                    a.update(&id, |w| w.remote_url = Some(url));
+                    crate::ops::remote_started(&a, &id, url);
                     return;
                 }
             }

@@ -3938,7 +3938,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
