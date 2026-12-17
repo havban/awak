@@ -649,11 +649,35 @@ async fn from_plugin(app: &Shared, p: &Arc<Running>, method: &str, params: &Valu
             Ok(serde_json::to_value(j)?)
         }
         "awak/send" => {
-            let w = crate::ops::deliver(app, &s("workspace"), &s("text"), Some(&p.name)).await?;
+            let text = for_agent(app, &s("workspace"), &p.name, &s("text"));
+            let w = crate::ops::deliver(app, &s("workspace"), &text, Some(&p.name)).await?;
             Ok(json!({"workspace": w.name}))
         }
         m => bail!("unknown method {m}"),
     }
+}
+
+/// A plugin message longer than this goes to a chat shortened.
+const LONG_MESSAGE: usize = 4000;
+
+/// A long plugin message (every run of a build, a whole log) stays in the
+/// chat's context for every later turn: a chat gets its start, and the
+/// whole text as a file in the uploads folder, which it reads without a
+/// permission prompt when it needs more. A terminal (no such folder) and
+/// short messages get it as it is.
+fn for_agent(app: &Shared, workspace: &str, plugin: &str, text: &str) -> String {
+    if text.len() <= LONG_MESSAGE || app.resolve(workspace).is_none_or(|w| w.kind != crate::app::Kind::Chat) {
+        return text.to_string();
+    }
+    let Ok(path) = crate::uploads::save(&app.data, &format!("{plugin}-message.txt"), text.as_bytes()) else {
+        return text.to_string();
+    };
+    let mut cut = LONG_MESSAGE / 2;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let head = text[..cut].rsplit_once('\n').map_or(&text[..cut], |(h, _)| h);
+    format!("{}\n\n… (shortened: the whole message, {} characters, is in {}; read it if you need the rest)", head.trim_end(), text.len(), path.display())
 }
 
 #[cfg(test)]
@@ -683,6 +707,29 @@ pub(crate) mod tests {
 
     /// Installing: linked from its Rust project (built, run in place), or
     /// copied from a folder with a built plugin; removing.
+    /// A long plugin message reaches a chat as its start and the whole
+    /// text in a file it can read; a short one, or one for a terminal, as is.
+    #[test]
+    fn long_plugin_messages_are_shortened_for_chats() {
+        let data = crate::test_dir().join(format!("awak-plugin-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let app = std::sync::Arc::new(crate::app::App::load(data.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        for (id, kind) in [("job", "chat"), ("term", "terminal")] {
+            app.insert(serde_json::from_value(json!({"id": id, "name": id, "cwd": "/tmp", "kind": kind, "permission_mode": "default",
+                "status": "idle", "created_at": now, "updated_at": now})).unwrap());
+        }
+        let long: String = (1..=200).map(|i| format!("run #{i}: acme-api passed in 4m10s, 312 tests, 0 failures, é\n")).collect();
+        assert_eq!(for_agent(&app, "job", "jenkins", "all 3 runs finished"), "all 3 runs finished");
+        assert_eq!(for_agent(&app, "term", "jenkins", &long), long);
+        let short = for_agent(&app, "job", "jenkins", &long);
+        assert!(short.len() < LONG_MESSAGE && short.starts_with("run #1: acme-api passed"), "{short}");
+        let path = short.split(" is in ").nth(1).and_then(|r| r.split(';').next()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), long, "the whole message is in the file");
+        assert!(path.starts_with(&crate::uploads::dir(&app.data).display().to_string()), "readable by every chat without a prompt");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn install_link_copy_remove() {
         let bin = hello_binary();
