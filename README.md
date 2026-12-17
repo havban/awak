@@ -194,7 +194,8 @@ app through its control socket.
   Copy link; double-click a message to select its text.
 - **Updates itself** from https://awak.sh: an Update button appears
   when a new version is out (`awak update` from a terminal).
-- Conversations resume (`--resume`) after Claude or awak restarts.
+- Conversations resume (`--resume`) after Claude or awak restarts. After a
+  restart, only jobs whose turn the quit cut off are told to carry on.
 - Keyboard: Alt+↑/↓ switch chat, Alt+U jump to the one that needs you,
   Ctrl/Cmd+N the team board (new jobs), Enter sends (Shift+Enter new line).
 
@@ -271,6 +272,7 @@ awak playbook run upgrade-dependencies --repo ~/src/a --repo ~/src/b --param pac
 awak playbook status <run>         # each repository's steps and cost (also runs, ok, continue, stop)
 awak interrupt api
 awak usage                         # tokens used (at API prices) and what awak saved
+awak usage --why                   # the costliest chats, by what woke them (a watch, a schedule, you…)
 awak map find hold                 # where a name is defined (the project map; also outline, uses, tree, brief, build, stats)
 awak backup                        # chats, memory and sessions in one .tar.gz
 awak update [--check]              # install the latest release
