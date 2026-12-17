@@ -115,8 +115,10 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     // Remote Control (the Claude app, claude.ai/code) works only for an
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
-    if remote {
-        args.extend(["--remote-control".into(), format!("awak · {}", crate::crew::title_of(app, w))]);
+    // Its name in the Claude app, the same one awak keeps.
+    let name = remote.then(|| crate::ops::remote_name(app, w));
+    if let Some(n) = &name {
+        args.extend(["--remote-control".into(), n.clone()]);
     }
     // The environment and arguments (a crew member's instructions alone are
     // long, and the environment holds secrets) go in a launcher script of
@@ -128,7 +130,8 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     host(json!({"op": "spawn", "id": w.id, "cwd": crate::ops::expand(&w.cwd), "cmd": [path], "cols": 200, "rows": 50}))?;
     app.update(&w.id, |w| {
         w.status = Status::Idle;
-        w.remote_url = None;
+        crate::ops::retire_remote(w);
+        w.remote_name = name;
     });
     if remote {
         // Claude prints the session's address once it is connected.
@@ -137,7 +140,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             for _ in 0..60 {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if let Some(url) = remote_url(&capture(&id, 200)) {
-                    a.update(&id, |w| w.remote_url = Some(url));
+                    crate::ops::remote_started(&a, &id, url);
                     return;
                 }
             }
