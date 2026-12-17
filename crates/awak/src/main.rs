@@ -63,6 +63,7 @@ mod update;
 mod usage_db;
 mod uploads;
 mod web;
+mod why;
 mod worktree;
 
 /// Where tests keep their throwaway folders (each test names its own).
@@ -125,7 +126,18 @@ enum Cmd {
     },
     /// Tokens used (with what they would cost at API prices, to compare)
     /// and what awak saved by checking things without AI.
-    Usage,
+    Usage {
+        /// The chats that cost most, each with its spend by what woke it
+        /// (the user, a watch, a schedule, a plugin, a restart…).
+        #[arg(long)]
+        why: bool,
+        /// With --why: the last this many days.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// With --why: only this chat (a name or id).
+        #[arg(long)]
+        chat: Option<String>,
+    },
     /// A repository's project map (built without AI, kept up to date by
     /// awak): build it, or ask it what agents ask with awak's MCP tools.
     /// Works without the app running.
@@ -1267,7 +1279,29 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             let j = call(json!({"op": "job_pin", "job": job, "pinned": !off})).await?;
             println!("{} \"{}\" {}", j["id"].as_str().unwrap_or(""), j["title"].as_str().unwrap_or(""), if off { "is no longer pinned" } else { "is pinned to the sidebar" });
         }
-        Cmd::Usage => {
+        Cmd::Usage { why: true, days, chat } => {
+            let r = call(json!({"op": "usage_why", "days": days, "chat": chat})).await?;
+            println!("Spend by what woke each chat, the last {} days (API prices; share of weighted tokens):", r["days"]);
+            let chats = r["chats"].as_array().cloned().unwrap_or_default();
+            if chats.is_empty() {
+                println!("  no turns in that time");
+            }
+            for c in chats.iter().take(if chat.is_some() { 1 } else { 10 }) {
+                println!("  {}: ${:.2}, {} turns", c["name"].as_str().unwrap_or(""), c["usd"].as_f64().unwrap_or(0.0), c["turns"]);
+                for x in c["reasons"].as_array().into_iter().flatten() {
+                    let unpriced = x["unpriced"].as_u64().unwrap_or(0);
+                    let note = if unpriced > 0 { format!("  ({unpriced} without token data)") } else { String::new() };
+                    println!(
+                        "    {:<28} {:>4} turns  {:>9}  {:>4.0}%{note}",
+                        x["reason"].as_str().unwrap_or(""),
+                        x["turns"],
+                        format!("${:.2}", x["usd"].as_f64().unwrap_or(0.0)),
+                        x["share"].as_f64().unwrap_or(0.0) * 100.0
+                    );
+                }
+            }
+        }
+        Cmd::Usage { .. } => {
             let r = call(json!({"op": "usage"})).await?;
             let k = |v: &Value| crate::savings::k_tokens(v.as_u64().unwrap_or(0));
             let usd = |v: &Value| format!("${:.2}", v.as_f64().unwrap_or(0.0));

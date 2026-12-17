@@ -60,7 +60,12 @@ fn transcript(app: &Shared, w: &Workspace) -> Option<PathBuf> {
 /// The prompts in a conversation's file (what was typed or sent, not tool
 /// results or Claude's own bookkeeping), with when each was written.
 pub fn prompts(app: &Shared, w: &Workspace) -> Vec<(chrono::DateTime<chrono::Utc>, String)> {
-    let Some(text) = transcript(app, w).and_then(|f| std::fs::read_to_string(f).ok()) else { return vec![] };
+    transcript(app, w).map(|f| prompts_in(&f)).unwrap_or_default()
+}
+
+/// The prompts in a conversation file (prompts).
+pub fn prompts_in(file: &std::path::Path) -> Vec<(chrono::DateTime<chrono::Utc>, String)> {
+    let Ok(text) = std::fs::read_to_string(file) else { return vec![] };
     text.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|v| v["type"] == "user" && v["isMeta"] != true && v["isSidechain"] != true)

@@ -11,7 +11,9 @@ Claude CLI sessions, it keeps a few numbers. You see them in four places:
 - **The Usage page** (sidebar footer, desktop and web): the totals, per crew
   member and recent job, what awak saved, and the two side by side.
 - **`awak usage`** in a terminal: the same as the page, with the forecasts
-  and budgets.
+  and budgets. `awak usage --why` lists the chats that cost most in the last
+  week (`--days`, `--chat`), each with its spend split by what woke it (see
+  [Where a chat's spend goes](#where-a-chats-spend-goes)).
 
 ## Tokens used
 
@@ -113,7 +115,51 @@ Each chat gets awak's instructions prompt (the `awak` commands, crew persona,
 work standard), about 2,000 tokens, read from the cache after the first turn.
 A plain `awak watch --every` without `--pr` or `--page` wakes Claude every
 time, like a bare session. The Slack check (when the inbox is on) is a Claude
-turn every few minutes; the Teams check is not.
+turn every few minutes; the Teams check is not. Both look less often while
+they find nothing (below).
+
+### Fewer wake-ups
+
+Every turn in a long chat reads its whole context from the cache again, so a
+turn that only says "nothing changed" costs much the same as one that works.
+awak avoids those:
+
+- **After a restart** only jobs whose turn awak's quit cut off are told to
+  carry on: their chat was working, or asking you something mid-turn, or its
+  Claude ended with an error as awak quit while its log shows a prompt with no
+  finished turn after it. A job that was idle, watching or waiting for a
+  message just waits for its next message, watch or timer.
+- **The crew's shared memory** (TEAM.md) changing starts no turn. A crew chat
+  in the middle of a tool step hears it at once (Claude reads it when the step
+  ends, in the same turn); every other crew chat hears it with its next
+  message, from you, a watch, a plugin or anyone, added to that message once.
+- **Timed watches and the Slack check look less often while they find
+  nothing.** The check is told to reply only "Nothing changed." (the Slack
+  check: "Nothing new in Slack.") when it finds nothing. Each such answer in
+  a row doubles the wait before the next check: a timed watch up to 8 times
+  its interval, the Slack check up to 4 times, neither past an hour (an
+  interval set longer stays as set). Any other turn in the chat (you, a
+  plugin, a check that found something, Teams waking the Concierge) puts it
+  back on its interval. Checks are only later, never skipped: the Slack
+  check always searches back from its last check, at least 3 hours.
+- **A timed watch on something awak can check itself** (a pull request link,
+  a page, a build) is told, when it is set and with each check, to use
+  `--pr`, `--page` or `--cmd`, which wake the chat only on a change.
+- **Long plugin messages** (over 4,000 characters) reach a chat as their
+  start, with the whole text in a file in awak's uploads folder, which every
+  chat reads without a permission prompt. A long message would otherwise be
+  read from the cache again on every later turn. Terminals get it whole.
+
+### Where a chat's spend goes
+
+`awak usage --why` ties each turn in a chat's log to the prompt that started
+it and prices it with the usage Claude reported at its end (in the log since
+this version; older turns are counted without a price). The reasons: you
+(`user`), `timed watch`, `watch (a change found)`, `schedule: <name>` (the
+Slack check among them), `crew memory`, `restart`, `from <name>` (a plugin or
+another agent), and `task notification` (a turn Claude started itself, such
+as a background task reporting back). The share is of weighted tokens: input
+1, cache read 0.1, cache write 1.25, output 5.
 
 ## Budgets
 
