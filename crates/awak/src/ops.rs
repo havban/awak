@@ -754,7 +754,10 @@ pub fn adopt_copy(app: &Shared, id: &str, since: std::time::SystemTime) -> Optio
     let w = app.get(id)?;
     let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     let dir = config_dir(app, &account).join("projects").join(project_slug(&w.cwd));
-    let first = crate::follow::prompts(app, &w).into_iter().next().map(|p| p.1);
+    // Without the conversation's first prompt there is nothing to tell its
+    // copy from another chat's file in the same folder (review chats share
+    // one): nothing is adopted.
+    let first = crate::follow::prompts(app, &w).into_iter().next().map(|p| p.1)?;
     let mut found: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
@@ -768,7 +771,7 @@ pub fn adopt_copy(app: &Shared, id: &str, since: std::time::SystemTime) -> Optio
         .collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let (_, sid, _) = found.into_iter().find(|(_, _, p)| {
-        first.as_ref().is_none_or(|f| crate::follow::prompts_in(p).iter().any(|(_, t)| same_prompt(t, f)))
+        crate::follow::prompts_in(p).iter().any(|(_, t)| same_prompt(t, &first))
     })?;
     app.update(id, |w| w.session_id = Some(sid.clone()));
     app.record(id, json!({"type": "awak_note", "text": format!("Claude copied this conversation to this account; it goes on in the copy ({sid}).")}));
@@ -2147,6 +2150,25 @@ esac
     /// After Claude copied the conversation to this account, the workspace
     /// goes on in the copy: chat mode and the next Phone resume it, and it
     /// is not copied again.
+    /// Without the conversation's first prompt, another chat's file in the
+    /// same folder (a review chat's, say) is never taken for its copy.
+    #[test]
+    fn no_first_prompt_adopts_nothing() {
+        let id = "phone-nofirst";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        let w = app.get(id).unwrap();
+        let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let folder = dir.join("cfg/projects").join(project_slug(&w.cwd));
+        std::fs::create_dir_all(&folder).unwrap();
+        for e in std::fs::read_dir(&folder).unwrap().flatten() {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+        std::fs::write(folder.join("review-1.jsonl"), "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"[from awak review] look at PR 7\"}}\n").unwrap();
+        assert_eq!(adopt_copy(&app, id, since), None);
+        assert_eq!(app.get(id).unwrap().session_id, w.session_id, "kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn phone_goes_on_in_the_copy() {
         if !term::available() {
