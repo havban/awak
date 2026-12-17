@@ -7,7 +7,7 @@
 // page (a job request, Discard) and that no page scrolls sideways on a phone.
 import { chromium, type Page } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -117,7 +117,10 @@ writeFileSync(join(data, 'workspaces.json'), JSON.stringify([
 ]))
 writeFileSync(join(data, 'crews.json'), JSON.stringify([{ id: 'c1', name: 'Rina', gender: 'female', preset: 'Balanced', traits: { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 2, updates: 5 }, cwd: repo, model: null, permission_mode: 'default', desk: 'deskr', created_at: at }]))
 writeFileSync(join(data, 'jobs.json'), JSON.stringify([{ id: 'jb1', crew: 'c1', title: 'Port the parser', prompt: 'Port the parser', column: 'backlog', created_at: at, budget: 2, paused: { scope: 'job:jb1', what: "this job's budget", limit: 2, used: 2.3, day } }, ...treeJobs]))
-const server = spawn(bin, ['serve'], { env, stdio: 'ignore' })
+// Its output kept, to show why if it does not come up.
+const serverLog = join(data, 'serve.log')
+const logFd = openSync(serverLog, 'w')
+const server = spawn(bin, ['serve'], { env, stdio: ['ignore', logFd, logFd] })
 try {
   // Up and answering (a slow CI machine can take several seconds).
   let token = ''
@@ -129,7 +132,7 @@ try {
     }
     if (!st?.settings) await Bun.sleep(100)
   }
-  if (!st?.settings) throw new Error(`awak serve did not answer on ${base}`)
+  if (!st?.settings) throw new Error(`awak serve did not answer on ${base} (exit: ${server.exitCode}); its output:\n${readFileSync(serverLog, 'utf8').slice(-4000)}`)
   // Settings worth seeing: a second account, a Codex one, the background browser, auto review.
   await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }, { id: 'codex', name: 'Codex', config_dir: '~/.codex', agent: 'codex' }], background_browser: true })
   // A job request from Teams, waiting on the Replies page.

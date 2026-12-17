@@ -229,8 +229,24 @@ pub fn token(data: &FsPath) -> anyhow::Result<String> {
     use base64::Engine as _;
     let t = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     std::fs::create_dir_all(data)?;
-    write_private(&p, t.as_bytes())?;
-    Ok(t)
+    // Made once, whoever asks first: the server and the Teams extension ask
+    // at the same start (and `awak token` may too). A link only lands where
+    // there is no file yet, so a second one made meanwhile gives way to it.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = data.join(format!(".web-token-{}-{n}", std::process::id()));
+    write_private(&tmp, t.as_bytes())?;
+    let linked = std::fs::hard_link(&tmp, &p);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let t = std::fs::read_to_string(&p)?.trim().to_string();
+            anyhow::ensure!(t.len() >= 20, "{} is not a token", p.display());
+            Ok(t)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Every API read is a POST: the server may sit behind a CDN whose cache
@@ -2048,6 +2064,22 @@ async fn term_loop(app: Shared, id: String, socket: WebSocket) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Asked for at the same moment from many places on a first start: one
+    /// token, the one in the file.
+    #[test]
+    fn one_token_however_many_ask_at_once() {
+        let dir = crate::test_dir().join(format!("awak-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let got: Vec<String> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16).map(|_| s.spawn(|| super::token(&dir).unwrap())).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let file = std::fs::read_to_string(dir.join("web-token")).unwrap();
+        assert!(got.iter().all(|t| t == file.trim()), "{got:?} vs {file}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary files left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use super::*;
 
     /// The desktop window serves the web app on its own data, moves it to
