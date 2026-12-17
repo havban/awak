@@ -734,6 +734,24 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
     Ok(())
 }
 
+/// Sends `text` only while Claude is in one of its steps (a tool runs):
+/// it reads it when the step ends, inside the turn. False, and nothing
+/// sent, otherwise (between turns it would start one of its own).
+pub fn send_in_step(app: &Shared, w: &Workspace, text: &str) -> bool {
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let sent = {
+        let procs = app.procs.lock().unwrap();
+        match procs.get(&w.id) {
+            Some(p) if p.busy && p.in_tool => p.stdin.send(Input::User { uuid: Some(uuid.clone()), text: text.to_string() }).is_ok(),
+            _ => false,
+        }
+    };
+    if sent {
+        app.record(&w.id, json!({"type": "awak_user", "text": text, "from": "awak", "uuid": uuid, "held": false}));
+    }
+    sent
+}
+
 /// Takes a message that waits for the current turn back (to edit it): the
 /// one with this id, or the last. Its text, or None if Claude has it already.
 pub fn unqueue(app: &Shared, id: &str, uuid: Option<&str>) -> Option<String> {
@@ -1641,7 +1659,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 // no "finished", no Done event, and a one-time session stays
                 // open (closing it would kill the background work).
                 app.record(id, json!({"type": "result", "subtype": "interim", "result": text, "is_error": false,
-                       "duration_ms": v["duration_ms"], "num_turns": v["num_turns"], "background": background}));
+                       "duration_ms": v["duration_ms"], "num_turns": v["num_turns"], "background": background,
+                       "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}));
                 app.update(id, |w| {
                     w.status = Status::Working;
                     w.activity = waiting_for(background);
@@ -1655,7 +1674,8 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 id,
                 json!({"type": "result", "subtype": v["subtype"], "result": text, "is_error": is_error,
                        "total_cost_usd": v["total_cost_usd"], "duration_ms": v["duration_ms"],
-                       "num_turns": v["num_turns"], "no_answer": lost}),
+                       "num_turns": v["num_turns"], "no_answer": lost,
+                       "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}),
             );
             // The usage limit, and another account will take over (handle ->
             // switch_after_limit): not an error and not done (a job is not
@@ -2663,6 +2683,32 @@ mod tests {
         }
         send(&app, &app.get("w1").unwrap(), "next", None).unwrap();
         assert_eq!(sent(&mut rx).first().map(String::as_str), Some("/compact"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A note for the middle of a turn goes only while a tool step runs
+    /// (Claude reads it in the same turn); otherwise nothing is sent.
+    #[test]
+    fn a_note_goes_only_inside_a_step() {
+        let dir = crate::test_dir().join(format!("awak-in-step-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "job", "cwd": "/tmp", "kind": "chat",
+            "permission_mode": "default", "status": "working", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w.clone());
+        assert!(!send_in_step(&app, &w, "note"), "no Claude running");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: None, started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
+        assert!(!send_in_step(&app, &w, "note"), "writing its reply: it would become a turn of its own");
+        assert!(rx.try_recv().is_err());
+        app.procs.lock().unwrap().get_mut("w1").unwrap().in_tool = true;
+        assert!(send_in_step(&app, &w, "note"));
+        let out: Value = crate::agent::claude_line(&rx.try_recv().unwrap());
+        assert_eq!(out["message"]["content"], "note");
+        assert_eq!(app.events("w1", 10).iter().filter(|e| e["type"] == "awak_user").count(), 1);
+        app.procs.lock().unwrap().get_mut("w1").unwrap().busy = false;
+        assert!(!send_in_step(&app, &w, "note"), "between turns");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

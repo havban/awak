@@ -411,23 +411,16 @@ including work already under way).",
     )
 }
 
-/// TEAM.md changed: crew chats at work hear it now, idle ones before their
-/// next message.
+/// TEAM.md changed: a crew chat in one of its steps hears it now (Claude
+/// reads it when the step ends, in the same turn); every other one with its
+/// next message, so no turn is started only for this.
 fn team_changed(app: &Shared) {
-    let note = team_note(app);
+    let note = format!("[from awak] {}", team_note(app));
     for w in app.list().into_iter().filter(|w| w.crew.is_some() && !w.archived) {
-        let working = matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting);
-        // One unread note is enough: it says to read the file again, which
-        // has every change since.
-        let unread = crate::chat::undelivered(app, &w.id).iter().any(|(_, t, _)| t.contains("crew's shared memory changed"));
-        if working && unread {
-            continue;
-        }
-        if working {
-            let (a, id, n) = (app.clone(), w.id.clone(), note.clone());
-            tokio::spawn(async move {
-                let _ = ops::deliver(&a, &id, &n, Some("awak")).await;
-            });
+        if w.kind == crate::app::Kind::Chat && crate::chat::send_in_step(app, &w, &note) {
+            if w.team_stale {
+                app.update(&w.id, |x| x.team_stale = false);
+            }
         } else if !w.team_stale {
             app.update(&w.id, |x| x.team_stale = true);
         }
@@ -1721,25 +1714,41 @@ fn migrate(app: &Shared) {
     }
 }
 
+/// What a job cut off by awak's quit is told after the restart.
+pub const RESUME: &str = "awak restarted. Continue the job where you left off.";
+
+/// The jobs in progress at a restart: those without a chat go back to the
+/// queue; returns the chats of those whose turn the quit cut off (only
+/// these are told to carry on: a turn that had ended, idle or watching,
+/// needs no turn just to say nothing changed).
+fn after_restart(app: &Shared) -> Vec<String> {
+    let doing: Vec<Job> = app.jobs.lock().unwrap().iter().filter(|j| j.column == Column::Doing).cloned().collect();
+    let cut_off = app.cut_off.lock().unwrap().clone();
+    let mut resume = vec![];
+    for j in doing {
+        match j.worker.as_deref().filter(|w| app.get(w).is_some()) {
+            Some(w) if cut_off.contains(w) => resume.push(w.to_string()),
+            Some(_) => {}
+            None => {
+                update_job(app, &j.id, |j| j.column = Column::Backlog);
+            }
+        }
+    }
+    resume
+}
+
 pub async fn run(app: Shared) {
     migrate(&app);
     ensure_team_memory(&app);
     // Desk prompts follow the current wording (work standard, personality).
     refresh_desks(&app);
-    // Jobs that were running when awak quit: continue them, or queue again.
-    let interrupted: Vec<Job> = app.jobs.lock().unwrap().iter().filter(|j| j.column == Column::Doing).cloned().collect();
-    for j in interrupted {
-        match j.worker.as_deref().filter(|w| app.get(w).is_some()) {
-            Some(w) => {
-                let (app, w) = (app.clone(), w.to_string());
-                tokio::spawn(async move {
-                    let _ = ops::deliver(&app, &w, "awak restarted. Continue the job where you left off.", None).await;
-                });
-            }
-            None => {
-                update_job(&app, &j.id, |j| j.column = Column::Backlog);
-            }
-        }
+    // Jobs whose turn awak's quit cut off carry on; the others wait for
+    // their next message, watch or timer as before. Without a chat: queued again.
+    for w in after_restart(&app) {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let _ = ops::deliver(&app, &w, RESUME, None).await;
+        });
     }
     dispatch(&app);
 
@@ -2233,6 +2242,86 @@ esac
         assert!(app.get("desk1").unwrap().team_stale, "the idle crew chat hears it before its next message");
         assert!(!app.get("plain").unwrap().team_stale, "not a crew chat");
         assert!(team_note(&app).contains("TEAM.md") && team_note(&app).contains("read"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a restart only jobs whose turn the quit cut off are told to go
+    /// on: by the status saved at the quit, or, for a chat whose Claude
+    /// ended with an error as awak quit, by its log. Idle, watching and
+    /// waiting jobs are left alone; a job without its chat is queued again.
+    #[test]
+    fn only_cut_off_jobs_resume_after_a_restart() {
+        let dir = crate::test_dir().join(format!("awak-restart-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("data");
+        std::fs::create_dir_all(data.join("logs")).unwrap();
+        let now = Utc::now();
+        let ws = |id: &str, status: &str, extra: serde_json::Value| {
+            let mut w = json!({"id": id, "name": id, "cwd": "/tmp", "kind": "chat", "permission_mode": "default",
+                "status": status, "job": format!("j-{id}"), "crew": "c1", "created_at": now, "updated_at": now});
+            w.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            w
+        };
+        let list = json!([
+            ws("working", "working", json!({})),
+            ws("asking", "waiting", json!({})),
+            ws("idle", "idle", json!({})),
+            ws("watching", "idle", json!({"watching": "next 14:10"})),
+            ws("waits", "working", json!({"waiting_for": "the build"})),
+            ws("killed", "error", json!({})),
+            ws("failed", "error", json!({})),
+        ]);
+        std::fs::write(data.join("workspaces.json"), list.to_string()).unwrap();
+        let log = |id: &str, lines: &[serde_json::Value]| {
+            std::fs::write(data.join("logs").join(format!("{id}.jsonl")), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        };
+        // Its Claude died with awak in the middle of a turn.
+        log("killed", &[json!({"type": "awak_user", "text": "go", "held": false}), json!({"type": "result", "result": "done"}),
+            json!({"type": "awak_user", "text": "next", "held": false}), json!({"type": "assistant"}), json!({"type": "awak_exit", "ok": false})]);
+        // The turn ended with an error before awak quit.
+        log("failed", &[json!({"type": "awak_user", "text": "go", "held": false}), json!({"type": "result", "result": "API error", "is_error": true}),
+            json!({"type": "awak_exit", "ok": false})]);
+        let job = |id: &str, worker: &str| json!({"id": id, "crew": "c1", "title": id, "prompt": "", "column": "doing", "worker": worker, "created_at": now});
+        let mut jobs: Vec<serde_json::Value> = ["working", "asking", "idle", "watching", "waits", "killed", "failed"].iter().map(|w| job(&format!("j-{w}"), w)).collect();
+        jobs.push(job("j-gone", "nowhere"));
+        std::fs::write(data.join("jobs.json"), serde_json::Value::Array(jobs).to_string()).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(data, "claude".into(), String::new()).unwrap());
+        let mut resumed = after_restart(&app);
+        resumed.sort();
+        assert_eq!(resumed, ["asking", "killed", "working"]);
+        let column = |id: &str| app.jobs.lock().unwrap().iter().find(|j| j.id == id).unwrap().column;
+        assert_eq!(column("j-gone"), Column::Backlog, "no chat: queued again");
+        assert_eq!(column("j-idle"), Column::Doing, "left as it was");
+        assert_eq!(app.get("working").unwrap().status, Status::Stopped, "its Claude is gone either way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shared-memory change starts no turn: it is said with the chat's
+    /// next message (here a watch's), in that one message, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_team_note_rides_on_the_next_message() {
+        let dir = crate::test_dir().join(format!("awak-team-ride-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let claude = fake_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude, std::env::var("PATH").unwrap()).unwrap());
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..NewWs::default() }).await.unwrap();
+        app.update(&w.id, |x| x.crew = Some("c1".into()));
+        team_changed(&app);
+        assert!(app.get(&w.id).unwrap().team_stale, "idle: nothing sent now");
+        assert!(app.events(&w.id, 50).iter().all(|e| e["type"] != "awak_user"));
+        ops::deliver(&app, &w.id, "Watch: is PROJ-7 merged?", Some("schedule watch: PROJ-7")).await.unwrap();
+        wait_for("the turn to end", || app.get(&w.id).is_some_and(|w| w.status == Status::Idle)).await;
+        let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("[from schedule watch: PROJ-7] Watch: is PROJ-7 merged?") && sent[0].contains("shared memory changed"), "{}", sent[0]);
+        assert_eq!(app.events(&w.id, 50).iter().filter(|e| e["type"] == "result").count(), 1, "one turn");
+        assert!(!app.get(&w.id).unwrap().team_stale);
+        ops::deliver(&app, &w.id, "and now?", None).await.unwrap();
+        wait_for("the second turn", || app.events(&w.id, 50).iter().filter(|e| e["type"] == "result").count() == 2).await;
+        let last = app.events(&w.id, 50).into_iter().rev().find(|e| e["type"] == "awak_user").unwrap();
+        assert_eq!(last["text"], "and now?", "said once");
+        ops::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

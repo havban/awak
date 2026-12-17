@@ -249,20 +249,10 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
     crate::crew::reopen_for(app, &w.id);
-    // The shared memory changed while it was idle: it hears that first.
-    let w = if w.team_stale && from != Some("awak") {
-        let note = crate::crew::team_note(app);
-        match w.kind {
-            Kind::Chat => chat::send(app, &w, &format!("[from awak] {note}"), Some("awak"))?,
-            Kind::Terminal => {
-                let (a, w2) = (app.clone(), w.clone());
-                tokio::task::spawn_blocking(move || term::send(&a, &w2, &format!("[from awak] {note}"))).await??;
-            }
-        }
-        app.update(&w.id, |x| x.team_stale = false).unwrap_or(w)
-    } else {
-        w
-    };
+    // The shared memory changed since it last heard: said with this message
+    // (not as a turn of its own). Not into an answer to Claude's question.
+    let answering = from.is_none() && w.pending.iter().any(|p| p["terminal"] == true || p["tool_name"] == "AskUserQuestion");
+    let team = (w.team_stale && !answering).then(|| format!("\n\n[from awak] {}", crate::crew::team_note(app)));
     // Claude's question waits in its terminal: what you type is the answer.
     if from.is_none()
         && let Some(q) = w.pending.iter().find(|p| p["terminal"] == true).cloned()
@@ -279,10 +269,13 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
         chat::answer(app, &w.id, q["request_id"].as_str().unwrap_or(""), "allow", None, Some(input))?;
         return Ok(w);
     }
-    let body = match from {
+    let mut body = match from {
         Some(f) => format!("[from {f}] {text}"),
         None => text.to_string(),
     };
+    if let Some(t) = &team {
+        body.push_str(t);
+    }
     match w.kind {
         Kind::Chat => chat::send(app, &w, &body, from)?,
         Kind::Terminal => {
@@ -300,6 +293,9 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
                 });
             }
         }
+    }
+    if team.is_some() {
+        app.update(&w.id, |x| x.team_stale = false);
     }
     // The user asked the Concierge (the inbox): a word at once, from awak
     // itself (no AI), before Claude answers.
@@ -1206,7 +1202,24 @@ pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> any
     }
     app.save_schedules();
     let next = next.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-    Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops. End your turn now; `awak watch --stop` ends it."))
+    Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops.{} End your turn now; `awak watch --stop` ends it.", checkable_hint(what)))
+}
+
+/// Said when a timed watch names something awak can check without AI:
+/// each of its wakes is a Claude turn, a change-detecting watch is not.
+fn checkable_hint(what: &str) -> String {
+    let link = what.split_whitespace().map(|w| w.trim_matches(|c: char| "()<>\"'.,;".contains(c))).find(|w| w.starts_with("https://") || w.starts_with("http://"));
+    match link {
+        Some(l) if crate::review::parse_pr(l).is_some() => format!(
+            " This names a pull request: each of these wakes costs a Claude turn, so unless the check needs more than the PR itself, \
+run `awak watch --stop` and `awak watch --pr {l} \"<what to do when it changes>\"` instead (checked without AI)."
+        ),
+        Some(l) => format!(
+            " This names a link: if it is a thread or page, `awak watch --page {l}`, or for a build `awak watch --cmd \"<read-only status command>\" --until \"<text when done>\"`, \
+is checked without AI and wakes you only on a change; use one of those instead unless the check needs more."
+        ),
+        None => String::new(),
+    }
 }
 
 /// `awak watch --page`: awak reads the page every `every` minutes (in the
@@ -1733,6 +1746,16 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
 
 #[cfg(test)]
 mod tests {
+
+    /// A timed watch that names a PR or a link is pointed at the watch that
+    /// checks it without AI.
+    #[test]
+    fn a_timed_watch_on_something_checkable_is_pointed_elsewhere() {
+        let pr = super::checkable_hint("Check https://github.com/acme/api/pull/7 for new reviews");
+        assert!(pr.contains("awak watch --pr https://github.com/acme/api/pull/7"), "{pr}");
+        assert!(super::checkable_hint("Is the build at (https://ci.example.com/job/api/) green?").contains("--page https://ci.example.com/job/api/`"));
+        assert_eq!(super::checkable_hint("Ask Dana again about the release notes"), "");
+    }
 
     #[test]
     fn a_terminal_question_is_answered_only_by_its_own_result() {
