@@ -741,6 +741,9 @@ pub struct App {
     pub ui: Mutex<Option<tokio::sync::mpsc::UnboundedSender<UiCall>>>,
     /// Budgets and forecasts: samples, spend, turns under way (budget.rs).
     pub budget: crate::budget::State,
+    /// Chats whose turn awak's last quit cut off (load): only these are
+    /// told to carry on after a restart.
+    pub cut_off: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A request for the window and where its answer goes.
@@ -748,13 +751,47 @@ pub type UiCall = (Value, tokio::sync::oneshot::Sender<Result<Value, String>>);
 
 pub type Shared = Arc<App>;
 
+/// A chat in a turn when awak quit: shown as working (or asking the user
+/// mid-turn), or ended with an error as awak quit (its Claude stopped with
+/// awak) while its log has a prompt after the last finished turn. A turn
+/// that had ended (idle, watching, waiting for a message) is not.
+fn was_mid_turn(w: &Workspace, data: &Path) -> bool {
+    match w.status {
+        Status::Working => w.waiting_for.is_none(),
+        Status::Waiting => true,
+        Status::Error => {
+            let text = std::fs::read_to_string(data.join("logs").join(format!("{}.jsonl", w.id))).unwrap_or_default();
+            let events: Vec<Value> = text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect();
+            turn_open(events.iter())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a log (newest event first) ends inside a turn: a prompt went to
+/// Claude after its last finished turn.
+pub fn turn_open<'a>(newest_first: impl Iterator<Item = &'a Value>) -> bool {
+    for e in newest_first {
+        match e["type"].as_str() {
+            Some("result") if e["subtype"] != "interim" => return false,
+            Some("awak_user") if e["held"] != true => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 impl App {
     pub fn load(data: PathBuf, claude: String, path: String) -> anyhow::Result<Self> {
         std::fs::create_dir_all(data.join("logs"))?;
         let mut workspaces: Vec<Workspace> = read_json(&data.join("workspaces.json")).unwrap_or_default();
+        let mut cut_off = std::collections::HashSet::new();
         for w in &mut workspaces {
             // Chat processes died with the old server; tmux sessions may live on.
             if w.kind == Kind::Chat || !crate::term::alive(&w.id) {
+                if was_mid_turn(w, &data) {
+                    cut_off.insert(w.id.clone());
+                }
                 w.status = Status::Stopped;
             }
             w.pending.clear();
@@ -795,6 +832,7 @@ impl App {
             seq: Mutex::new(0),
             ui: Mutex::new(None),
             budget: Default::default(),
+            cut_off: Mutex::new(cut_off),
         })
     }
 
