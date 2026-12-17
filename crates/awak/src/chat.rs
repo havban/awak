@@ -114,6 +114,9 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         Agent::Codex => crate::codex::command(app, w)?,
     };
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    // A process group of its own: what it starts (shells, sleeps) is ended
+    // with it (stop, end_all, sweep).
+    cmd.process_group(0);
     spawn(app, w, agent, cmd, backend)
 }
 
@@ -195,6 +198,9 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
         }
     };
     let pid = child.id();
+    if let Some(p) = pid {
+        note_pid(&app.data, &w.id, p);
+    }
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -290,6 +296,9 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
             Some(s) => s,
             None => child.wait().await.ok(),
         };
+        if let Some(p) = pid {
+            forget_pid(&a.data, &id, p);
+        }
         let said = tokio::time::timeout(std::time::Duration::from_secs(3), errors).await.ok().and_then(Result::ok).unwrap_or_default();
         // Replaced already: the chat's entry is the new Claude's, not to be
         // removed, and its messages are with that one (they were lost when
@@ -959,7 +968,127 @@ pub fn set_mode(app: &Shared, id: &str, mode: &str) {
 pub fn end_all(app: &Shared) {
     let pids: Vec<u32> = app.procs.lock().unwrap().drain().filter_map(|(_, p)| p.pid).collect();
     for pid in pids {
-        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+        signal_group(pid, libc::SIGTERM);
+    }
+}
+
+/// Signals a chat agent's process group (it leads its own), else the
+/// process alone.
+fn signal_group(pid: u32, sig: i32) {
+    let Ok(pid) = i32::try_from(pid) else { return };
+    if pid <= 1 {
+        return;
+    }
+    if unsafe { libc::kill(-pid, sig) } != 0 {
+        unsafe { libc::kill(pid, sig) };
+    }
+}
+
+/// Where the chats' agent processes are noted: id → pid and how the
+/// process looked (fingerprint), so a later start can end those an awak
+/// left running (a crash, a kill, a quit that skipped end_all).
+fn pids_path(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("chat-pids.json")
+}
+
+/// One change to the file at a time.
+static PIDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn change_pids(data: &std::path::Path, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let _one = PIDS.lock().unwrap_or_else(|e| e.into_inner());
+    let path = pids_path(data);
+    let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()).unwrap_or_default();
+    f(&mut map);
+    let _ = std::fs::write(&path, Value::Object(map).to_string());
+}
+
+/// A process as `ps` sees it: its start time and command line, so a pid
+/// used again by another process does not match. Empty when it is gone.
+fn fingerprint(pid: u32) -> String {
+    std::process::Command::new("ps")
+        .args(["-ww", "-o", "lstart=", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn note_pid(data: &std::path::Path, id: &str, pid: u32) {
+    let mark = fingerprint(pid);
+    change_pids(data, |m| {
+        m.insert(id.to_string(), json!({"pid": pid, "mark": mark}));
+    });
+}
+
+fn forget_pid(data: &std::path::Path, id: &str, pid: u32) {
+    change_pids(data, |m| {
+        if m.get(id).is_some_and(|e| e["pid"] == pid) {
+            m.remove(id);
+        }
+    });
+}
+
+/// The noted processes that still run as noted (same start, same command).
+fn left_running(data: &std::path::Path) -> Vec<(String, u32, String)> {
+    let map = std::fs::read(pids_path(data)).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()).unwrap_or_default();
+    map.into_iter()
+        .filter_map(|(id, e)| {
+            let pid = u32::try_from(e["pid"].as_u64()?).ok()?;
+            let mark = e["mark"].as_str().filter(|m| !m.is_empty())?.to_string();
+            (fingerprint(pid) == mark).then_some((id, pid, mark))
+        })
+        .collect()
+}
+
+/// Whether any process is in the group `pid` led. A group's id is not
+/// given to a new process while the group has members, so these are its own.
+fn group_alive(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|p| p > 1 && unsafe { libc::kill(-p, 0) } == 0)
+}
+
+/// At start, before anything resumes: chat agents an earlier awak left
+/// running (it crashed, was killed, or quit without end_all) are ended,
+/// with what they started: TERM, then KILL for what is left after a
+/// moment. Only processes that still look as noted (a pid used again by
+/// something else is left alone). Their number.
+pub fn sweep(app: &Shared) -> usize {
+    let left = left_running(&app.data);
+    for (id, pid, _) in &left {
+        tracing::info!("ending {id}'s agent (pid {pid}) left running by an earlier awak");
+        signal_group(*pid, libc::SIGTERM);
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < until && left.iter().any(|(_, pid, _)| group_alive(*pid)) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for (_, pid, mark) in &left {
+        // Still the noted process, or its group (which keeps its id).
+        if fingerprint(*pid) == *mark || group_alive(*pid) {
+            signal_group(*pid, libc::SIGKILL);
+        }
+    }
+    let _ = std::fs::remove_file(pids_path(&app.data));
+    left.len()
+}
+
+/// Where the noted processes are, for end_at_exit.
+static EXIT_DATA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Ends the chats' agents when awak exits by any way that runs exit
+/// handlers: Cmd+Q on macOS (AppKit's terminate ends in exit()), a
+/// restart's exit, main returning. Once per process.
+pub fn end_at_exit(app: &Shared) {
+    if EXIT_DATA.set(app.data.clone()).is_ok() {
+        unsafe { libc::atexit(at_exit) };
+    }
+}
+
+extern "C" fn at_exit() {
+    if let Some(data) = EXIT_DATA.get() {
+        for (_, pid, _) in left_running(data) {
+            signal_group(pid, libc::SIGTERM);
+        }
     }
 }
 
@@ -980,7 +1109,7 @@ pub fn stop(app: &Shared, id: &str) {
         w.activity.clear();
     });
     if let Some(pid) = p.and_then(|p| p.pid) {
-        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+        signal_group(pid, libc::SIGTERM);
     }
 }
 
@@ -2609,6 +2738,61 @@ mod tests {
         assert!(noted, "its end is noted: {:?}", app.events("w1", 50));
         assert!(!running(&app, "w1"));
         assert_eq!(app.get("w1").unwrap().status, Status::Stopped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An awak that died without ending its chats (a crash, a kill, Cmd+Q
+    /// past end_all) left their agents running, with what they started:
+    /// the next start ends both. A process that only has a noted pid (used
+    /// again by something else) is left alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_an_earlier_awak_left_are_ended_at_start() {
+        let dir = crate::test_dir().join(format!("awak-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Starts a child that outlives a TERM to Claude alone, notes its pid.
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, format!("#!/bin/sh\nsleep 300 &\necho $! > '{}'\nwhile IFS= read -r line; do :; done\nwait\n", dir.join("child").display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = dir.join("data");
+        let app = std::sync::Arc::new(crate::app::App::load(data.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "job", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "go", None).unwrap();
+        let child = dir.join("child");
+        for _ in 0..50 {
+            if child.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let claude = app.procs.lock().unwrap().get("w1").and_then(|p| p.pid).unwrap();
+        let sleeper: u32 = std::fs::read_to_string(&child).unwrap().trim().parse().unwrap();
+        // awak "dies": the chat's entry goes without a stop (its input stays
+        // open, as when the process is gone and nothing closes it).
+        let entry = app.procs.lock().unwrap().remove("w1").unwrap();
+        std::mem::forget(entry);
+        // An unrelated process with a noted pid: its start and command differ.
+        let mut other = std::process::Command::new("sleep").arg("301").spawn().unwrap();
+        change_pids(&data, |m| {
+            m.insert("w2".into(), json!({"pid": other.id(), "mark": "Mon Jan  1 00:00:00 2026 /bin/sh fake-claude -p"}));
+        });
+        let alive = |pid: u32| unsafe { libc::kill(pid as i32, 0) } == 0 && !fingerprint(pid).is_empty();
+        assert!(alive(claude) && alive(sleeper));
+        // The next awak on the same data folder.
+        let next = std::sync::Arc::new(crate::app::App::load(data.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        assert_eq!(sweep(&next), 1);
+        // Reaped by now (this test is their parent): gone, or a zombie.
+        let gone = |pid: u32| !alive(pid) || fingerprint(pid).contains("<defunct>") || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z "));
+        assert!(gone(claude), "the agent ended: {}", fingerprint(claude));
+        assert!(gone(sleeper), "what it started ended: {}", fingerprint(sleeper));
+        assert!(other.try_wait().unwrap().is_none(), "the unrelated process runs on");
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(!pids_path(&data).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

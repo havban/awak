@@ -651,14 +651,17 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
             x.kind = Kind::Chat;
             x.remote_control = false;
             x.chat_view = false;
-            x.remote_url = None;
-            x.remote_name = None;
+            // Kept with the earlier sessions: the next Phone reattaches to
+            // it (same address), and then it keeps its name, unannounced.
+            retire_remote(x);
             x.status = Status::Stopped;
             x.activity.clear();
         })
         .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
-    let left = left.map(|n| format!(" Its session \"{n}\" stays in the Claude app: archive it there when you no longer need it.")).unwrap_or_default();
+    let left = left
+        .map(|n| format!(" Its session \"{n}\" stays in the Claude app: Phone uses it again next time. Archive it there if you are done with Remote Control."))
+        .unwrap_or_default();
     app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}{left}")}));
     if busy {
         chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", Some("awak"))?;
@@ -2251,6 +2254,43 @@ esac
         assert!(w.remote_old.is_empty());
         assert_eq!(notes(&app).len(), said, "the live session is never named to archive");
         assert_eq!(listed("\"a · b · 1 Jan 10:00\""), ("a · b · 1 Jan 10:00".to_string(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stopping Remote Control keeps its session (name and address): the
+    /// note says Phone uses it again, and when the next Phone comes back on
+    /// the same address it keeps that name and is never named to archive.
+    #[test]
+    fn a_stopped_remote_session_is_reused_by_name() {
+        let id = "phone-reuse";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        let url = "https://claude.ai/code/session_R";
+        app.update(id, |w| {
+            w.kind = Kind::Terminal;
+            w.chat_view = true;
+            w.remote_control = true;
+            w.remote_name = Some("awak · inbox · 18 Dec 09:10".into());
+            w.remote_url = Some(url.into());
+            w.status = Status::Idle;
+        });
+        to_chat(&app, id).unwrap();
+        let w = app.get(id).unwrap();
+        assert!(w.kind == Kind::Chat && w.remote_name.is_none() && w.remote_url.is_none());
+        assert_eq!(w.remote_old, [format!("\"awak · inbox · 18 Dec 09:10\" ({url})")]);
+        let notes = |app: &Shared| app.events(id, 50).iter().filter(|e| e["type"] == "awak_note").map(|e| e["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        let back = notes(&app).into_iter().find(|t| t.starts_with("Back in chat mode")).unwrap();
+        assert!(back.contains("Phone uses it again next time") && back.contains("if you are done with Remote Control"), "{back}");
+        // The next Phone (term::start gives a new dated name) reattaches to it.
+        let said = notes(&app).len();
+        app.update(id, |w| {
+            retire_remote(w);
+            w.remote_name = Some("awak · inbox · 18 Dec 10:20".into());
+        });
+        remote_started(&app, id, url.into());
+        let w = app.get(id).unwrap();
+        assert_eq!(w.remote_name.as_deref(), Some("awak · inbox · 18 Dec 09:10"), "the name it has in the app");
+        assert!(w.remote_old.is_empty());
+        assert_eq!(notes(&app).len(), said, "nothing to archive");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

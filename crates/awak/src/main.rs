@@ -815,6 +815,9 @@ fn main() -> anyhow::Result<()> {
             backup::apply_pending(&data_dir());
             let app = std::sync::Arc::new(app::App::load(data_dir(), find_claude(&path), path)?);
             let listener = rt.block_on(ipc::bind(&app.socket))?;
+            // Agents an earlier awak left running end first, so the notes are true.
+            chat::sweep(&app);
+            chat::end_at_exit(&app);
             chat::note_cut_off(&app);
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
@@ -987,6 +990,9 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     backup::apply_pending(&data);
     let app = std::sync::Arc::new(app::App::load(data.clone(), find_claude(&path), path)?);
     let listener = ipc::bind(&app.socket).await?;
+    // Agents an earlier awak left running end first, so the notes are true.
+    chat::sweep(&app);
+    chat::end_at_exit(&app);
     chat::note_cut_off(&app);
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));
