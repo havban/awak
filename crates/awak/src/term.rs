@@ -116,8 +116,10 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     // Remote Control (the Claude app, claude.ai/code) works only for an
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
-    if remote {
-        args.extend(["--remote-control".into(), crate::ops::remote_name(app, w)]);
+    // Its name in the Claude app, the same one awak keeps.
+    let name = remote.then(|| crate::ops::remote_name(app, w));
+    if let Some(n) = &name {
+        args.extend(["--remote-control".into(), n.clone()]);
     }
     // tmux refuses a command line over about 16 KB, and a crew member's
     // instructions alone are more: the environment and arguments go in a
@@ -135,7 +137,6 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
         anyhow::bail!("tmux new-session failed{}", if why.is_empty() { String::new() } else { format!(": {why}") });
     }
     let _ = tmux().args(["set-option", "-t", &session(&w.id), "status", "off"]).status();
-    let name = remote.then(|| crate::ops::remote_name(app, w));
     app.update(&w.id, |w| {
         w.status = Status::Idle;
         crate::ops::retire_remote(w);
