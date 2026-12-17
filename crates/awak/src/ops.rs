@@ -249,20 +249,10 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
     crate::crew::reopen_for(app, &w.id);
-    // The shared memory changed while it was idle: it hears that first.
-    let w = if w.team_stale && from != Some("awak") {
-        let note = crate::crew::team_note(app);
-        match w.kind {
-            Kind::Chat => chat::send(app, &w, &format!("[from awak] {note}"), Some("awak"))?,
-            Kind::Terminal => {
-                let (a, w2) = (app.clone(), w.clone());
-                tokio::task::spawn_blocking(move || term::send(&a, &w2, &format!("[from awak] {note}"))).await??;
-            }
-        }
-        app.update(&w.id, |x| x.team_stale = false).unwrap_or(w)
-    } else {
-        w
-    };
+    // The shared memory changed since it last heard: said with this message
+    // (not as a turn of its own). Not into an answer to Claude's question.
+    let answering = from.is_none() && w.pending.iter().any(|p| p["terminal"] == true || p["tool_name"] == "AskUserQuestion");
+    let team = (w.team_stale && !answering).then(|| format!("\n\n[from awak] {}", crate::crew::team_note(app)));
     // Claude's question waits in its terminal: what you type is the answer.
     if from.is_none()
         && let Some(q) = w.pending.iter().find(|p| p["terminal"] == true).cloned()
@@ -279,10 +269,13 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
         chat::answer(app, &w.id, q["request_id"].as_str().unwrap_or(""), "allow", None, Some(input))?;
         return Ok(w);
     }
-    let body = match from {
+    let mut body = match from {
         Some(f) => format!("[from {f}] {text}"),
         None => text.to_string(),
     };
+    if let Some(t) = &team {
+        body.push_str(t);
+    }
     match w.kind {
         Kind::Chat => chat::send(app, &w, &body, from)?,
         Kind::Terminal => {
@@ -300,6 +293,9 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
                 });
             }
         }
+    }
+    if team.is_some() {
+        app.update(&w.id, |x| x.team_stale = false);
     }
     // The user asked the Concierge (the inbox): a word at once, from awak
     // itself (no AI), before Claude answers.
