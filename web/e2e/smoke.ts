@@ -7,7 +7,7 @@
 // page (a job request, Discard) and that no page scrolls sideways on a phone.
 import { chromium, type Page } from 'playwright'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -145,7 +145,10 @@ for (const d of (process.env.PATH ?? '').split(':')) {
     try { symlinkSync(join(d, n), join(noTmux, n)) } catch {}
   }
 }
-const server = spawn(bin, ['serve'], { env: { ...env, PATH: noTmux, AWAK_CLAUDE: fakeClaude, CLAUDE_CONFIG_DIR: claudeCfg }, stdio: 'ignore' })
+// Its output kept, to show why if it does not come up.
+const serverLog = join(data, 'serve.log')
+const logFd = openSync(serverLog, 'w')
+const server = spawn(bin, ['serve'], { env: { ...env, PATH: noTmux, AWAK_CLAUDE: fakeClaude, CLAUDE_CONFIG_DIR: claudeCfg }, stdio: ['ignore', logFd, logFd] })
 try {
   // Up and answering (a slow CI machine can take several seconds).
   let token = ''
@@ -157,7 +160,7 @@ try {
     }
     if (!st?.settings) await Bun.sleep(100)
   }
-  if (!st?.settings) throw new Error(`awak serve did not answer on ${base}`)
+  if (!st?.settings) throw new Error(`awak serve did not answer on ${base} (exit: ${server.exitCode}); its output:\n${readFileSync(serverLog, 'utf8').slice(-4000)}`)
   // Settings worth seeing: a second account, a Codex one, the background browser, auto review.
   await api(token, 'PUT', '/api/settings', { ...st.settings, accounts: [{ id: 'work', name: 'work', config_dir: '~/.claude-work' }, { id: 'codex', name: 'Codex', config_dir: '~/.codex', agent: 'codex' }], background_browser: true })
   // A job request from Teams, waiting on the Replies page.
