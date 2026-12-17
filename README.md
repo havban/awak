@@ -171,6 +171,9 @@ app through its control socket.
   socket `tmux -L awak`) inside a native terminal widget (alacritty's
   terminal core). They keep running when awak quits. Claude Code hooks
   report status back, so the sidebar and notifications work there too.
+  Each start makes a new session in the Claude app (Claude cannot reattach
+  to an earlier one), named with the chat and the time it started ("awak ·
+  inbox · 17 Dec 11:50"); awak names the earlier ones to archive there.
 - **Agents talk to each other.** Every Claude started by awak gets `awak` on
   its PATH, `AWAK_WORKSPACE` and `AWAK_SOCKET` in its environment and a
   short system prompt that explains the commands below.

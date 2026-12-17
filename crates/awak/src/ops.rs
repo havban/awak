@@ -158,7 +158,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -645,18 +645,21 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
     // What it said there and the chat lacks (a session from before the
     // chat view) is filled in first.
     let filled = crate::follow::backfill(app, &w);
+    let left = w.remote_name.clone();
     let w = app
         .update(id, |x| {
             x.kind = Kind::Chat;
             x.remote_control = false;
             x.chat_view = false;
             x.remote_url = None;
+            x.remote_name = None;
             x.status = Status::Stopped;
             x.activity.clear();
         })
         .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
     let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
-    app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}")}));
+    let left = left.map(|n| format!(" Its session \"{n}\" stays in the Claude app: archive it there when you no longer need it.")).unwrap_or_default();
+    app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}{left}")}));
     if busy {
         chat::send(app, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in chat mode.", Some("awak"))?;
     }
@@ -715,12 +718,14 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     if let Err(e) = started {
         // It could not start there: back to chat mode, and the work it was
         // doing goes on, not left cut short. Messages that waited go there.
-        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.")}));
+        let made = app.get(id).and_then(|w| w.remote_name).map(|n| format!(" If a session \"{n}\" shows in the Claude app, archive it there.")).unwrap_or_default();
+        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control could not start ({e:#}); going on here in chat mode.{made}")}));
         app.update(id, |w| {
             w.kind = Kind::Chat;
             w.remote_control = false;
             w.chat_view = false;
             w.remote_url = None;
+            w.remote_name = None;
             w.status = Status::Stopped;
         });
         drop(starting);
@@ -743,6 +748,44 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A new Remote Control session's name in the Claude app: the chat's title
+/// and when it started, so each one (Claude cannot reattach to an earlier
+/// one) is told apart there.
+pub fn remote_name(app: &Shared, w: &crate::app::Workspace) -> String {
+    format!("awak · {} · {}", crate::crew::title_of(app, w), chrono::Local::now().format("%-d %b %H:%M"))
+}
+
+/// The chat's current Remote Control session, if any, goes on the list of
+/// earlier ones (named to the user when the next is up).
+pub fn retire_remote(w: &mut crate::app::Workspace) {
+    let url = w.remote_url.take();
+    if let Some(n) = w.remote_name.take() {
+        let s = match url {
+            Some(u) => format!("\"{n}\" ({u})"),
+            None => format!("\"{n}\""),
+        };
+        if !w.remote_old.contains(&s) {
+            w.remote_old.push(s);
+        }
+    }
+}
+
+/// A Remote Control session is up at `url`: kept, and the earlier ones
+/// still in the Claude app named, to archive there (awak cannot).
+pub fn remote_started(app: &Shared, id: &str, url: String) {
+    let mut old = vec![];
+    let w = app.update(id, |w| {
+        w.remote_url = Some(url);
+        old = std::mem::take(&mut w.remote_old);
+    });
+    if let (Some(w), false) = (w, old.is_empty()) {
+        let name = w.remote_name.unwrap_or_default();
+        let them = if old.len() == 1 { "the earlier one" } else { "the earlier ones" };
+        app.record(id, json!({"type": "awak_note", "text": format!("Remote Control: new session \"{name}\". Archive {them} in the Claude app (awak cannot): {}.", old.join(", "))}));
+    }
+}
+
 
 /// Claude copied a resumed conversation to this account as it started
 /// ("Copy to … and continue"): a new session, which the workspace goes on
@@ -2150,6 +2193,34 @@ esac
     /// After Claude copied the conversation to this account, the workspace
     /// goes on in the copy: chat mode and the next Phone resume it, and it
     /// is not copied again.
+    /// Each Remote Control session has its own dated name; the next one up
+    /// names the earlier ones to archive in the Claude app, once.
+    #[test]
+    fn earlier_remote_sessions_are_named_to_archive() {
+        let id = "phone-names";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        let w = app.get(id).unwrap();
+        let name = remote_name(&app, &w);
+        assert!(name.starts_with("awak · ") && name.split(" · ").count() == 3, "{name}");
+        app.update(id, |w| w.remote_name = Some("awak · inbox · 16 Dec 09:10".into()));
+        remote_started(&app, id, "https://claude.ai/code/session_A".into());
+        let notes = |app: &Shared| app.events(id, 50).iter().filter(|e| e["type"] == "awak_note").map(|e| e["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        assert!(notes(&app).iter().all(|t| !t.contains("Archive")), "the first one: nothing to archive");
+        // A new start: the first session goes on the list, the next one up names it.
+        app.update(id, |w| {
+            retire_remote(w);
+            w.remote_name = Some("awak · inbox · 17 Dec 11:50".into());
+        });
+        remote_started(&app, id, "https://claude.ai/code/session_B".into());
+        let w = app.get(id).unwrap();
+        assert_eq!(w.remote_url.as_deref(), Some("https://claude.ai/code/session_B"));
+        assert!(w.remote_old.is_empty(), "told once");
+        let n = notes(&app);
+        let last = n.last().unwrap();
+        assert!(last.contains("\"awak · inbox · 17 Dec 11:50\"") && last.contains("\"awak · inbox · 16 Dec 09:10\" (https://claude.ai/code/session_A)"), "{last}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Without the conversation's first prompt, another chat's file in the
     /// same folder (a review chat's, say) is never taken for its copy.
     #[test]

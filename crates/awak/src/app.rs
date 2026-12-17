@@ -150,6 +150,15 @@ pub struct Workspace {
     /// The session's Remote Control address, as Claude printed it.
     #[serde(default)]
     pub remote_url: Option<String>,
+    /// Its name in the Claude app: unique, with the date and time it started
+    /// ("awak · inbox · 17 Dec 11:50"). Claude cannot reattach to one, so
+    /// each start makes a new session there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_name: Option<String>,
+    /// Earlier sessions of this chat still in the Claude app, to be named to
+    /// the user (to archive there) when the next one is up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_old: Vec<String>,
     /// The user trusts this workspace: awak allows every action without
     /// asking (Claude's questions and plan approvals still wait).
     #[serde(default)]
