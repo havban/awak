@@ -411,23 +411,16 @@ including work already under way).",
     )
 }
 
-/// TEAM.md changed: crew chats at work hear it now, idle ones before their
-/// next message.
+/// TEAM.md changed: a crew chat in one of its steps hears it now (Claude
+/// reads it when the step ends, in the same turn); every other one with its
+/// next message, so no turn is started only for this.
 fn team_changed(app: &Shared) {
-    let note = team_note(app);
+    let note = format!("[from awak] {}", team_note(app));
     for w in app.list().into_iter().filter(|w| w.crew.is_some() && !w.archived) {
-        let working = matches!(w.status, crate::app::Status::Working | crate::app::Status::Waiting);
-        // One unread note is enough: it says to read the file again, which
-        // has every change since.
-        let unread = crate::chat::undelivered(app, &w.id).iter().any(|(_, t, _)| t.contains("crew's shared memory changed"));
-        if working && unread {
-            continue;
-        }
-        if working {
-            let (a, id, n) = (app.clone(), w.id.clone(), note.clone());
-            tokio::spawn(async move {
-                let _ = ops::deliver(&a, &id, &n, Some("awak")).await;
-            });
+        if w.kind == crate::app::Kind::Chat && crate::chat::send_in_step(app, &w, &note) {
+            if w.team_stale {
+                app.update(&w.id, |x| x.team_stale = false);
+            }
         } else if !w.team_stale {
             app.update(&w.id, |x| x.team_stale = true);
         }
@@ -2300,6 +2293,35 @@ esac
         assert_eq!(column("j-gone"), Column::Backlog, "no chat: queued again");
         assert_eq!(column("j-idle"), Column::Doing, "left as it was");
         assert_eq!(app.get("working").unwrap().status, Status::Stopped, "its Claude is gone either way");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shared-memory change starts no turn: it is said with the chat's
+    /// next message (here a watch's), in that one message, once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_team_note_rides_on_the_next_message() {
+        let dir = crate::test_dir().join(format!("awak-team-ride-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let claude = fake_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude, std::env::var("PATH").unwrap()).unwrap());
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..NewWs::default() }).await.unwrap();
+        app.update(&w.id, |x| x.crew = Some("c1".into()));
+        team_changed(&app);
+        assert!(app.get(&w.id).unwrap().team_stale, "idle: nothing sent now");
+        assert!(app.events(&w.id, 50).iter().all(|e| e["type"] != "awak_user"));
+        ops::deliver(&app, &w.id, "Watch: is PROJ-7 merged?", Some("schedule watch: PROJ-7")).await.unwrap();
+        wait_for("the turn to end", || app.get(&w.id).is_some_and(|w| w.status == Status::Idle)).await;
+        let sent: Vec<String> = app.events(&w.id, 50).iter().filter(|e| e["type"] == "awak_user").filter_map(|e| e["text"].as_str().map(str::to_string)).collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].starts_with("[from schedule watch: PROJ-7] Watch: is PROJ-7 merged?") && sent[0].contains("shared memory changed"), "{}", sent[0]);
+        assert_eq!(app.events(&w.id, 50).iter().filter(|e| e["type"] == "result").count(), 1, "one turn");
+        assert!(!app.get(&w.id).unwrap().team_stale);
+        ops::deliver(&app, &w.id, "and now?", None).await.unwrap();
+        wait_for("the second turn", || app.events(&w.id, 50).iter().filter(|e| e["type"] == "result").count() == 2).await;
+        let last = app.events(&w.id, 50).into_iter().rev().find(|e| e["type"] == "awak_user").unwrap();
+        assert_eq!(last["text"], "and now?", "said once");
+        ops::stop(&app, &w.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
