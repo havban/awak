@@ -221,7 +221,10 @@ pub fn on_start(screen: &str) -> Start {
     let numbered = |l: &str| l.trim_start_matches(['❯', ' ']).split_once('.').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     // The header nearest the end (a past prompt, "❯ …", is not one).
     let head = lines[..end].iter().enumerate().rev().filter(|(_, l)| !l.starts_with('❯') && !numbered(l)).find_map(|(i, l)| {
-        if l.contains("belongs to another account") {
+        if l.contains("Copy this session to") {
+            // After "Copy to …": the confirmation (it starts on Go Back).
+            Some((i, "Continue"))
+        } else if l.contains("belongs to another account") {
             Some((i, "Copy to"))
         } else if l.to_lowercase().contains("trust") {
             Some((i, "Yes"))
@@ -810,6 +813,16 @@ mod tests {
     /// A resumed conversation shows its past prompts ("❯ …") above the
     /// question: only the question's own options count, and never more keys
     /// than it has.
+    /// Copying a conversation to this account asks once more: Continue,
+    /// with Go Back selected (seen on a Mac with the Concierge).
+    #[test]
+    fn copying_to_this_account_is_confirmed() {
+        let screen = "❯ what are you watching at?\nThis session belongs to another account\n  Exit Claude Code\n  Change login\n❯ Copy to you@example.com and continue\nCopy this session to you@example.com?\nContinuing this conversation in a new account shares its history, including the files that Claude read, with that account.\n  Continue\n❯ Go Back\nenter to confirm · esc to cancel";
+        assert_eq!(on_start(screen), Start::Keys(vec!["Up", "Enter"]));
+        let numbered = "Copy this session to you@example.com?\nContinuing this conversation shares its history.\n  1. Continue\n❯ 2. Go Back\nEnter to confirm";
+        assert_eq!(on_start(numbered), Start::Keys(vec!["Up", "Enter"]));
+    }
+
     #[test]
     fn past_prompts_above_a_start_question_are_not_options() {
         let past = "❯ what are you watching at?\n  Watching PR 12 and the deploy.\n❯ check slack\n  Nothing new.\n❯ go on\n  Done.\n";

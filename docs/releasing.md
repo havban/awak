@@ -18,6 +18,9 @@ git switch main && git commit …          # the fix
 git switch beta && git merge main        # beta gets it too
 ```
 
+Deploy the site (`deploy/site/build.sh`) from a `main` checkout, also after
+a beta: the page and `install.sh` must match the stable version.
+
 A fix only the beta needs goes on `beta` alone. Never merge `beta` into
 `main` except to promote it (below).
 
