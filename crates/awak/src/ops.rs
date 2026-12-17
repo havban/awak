@@ -707,8 +707,13 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
     // Claude may ask first (a conversation from another account): answered
     // before anything is typed into it (term::settle).
     let started = tokio::task::spawn_blocking(move || {
+        let since = std::time::SystemTime::now();
         term::start(&a, &w2)?;
-        term::settle_started(&w2.id).map_err(|why| anyhow::anyhow!(why))
+        // Copied to this account: it goes on in the copy, here and in chat mode.
+        if term::settle_started(&w2.id).map_err(|why| anyhow::anyhow!(why))? {
+            adopt_copy(&a, &w2.id, since);
+        }
+        anyhow::Ok(())
     })
     .await?;
     if let Err(e) = started {
@@ -741,6 +746,37 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
         tokio::task::spawn_blocking(move || term::send(&a, &w, "Go on with the task where you stopped: you were interrupted so this session could continue in Remote Control.")).await??;
     }
     Ok(())
+}
+
+/// Claude copied a resumed conversation to this account as it started
+/// ("Copy to … and continue"): a new session, which the workspace goes on
+/// in from now on (chat mode, the next Phone), or each start would copy the
+/// original again. The copy is the newest conversation in the folder's
+/// project written since `since` that has the original's prompts. Its id,
+/// if found.
+pub fn adopt_copy(app: &Shared, id: &str, since: std::time::SystemTime) -> Option<String> {
+    let w = app.get(id)?;
+    let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    let dir = config_dir(app, &account).join("projects").join(project_slug(&w.cwd));
+    let first = crate::follow::prompts(app, &w).into_iter().next().map(|p| p.1);
+    let mut found: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|p| {
+            let sid = p.file_stem()?.to_str()?.to_string();
+            let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+            (t >= since && w.session_id.as_deref() != Some(sid.as_str())).then_some((t, sid, p))
+        })
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let (_, sid, _) = found.into_iter().find(|(_, _, p)| {
+        first.as_ref().is_none_or(|f| crate::follow::prompts_in(p).iter().any(|(_, t)| same_prompt(t, f)))
+    })?;
+    app.update(id, |w| w.session_id = Some(sid.clone()));
+    app.record(id, json!({"type": "awak_note", "text": format!("Claude copied this conversation to this account; it goes on in the copy ({sid}).")}));
+    Some(sid)
 }
 
 /// Trusts a workspace (awak allows every action there without asking), or
@@ -1894,27 +1930,50 @@ mod tests {
         // A fake Claude. `-p`: the chat, which logs what it is given. Else the
         // terminal: a resumed conversation's past prompts, then `question`;
         // Enter on its third option (Copy to …) goes on to the input box,
-        // which logs what is typed; any other option quits.
+        // which logs what is typed; any other option quits. With a file
+        // `confirm`, Claude then asks "Copy this session to …?" (on Go Back),
+        // and on Continue keeps that up for 3 s while it copies the
+        // conversation to a new session, copy-1, which it resumes without
+        // asking. Each start's --resume and each answer are logged.
         let fake = dir.join("fake-claude");
+        let file = cfg.join("projects").join(project_slug(&proj.display().to_string())).join("s1.jsonl");
         let script = format!(
             r#"#!/bin/sh
+resume=$(printf '%s' "$*" | grep -o -e '--resume [^ ]*' | cut -d' ' -f2)
+keys() {{ IFS= read -r k; printf '%s\n' "$k" >> '{answers}'; d=$(printf '%s' "$k" | grep -o -E '\[B|OB' | wc -l); u=$(printf '%s' "$k" | grep -o -E '\[A|OA' | wc -l); }}
+box() {{ printf '╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts\n'; while IFS= read -r l; do printf '%s\n' "$l" >> '{typed}'; done; }}
 case " $* " in
-  *" -p "*) echo '{{"type":"system","subtype":"init","session_id":"s1","model":"fake"}}'
+  *" -p "*) echo "chat $resume" >> '{launches}'
+     echo '{{"type":"system","subtype":"init","session_id":"'"$resume"'","model":"fake"}}'
      while IFS= read -r l; do printf '%s\n' "$l" >> '{chat}'; echo '{{"type":"result","subtype":"success","result":"ok","is_error":false}}'; done ;;
   *) stty -echo
+     echo "terminal $resume" >> '{launches}'
+     [ "$resume" = copy-1 ] && {{ box; exit 0; }}
      i=0; while [ $i -lt 20 ]; do echo "earlier output $i"; i=$((i+1)); done
      printf '❯ what are you watching at?\n  PR 12 and the deploy.\n❯ check slack\n  Nothing new.\n❯ go on\n  Done.\n\n'
      sleep 1
      printf '{question}'
-     IFS= read -r keys
-     d=$(printf '%s' "$keys" | grep -o -E '\[B|OB' | wc -l); u=$(printf '%s' "$keys" | grep -o -E '\[A|OA' | wc -l)
+     keys
      [ $(( ((d - u) % 3 + 3) % 3 )) -eq 2 ] || exit 0
-     printf '\033[2J\033[H╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts\n'
-     while IFS= read -r l; do printf '%s\n' "$l" >> '{typed}'; done ;;
+     if [ -e '{confirm}' ]; then
+       printf '\033[2J\033[HCopy this session to dana@example.com?\nContinuing this conversation in a new account shares its history.\n  Continue\n❯ Go Back\nenter to confirm · esc to cancel\n'
+       keys
+       [ $((u - d)) -eq 1 ] || exit 0
+       sleep 3
+       cp '{orig}' '{copy}'
+       printf '\033[2J\033[HCopied to dana@example.com.\n'
+     else printf '\033[2J\033[H'
+     fi
+     box ;;
 esac
 "#,
             chat = dir.join("chat.log").display(),
             typed = dir.join("typed.log").display(),
+            answers = dir.join("answers.log").display(),
+            launches = dir.join("launches.log").display(),
+            confirm = dir.join("confirm").display(),
+            orig = file.display(),
+            copy = file.with_file_name("copy-1.jsonl").display(),
         );
         std::fs::write(&fake, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1938,7 +1997,6 @@ esac
         ];
         std::fs::create_dir_all(app.log_path(name).parent().unwrap()).unwrap();
         std::fs::write(app.log_path(name), log.iter().map(|v| v.to_string() + "\n").collect::<String>()).unwrap();
-        let file = cfg.join("projects").join(project_slug(&proj.display().to_string())).join("s1.jsonl");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let prompt = |m: i64, text: &str| json!({"type": "user", "timestamp": t(m), "message": {"role": "user", "content": text}}).to_string();
         std::fs::write(&file, [prompt(0, "check slack"), prompt(10, "what are you watching at?")].join("\n") + "\n").unwrap();
@@ -2036,6 +2094,56 @@ esac
         assert_eq!(count(&chat_log, "what are you watching"), 0, "{:?}", std::fs::read_to_string(&chat_log));
         assert_eq!(count(&chat_log, "ignore PR 23"), 1);
         chat::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn lines_of(path: &std::path::Path) -> Vec<String> {
+        std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// Claude keeps "Copy this session to …?" up for a while as it copies:
+    /// each question is answered once, and no key lands in the input box
+    /// after it (Up there would recall a prompt, Enter would send it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_copy_is_answered_once() {
+        if !term::available() {
+            return;
+        }
+        let id = "phone-slowcopy";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        std::fs::write(dir.join("confirm"), "").unwrap();
+        to_phone(&app, id).await.unwrap();
+        assert_eq!(lines_of(&dir.join("answers.log")).len(), 2, "one answer to each question: {:?}", lines_of(&dir.join("answers.log")));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(lines_of(&dir.join("typed.log")).is_empty(), "nothing typed into the input box: {:?}", lines_of(&dir.join("typed.log")));
+        assert!(term::alive(id) && term::capture(id, 0).contains("? for shortcuts"), "at its input box");
+        term::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After Claude copied the conversation to this account, the workspace
+    /// goes on in the copy: chat mode and the next Phone resume it, and it
+    /// is not copied again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn phone_goes_on_in_the_copy() {
+        if !term::available() {
+            return;
+        }
+        let id = "phone-copyid";
+        let (app, dir) = phone_chat(id, ACCOUNT_QUESTION);
+        std::fs::write(dir.join("confirm"), "").unwrap();
+        to_phone(&app, id).await.unwrap();
+        assert_eq!(app.get(id).unwrap().session_id.as_deref(), Some("copy-1"));
+        to_chat(&app, id).unwrap();
+        deliver(&app, id, "still there?", None).await.unwrap();
+        let chat_log = dir.join("chat.log");
+        wait_until("the chat got it", || count(&chat_log, "still there?") > 0).await;
+        assert_eq!(app.get(id).unwrap().session_id.as_deref(), Some("copy-1"), "chat mode stays on the copy");
+        to_phone(&app, id).await.unwrap();
+        assert_eq!(lines_of(&dir.join("launches.log")), ["terminal s1", "chat copy-1", "terminal copy-1"]);
+        assert_eq!(lines_of(&dir.join("answers.log")).len(), 2, "copied once");
+        assert_eq!(app.get(id).unwrap().session_id.as_deref(), Some("copy-1"));
+        term::stop(&app, id);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

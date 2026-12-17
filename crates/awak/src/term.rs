@@ -253,35 +253,99 @@ pub fn on_start(screen: &str) -> Start {
     Start::Keys(keys)
 }
 
-/// Waits for Claude's input box after a start, answering what it asks on
-/// the way (on_start); Err: it quit, or asks something awak does not know.
-fn settle(id: &str) -> Result<(), String> {
-    let mut last = String::new();
-    let mut answered = 0;
-    for i in 0..24 {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if !alive(id) {
-            let tail: Vec<&str> = last.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-            let tail = tail[tail.len().saturating_sub(6)..].join(" / ");
-            return Err(if tail.is_empty() { "Claude quit as it started.".into() } else { format!("Claude quit as it started (its screen: {tail}).") });
-        }
-        let screen = capture(id, 60);
-        match on_start(&screen) {
-            Start::Ready if i >= 7 => return Ok(()),
-            Start::Ready => {}
-            Start::Keys(keys) if answered < 3 => {
-                answered += 1;
-                for k in keys {
-                    let _ = tmux().args(["send-keys", "-t", &session(id), k]).status();
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
-            }
-            Start::Keys(_) => return Err("Claude kept asking the same question as it started.".into()),
-            Start::Unknown(text) => return Err(format!("Claude asked something awak cannot answer: {text}.")),
-        }
-        last = screen;
+/// The question at the screen's end (its last lines, up to "enter to
+/// confirm"), without the selection mark: the same question whichever
+/// option is selected. None: no question there.
+pub fn question_at_end(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let end = lines.iter().rposition(|l| l.to_lowercase().contains("enter to confirm")).filter(|e| lines.len() - e <= 3)?;
+    Some(lines[end.saturating_sub(7)..=end].iter().map(|l| l.trim_start_matches(['❯', ' '])).collect::<Vec<_>>().join("\n"))
+}
+
+/// Presses named keys (tmux's names: Enter, Escape, Up, Down, …).
+fn press(id: &str, keys: &[&str]) -> anyhow::Result<()> {
+    let s = session(id);
+    let mut a = vec!["send-keys", "-t", s.as_str()];
+    a.extend(keys);
+    if !tmux().args(&a).status()?.success() {
+        anyhow::bail!("tmux send-keys failed");
     }
     Ok(())
+}
+
+/// Waits for Claude's input box after a start, answering what it asks on
+/// the way (on_start). A question answered is not answered again until it
+/// has had time to go (Claude keeps it up while it copies a conversation),
+/// and no key is pressed unless that question is on screen right then.
+/// Ok(true): it copied the conversation to this account (a new session).
+/// Err: it quit, or asks something awak does not know.
+fn settle(id: &str) -> Result<bool, String> {
+    let tick = std::time::Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    let mut last = String::new();
+    let mut copied = false;
+    // Each question answered, and how often.
+    let mut answered: Vec<(String, u32)> = vec![];
+    // Since when the input box is up with nothing asked.
+    let mut ready_since: Option<std::time::Instant> = None;
+    let quit = |last: &str| {
+        let tail: Vec<&str> = last.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let tail = tail[tail.len().saturating_sub(6)..].join(" / ");
+        if tail.is_empty() { "Claude quit as it started.".to_string() } else { format!("Claude quit as it started (its screen: {tail}).") }
+    };
+    while started.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(tick);
+        if !alive(id) {
+            return Err(quit(&last));
+        }
+        let screen = capture(id, 60);
+        last = screen.clone();
+        let keys = match on_start(&screen) {
+            Start::Ready => {
+                let since = *ready_since.get_or_insert_with(std::time::Instant::now);
+                // Quiet for a while, a few seconds after the start.
+                if started.elapsed() >= std::time::Duration::from_millis(3500) && since.elapsed() >= std::time::Duration::from_millis(1000) {
+                    return Ok(copied);
+                }
+                continue;
+            }
+            Start::Unknown(text) => return Err(format!("Claude asked something awak cannot answer: {text}.")),
+            Start::Keys(keys) => keys,
+        };
+        ready_since = None;
+        let Some(q) = question_at_end(&screen) else { continue };
+        let n = match answered.iter_mut().find(|(a, _)| *a == q) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                answered.push((q.clone(), 1));
+                1
+            }
+        };
+        if n > 3 {
+            return Err("Claude kept asking the same question as it started.".into());
+        }
+        // Each key only while the question is still the one on screen.
+        for k in keys {
+            if question_at_end(&capture(id, 60)).as_deref() != Some(q.as_str()) {
+                break;
+            }
+            let _ = press(id, &[k]);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        if q.contains("belongs to another account") || q.contains("Copy this session to") {
+            copied = true;
+        }
+        // It goes, or takes a while (a copy): up to 10 s before it counts as
+        // asked again.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < until && alive(id) && question_at_end(&capture(id, 60)).as_deref() == Some(q.as_str()) {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    Ok(copied)
 }
 
 /// The Remote Control address in a terminal's text, if Claude printed one.
@@ -330,9 +394,10 @@ fn wait_settled(id: &str) -> bool {
 }
 
 /// After a start: waits for Claude's input box, answering what it asks on
-/// the way (settle). Err: it quit, or asks what awak cannot answer; its
-/// terminal is closed then.
-pub fn settle_started(id: &str) -> Result<(), String> {
+/// the way (settle). Ok(true): Claude copied the conversation to this
+/// account. Err: it quit, or asks what awak cannot answer; its terminal is
+/// closed then.
+pub fn settle_started(id: &str) -> Result<bool, String> {
     let r = settle(id);
     if r.is_err() {
         kill(id);
@@ -359,11 +424,16 @@ pub fn send(app: &Shared, w: &Workspace, text: &str) -> anyhow::Result<()> {
         }
     };
     if let Some(guard) = starting {
+        let since = std::time::SystemTime::now();
         start(app, w)?;
         // Claude may ask something before its input box (a folder to trust,
         // a conversation from another account): answered here, or nothing
         // is typed into a question that is not one.
-        if let Err(why) = settle_started(&w.id) {
+        let settled = settle_started(&w.id);
+        if settled == Ok(true) {
+            crate::ops::adopt_copy(app, &w.id, since);
+        }
+        if let Err(why) = settled {
             // It goes on in chat mode, with the message.
             app.record(&w.id, json!({"type": "awak_note", "text": format!("Remote Control could not start: {why} Going on here in chat mode.")}));
             crate::ops::to_chat(app, &w.id)?;
@@ -697,9 +767,6 @@ mod tests {
         assert_eq!(on_start("╭──────╮\n│ >    │\n╰──────╯\n? for shortcuts"), Start::Ready);
     }
 
-    /// A resumed conversation shows its past prompts ("❯ …") above the
-    /// question: only the question's own options count, and never more keys
-    /// than it has.
     /// Copying a conversation to this account asks once more: Continue,
     /// with Go Back selected (seen on a Mac with the Concierge).
     #[test]
@@ -710,6 +777,9 @@ mod tests {
         assert_eq!(on_start(numbered), Start::Keys(vec!["Up", "Enter"]));
     }
 
+    /// A resumed conversation shows its past prompts ("❯ …") above the
+    /// question: only the question's own options count, and never more keys
+    /// than it has.
     #[test]
     fn past_prompts_above_a_start_question_are_not_options() {
         let past = "❯ what are you watching at?\n  Watching PR 12 and the deploy.\n❯ check slack\n  Nothing new.\n❯ go on\n  Done.\n";
