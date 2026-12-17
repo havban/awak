@@ -1524,8 +1524,8 @@ saves it (for all projects or this project) or discards it on awak's Skills page
 when the user asks you to keep at something until it holds (CI green, a deploy healthy, tests passing on main), set a goal \
 and end your turn after each step. awak runs the check without AI while you are free and wakes you with each new failing \
 result (up to --rounds, default 5), and once when it is met. `awak goal --stop` ends it.\n\
-- `awak watch --every <minutes> \"<what to check>\"`: ALWAYS use this to check something again later or periodically (a PR, a build, a \
-thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
+- `awak watch` (`--pr <link>`, `--page <link>`, `--cmd \"<command>\"`, or `--every <minutes> \"<what to check>\"`): ALWAYS use this to check \
+something again later or periodically (a PR, a build, a thread, \"keep watching\"), and pick the kind that checks without AI when one fits. awak then sends you that check each time, even after this Claude is stopped for being idle or \
 awak restarts, and the user sees it as watching, not done. Never use your own timers instead (CronCreate, \
 ScheduleWakeup, a background shell that sleeps), which end with this process. \
 `awak watch --stop` ends your watches: when the thing is done, or the user says stop. Checking costs no tokens when \
@@ -1534,7 +1534,8 @@ reviews or comments change), for a Slack or Teams thread or a web page `--page <
 its new lines), for a build or CI run `--cmd \"<read-only status command>\" --until \"<text it shows when done>\" --every 2` (awak runs \
 it, e.g. `gh run view 123 --json status` or a curl GET of Jenkins' lastBuild/api/json, and wakes you once; never a shell loop \
 that sleeps, nor an `until … sleep` on a task's output), e.g. `awak watch --pr https://github.com/o/r/pull/7 --every 5 \"re-review when the author pushes\"`. A \
-plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers.\n\
+plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers; when such a check finds \
+nothing new, reply only \"Nothing changed.\" (awak then checks less often until something changes).\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination." + if self.settings.lock().unwrap().keep_free && !codex {
             "\n\nThe user can write to you while you work, and must not wait on a long command. So: start every shell \
 command that may take more than about 5 seconds or might hang (builds, tests, installs, deploys, servers, sleep, polling \

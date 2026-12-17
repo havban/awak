@@ -1166,7 +1166,24 @@ pub fn watch(app: &Shared, key: &str, every: u32, what: &str, stop: bool) -> any
     }
     app.save_schedules();
     let next = next.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-    Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops. End your turn now; `awak watch --stop` ends it."))
+    Ok(format!("Watching every {every} minutes (next at {next}): a message wakes this chat each time, even after Claude stops.{} End your turn now; `awak watch --stop` ends it.", checkable_hint(what)))
+}
+
+/// Said when a timed watch names something awak can check without AI:
+/// each of its wakes is a Claude turn, a change-detecting watch is not.
+fn checkable_hint(what: &str) -> String {
+    let link = what.split_whitespace().map(|w| w.trim_matches(|c: char| "()<>\"'.,;".contains(c))).find(|w| w.starts_with("https://") || w.starts_with("http://"));
+    match link {
+        Some(l) if crate::review::parse_pr(l).is_some() => format!(
+            " This names a pull request: each of these wakes costs a Claude turn, so unless the check needs more than the PR itself, \
+run `awak watch --stop` and `awak watch --pr {l} \"<what to do when it changes>\"` instead (checked without AI)."
+        ),
+        Some(l) => format!(
+            " This names a link: if it is a thread or page, `awak watch --page {l}`, or for a build `awak watch --cmd \"<read-only status command>\" --until \"<text when done>\"`, \
+is checked without AI and wakes you only on a change; use one of those instead unless the check needs more."
+        ),
+        None => String::new(),
+    }
 }
 
 /// `awak watch --page`: awak reads the page every `every` minutes (in the
@@ -1693,6 +1710,16 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
 
 #[cfg(test)]
 mod tests {
+
+    /// A timed watch that names a PR or a link is pointed at the watch that
+    /// checks it without AI.
+    #[test]
+    fn a_timed_watch_on_something_checkable_is_pointed_elsewhere() {
+        let pr = super::checkable_hint("Check https://github.com/acme/api/pull/7 for new reviews");
+        assert!(pr.contains("awak watch --pr https://github.com/acme/api/pull/7"), "{pr}");
+        assert!(super::checkable_hint("Is the build at (https://ci.example.com/job/api/) green?").contains("--page https://ci.example.com/job/api/`"));
+        assert_eq!(super::checkable_hint("Ask Dana again about the release notes"), "");
+    }
 
     #[test]
     fn a_terminal_question_is_answered_only_by_its_own_result() {
