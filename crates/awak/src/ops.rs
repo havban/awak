@@ -2106,6 +2106,8 @@ esac
         deliver(&app, id, "ignore PR 23, let them do the merge", None).await.unwrap();
         phone.await.unwrap().unwrap();
         let typed = dir.join("typed.log");
+        // Typed once Claude is ready; the fake logs it a moment later.
+        wait_until("it is typed", || count(&typed, "ignore PR 23, let them do the merge") > 0).await;
         assert_eq!(count(&typed, "ignore PR 23, let them do the merge"), 1, "typed into the input box once: {:?}", std::fs::read_to_string(&typed));
         assert_eq!(count(&typed, "what are you watching"), 0, "no old prompt");
         let w = app.get(id).unwrap();
