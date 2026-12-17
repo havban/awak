@@ -762,27 +762,31 @@ pub type Shared = Arc<App>;
 
 /// A chat in a turn when awak quit: shown as working (or asking the user
 /// mid-turn), or ended with an error as awak quit (its Claude stopped with
-/// awak) while its log has a prompt after the last finished turn. A turn
-/// that had ended (idle, watching, waiting for a message) is not.
+/// awak) while its log has a prompt after the last finished turn. Also one
+/// whose last turn ended while sub-agents or background shells still ran
+/// (an interim result): they stopped with Claude, so their reports never
+/// come, even if it also waits for a message (`awak wait`). A turn that had
+/// ended (idle, watching, waiting for a message) is not.
 fn was_mid_turn(w: &Workspace, data: &Path) -> bool {
+    let log = || {
+        let text = std::fs::read_to_string(data.join("logs").join(format!("{}.jsonl", w.id))).unwrap_or_default();
+        text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<Value>>()
+    };
     match w.status {
-        Status::Working => w.waiting_for.is_none(),
+        Status::Working => w.waiting_for.is_none() || turn_open(log().iter()),
         Status::Waiting => true,
-        Status::Error => {
-            let text = std::fs::read_to_string(data.join("logs").join(format!("{}.jsonl", w.id))).unwrap_or_default();
-            let events: Vec<Value> = text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect();
-            turn_open(events.iter())
-        }
+        Status::Error => turn_open(log().iter()),
         _ => false,
     }
 }
 
 /// Whether a log (newest event first) ends inside a turn: a prompt went to
-/// Claude after its last finished turn.
+/// Claude after its last finished turn, or the last turn ended with
+/// background work still running (an interim result).
 pub fn turn_open<'a>(newest_first: impl Iterator<Item = &'a Value>) -> bool {
     for e in newest_first {
         match e["type"].as_str() {
-            Some("result") if e["subtype"] != "interim" => return false,
+            Some("result") => return e["subtype"] == "interim",
             Some("awak_user") if e["held"] != true => return true,
             _ => {}
         }

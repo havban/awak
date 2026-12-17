@@ -2753,7 +2753,7 @@ impl Gui {
                 if let Err(e) = crate::backup::schedule_restore(&self.app.data, std::path::Path::new(&file)) {
                     return Task::done(Msg::Toast(format!("Cannot restore: {e:#}")));
                 }
-                crate::update::restart(&self.app.socket);
+                crate::update::restart(&self.app);
             }
             Msg::ToLatest => {
                 self.follow = true;
@@ -3124,7 +3124,7 @@ impl Gui {
             Msg::Restart => {
                 // The open chat and every draft come back after the restart.
                 self.save_ui();
-                crate::update::restart(&self.app.socket)
+                crate::update::restart(&self.app)
             }
             Msg::Keyboard(e) => return self.on_key(e),
             // macOS gives a binary outside an app bundle the generic "exec"
@@ -5126,6 +5126,44 @@ mod tests {
         app.save_settings(s);
         let _ = gui.update(Msg::ShowUsage);
         assert!(gui.nav_back.is_empty());
+    }
+
+    /// The Concierge on Remote Control: its "⋯" opens the action row with
+    /// Stop Remote Control in sight (it was past the window's edge), in the
+    /// chat view and in the terminal view.
+    #[test]
+    fn concierge_more_menu() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("concierge-menu");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-concierge-menu-data"));
+        let mut inbox = app.get("a1").unwrap();
+        inbox.id = "in1".into();
+        inbox.name = crate::review::INBOX_CHAT.into();
+        inbox.kind = Kind::Terminal;
+        inbox.chat_view = true;
+        inbox.remote_control = true;
+        inbox.remote_url = Some("https://claude.ai/code/session_x".into());
+        inbox.status = Status::Idle;
+        inbox.pending.clear();
+        inbox.activity.clear();
+        inbox.review = true;
+        app.insert(inbox);
+        app.record("in1", json!({"type": "awak_user", "text": "Anything new on Slack?"}));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("in1".into()));
+        let _ = gui.update(Msg::ToggleMenu);
+        assert!(gui.menu);
+        for (name, terminal) in [("chat", false), ("terminal", true)] {
+            if terminal {
+                let _ = gui.update(Msg::ToggleTermView("in1".into()));
+                gui.menu = true;
+            }
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+            let b = sim.find("Stop Remote Control").expect("in the action row").visible_bounds().expect("on screen");
+            assert!(b.x + b.width <= 1280.0 && b.width > 100.0, "{name}: the whole button in sight: {b:?}");
+            sim.snapshot(&gui.theme).unwrap().matches_image(out.join(format!("{name}.png"))).unwrap();
+        }
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.

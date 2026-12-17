@@ -411,8 +411,11 @@ async fn install_one(latest: &Latest) -> anyhow::Result<Installed> {
 
 /// Starts the (updated) app again and exits this one. The new process waits
 /// a moment so this one can release the control socket first.
-pub fn restart(socket: &Path) -> ! {
-    let _ = std::fs::remove_file(socket);
+pub fn restart(app: &crate::app::Shared) -> ! {
+    // Its chats' Claudes end first: exiting leaves them running, at work
+    // on conversations the next awak resumes in Claudes of its own.
+    crate::chat::end_all(app);
+    let _ = std::fs::remove_file(&app.socket);
     // `awak serve` as a systemd service: systemd starts it again (a second
     // one started here would race it for the socket).
     // Not a security decision: how this process was started, to start it again the same way.
