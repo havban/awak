@@ -195,7 +195,11 @@ Adds a job to that crew member's backlog. Result: the job.
 
 Params: `{ "workspace": "<name or id>", "text": "…" }`. Sends a message to
 that workspace's agent (it shows as from the plugin). Result:
-`{ "workspace": "<name>" }`.
+`{ "workspace": "<name>" }`. Every message wakes the agent for a turn and
+stays in its context, so send a short summary (what finished, what failed)
+and let the agent read details with one of your tools. A message over 4,000
+characters reaches a chat as its start, with the whole text in a file the
+agent can read.
 
 ## Types
 
