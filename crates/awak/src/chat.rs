@@ -85,8 +85,21 @@ fn running(app: &Shared, id: &str) -> bool {
     app.procs.lock().unwrap().contains_key(id)
 }
 
+/// One start at a time per chat (start_lock).
+static STARTING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
+/// Held while a chat's agent is checked for and started: two callers at
+/// once (after a restart: the unread messages, a job told to carry on, a
+/// review's check) started two Claudes on one conversation, and the first,
+/// replaced, went on unseen.
+fn start_lock(id: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    STARTING.lock().unwrap().entry(id.to_string()).or_default().clone()
+}
+
 /// Starts the workspace's agent if it is not running.
 fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
+    let lock = start_lock(&w.id);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     if running(app, &w.id) {
         return Ok(());
     }
@@ -240,7 +253,26 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
     let a = app.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(l)) = lines.next_line().await {
+        // Its exit, once seen: what it wrote last is still read, but a
+        // process it started that keeps its output open does not keep its
+        // end from being noted.
+        let mut exited: Option<Option<std::process::ExitStatus>> = None;
+        loop {
+            let next = if exited.is_some() {
+                match tokio::time::timeout(std::time::Duration::from_secs(2), lines.next_line()).await {
+                    Ok(r) => r,
+                    Err(_) => break,
+                }
+            } else {
+                tokio::select! {
+                    r = lines.next_line() => r,
+                    s = child.wait() => {
+                        exited = Some(s.ok());
+                        continue;
+                    }
+                }
+            };
+            let Ok(Some(l)) = next else { break };
             // A Claude that was replaced (another started for this chat, an
             // account move) speaks for nothing any more.
             if !is_current(&a, &id, pid) {
@@ -254,13 +286,19 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
                 handle(&a, &id, v);
             }
         }
-        let status = child.wait().await.ok();
+        let status = match exited {
+            Some(s) => s,
+            None => child.wait().await.ok(),
+        };
         let said = tokio::time::timeout(std::time::Duration::from_secs(3), errors).await.ok().and_then(Result::ok).unwrap_or_default();
         // Replaced already: the chat's entry is the new Claude's, not to be
         // removed, and its messages are with that one (they were lost when
         // an old Claude, ending after an account move, removed the new one).
+        // Its end is still noted: one replaced mid-turn had gone on unseen.
         if !is_current(&a, &id, pid) && a.procs.lock().unwrap().contains_key(&id) {
             tracing::info!("an earlier Claude of {id} ended after a new one started");
+            let how = status.filter(|s| !s.success()).map(|s| format!(" ({})", exit_detail(s))).unwrap_or_default();
+            a.record(&id, json!({"type": "awak_note", "text": format!("An earlier {agent} of this chat ended{how}: a newer one had taken over.")}));
             return;
         }
         let gone = a.procs.lock().unwrap().remove(&id);
@@ -912,6 +950,26 @@ pub fn interrupt(app: &Shared, id: &str) -> bool {
 
 pub fn set_mode(app: &Shared, id: &str, mode: &str) {
     write(app, id, Input::SetMode(mode.to_string()));
+}
+
+/// Ends every chat's agent (before awak restarts: exiting at once would
+/// leave them running unseen, still at work on their conversations while
+/// the next awak resumes the same ones). Their state stays as it was, so
+/// the next start knows which turns were cut off.
+pub fn end_all(app: &Shared) {
+    let pids: Vec<u32> = app.procs.lock().unwrap().drain().filter_map(|(_, p)| p.pid).collect();
+    for pid in pids {
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    }
+}
+
+/// At start: the chats whose turn awak's quit cut off say so (their Claude
+/// stopped with awak, which noted nothing then).
+pub fn note_cut_off(app: &Shared) {
+    let ids: Vec<String> = app.cut_off.lock().unwrap().iter().cloned().collect();
+    for id in ids {
+        app.record(&id, json!({"type": "awak_note", "text": "awak quit while Claude was at work here: its turn was cut off, and anything it ran in the background (sub-agents, shells) stopped with it."}));
+    }
 }
 
 pub fn stop(app: &Shared, id: &str) {
@@ -2430,7 +2488,8 @@ mod tests {
     }
 
     /// An old Claude that ends after a new one took over the chat (an
-    /// account move) leaves the new one alone: no error, nothing removed.
+    /// account move) leaves the new one alone: no error, nothing removed,
+    /// and a note that it ended.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_replaced_claude_ending_leaves_the_new_one() {
         let dir = crate::test_dir().join(format!("awak-replaced-test-{}", std::process::id()));
@@ -2463,8 +2522,93 @@ mod tests {
         app.procs.lock().unwrap().insert("w1".into(), ChatProc { stdin: tx, pid: Some(4_000_000), started: true, background: 0, compacting: false, then_account: None, busy: true, interrupted: false, limit_hit: false, lost_session: false, tasks: Default::default(), in_tool: false, timers: Default::default(), held: Default::default(), account: None });
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         assert_eq!(app.procs.lock().unwrap().get("w1").and_then(|p| p.pid), Some(4_000_000), "the new Claude is still the chat's");
-        assert!(!app.events("w1", 50).iter().any(|e| e["type"] == "awak_exit"), "the old one's end is not the chat's");
+        let ev = app.events("w1", 50);
+        assert!(!ev.iter().any(|e| e["type"] == "awak_exit"), "the old one's end is not the chat's");
+        assert!(ev.iter().any(|e| e["type"] == "awak_note" && e["text"].as_str().is_some_and(|t| t.contains("newer one had taken over"))), "but it is noted: {ev:?}");
         assert_ne!(app.get("w1").unwrap().status, Status::Error);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fake Claude that notes each start (chat id and pid) and answers
+    /// each message.
+    fn counting_claude(dir: &std::path::Path) -> std::path::PathBuf {
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$AWAK_WORKSPACE $$\" >> '{}'\nwhile IFS= read -r line; do\n  echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'\ndone\n", dir.join("starts").display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    /// Messages sent to a stopped chat at the same moment (after a restart:
+    /// its unread messages, a job's carry-on, a review's check) start one
+    /// Claude, not one each on the same conversation.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn messages_at_once_start_one_claude() {
+        let dir = crate::test_dir().join(format!("awak-one-start-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = counting_claude(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let ids: Vec<String> = (0..8).map(|i| format!("r{i}")).collect();
+        for id in &ids {
+            let w: Workspace = serde_json::from_value(json!({"id": id, "name": id, "cwd": dir.display().to_string(), "kind": "chat",
+                "permission_mode": "default", "status": "stopped", "session_id": "s1", "created_at": now, "updated_at": now})).unwrap();
+            app.insert(w);
+        }
+        for id in &ids {
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let senders: Vec<_> = (0..4)
+                .map(|n| {
+                    let (app, id, gate) = (app.clone(), id.clone(), gate.clone());
+                    tokio::task::spawn_blocking(move || {
+                        let w = app.get(&id).unwrap();
+                        gate.wait();
+                        send(&app, &w, &format!("message {n}"), Some("test")).unwrap();
+                    })
+                })
+                .collect();
+            for s in senders {
+                s.await.unwrap();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let starts = std::fs::read_to_string(dir.join("starts")).unwrap_or_default();
+        for id in &ids {
+            assert_eq!(starts.lines().filter(|l| l.split(' ').next() == Some(id.as_str())).count(), 1, "{id}: {starts}");
+            stop(&app, id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Claude that ends while something it started keeps its output open
+    /// (a background shell) still has its end noted, and the chat stops.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_end_is_noted_with_the_output_held_open() {
+        let dir = crate::test_dir().join(format!("awak-held-out-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 30 &\nread -r line\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}'\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "chat", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap();
+        app.insert(w);
+        send(&app, &app.get("w1").unwrap(), "go", None).unwrap();
+        let mut noted = false;
+        for _ in 0..100 {
+            noted = app.events("w1", 50).iter().any(|e| e["type"] == "awak_exit");
+            if noted {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(noted, "its end is noted: {:?}", app.events("w1", 50));
+        assert!(!running(&app, "w1"));
+        assert_eq!(app.get("w1").unwrap().status, Status::Stopped);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2767,7 +2767,7 @@ impl Gui {
                 if let Err(e) = crate::backup::schedule_restore(&self.app.data, std::path::Path::new(&file)) {
                     return Task::done(Msg::Toast(format!("Cannot restore: {e:#}")));
                 }
-                crate::update::restart(&self.app.socket);
+                crate::update::restart(&self.app);
             }
             Msg::ToLatest => {
                 self.follow = true;
@@ -3138,7 +3138,7 @@ impl Gui {
             Msg::Restart => {
                 // The open chat and every draft come back after the restart.
                 self.save_ui();
-                crate::update::restart(&self.app.socket)
+                crate::update::restart(&self.app)
             }
             Msg::Keyboard(e) => return self.on_key(e),
             // macOS gives a binary outside an app bundle the generic "exec"

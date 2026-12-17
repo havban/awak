@@ -1532,10 +1532,10 @@ async fn whats_new_dismiss() -> StatusCode {
 
 /// Starts the server again (on the version installed); the page reconnects.
 async fn update_restart(State(web): State<Web>) -> StatusCode {
-    let socket = web.app.socket.clone();
+    let app = web.app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        crate::update::restart(&socket);
+        crate::update::restart(&app);
     });
     StatusCode::ACCEPTED
 }
@@ -1556,10 +1556,10 @@ struct RestoreBody {
 async fn restore(State(web): State<Web>, Json(b): Json<RestoreBody>) -> Res<StatusCode> {
     let file = ops::expand(b.path.trim().trim_matches(['"', '\'']));
     crate::backup::schedule_restore(&web.app.data, FsPath::new(&file)).map_err(|e| bad(format!("{e:#}")))?;
-    let socket = web.app.socket.clone();
+    let app = web.app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        crate::update::restart(&socket);
+        crate::update::restart(&app);
     });
     Ok(StatusCode::ACCEPTED)
 }
