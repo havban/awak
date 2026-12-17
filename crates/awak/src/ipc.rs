@@ -283,6 +283,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             r["outlook"] = json!(crate::budget::lines(app));
             Ok(r)
         }
+        "usage_why" => Ok(crate::why::report(app, req["days"].as_u64().unwrap_or(7) as u32, s(req, "chat"))),
         "posts" => {
             let since = chrono::Utc::now() - chrono::Duration::hours(req["hours"].as_i64().unwrap_or(24));
             let kind = s(req, "app").unwrap_or("");

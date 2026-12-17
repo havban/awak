@@ -741,6 +741,9 @@ pub struct App {
     pub ui: Mutex<Option<tokio::sync::mpsc::UnboundedSender<UiCall>>>,
     /// Budgets and forecasts: samples, spend, turns under way (budget.rs).
     pub budget: crate::budget::State,
+    /// Chats whose turn awak's last quit cut off (load): only these are
+    /// told to carry on after a restart.
+    pub cut_off: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A request for the window and where its answer goes.
@@ -748,13 +751,47 @@ pub type UiCall = (Value, tokio::sync::oneshot::Sender<Result<Value, String>>);
 
 pub type Shared = Arc<App>;
 
+/// A chat in a turn when awak quit: shown as working (or asking the user
+/// mid-turn), or ended with an error as awak quit (its Claude stopped with
+/// awak) while its log has a prompt after the last finished turn. A turn
+/// that had ended (idle, watching, waiting for a message) is not.
+fn was_mid_turn(w: &Workspace, data: &Path) -> bool {
+    match w.status {
+        Status::Working => w.waiting_for.is_none(),
+        Status::Waiting => true,
+        Status::Error => {
+            let text = std::fs::read_to_string(data.join("logs").join(format!("{}.jsonl", w.id))).unwrap_or_default();
+            let events: Vec<Value> = text.lines().rev().take(500).filter_map(|l| serde_json::from_str(l).ok()).collect();
+            turn_open(events.iter())
+        }
+        _ => false,
+    }
+}
+
+/// Whether a log (newest event first) ends inside a turn: a prompt went to
+/// Claude after its last finished turn.
+pub fn turn_open<'a>(newest_first: impl Iterator<Item = &'a Value>) -> bool {
+    for e in newest_first {
+        match e["type"].as_str() {
+            Some("result") if e["subtype"] != "interim" => return false,
+            Some("awak_user") if e["held"] != true => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 impl App {
     pub fn load(data: PathBuf, claude: String, path: String) -> anyhow::Result<Self> {
         std::fs::create_dir_all(data.join("logs"))?;
         let mut workspaces: Vec<Workspace> = read_json(&data.join("workspaces.json")).unwrap_or_default();
+        let mut cut_off = std::collections::HashSet::new();
         for w in &mut workspaces {
             // Chat processes died with the old server; tmux sessions may live on.
             if w.kind == Kind::Chat || !crate::term::alive(&w.id) {
+                if was_mid_turn(w, &data) {
+                    cut_off.insert(w.id.clone());
+                }
                 w.status = Status::Stopped;
             }
             w.pending.clear();
@@ -795,6 +832,7 @@ impl App {
             seq: Mutex::new(0),
             ui: Mutex::new(None),
             budget: Default::default(),
+            cut_off: Mutex::new(cut_off),
         })
     }
 
@@ -1486,8 +1524,8 @@ saves it (for all projects or this project) or discards it on awak's Skills page
 when the user asks you to keep at something until it holds (CI green, a deploy healthy, tests passing on main), set a goal \
 and end your turn after each step. awak runs the check without AI while you are free and wakes you with each new failing \
 result (up to --rounds, default 5), and once when it is met. `awak goal --stop` ends it.\n\
-- `awak watch --every <minutes> \"<what to check>\"`: ALWAYS use this to check something again later or periodically (a PR, a build, a \
-thread, \"keep watching\"). awak then sends you that check each time, even after this Claude is stopped for being idle or \
+- `awak watch` (`--pr <link>`, `--page <link>`, `--cmd \"<command>\"`, or `--every <minutes> \"<what to check>\"`): ALWAYS use this to check \
+something again later or periodically (a PR, a build, a thread, \"keep watching\"), and pick the kind that checks without AI when one fits. awak then sends you that check each time, even after this Claude is stopped for being idle or \
 awak restarts, and the user sees it as watching, not done. Never use your own timers instead (CronCreate, \
 ScheduleWakeup, a background shell that sleeps), which end with this process. \
 `awak watch --stop` ends your watches: when the thing is done, or the user says stop. Checking costs no tokens when \
@@ -1496,7 +1534,8 @@ reviews or comments change), for a Slack or Teams thread or a web page `--page <
 its new lines), for a build or CI run `--cmd \"<read-only status command>\" --until \"<text it shows when done>\" --every 2` (awak runs \
 it, e.g. `gh run view 123 --json status` or a curl GET of Jenkins' lastBuild/api/json, and wakes you once; never a shell loop \
 that sleeps, nor an `until … sleep` on a task's output), e.g. `awak watch --pr https://github.com/o/r/pull/7 --every 5 \"re-review when the author pushes\"`. A \
-plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers.\n\
+plain `--every` wakes you every time (a Claude turn, tokens): only for what neither covers; when such a check finds \
+nothing new, reply only \"Nothing changed.\" (awak then checks less often until something changes).\n\
 Messages from other agents start with [from <name>]. Only use these commands when the task calls for coordination." + if self.settings.lock().unwrap().keep_free && !codex {
             "\n\nThe user can write to you while you work, and must not wait on a long command. So: start every shell \
 command that may take more than about 5 seconds or might hang (builds, tests, installs, deploys, servers, sleep, polling \
