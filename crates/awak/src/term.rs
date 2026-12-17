@@ -739,7 +739,8 @@ mod tests {
         // Through tmux, as a terminal workspace starts (where tmux is installed).
         if std::process::Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success()) {
             let _ = std::fs::remove_file(&out);
-            let sock = format!("awak-test-{}", std::process::id());
+            // A server of its own: killed below, so not the one other tests share.
+            let sock = format!("awak-launcher-test-{}", std::process::id());
             let st = std::process::Command::new("tmux").args(["-L", &sock, "new-session", "-d", "-s", "t", "-x", "80", "-y", "20"]).arg(&path).status().unwrap();
             assert!(st.success(), "tmux starts it: its command line is only the script's path");
             for _ in 0..40 {
