@@ -771,13 +771,31 @@ pub fn retire_remote(w: &mut crate::app::Workspace) {
     }
 }
 
+/// An earlier session as listed: `"name" (url)`, or `"name"` when its
+/// address never showed. (name, url)
+fn listed(s: &str) -> (String, Option<String>) {
+    match s.rsplit_once(" (").filter(|(_, u)| u.ends_with(')')) {
+        Some((n, u)) => (n.trim_matches('"').to_string(), Some(u.trim_end_matches(')').to_string())),
+        None => (s.trim_matches('"').to_string(), None),
+    }
+}
+
 /// A Remote Control session is up at `url`: kept, and the earlier ones
-/// still in the Claude app named, to archive there (awak cannot).
+/// still in the Claude app named, to archive there (awak cannot). Claude
+/// reattaches to the session it had when it resumes the same conversation:
+/// then it is the same session, under the name it already has, and nothing
+/// is said.
 pub fn remote_started(app: &Shared, id: &str, url: String) {
     let mut old = vec![];
     let w = app.update(id, |w| {
+        let taken = std::mem::take(&mut w.remote_old);
+        for s in taken {
+            match listed(&s) {
+                (n, Some(u)) if u == url => w.remote_name = Some(n),
+                _ => old.push(s),
+            }
+        }
         w.remote_url = Some(url);
-        old = std::mem::take(&mut w.remote_old);
     });
     if let (Some(w), false) = (w, old.is_empty()) {
         let name = w.remote_name.unwrap_or_default();
@@ -2220,6 +2238,19 @@ esac
         let n = notes(&app);
         let last = n.last().unwrap();
         assert!(last.contains("\"awak · inbox · 17 Dec 11:50\"") && last.contains("\"awak · inbox · 16 Dec 09:10\" (https://claude.ai/code/session_A)"), "{last}");
+        // Restarted on the same conversation: Claude reattaches to the same
+        // session. It keeps its name, and nothing is said.
+        let said = n.len();
+        app.update(id, |w| {
+            retire_remote(w);
+            w.remote_name = Some("awak · inbox · 17 Dec 17:37".into());
+        });
+        remote_started(&app, id, "https://claude.ai/code/session_B".into());
+        let w = app.get(id).unwrap();
+        assert_eq!(w.remote_name.as_deref(), Some("awak · inbox · 17 Dec 11:50"), "the name it has in the app");
+        assert!(w.remote_old.is_empty());
+        assert_eq!(notes(&app).len(), said, "the live session is never named to archive");
+        assert_eq!(listed("\"a · b · 1 Jan 10:00\""), ("a · b · 1 Jan 10:00".to_string(), None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
