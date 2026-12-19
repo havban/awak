@@ -214,6 +214,8 @@ pub enum Msg {
     Feedback(String, String),
     SendBack(String),
     DeleteJob(String),
+    /// "Stop and remove…" on a running job: asked first (None: kept running).
+    AskStopJob(Option<String>),
     /// Open a job's worker chat (to answer its permission prompts).
     OpenJob(String),
     AskReport,
@@ -320,7 +322,13 @@ pub enum Msg {
     StopProcess,
     StartTerminal,
     Clear,
+    /// A permission shortcut from the empty message box: (Enter, Shift).
+    PermShortcut(bool, bool),
+    /// "New conversation" pressed: asked first (or the asking taken back).
+    AskClear(bool),
     AskDelete,
+    /// The delete confirmation taken back.
+    KeepChat,
     Delete,
     Mode(Mode),
     ToggleMenu,
@@ -392,6 +400,8 @@ pub enum Msg {
     PluginInstall,
     PluginInstalled(Result<String, String>),
     PluginRemove(String),
+    /// "Remove…" on a plugin: asked first (None: kept).
+    AskPluginRemove(Option<String>),
     /// Settings → Plugins → Add from git (plugin_git.rs): the form, Find,
     /// the folders picked, Install.
     GitUrl(String),
@@ -438,6 +448,8 @@ pub enum Msg {
     BackupNow,
     BackupDone(Result<String, String>),
     RestorePath(String),
+    /// "Restore…": asked first (false: not now).
+    AskRestore(bool),
     RestoreNow,
     Copy(String),
     Link(markdown::Uri),
@@ -535,7 +547,7 @@ pub enum Msg {
 /// beside it keeps 320 of the window (less the sidebar and the tabs), but a
 /// drag never makes it narrower than it was by itself.
 pub(crate) fn panel_width(w: f32, was: f32, window: f32) -> f32 {
-    let most = (window - 300.0 - 44.0 - 320.0).max(240.0).max(was);
+    let most = (window - 300.0 - view::RAIL_W - 4.0 - 320.0).max(240.0).max(was);
     w.clamp(240.0, most)
 }
 
@@ -544,7 +556,7 @@ impl Gui {
     /// of a window made smaller since.
     pub(crate) fn side_w(&self, pr: bool) -> f32 {
         let w = if pr { self.pr_w } else { self.panel_w };
-        w.min((self.win_w - 300.0 - 44.0 - 320.0).max(240.0))
+        w.min((self.win_w - 300.0 - view::RAIL_W - 4.0 - 320.0).max(240.0))
     }
 }
 
@@ -876,6 +888,8 @@ pub struct Gui {
     pub title_edit: bool,
     pub model: String,
     pub confirm_delete: bool,
+    /// "New conversation" waits for a yes.
+    pub confirm_clear: bool,
     pub terms: HashMap<String, TermView>,
     next_term: u64,
     pub new: NewForm,
@@ -910,6 +924,8 @@ pub struct Gui {
     /// Settings → Backup: a backup being made; the file to restore.
     pub backing_up: bool,
     pub restore_path: String,
+    /// Restoring waits for a yes.
+    pub restore_confirm: bool,
     pub update: Update,
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
@@ -948,6 +964,8 @@ pub struct Gui {
     pub job_worktree: Option<bool>,
     /// A job whose "Remove worktree" is being confirmed, and the step.
     pub tree_confirm: Option<(String, u8)>,
+    /// A running job whose "Stop and remove" is being confirmed.
+    pub stop_confirm: Option<String>,
     /// Unsent text per chat, swapped in when another chat is shown.
     drafts: HashMap<String, String>,
     draft_for: Option<String>,
@@ -1062,6 +1080,8 @@ pub struct Gui {
     /// Settings → Plugins: a folder to install from, and how.
     pub plugin_install: String,
     pub plugin_link: bool,
+    /// The plugin whose removal is being confirmed.
+    pub plugin_remove: Option<String>,
     /// Settings → Plugins → Add from git, and refs typed for git plugins.
     pub git: plugin_view::GitForm,
     /// Latest bit of each running sub-agent's session, by workspace id.
@@ -1140,6 +1160,7 @@ impl Gui {
             title_edit: false,
             model: String::new(),
             confirm_delete: false,
+            confirm_clear: false,
             terms: HashMap::new(),
             next_term: 1,
             new: NewForm {
@@ -1176,6 +1197,7 @@ impl Gui {
             search_hit: 0,
             backing_up: false,
             restore_path: String::new(),
+            restore_confirm: false,
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
@@ -1270,6 +1292,7 @@ impl Gui {
             plugin_settings: HashMap::new(),
             plugin_install: String::new(),
             plugin_link: false,
+            plugin_remove: None,
             git: plugin_view::GitForm::default(),
             snippets: HashMap::new(),
             steps: HashMap::new(),
@@ -1283,6 +1306,7 @@ impl Gui {
             job_jira_project: app.settings().jira_project,
             job_worktree: None,
             tree_confirm: None,
+            stop_confirm: None,
             pointer: iced::Point::ORIGIN,
             menu_at: iced::Point::ORIGIN,
             job_menu: None,
@@ -1454,6 +1478,7 @@ impl Gui {
         self.crew_sel = None;
         self.menu = false;
         self.confirm_delete = false;
+        self.confirm_clear = false;
         self.selected = Some(id.clone());
         self.save_ui();
         ops::seen(&self.app, &id);
@@ -2183,12 +2208,12 @@ impl Gui {
                         |(id, r)| Msg::CodexLoginDone(id, r),
                     );
                 }
-                Err(e) => return Task::done(Msg::Toast(format!("Sign in: {e}"))),
+                Err(e) => return Task::done(Msg::Toast(format!("Couldn't sign in: {e}"))),
             },
             Msg::CodexLoginDone(id, r) => {
                 self.codex_login.remove(&id);
                 if let Err(e) = r {
-                    return Task::batch([Task::done(Msg::Toast(format!("Codex sign-in: {e}"))), Task::done(Msg::AccountCheck(id))]);
+                    return Task::batch([Task::done(Msg::Toast(format!("Codex sign-in failed: {e}"))), Task::done(Msg::AccountCheck(id))]);
                 }
                 return Task::done(Msg::AccountCheck(id));
             }
@@ -2269,12 +2294,12 @@ impl Gui {
                 if !crate::term::available() {
                     return Task::done(Msg::Toast(match ops::account_login_outside(&app, &id) {
                         Ok(term) => format!("Sign in: Claude opened in {term} for this account. Sign in there, then close it; Settings shows the account signed in."),
-                        Err(e) => format!("Sign in: {e}"),
+                        Err(e) => format!("Couldn't sign in: {e}"),
                     }));
                 }
                 return Task::perform(async move { ops::account_login(&app, &id).await.map(|w| w.id).map_err(|e| e.to_string()) }, |r| match r {
                     Ok(id) => Msg::Created(Ok(id)),
-                    Err(e) => Msg::Toast(format!("Sign in: {e}")),
+                    Err(e) => Msg::Toast(format!("Couldn't sign in: {e}")),
                 });
             }
             Msg::NewAccount(c) => self.new.account = c.0,
@@ -2492,14 +2517,30 @@ impl Gui {
                     return self.attach(&w);
                 }
             }
+            Msg::PermShortcut(enter, shift) => {
+                if let Some(m) = self.perm_key(enter, shift) {
+                    return self.update(m);
+                }
+            }
+            Msg::AskClear(on) => {
+                self.confirm_clear = on;
+                if on {
+                    self.confirm_delete = false;
+                }
+            }
             Msg::Clear => {
                 self.menu = false;
+                self.confirm_clear = false;
                 if let Some(id) = self.selected.clone() {
                     self.terms.remove(&id);
                     ops::clear(&self.app, &id);
                 }
             }
-            Msg::AskDelete => self.confirm_delete = true,
+            Msg::AskDelete => {
+                self.confirm_delete = true;
+                self.confirm_clear = false;
+            }
+            Msg::KeepChat => self.confirm_delete = false,
             Msg::Delete => {
                 self.menu = false;
                 self.confirm_delete = false;
@@ -2512,6 +2553,7 @@ impl Gui {
             Msg::ToggleMenu => {
                 self.menu = !self.menu;
                 self.confirm_delete = false;
+                self.confirm_clear = false;
                 if let Some((name, model)) = self.current().map(|w| (w.name.clone(), w.model.clone())) {
                     self.rename = name;
                     self.model = model.unwrap_or_default();
@@ -2761,11 +2803,16 @@ impl Gui {
                     Err(e) => format!("Backup failed: {e}"),
                 }));
             }
-            Msg::RestorePath(p) => self.restore_path = p,
+            Msg::RestorePath(p) => {
+                self.restore_path = p;
+                self.restore_confirm = false;
+            }
+            Msg::AskRestore(on) => self.restore_confirm = on && !self.restore_path.trim().is_empty(),
             Msg::RestoreNow => {
+                self.restore_confirm = false;
                 let file = crate::ops::expand(self.restore_path.trim().trim_matches(['"', '\'']));
                 if let Err(e) = crate::backup::schedule_restore(&self.app.data, std::path::Path::new(&file)) {
-                    return Task::done(Msg::Toast(format!("Cannot restore: {e:#}")));
+                    return Task::done(Msg::Toast(format!("Couldn't restore: {e:#}")));
                 }
                 crate::update::restart(&self.app);
             }
@@ -2829,6 +2876,7 @@ impl Gui {
             | Msg::PluginInstall
             | Msg::PluginInstalled(..)
             | Msg::PluginRemove(..)
+            | Msg::AskPluginRemove(..)
             | Msg::GitUrl(..)
             | Msg::GitRef(..)
             | Msg::GitAuto(..)
@@ -3215,7 +3263,7 @@ impl Gui {
             }
             Msg::TestConnections => {
                 if !self.app.settings().background_browser {
-                    return Task::done(Msg::Toast("Turn on Settings → Background browser first: Slack and Teams are read with it.".into()));
+                    return Task::done(Msg::Toast("Turn on Settings → Slack and Teams → Read Teams with the Chrome extension first: Teams is read with it.".into()));
                 }
                 self.testing_connections = true;
                 let app = self.app.clone();
@@ -3589,6 +3637,7 @@ impl Gui {
             | Msg::Feedback(..)
             | Msg::SendBack(_)
             | Msg::DeleteJob(_)
+            | Msg::AskStopJob(_)
             | Msg::OpenJob(_)
             | Msg::AskReport
             | Msg::AskFire
@@ -3767,6 +3816,82 @@ impl Gui {
 
     /// Shortcuts: Alt+↑/↓ switch workspace, Alt+U jump to the one that needs
     /// you, Ctrl/Cmd+N new work (the team board).
+    /// Escape with no overlay open: closes the nearest confirmation,
+    /// editor, panel or toast (one per press), or leaves the Hire page.
+    fn escape(&mut self) -> Task<Msg> {
+        if self.stop_confirm.take().is_some() {
+            return Task::none();
+        }
+        if self.confirm_delete || self.confirm_clear || self.confirm_trust || self.restore_confirm || self.pb.confirm_delete {
+            self.confirm_delete = false;
+            self.confirm_clear = false;
+            self.confirm_trust = false;
+            self.restore_confirm = false;
+            self.pb.confirm_delete = false;
+            return Task::none();
+        }
+        if self.plugin_remove.take().is_some() || self.tree_confirm.take().is_some() {
+            return Task::none();
+        }
+        if self.confirm_fire {
+            return self.update(Msg::CancelFire);
+        }
+        if self.char_edit.is_some() {
+            return self.update(Msg::CharEdit(false));
+        }
+        if self.crew_folder.is_some() {
+            return self.update(Msg::CrewFolderCancel);
+        }
+        if self.crew_budget.is_some() {
+            return self.update(Msg::CrewBudgetCancel);
+        }
+        if self.leaving.is_some() {
+            return self.update(Msg::StayInSettings);
+        }
+        if self.page == Page::Hire {
+            return self.update(Msg::Back);
+        }
+        let chat = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        if chat && self.routine_open {
+            return self.update(Msg::ToggleRoutine);
+        }
+        if chat && self.prompts_open {
+            return self.update(Msg::TogglePrompts);
+        }
+        if chat && self.outputs_open {
+            return self.update(Msg::ToggleOutputs);
+        }
+        if !self.toasts.is_empty() {
+            return self.update(Msg::DismissToast(self.toasts.len() - 1));
+        }
+        Task::none()
+    }
+
+    /// The message a permission shortcut sends for the chat shown, if it
+    /// has an open request this window can answer.
+    fn perm_key(&self, enter: bool, shift: bool) -> Option<Msg> {
+        let chat = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        if !chat {
+            return None;
+        }
+        let id = self.selected.as_ref()?;
+        let w = self.workspaces.iter().find(|w| &w.id == id)?;
+        let p = w.pending.iter().find(|p| p["terminal"] != true)?;
+        let rid = p["request_id"].as_str()?.to_string();
+        if !enter {
+            return (p["tool_name"] != "AskUserQuestion").then(|| Msg::Perm(rid, "deny"));
+        }
+        if p["tool_name"] == "AskUserQuestion" {
+            return (!shift).then_some(Msg::Answer(rid));
+        }
+        if shift {
+            // Only where the card offers "Always allow".
+            let offered = p["awak_rules"].as_array().is_some_and(|a| !a.is_empty()) || p["permission_suggestions"].as_array().is_some_and(|a| !a.is_empty());
+            return offered.then_some(Msg::Perm(rid, "always"));
+        }
+        Some(Msg::Perm(rid, "allow"))
+    }
+
     fn on_key(&mut self, e: keyboard::Event) -> Task<Msg> {
         let keyboard::Event::KeyPressed { key, modifiers, .. } = e else { return Task::none() };
         use keyboard::key::Named;
@@ -3794,14 +3919,36 @@ impl Gui {
             return Task::done(Msg::SearchOpen);
         }
         if key == keyboard::Key::Named(Named::Escape) {
-            self.job_dialog = false;
-            self.job_menu = None;
-            self.title_edit = false;
-            if let Some(log) = self.current_log_mut() {
-                log.menu = None;
-                log.selecting.clear();
+            // The overlays first, all at once, as before.
+            let menu_open = self.current_log().is_some_and(|l| l.menu.is_some() || !l.selecting.is_empty());
+            if self.job_dialog || self.job_menu.is_some() || self.title_edit || menu_open {
+                self.job_dialog = false;
+                self.job_menu = None;
+                self.title_edit = false;
+                if let Some(log) = self.current_log_mut() {
+                    log.menu = None;
+                    log.selecting.clear();
+                }
+                return Task::none();
             }
-            return Task::none();
+            // Else the nearest open thing, one per press.
+            return self.escape();
+        }
+        // Tab and Shift+Tab: from one field or button to the next.
+        if key == keyboard::Key::Named(Named::Tab) && !modifiers.command() && !modifiers.alt() {
+            return if modifiers.shift() { iced::widget::operation::focus_previous() } else { iced::widget::operation::focus_next() };
+        }
+        // The open permission request or question of the chat shown:
+        // Cmd/Ctrl+Enter allows (or answers), with Shift always allows,
+        // Cmd/Ctrl+Backspace denies. A text box that has the keys (the
+        // message box, a typed answer) keeps them: only keys no box took
+        // come here.
+        if modifiers.command() {
+            let enter = key == keyboard::Key::Named(Named::Enter);
+            let back = key == keyboard::Key::Named(Named::Backspace);
+            if (enter || back) && let Some(m) = self.perm_key(enter, modifiers.shift()) {
+                return self.update(m);
+            }
         }
         // Cmd/Ctrl+[ and ]: back and forward.
         if modifiers.command() {
@@ -4195,7 +4342,7 @@ mod tests {
         let _ = gui.update(Msg::CrewTab(CrewTab::Board));
         let stop_at = |gui: &Gui| {
             let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 1000.0), gui.view());
-            let t = sim.find("Stop").expect("the Stop button");
+            let t = sim.find("Stop and remove…").expect("the Stop and remove button");
             t.visible_bounds().expect("on screen").y
         };
         gui.steps.insert("g7".into(), vec!["Bash: ls".into(), "Read: src/cart.rs".into()]);
@@ -4796,6 +4943,30 @@ mod tests {
         assert!(gui.toasts.is_empty());
     }
 
+    /// Escape closes the nearest thing open, one per press; the permission
+    /// shortcuts answer the chat's open request.
+    #[test]
+    fn escape_and_permission_shortcuts() {
+        let app = sample_app(&crate::test_dir().join(format!("awak-esc-keys-{}", std::process::id())));
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select("a1".into()));
+        gui.confirm_delete = true;
+        gui.outputs_open = true;
+        let _ = gui.escape();
+        assert!(!gui.confirm_delete, "the confirmation first");
+        assert!(gui.outputs_open, "one thing per press");
+        let _ = gui.escape();
+        assert!(!gui.outputs_open);
+        assert!(matches!(gui.perm_key(true, false), Some(Msg::Perm(r, "allow")) if r == "r1"));
+        assert!(matches!(gui.perm_key(true, true), Some(Msg::Perm(r, "always")) if r == "r1"));
+        assert!(matches!(gui.perm_key(false, false), Some(Msg::Perm(r, "deny")) if r == "r1"));
+        let _ = gui.update(Msg::Select("b2".into()));
+        assert!(matches!(gui.perm_key(true, false), Some(Msg::Answer(r)) if r == "r2"), "a question is answered");
+        assert!(gui.perm_key(false, false).is_none(), "a question is not denied by a key");
+        let _ = gui.update(Msg::ShowSettings);
+        assert!(gui.perm_key(true, false).is_none(), "not on another page");
+    }
+
     /// A toast on a page never moves it: in a wide window it sits beside the
     /// page; in a narrow one the page keeps room for it all along.
     #[test]
@@ -5349,12 +5520,12 @@ mod tests {
         let _ = gui.update(Msg::PanelMove(600.0));
         let _ = gui.update(Msg::PanelMove(-2000.0));
         let _ = gui.update(Msg::PanelDrop);
-        assert_eq!(gui.pr_w, 2000.0 - 664.0, "the chat keeps its room");
+        assert_eq!(gui.pr_w, 2000.0 - 688.0, "the chat keeps its room");
         assert_eq!(panel_width(100.0, 600.0, 1600.0), 240.0);
         assert_eq!(panel_width(900.0, 600.0, 1000.0), 600.0, "a narrow window: not wider, and never narrower than it was");
         // Drawn in a 1280 window: as wide as leaves the chat its 320.
         gui.win_w = 1280.0;
-        assert_eq!(gui.side_w(true), 616.0);
+        assert_eq!(gui.side_w(true), 592.0);
         shot(&gui, &out, "pr-panel-wider");
         gui.pr_w = w0;
         // Back to Outputs, then right-click the reply: awak or the browser.

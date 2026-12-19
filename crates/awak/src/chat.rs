@@ -669,12 +669,18 @@ fn compacting_unanswered(events: &[Value]) -> bool {
         .is_some_and(|t| t.starts_with("Compacting the conversation"))
 }
 
+/// The chat's agent is not running: said so, with the way out.
+fn not_running(app: &Shared, id: &str) -> anyhow::Error {
+    let name = app.get(id).map(|w| app.agent(&w).name()).unwrap_or("The agent");
+    anyhow::anyhow!("{name} isn't running in this chat. Send a message to start it.")
+}
+
 /// Sends Claude's /compact (starting Claude if needed). With `then_account`,
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
     ensure(app, w)?;
     if !write(app, &w.id, Input::Compact) {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, &w.id));
     }
     if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
         p.compacting = true;
@@ -758,11 +764,11 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
                 p.busy = true;
                 false
             }
-            None => anyhow::bail!("claude is not running"),
+            None => return Err(not_running(app, &w.id)),
         }
     };
     if !held && !write(app, &w.id, msg) {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, &w.id));
     }
     app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from, "uuid": uuid, "held": held}));
     app.update(&w.id, |w| {
@@ -986,7 +992,7 @@ pub fn stop(app: &Shared, id: &str) {
 
 /// Answers a permission request: "allow", "always" or "deny".
 pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message: Option<String>, input: Option<Value>) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let req = w
         .pending
         .iter()
@@ -1043,7 +1049,7 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
     };
     let ok = write(app, id, Input::Answer { request_id: request_id.to_string(), reply });
     if !ok {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, id));
     }
     app.record(id, json!({"type": "awak_perm_answer", "request_id": request_id, "decision": decision}));
     app.update(id, |w| {

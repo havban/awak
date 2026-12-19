@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 
 use iced::border::Radius;
-use iced::widget::{Column, button, column, container, pick_list, row, rule, space, text, text_input};
+use iced::widget::{Column, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Task};
 use serde_json::{Value, json};
 
-use super::view::{ACCENT, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL2, RED, btn, input_style, muted, panel, small};
+use super::view::{FS_XS, ACCENT, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL2, RED, btn, check_box, hr, picker, input_style, muted, panel, small};
 use super::{Gui, Msg, Page};
 
 /// A plugin page open in the window.
@@ -65,8 +65,15 @@ fn status_color(s: &str) -> Color {
     }
 }
 
+/// An item's state: a shape (not colour alone), its word on hover.
 fn dot<'a>(s: &str) -> Element<'a, Msg> {
-    text("●").size(11).color(status_color(s)).into()
+    let shape = match s {
+        "ok" => "✓",
+        "failed" => "!",
+        _ => "●",
+    };
+    let d = text(shape).size(FS_XS).color(status_color(s));
+    if s.is_empty() { d.into() } else { super::view::tip(d, s.to_string()) }
 }
 
 impl Gui {
@@ -276,7 +283,9 @@ impl Gui {
                 Ok(o) if o.changed => return Task::done(Msg::Toast(format!("{}: installed {} and restarted", o.name, short(&o.to)))),
                 Ok(_) => {}
             },
+            Msg::AskPluginRemove(name) => self.plugin_remove = name,
             Msg::PluginRemove(name) => {
+                self.plugin_remove = None;
                 if let Err(e) = crate::plugins::remove(&self.app, &name) {
                     return Task::done(Msg::Toast(e.to_string()));
                 }
@@ -322,7 +331,7 @@ impl Gui {
         if running.is_empty() {
             return col;
         }
-        col = col.push(container(muted("PLUGINS").size(11)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
+        col = col.push(container(muted("PLUGINS").size(FS_XS)).padding(Padding { top: 12.0, right: 10.0, bottom: 2.0, left: 10.0 }));
         for p in running {
             let c = &p.info["contributes"];
             for pg in c["pages"].as_array().into_iter().flatten() {
@@ -345,7 +354,7 @@ impl Gui {
                         row![dot(it["status"].as_str().unwrap_or("")), text(it["title"].as_str().unwrap_or("").to_string()).size(12.5)].spacing(6).align_y(Alignment::Center),
                     ];
                     if let Some(s) = it["subtitle"].as_str().filter(|s| !s.is_empty()) {
-                        line = line.push(muted(s.to_string()).size(11.5));
+                        line = line.push(muted(s.to_string()).size(FS_XS));
                     }
                     // Click: its link, or the plugin's first page.
                     let msg = match (it["url"].as_str(), c["pages"][0]["id"].as_str()) {
@@ -360,7 +369,7 @@ impl Gui {
                     });
                 }
                 if p.sidebar.is_empty() {
-                    col = col.push(container(muted("Nothing yet.").size(11.5)).padding(Padding { top: 0.0, right: 8.0, bottom: 2.0, left: 18.0 }));
+                    col = col.push(container(muted("Nothing yet.").size(FS_XS)).padding(Padding { top: 0.0, right: 8.0, bottom: 2.0, left: 18.0 }));
                 }
             }
         }
@@ -389,7 +398,7 @@ impl Gui {
         for b in v["blocks"].as_array().into_iter().flatten() {
             col = col.push(self.block(&plugin, &source, b, &o.form));
         }
-        iced::widget::scrollable(container(col).center_x(Length::Fill)).height(Length::Fill).into()
+        iced::widget::scrollable(container(col.width(Length::Fill)).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn action_button<'a>(&self, plugin: &str, source: &str, a: &Value, item: Option<String>, form: Option<String>) -> Element<'a, Msg> {
@@ -448,7 +457,7 @@ impl Gui {
                 for c in &cols {
                     header = header.push(text(c.clone()).font(BOLD).size(12.5).color(MUTED).width(Length::FillPortion(1)));
                 }
-                t = t.push(header).push(rule::horizontal(1));
+                t = t.push(header).push(hr());
                 for r in b["rows"].as_array().into_iter().flatten() {
                     let mut line = row![].spacing(12);
                     for cell in r.as_array().into_iter().flatten() {
@@ -485,20 +494,20 @@ impl Gui {
     pub(super) fn plugins_settings(&self) -> Element<'_, Msg> {
         let folder = crate::plugins::dir(&self.app.data).display().to_string();
         let mut col = column![
-            column![text("Plugins").font(BOLD).size(16), muted(format!("Programs in {folder}, one folder each (see docs/plugins.md)")).size(12.5)].spacing(2),
+            column![text("Plugins").font(BOLD).size(16), muted(format!("Programs in {folder}, one folder each. How to make one: awak.sh/docs/plugins")).size(12.5)].spacing(2),
             row![
                 text_input("Install from folder: a plugin, or its Rust project (built for you)", &self.plugin_install)
                     .on_input(Msg::PluginInstallPath)
                     .on_submit(Msg::PluginInstall)
                     .size(13.5)
                     .style(input_style),
-                iced::widget::checkbox(self.plugin_link).label("for development (link)").on_toggle(Msg::PluginInstallLink).text_size(12.5),
+                check_box(self.plugin_link).label("for development (link)").on_toggle(Msg::PluginInstallLink).text_size(12.5),
                 small("Install", "primary", Msg::PluginInstall),
                 small("Reload plugins", "", Msg::PluginsReload),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            muted("Or in a terminal: awak plugin install <folder> [--link]. Linked: runs from the project; rebuild, then Restart.").size(11.5),
+            muted("Or in a terminal: awak plugin install <folder> [--link]. Linked: runs from the project; rebuild, then Restart.").size(FS_XS),
         ]
         .spacing(10);
         col = col.push(self.git_form());
@@ -521,26 +530,37 @@ impl Gui {
                     text(p.status.clone()).size(12).color(color),
                     space().width(Length::Fill),
                     {
-                        let mut up = button(text("▲").size(11)).padding([2, 8]).style(btn("ghost"));
+                        let mut up = button(container(text("▲").size(FS_XS)).center(Length::Fill)).width(28).height(28).padding(0).style(btn("ghost"));
                         if i > 0 {
                             up = up.on_press(Msg::PluginMove(p.name.clone(), true));
                         }
-                        up
+                        super::view::tip(up, "Move up (its place in the sidebar)")
                     },
                     {
-                        let mut down = button(text("▼").size(11)).padding([2, 8]).style(btn("ghost"));
+                        let mut down = button(container(text("▼").size(FS_XS)).center(Length::Fill)).width(28).height(28).padding(0).style(btn("ghost"));
                         if i < last {
                             down = down.on_press(Msg::PluginMove(p.name.clone(), false));
                         }
-                        down
+                        super::view::tip(down, "Move down")
                     },
                     small("Restart", "", Msg::PluginRestart(p.name.clone())),
-                    small("Remove", "ghost", Msg::PluginRemove(p.name.clone())),
+                    small("Remove…", "danger", Msg::AskPluginRemove(Some(p.name.clone()))),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             ]
             .spacing(6);
+            if self.plugin_remove.as_deref() == Some(p.name.as_str()) {
+                c = c.push(
+                    row![
+                        text(format!("Remove plugin “{}”? It stops, and its folder is deleted.", p.name)).size(13).color(RED).width(Length::Fill),
+                        small("Remove", "danger", Msg::PluginRemove(p.name.clone())),
+                        small("Keep", "ghost", Msg::AskPluginRemove(None)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
             if let Some(d) = p.info["description"].as_str().filter(|d| !d.is_empty()) {
                 c = c.push(muted(d.to_string()).size(12.5));
             }
@@ -612,7 +632,7 @@ impl Gui {
                     let label = if f.name.is_empty() { folder.clone() } else { f.name.clone() };
                     let path = f.path.clone();
                     let mut line = row![
-                        iced::widget::checkbox(g.pick.contains(&f.path)).label(label).on_toggle(move |on| Msg::GitPick(path.clone(), on)).text_size(13.5),
+                        check_box(g.pick.contains(&f.path)).label(label).on_toggle(move |on| Msg::GitPick(path.clone(), on)).text_size(13.5),
                         text(folder).size(12).font(MONO).color(MUTED),
                     ]
                     .spacing(10)
@@ -628,7 +648,7 @@ impl Gui {
                 }
                 c = c.push(
                     row![
-                        iced::widget::checkbox(g.auto).label("Update automatically (a branch is checked every few hours)").on_toggle(Msg::GitAuto).text_size(12.5),
+                        check_box(g.auto).label("Update automatically (a branch is checked every few hours)").on_toggle(Msg::GitAuto).text_size(12.5),
                         space().width(Length::Fill),
                         install,
                     ]
@@ -640,7 +660,7 @@ impl Gui {
         }
         c = c.push(
             muted("Installing runs the repo's build for a Rust plugin (its build script too): add only repos you trust. git uses your own access (ssh keys, credential helper). Or: awak plugin find --git <url>, awak plugin install --git <url> --path <folder>.")
-                .size(11.5),
+                .size(FS_XS),
         );
         container(c).padding(10).width(Length::Fill).style(panel(PANEL2, BORDER)).into()
     }
@@ -655,7 +675,7 @@ impl Gui {
             muted(format!("Pinned to a {} (no updates)", src.kind)).size(12.5).into()
         } else {
             let n = name.clone();
-            let mut cb = iced::widget::checkbox(src.auto_update).label("Update automatically").text_size(12.5);
+            let mut cb = check_box(src.auto_update).label("Update automatically").text_size(12.5);
             if !p.updating {
                 cb = cb.on_toggle(move |on| Msg::PluginAutoUpdate(n.clone(), on));
             }
@@ -675,7 +695,7 @@ impl Gui {
         }
         let mut c = column![
             row![
-                text("git").size(11.5).font(BOLD).color(MUTED),
+                text("git").size(FS_XS).font(BOLD).color(MUTED),
                 text(format!("{}{path} · {r} · {}", src.url, short(&src.commit))).size(12).font(MONO),
             ]
             .spacing(8)
@@ -684,7 +704,7 @@ impl Gui {
         ]
         .spacing(6);
         if !src.checked.is_empty() {
-            c = c.push(muted(format!("Checked {}", when(&src.checked))).size(11.5));
+            c = c.push(muted(format!("Checked {}", when(&src.checked))).size(FS_XS));
         }
         if !src.error.is_empty() {
             c = c.push(text(format!("Last update failed (this version keeps running): {}", src.error)).size(12).color(RED));
@@ -700,12 +720,12 @@ fn field_input<'a>(f: &Value, value: String, on: impl Fn(String) -> Msg + Clone 
     let input: Element<'a, Msg> = match f["type"].as_str().unwrap_or("string") {
         "bool" => {
             let on2 = on.clone();
-            iced::widget::checkbox(value == "true").label(label.clone()).on_toggle(move |b| on2(b.to_string())).text_size(13.5).into()
+            check_box(value == "true").label(label.clone()).on_toggle(move |b| on2(b.to_string())).text_size(13.5).into()
         }
         "select" => {
             let opts: Vec<String> = f["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_string)).collect();
             let sel = opts.iter().find(|o| **o == value).cloned();
-            pick_list(opts, sel, on).text_size(13.5).into()
+            picker(opts, sel, on).text_size(13.5).into()
         }
         kind => {
             let mut t = text_input(&label, &value).on_input(on).size(13.5).style(input_style);
@@ -721,7 +741,7 @@ fn field_input<'a>(f: &Value, value: String, on: impl Fn(String) -> Msg + Clone 
     }
     c = c.push(input);
     if !help.is_empty() {
-        c = c.push(muted(help).size(11.5));
+        c = c.push(muted(help).size(FS_XS));
     }
     container(c).style(|_| container::Style { border: Border { radius: Radius::new(0), ..Border::default() }, ..container::Style::default() }).into()
 }
