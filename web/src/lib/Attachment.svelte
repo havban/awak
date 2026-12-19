@@ -62,7 +62,7 @@
   .att img {
     max-height: 120px;
     max-width: 220px;
-    border-radius: 4px;
+    border-radius: var(--r-sm);
     object-fit: contain;
   }
   .att .name,
@@ -74,6 +74,6 @@
   }
   .att .name {
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 </style>

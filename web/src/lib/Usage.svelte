@@ -73,10 +73,10 @@
 <div class="page">
   <div class="page-body">
     {#if !r}
-      <p class="muted">Counting…</p>
+      <p class="muted">Loading…</p>
     {:else}
-      <div class="row dates">
-        {#each PRESETS as [k, label] (k)}<button class="small" class:ghost={preset !== k} onclick={() => { preset = k; refresh() }}>{label}</button>{/each}
+      <div class="row dates" role="group" aria-label="Period">
+        {#each PRESETS as [k, label] (k)}<button class="small seg" aria-pressed={preset === k} onclick={() => { preset = k; refresh() }}>{label}</button>{/each}
         {#if preset === 'custom'}
           <input type="date" bind:value={from} onchange={refresh} aria-label="From" />
           <span class="muted small">to</span>
@@ -233,7 +233,7 @@
     color: var(--orange);
   }
   .small {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .line {
     border-top: 1px solid var(--border);
@@ -249,11 +249,11 @@
   .fill {
     display: block;
     height: 12px;
-    border-radius: 4px;
+    border-radius: var(--r-sm);
     background: var(--orange);
   }
   .fill.cli {
-    background: var(--muted, #8d94a3);
+    background: var(--muted);
   }
   .num {
     min-width: 56px;

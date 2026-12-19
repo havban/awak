@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { accountLabel, accountName, agentOf, api, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
+  import { accountLabel, accountName, agentName as agentOfAccount, agentOf, api, confirmAsk, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -15,7 +15,7 @@
       switchTo = account
       return
     }
-    await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
+    await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }), "Couldn't change the account")
   }
   /** A switch to the other agent waiting for the user's OK (an account id). */
   let switchTo = $state<string | null>(null)
@@ -26,7 +26,7 @@
   async function confirmSwitch() {
     const account = switchTo
     switchTo = null
-    if (account) await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }))
+    if (account) await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }), "Couldn't switch the agent")
   }
   const agentName = (g: string) => (g === 'codex' ? 'Codex' : 'Claude')
 
@@ -34,6 +34,8 @@
    *  its menu, Claude's first: one of the other agent switches the chat to
    *  it, in a new conversation told this chat's recent messages. */
   const agent = $derived(agentOf(ws.account))
+  /** "Claude" or "Codex": the agent this chat runs. */
+  const who = $derived(agentOfAccount(ws.account))
   /** A job in its own worktree: whose checkout it is. */
   const jobTree = $derived.by(() => {
     const t = ws.job ? s.jobs.find((j) => j.id === ws.job)?.tree : undefined
@@ -42,12 +44,12 @@
   const accounts = $derived([...s.accounts].sort((a, b) => Number(a.agent === 'codex') - Number(b.agent === 'codex')))
 
   function setMode(e: Event) {
-    api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value })
+    run(api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value }), "Couldn't change the permission mode")
   }
 
-  async function act(a: string) {
+  async function act(a: string, failed?: string) {
     menu = false
-    await run(api('POST', `/api/workspaces/${ws.id}/do/${a}`))
+    await run(api('POST', `/api/workspaces/${ws.id}/do/${a}`), failed)
   }
 
   /** The title, edited in place (a click on it). */
@@ -56,8 +58,8 @@
     const t = editing?.trim()
     editing = null
     if (!t || t === wsTitle(ws)) return
-    if (ws.job) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title: t }))
-    else await run(api('PATCH', `/api/workspaces/${ws.id}`, { name: t }))
+    if (ws.job) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title: t }), "Couldn't rename")
+    else await run(api('PATCH', `/api/workspaces/${ws.id}`, { name: t }), "Couldn't rename")
   }
   function focus(el: HTMLInputElement) {
     el.focus()
@@ -69,42 +71,44 @@
     // A job's chat renames its job (the title its page shows).
     if (ws.job) {
       const title = prompt('New job title', wsTitle(ws))
-      if (title?.trim()) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title }))
+      if (title?.trim()) await run(api('POST', `/api/jobs/${ws.job}/rename`, { title }), "Couldn't rename")
       return
     }
     const name = prompt('New name', ws.name)
-    if (name) await api('PATCH', `/api/workspaces/${ws.id}`, { name })
+    if (name) await run(api('PATCH', `/api/workspaces/${ws.id}`, { name }), "Couldn't rename")
   }
 
   async function setModel() {
     menu = false
-    const model = prompt('Model (e.g. opus, sonnet, haiku; empty for default). Applies the next time Claude starts.', ws.model ?? '')
-    if (model !== null) await api('PATCH', `/api/workspaces/${ws.id}`, { model })
+    const model = prompt(`Model (e.g. opus, sonnet, haiku; empty for default). Applies the next time ${who} starts.`, ws.model ?? '')
+    if (model !== null) await run(api('PATCH', `/api/workspaces/${ws.id}`, { model }), "Couldn't change the model")
   }
 
   async function remove() {
     menu = false
-    if (confirm(`Delete workspace ${ws.name}? Claude is stopped and the transcript is deleted.`))
-      await api('DELETE', `/api/workspaces/${ws.id}`)
+    const ok = await confirmAsk({ title: `Delete chat “${wsTitle(ws)}”?`, body: "Its conversation is deleted. This can't be undone.", confirm: 'Delete', cancel: 'Keep', danger: true })
+    if (ok) await run(api('DELETE', `/api/workspaces/${ws.id}`), "Couldn't delete the chat")
   }
 
   async function clear() {
-    if (confirm('Start a new conversation? Claude forgets this one.')) await act('clear')
+    menu = false
+    const ok = await confirmAsk({ title: 'Start a new conversation?', body: `${who} forgets this one.`, confirm: 'Start new', cancel: 'Keep' })
+    if (ok) await act('clear', "Couldn't start a new conversation")
   }
 </script>
 
 <header>
-  <button class="ghost back" onclick={() => (s.nav = true)} title="Show the list" aria-label="Show the list">☰</button>
+  <button class="ghost back navopen" onclick={() => (s.nav = true)} title="Show the list" aria-label="Show the list">☰</button>
   <div class="title">
     <div class="name">
-      <span class="dot {ws.status}"></span>
+      <span class="dot {ws.status}" aria-hidden="true"></span>
       {#if editing !== null}
         <input class="edit" bind:value={editing} use:focus onblur={saveTitle}
           onkeydown={(e) => { if (e.key === 'Enter') saveTitle(); else if (e.key === 'Escape') editing = null }}
           aria-label={ws.job ? 'Job title' : 'Name'} />
       {:else}
         {#if isConcierge(ws)}<img class="concierge" src="/api/avatar/concierge" alt="" />{/if}
-        <button class="ghost titlebtn" title={ws.job ? 'Rename the job' : 'Rename'} onclick={() => (editing = wsTitle(ws))}>{wsTitle(ws)}</button>
+        <h1 class="h"><button class="ghost titlebtn" title={ws.job ? 'Rename the job' : 'Rename'} onclick={() => (editing = wsTitle(ws))}>{wsTitle(ws)}</button></h1>
       {/if}
       <span class="status {ws.status}">{statusLabel(ws)}</span>
     </div>
@@ -115,7 +119,7 @@
       {#if ws.trusted}<span class="trusted" title="Trusted: awak allows every action here without asking">· trusted</span>{/if}
       <span>· {ws.model || 'default model'}</span>
       <span>· {accountName(ws.account)}{agent === 'codex' ? ' (Codex)' : ''}</span>
-      {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context Claude reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
+      {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context {who} reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
   <!-- On a phone these go on a second row, so the title keeps the first. -->
@@ -131,20 +135,20 @@
   {/if}
   {#if ws.chat_view}<button class="small ghost" onclick={() => (s.showTerminal[ws.id] = !s.showTerminal[ws.id])} title="Remote Control runs in a terminal; this chat shows it">{s.showTerminal[ws.id] ? 'Chat' : 'Terminal'}</button>{/if}
   {#if (ws.kind === 'chat' || ws.chat_view) && s.accounts.length > 1}
-    <select value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
+    <select aria-label="Account" value={ws.account || 'default'} onchange={setAccount} disabled={!!ws.moving_to || ws.status === 'working' || ws.status === 'waiting'}
       title={ws.moving_to ? 'Switching account…' : ws.status === 'working' || ws.status === 'waiting' ? 'Change the account when the chat is idle' : 'Account (the conversation moves with it; one of another agent starts a new one, told this chat)'}>
       {#each accounts as a}<option value={a.id}>{accountLabel(a)}</option>{/each}
     </select>
   {/if}
-  <select value={ws.permission_mode} onchange={setMode} title="Permission mode">
+  <select aria-label="Permission mode" value={ws.permission_mode} onchange={setMode} title="Permission mode">
     {#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}
   </select>
   {#if ws.status === 'working' || ws.status === 'waiting'}
-    <button class="danger small" onclick={() => act('interrupt')}>Stop</button>
+    <button class="danger small" title="Interrupt: stop the current turn" onclick={() => act('interrupt', "Couldn't stop it")}>Stop</button>
   {/if}
   </div>
   <div class="menuwrap">
-    <button class="ghost" onclick={() => (menu = !menu)} title="More">⋯</button>
+    <button class="ghost" onclick={() => (menu = !menu)} title="More" aria-label="More" aria-haspopup="menu" aria-expanded={menu}>⋯</button>
     {#if menu}
       <div class="menu">
         <button onclick={rename}>{ws.job ? 'Rename job' : 'Rename'}</button>
@@ -153,17 +157,20 @@
         <button onclick={clear}>New conversation</button>
         {#if ws.kind === 'chat'}<button onclick={() => {
             if (ws.trusted) act('untrust')
-            else if (confirm("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.")) act('trust')
-          }}>{ws.trusted ? 'Stop trusting' : 'Trust this workspace…'}</button>{/if}
-        {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r })) }}>Always allowed: {r.replace(/^Bash:/, '')} ✕</button>{/each}
-        {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal Claude; the same conversation goes on here in chat mode (Remote Control ends)">{ws.chat_view ? 'Stop Remote Control' : 'Back to chat mode'}</button>{/if}
+            else {
+              menu = false
+              confirmAsk({ title: 'Trust this chat?', body: `awak will allow every action here (commands, edits, pushes, merges) without asking. ${who}'s questions and plans still wait for you.`, confirm: 'Trust', cancel: 'Keep asking', danger: true }).then((ok) => { if (ok) act('trust') })
+            }
+          }}>{ws.trusted ? 'Stop trusting' : 'Trust this chat…'}</button>{/if}
+        {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r }), "Couldn't remove the rule") }}>Stop always allowing {r.replace(/^Bash:/, '')}</button>{/each}
+        {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal {who}; the same conversation goes on here in chat mode (Remote Control ends)">{ws.chat_view ? 'Stop Remote Control' : 'Back to chat mode'}</button>{/if}
         {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
-          <button onclick={() => act('start')}>Start Claude</button>
+          <button onclick={() => act('start')}>Start {who}</button>
         {/if}
-        {#if ws.status !== 'stopped'}<button onclick={() => act('stop')}>Stop Claude process</button>{/if}
-        {#if ws.oneshot}<button onclick={() => act('keep')}>Keep as a workspace</button>{/if}
-        {#if !ws.crew || ws.job}<button class="red" onclick={remove}>Delete {ws.oneshot ? 'quick prompt' : 'workspace'}</button>{/if}
+        {#if ws.status !== 'stopped'}<button onclick={() => act('stop')} title={`Ends the ${who} process (frees memory); your next message starts it again`}>End session</button>{/if}
+        {#if ws.oneshot}<button onclick={() => act('keep')}>Keep as a chat</button>{/if}
+        {#if !ws.crew || ws.job}<button class="red" onclick={remove}>Delete chat</button>{/if}
       </div>
     {/if}
   </div>
@@ -209,11 +216,18 @@
     align-items: center;
     gap: 8px;
   }
+  .h {
+    margin: 0;
+    font: inherit;
+    min-width: 0;
+    display: flex;
+  }
   .titlebtn {
     font: inherit;
+    border-color: transparent;
     padding: 0 4px;
     margin: 0 -4px;
-    border-radius: 4px;
+    border-radius: var(--r-sm);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -230,7 +244,7 @@
     max-width: 480px;
   }
   .status {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--muted);
   }
@@ -244,7 +258,7 @@
     color: var(--red);
   }
   .sub {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
     display: flex;
     gap: 6px;
@@ -288,7 +302,7 @@
     flex-direction: column;
     min-width: 200px;
     z-index: 20;
-    box-shadow: 0 8px 24px #0008;
+    box-shadow: 0 8px 24px var(--shadow-pop);
   }
   .menu button {
     background: transparent;
@@ -319,7 +333,7 @@
      and Remote Control on the second, sharing its width. */
   .agentwarn {
     padding: 10px 16px;
-    background: var(--panel2, #252933);
+    background: var(--panel2);
     border: 1px solid var(--orange);
     font-size: 13px;
   }
@@ -349,9 +363,10 @@
       order: 3;
       flex: 1 1 100%;
       min-width: 0;
+      flex-wrap: wrap;
     }
     .ctl select {
-      flex: 1 1 0;
+      flex: 1 1 160px;
       min-width: 0;
       max-width: none;
       padding: 4px 8px;
@@ -359,7 +374,7 @@
     }
   }
   .rc {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     text-decoration: none;
     padding: 4px 8px;
@@ -367,9 +382,9 @@
     border-radius: 6px;
   }
   .trusted {
-    color: var(--orange, #f0a04b);
+    color: var(--orange);
   }
   .rcdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: var(--muted); vertical-align: middle; }
-  .rc.ok .rcdot { background: var(--green, #6fcf8e); }
-  .rc.wait .rcdot { background: var(--orange, #f0a04b); }
+  .rc.ok .rcdot { background: var(--green); }
+  .rc.wait .rcdot { background: var(--orange); }
 </style>

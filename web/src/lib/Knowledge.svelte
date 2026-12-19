@@ -62,7 +62,7 @@
 
     <section class="card">
       <h3>Knowledge folders</h3>
-      <p class="muted small">Every agent can search these (docs, notes, other projects), as well as its own workspace folder. Files ignored by git, build output and binaries are skipped.</p>
+      <p class="muted small">Every agent can search these (docs, notes, other projects), as well as its own chat's folder. Files ignored by git, build output and binaries are skipped.</p>
       {#each folders as f, i}
         <div class="row line">
           <code class="grow">{shortPath(f)}</code>
@@ -70,7 +70,7 @@
         </div>
       {/each}
       <form class="row" onsubmit={(e) => { e.preventDefault(); if (adding.trim()) { save([...folders, adding.trim()]); adding = '' } }}>
-        <input class="grow" bind:value={adding} placeholder="~/projects/docs" />
+        <input class="grow" bind:value={adding} placeholder="~/projects/docs" aria-label="Knowledge folder to add" />
         <button class="small" disabled={!adding.trim()}>Add folder</button>
       </form>
     </section>
@@ -78,7 +78,7 @@
     <section class="card">
       <div class="row"><h3 class="grow">Indexes</h3><button class="small ghost" onclick={refresh}>Refresh</button></div>
       {#if indexes === null}
-        <p class="muted">Indexing…</p>
+        <p class="muted">Loading…</p>
       {:else if indexes.length === 0}
         <p class="muted small">Nothing indexed yet. Folders are indexed the first time something searches them.</p>
       {:else}
@@ -94,8 +94,8 @@
     <section class="card">
       <h3>Try a search</h3>
       <form class="row" onsubmit={search}>
-        <input class="grow" bind:value={query} placeholder="invoice tax rounding" />
-        <select bind:value={scope}>
+        <input class="grow" bind:value={query} placeholder="invoice tax rounding" aria-label="Search for" />
+        <select bind:value={scope} aria-label="Search in">
           <option value="knowledge">Knowledge folders</option>
           {#each workspaces as w}<option value={w.id}>{w.name} + knowledge</option>{/each}
         </select>
@@ -122,7 +122,7 @@
     gap: 8px;
   }
   .small {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .line {
     border-top: 1px solid var(--border);
@@ -154,7 +154,7 @@
     margin: 0;
     padding: 8px 10px;
     border-top: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 320px;

@@ -6,9 +6,9 @@
 </script>
 
 <header>
-  <button class="ghost menu" onclick={() => (s.nav = true)} title="Show the list" aria-label="Show the list">☰</button>
+  <button class="ghost menu navopen" onclick={() => (s.nav = true)} title="Show the list" aria-label="Show the list">☰</button>
   <div class="t">
-    <h2>{title}</h2>
+    <h1>{title}</h1>
     {#if sub}<div class="sub">{sub}</div>{/if}
   </div>
   {#if children}<div class="actions">{@render children()}</div>{/if}
@@ -29,14 +29,15 @@
     flex: 1;
     min-width: 0;
   }
-  h2 {
+  h1 {
+    margin: 0;
     font-size: 17px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .sub {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -49,7 +50,7 @@
   }
   .menu {
     display: none;
-    font-size: 20px;
+    font-size: var(--fs-xl);
     padding: 0 8px;
   }
   @media (max-width: 900px) {

@@ -12,10 +12,10 @@
     return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))
   }
 
-  const cols: [Column, string][] = [
-    ['backlog', 'Backlog'],
-    ['doing', 'Doing'],
-    ['done', 'Done'],
+  const cols: [Column, string, string][] = [
+    ['backlog', 'Backlog', 'Nothing in the backlog. Add a job above.'],
+    ['doing', 'Doing', 'Nothing doing.'],
+    ['done', 'Done', 'Nothing done yet.'],
   ]
   const who = $derived(crew || filter)
   const jobs = $derived(s.jobs.filter((j) => !who || j.crew === who))
@@ -30,19 +30,19 @@
 </script>
 
 {#if !crew}
-  <div class="row filter">
-    <button class="small" class:on={!filter} onclick={() => (filter = '')}>Everyone</button>
+  <div class="row filter" role="group" aria-label="Whose jobs">
+    <button class="small seg" aria-pressed={!filter} onclick={() => (filter = '')}>Everyone</button>
     {#each s.crews.filter((c) => !c.archived_at || s.jobs.some((j) => j.crew === c.id)) as c}
-      <button class="small" class:on={filter === c.id} onclick={() => (filter = c.id)}>{c.name}</button>
+      <button class="small seg" aria-pressed={filter === c.id} onclick={() => (filter = c.id)}>{c.name}</button>
     {/each}
   </div>
 {/if}
 <div class="board">
-  {#each cols as [c, label]}
+  {#each cols as [c, label, none]}
     {@const list = inCol(c)}
     <div class="col">
       <div class="head {c}">
-        {label} <span class="muted">{list.length}</span>
+        <h2 class="htitle">{label} <span class="muted">{list.length}</span></h2>
         {#if c === 'done'}
           <!-- Keeps a long history readable. -->
           <select class="range" value={s.doneRange} onchange={(e) => setDoneRange((e.target as HTMLSelectElement).value as DoneRange)} aria-label="Show finished jobs from">
@@ -54,7 +54,7 @@
       {#each c === 'done' ? list.slice(0, q.trim() ? 100 : 30) : list as j (j.id)}
         <JobCard job={j} showCrew={!crew ? (crewById(j.crew)?.name ?? '') : ''} />
       {:else}
-        <p class="muted none">Nothing here.</p>
+        <p class="muted none">{c === 'done' && q.trim() ? 'No done job has those words.' : crew || c !== 'backlog' ? none : 'Nothing in the backlog.'}</p>
       {/each}
     </div>
   {/each}
@@ -63,10 +63,6 @@
 <style>
   .filter {
     margin-bottom: 4px;
-  }
-  .filter .on {
-    border-color: var(--accent);
-    color: var(--accent);
   }
   .board {
     display: grid;
@@ -79,7 +75,7 @@
   .col {
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--r-lg);
     padding: 8px;
     display: flex;
     flex-direction: column;
@@ -102,6 +98,10 @@
     align-items: center;
     gap: 6px;
   }
+  .htitle {
+    font: inherit;
+    margin: 0;
+  }
   .search {
     width: 100%;
     margin-bottom: 8px;
@@ -109,12 +109,12 @@
   }
   .range {
     margin-left: auto;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     padding: 2px 6px;
     min-height: 0;
   }
   .none {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     margin: 4px;
   }
   /* iPad mini portrait and phones: one swipeable column at a time. */

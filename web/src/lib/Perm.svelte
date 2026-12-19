@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, s, toast, type Ws } from './store.svelte'
+  import { agentName, api, s, toast, toolLabel, type Ws } from './store.svelte'
   import { md, questionHtml, toolSummary } from './format'
   import { ticketKeys } from './outputs'
 
@@ -12,6 +12,8 @@
     const texts = [q.question ?? '', ...(q.options ?? []).flatMap((o: any) => [o.label ?? '', o.description ?? ''])]
     return [...new Set(texts.flatMap((t: string) => ticketKeys(t).map((k) => k.key)))]
   }
+  /** "Claude" or "Codex": the agent asking. */
+  const who = $derived(agentName(ws.account))
   let busy = $state(false)
   let denying = $state(false)
   let reason = $state('')
@@ -60,7 +62,7 @@
         input,
       })
     } catch (e: any) {
-      toast({ ws: null, title: 'Not answered', body: e.message })
+      toast({ ws: null, title: "Couldn't send your answer", body: e.message })
     } finally {
       busy = false
     }
@@ -73,14 +75,14 @@
   }
 </script>
 
-<div class="perm" class:open>
+<div class="perm" class:open role="region" aria-label={req.tool_name === 'AskUserQuestion' ? 'Question' : req.tool_name === 'ExitPlanMode' ? 'Plan' : 'Permission request'}>
   <div class="head">
     {#if req.tool_name === 'AskUserQuestion'}
-      <b>Claude has a question</b>
+      <b>{who} has a question</b>
     {:else if req.tool_name === 'ExitPlanMode'}
-      <b>Claude's plan</b>
+      <b>{who}'s plan</b>
     {:else}
-      <b>Allow {req.tool_name}?</b> <span class="desc">{req.description ?? ''}</span>
+      <b title={req.tool_name}>Allow {toolLabel(req.tool_name)}?</b> <span class="desc">{req.description ?? ''}</span>
     {/if}
     {#if decision}<span class="decision {decision}">{decision === 'deny' ? 'denied' : 'allowed'}</span>{/if}
   </div>
@@ -96,14 +98,14 @@
         {#if q.multiSelect}<div class="hint">Pick any that apply.</div>{/if}
         <div class="opts">
           {#each q.options ?? [] as o}
-            <button class="opt" class:chosen={(picked[q.question] ?? []).includes(o.label)} disabled={!open} onclick={() => pick(q, o.label)}>
+            <button class="opt" class:chosen={(picked[q.question] ?? []).includes(o.label)} aria-pressed={(picked[q.question] ?? []).includes(o.label)} disabled={!open} onclick={() => pick(q, o.label)}>
               <b>{o.label}</b>
               {#if o.description}<span>{o.description}</span>{/if}
             </button>
           {/each}
         </div>
         {#if open}
-          <input placeholder="Or type your own answer" bind:value={typed[q.question]}
+          <input placeholder="Or type your own answer" aria-label="Or type your own answer" bind:value={typed[q.question]}
             oninput={() => { if (!q.multiSelect && typed[q.question]?.trim()) picked[q.question] = [] }} />
         {/if}
       </div>
@@ -119,7 +121,7 @@
   {#if open}
     <div class="actions">
       {#if denying}
-        <input class="grow" placeholder="Tell Claude why, or what to do instead (optional)" bind:value={reason} />
+        <input class="grow" placeholder={`Tell ${who} why, or what to do instead (optional)`} aria-label={`Tell ${who} why, or what to do instead (optional)`} bind:value={reason} />
         <button class="danger" disabled={busy} onclick={() => answer('deny')}>Deny</button>
         <button disabled={busy} onclick={() => (denying = false)}>Cancel</button>
       {:else if questions.length}
@@ -136,12 +138,12 @@
 </div>
 
 <style>
-  .tickets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; margin: 2px 0 6px; }
-  .tchip { color: var(--blue, #7fb5ff); text-decoration: none; }
+  .tickets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-sm); margin: 2px 0 6px; }
+  .tchip { color: var(--blue); text-decoration: none; }
   .tchip:hover { text-decoration: underline; }
   .perm {
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--r-lg);
     padding: 10px 12px;
     background: var(--panel);
   }
@@ -160,7 +162,7 @@
   }
   .decision {
     margin-left: auto;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--green);
   }
   .decision.deny {
@@ -168,7 +170,7 @@
   }
   pre {
     margin: 8px 0 0;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 240px;
@@ -188,7 +190,7 @@
     font-weight: 600;
   }
   .hint {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   .opts {
@@ -201,7 +203,7 @@
     gap: 2px;
   }
   .opt span {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
   .q input {

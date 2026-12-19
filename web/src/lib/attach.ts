@@ -46,7 +46,7 @@ export async function attachFiles(el: HTMLTextAreaElement, files: File[]) {
   try {
     for (const f of files) paths.push(await upload(named(f)))
   } catch (e: any) {
-    toast({ ws: null, title: 'Not attached', body: e?.message ?? String(e) })
+    toast({ ws: null, title: "Couldn't attach the file", body: e?.message ?? String(e) })
   } finally {
     el.classList.remove('uploading')
   }

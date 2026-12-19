@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { accountName, api, cronWords, go, isConcierge, kTokens, outlookLines, run, s, shortPath, splitRoutine, toast, tokensLine, usd, wsTitle, type Ws } from './store.svelte'
+  import { accountName, agentName, api, cronWords, go, isConcierge, kTokens, outlookLines, run, s, shortPath, splitRoutine, toast, tokensLine, usd, wsTitle, type Ws } from './store.svelte'
   import { md, messageParts, toolSummary } from './format'
   import Header from './Header.svelte'
   import Perm from './Perm.svelte'
@@ -160,6 +160,19 @@
   const savedW = (k: string, d: number) => { try { return Number(localStorage.getItem(k)) || d } catch { return d } }
   let panelW = $state(savedW('awak.panelW', 320))
   let prW = $state(savedW('awak.prW', 600))
+  /** "Claude" or "Codex": the agent this chat runs. */
+  const who = $derived(agentName(ws.account))
+  /** The panel's edge from the keyboard: ← wider, → narrower (it sits on the right). */
+  function edgeKey(e: KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const pr = !!itemTab && outputsOpen
+    const most = Math.max(240, window.innerWidth - (window.innerWidth > 900 ? 300 : 0) - 44 - 320)
+    const w = Math.min(most, Math.max(240, (pr ? prW : panelW) + (e.key === 'ArrowLeft' ? 24 : -24)))
+    if (pr) prW = w
+    else panelW = w
+    try { localStorage.setItem('awak.panelW', String(panelW)); localStorage.setItem('awak.prW', String(prW)) } catch { /* private mode */ }
+  }
   function grabEdge(e: PointerEvent) {
     e.preventDefault()
     const x0 = e.clientX
@@ -398,7 +411,7 @@
       body: JSON.stringify({ path }),
     }).catch(() => null)
     if (!r?.ok) {
-      toast({ ws: null, title: 'Cannot open it', body: r ? await r.text() : 'awak did not answer' })
+      toast({ ws: null, title: "Couldn't open the file", body: r ? await r.text() : 'awak did not answer' })
       return
     }
     const url = URL.createObjectURL(await r.blob())
@@ -564,7 +577,7 @@
           if (ev.type === 'awak_exit') {
             // Messages Claude had not read stay waiting: awak sends them to
             // the next Claude, or they are edited.
-            out.push({ k: 'sys', text: ev.ok ? 'Claude stopped' : `Claude exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
+            out.push({ k: 'sys', text: ev.ok ? `${ev.agent ?? who} stopped` : `${ev.agent ?? who} exited with an error${ev.detail ? ` (${ev.detail})` : ''}`, err: !ev.ok })
             break
           }
           out.push({ k: 'sys', text: `${ev.agent ?? 'Claude'} started${ev.model ? ' · ' + ev.model : ''}` })
@@ -629,7 +642,7 @@
       text = ''
       stick = true
     } catch (err: any) {
-      toast({ ws: null, title: 'Not sent', body: err.message })
+      toast({ ws: null, title: "Couldn't send the message", body: err.message })
     } finally {
       sending = false
     }
@@ -642,14 +655,14 @@
       text = text.trim() ? `${r.text}\n${text.trimEnd()}` : r.text
       box?.focus()
     } catch (err: any) {
-      toast({ ws: null, title: 'Not changed', body: err.message })
+      toast({ ws: null, title: "Couldn't edit the message", body: err.message })
     }
   }
   async function sendNow(uuid: string) {
     try {
       await api('POST', `/api/workspaces/${ws.id}/queued`, { action: 'send-now', uuid })
     } catch (err: any) {
-      toast({ ws: null, title: 'Not sent', body: err.message })
+      toast({ ws: null, title: "Couldn't send it now", body: err.message })
     }
   }
 
@@ -830,7 +843,7 @@
           <div class="atts">{#each a.files as f (f)}<Attachment path={f} />{/each}</div>
         {/if}
         {#if it.from && a.rest.length > 280}
-          <div class="fold">{#if folded}<span class="muted">{(a.rest.split('\n').find((l) => l.trim()) ?? '').slice(0, 110)}…</span>{/if}<button class="small ghost" onclick={() => (openMsgs[i] = !openMsgs[i])}>{folded ? 'show all' : 'hide'}</button></div>
+          <div class="fold">{#if folded}<span class="muted">{(a.rest.split('\n').find((l) => l.trim()) ?? '').slice(0, 110)}…</span>{/if}<button class="small ghost" aria-expanded={!folded} onclick={() => (openMsgs[i] = !openMsgs[i])}>{folded ? 'Show all' : 'Hide'}</button></div>
         {/if}
         {#if !folded && (a.rest || !a.files.length)}
           <!-- Commands, @-files and links stand out; links open. -->
@@ -840,10 +853,10 @@
         <div class="foot">
         {#if it.ts}<span class="sent-at" title={new Date(it.ts).toLocaleString()}>{when(it.ts)}</span>{/if}
         {#if it.uuid}
-          {#if it.queue === 'lost'}<div class="tick lost" title="Claude is not running; awak sends it when Claude starts again">⚠ not delivered</div>
-          {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title="With Claude; read when its current step ends"><svg viewBox="0 0 16 11" width="16" height="11" aria-label="sent"><path d="M1.5 6l3 3 7-7.5" /></svg></div>
-          {:else if it.queue === 'queued'}<div class="tick waiting" title="Waiting for Claude's next step; you can still edit it">⏳</div>
-          {:else}<div class="tick read" title="Read by Claude"><svg viewBox="0 0 16 11" width="16" height="11" aria-label="read"><path d="M1 6l3 3 7-7.5M6.5 8.3l.7.7 7-7.5" /></svg></div>{/if}
+          {#if it.queue === 'lost'}<div class="tick lost" title={`${who} isn't running; this sends when it starts again.`}>⏳ waits for {who}</div>
+          {:else if it.queue === 'queued' && it.withClaude}<div class="tick sent" title={`With ${who}; read when its current step ends`}><svg viewBox="0 0 16 11" width="16" height="11" role="img" aria-label="sent"><path d="M1.5 6l3 3 7-7.5" /></svg></div>
+          {:else if it.queue === 'queued'}<div class="tick waiting" title={`Waiting for ${who}'s next step; you can still edit it`}>⏳<span class="sr-only">waiting</span></div>
+          {:else}<div class="tick read" title={`Read by ${who}`}><svg viewBox="0 0 16 11" width="16" height="11" role="img" aria-label="read"><path d="M1 6l3 3 7-7.5M6.5 8.3l.7.7 7-7.5" /></svg></div>{/if}
         {/if}
         </div>
       </div>
@@ -858,8 +871,8 @@
             <div class="muted small">Reply to {r.from || 'the message'}{r.place ? ` in ${r.place}` : ''}:</div>
             <div>{r.text}</div>
             <div class="row">
-              <button class="small primary" onclick={() => run(api('POST', `/api/replies/${r.id}/send`, { text: null }))}>Reply</button>
-              <button class="small" onclick={() => run(api('POST', `/api/replies/${r.id}/discard`, {}))}>Ignore</button>
+              <button class="small primary" onclick={() => run(api('POST', `/api/replies/${r.id}/send`, { text: null }), "Couldn't send the reply")}>Send reply</button>
+              <button class="small" onclick={() => run(api('POST', `/api/replies/${r.id}/discard`, {}), "Couldn't discard the reply")}>Discard</button>
               <button class="small ghost" onclick={() => go({ k: 'replies' })}>Edit in Replies</button>
             </div>
           </div>
@@ -897,7 +910,11 @@
     {:else if it.k === 'result'}
       <div class="result" class:err={it.ev.is_error}>
         {it.ev.is_error
-          ? `stopped (${it.ev.subtype})`
+          ? it.ev.subtype === 'error_max_turns'
+            ? 'stopped: hit the turn limit'
+            : it.ev.subtype === 'error_during_execution'
+              ? 'stopped: an error'
+              : 'stopped'
           : it.ev.subtype === 'interrupted'
             ? 'stopped'
             : it.ev.subtype === 'interim'
@@ -921,13 +938,13 @@
         <div class="children">
           {#each it.children as c, j (j)}{@render entry(c, i * 1000 + j + 1)}{/each}
           {#if !it.children.length}
-            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">{it.fork ? "Claude shows a forked command's steps when it finishes." : 'No steps yet.'}</div>{/each}
+            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">{it.fork ? `${who} shows a forked command's steps when it finishes.` : 'No steps yet.'}</div>{/each}
           {/if}
         </div>
         {#if it.status === 'running' && !readonly}
           {#if !telling[it.block.id]}<button class="small ghost tellbtn" onclick={() => (telling[it.block.id] = true)}>✉ Message this sub-agent</button>{/if}
           <div class="tell" class:open={telling[it.block.id]}>
-            <input placeholder="Message this sub-agent…" bind:value={toAgent[it.block.id]} onkeydown={(e) => e.key === 'Enter' && messageAgent(it)} />
+            <input placeholder="Message this sub-agent…" aria-label="Message this sub-agent" bind:value={toAgent[it.block.id]} onkeydown={(e) => e.key === 'Enter' && messageAgent(it)} />
             <button class="small" onclick={() => messageAgent(it)}>Send</button>
           </div>
         {/if}
@@ -937,7 +954,7 @@
 
 <svelte:window onkeydown={onWindowKey} />
 {#if searchOpen}
-  <div class="searchbar">
+  <div class="searchbar" id="panel-search" role="search">
     <input
       bind:this={searchBox}
       value={searchQ}
@@ -947,6 +964,7 @@
         if (e.key === 'Escape') searchOpen = false
       }}
       placeholder="Search this chat"
+      aria-label="Search this chat"
       autocomplete="off"
     />
     <span class="muted small">{searchQ.trim() ? (hits.length ? `${searchHit + 1} of ${hits.length}` : 'no match') : ''}</span>
@@ -970,7 +988,7 @@
     <div class="md streaming">{@html md(draft)}</div>
   {/if}
   {#if ws.status === 'working'}
-    <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}{#if ws.waiting_for}<button class="small ghost" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/do/interrupt`))}>Stop waiting</button>{/if}</div>
+    <div class="working"><span class="spin"></span> {ws.activity || 'Working…'}{#if ws.waiting_for}<button class="small ghost" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/do/interrupt`), "Couldn't stop waiting")}>Stop waiting</button>{/if}</div>
   {/if}
   <!-- Waiting, but no Claude to read it (it stopped, or awak was closed): not delivered. -->
   {#each waiting as it, i (i)}
@@ -979,29 +997,30 @@
     {#if it.k === 'user' && it.uuid}
       <div class="qacts">
         {#if gone || !it.withClaude}<button class="small ghost" onclick={() => editQueued(it.uuid)} title="Back into the message box (↑ in an empty box takes the last)">Edit</button>{/if}
-        {#if !gone && !it.withClaude}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title="Give it to Claude now; it reads it at its next chance, nothing is stopped">Send now</button>{/if}
+        {#if !gone && !it.withClaude}<button class="small ghost" onclick={() => sendNow(it.uuid!)} title={`Give it to ${who} now; it reads it at its next chance, nothing is stopped`}>Send now</button>{/if}
       </div>
     {/if}
   {/each}
   {#if items.length === 0 && !draft && waiting.length === 0}
-    <div class="sys">Send a message to start Claude in <code>{ws.cwd}</code>.</div>
+    <div class="sys">Send a message to start {who} in <code>{ws.cwd}</code>.</div>
   {/if}
   <!-- Scrolled up: back to the latest message. -->
   {#if !stick}<button class="tolatest" title="Go to the latest message" aria-label="Go to the latest message" onclick={() => { stick = true; scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }}>↓</button>{/if}
 </div>
 {#if outputsOpen}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
+  <!-- A focusable separator (a splitter): ← and → resize it. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="pedge" role="separator" aria-orientation="vertical" aria-label="Panel width (← wider, → narrower)" aria-valuenow={itemTab && outputsOpen ? prW : panelW} aria-valuemin={240} aria-valuemax={2000} tabindex="0" onpointerdown={grabEdge} onkeydown={edgeKey} title="Drag to make the panel wider or narrower"></div>
   <!-- What the chat made: links by kind and the files it wrote; each opens. -->
   <!-- Not an <aside>: the app's drawer style (off-screen on a phone) would apply. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <div class="outputs" class:wide={!!itemTab} style="width:{itemTab ? prW : panelW}px" role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
+  <div class="outputs" id="panel-outputs" class:wide={!!itemTab} style="width:{itemTab ? prW : panelW}px" role="complementary" aria-label="Outputs" onclick={linkClick} oncontextmenu={linkMenu}>
     <div class="ohead">
       <span class="otabs">
         <button class="small" class:ghost={!!itemTab} onclick={() => (itemTab = null)}>Outputs</button>
         {#each itemTabs as u (u)}<span class="otab"><button class="small" class:ghost={itemTab !== u} onclick={() => (itemTab = u)}>{itemName(u)}</button><button class="small ghost x" onclick={() => closeItem(u)} aria-label="Close {itemName(u)}">✕</button></span>{/each}
       </span>
-      <button class="small ghost" onclick={toggleOutputs} aria-label="Close">✕</button>
+      <button class="small ghost" onclick={toggleOutputs} aria-label="Close outputs">✕</button>
     </div>
     {#if itemTab}
       {@const kind = linkItem(itemTab, jiraSites)?.kind}
@@ -1012,9 +1031,9 @@
     {/if}
     <!-- The links you gave, then what the chat made or found. -->
     {#if outputs.asked.length}
-      <div class="ogroup">FROM YOU</div>
+      <h3 class="ogroup eyebrow">From you</h3>
       {#each outputs.asked as l (l.url)}<a class="out" href={l.url} target="_blank" rel="noopener noreferrer"><b>{l.label}</b><span>{l.url}</span></a>{/each}
-      {#if outputs.links.length || outputs.files.length}<div class="ogroup">FROM THIS CHAT</div>{/if}
+      {#if outputs.links.length || outputs.files.length}<h3 class="ogroup eyebrow">From this chat</h3>{/if}
     {/if}
     {#each KINDS as [kind, title]}
       {@const links = outputs.links.filter((l) => l.kind === kind)}
@@ -1041,11 +1060,12 @@
   </div>
 {/if}
 {#if promptsOpen}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
-  <div class="outputs" style="width:{panelW}px" role="complementary" aria-label="Your prompts">
-    <div class="ohead"><span>YOUR PROMPTS</span><button class="small ghost" onclick={togglePrompts} aria-label="Close">✕</button></div>
-    <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" autocomplete="off" />
+  <!-- A focusable separator (a splitter): ← and → resize it. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="pedge" role="separator" aria-orientation="vertical" aria-label="Panel width (← wider, → narrower)" aria-valuenow={itemTab && outputsOpen ? prW : panelW} aria-valuemin={240} aria-valuemax={2000} tabindex="0" onpointerdown={grabEdge} onkeydown={edgeKey} title="Drag to make the panel wider or narrower"></div>
+  <div class="outputs" id="panel-prompts" style="width:{panelW}px" role="complementary" aria-label="Your prompts">
+    <div class="ohead"><h2 class="eyebrow">Your prompts</h2><button class="small ghost" onclick={togglePrompts} aria-label="Close your prompts">✕</button></div>
+    <input class="pfind" bind:this={promptsBox} bind:value={promptsFilter} placeholder="Find…" aria-label="Find a prompt" autocomplete="off" />
     {#each shownPrompts as p (p.k)}
       <div class="prompt">
         <button class="ptext" onclick={() => jumpTo(p.k)} title="Show it in the chat">{#if sentAt(p.seq)}<span class="pwhen">{sentAt(p.seq)}</span>{/if}{p.text}</button>
@@ -1060,11 +1080,12 @@
   </div>
 {/if}
 {#if routineOpen}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="pedge" onpointerdown={grabEdge} title="Drag to make the panel wider or narrower"></div>
+  <!-- A focusable separator (a splitter): ← and → resize it. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="pedge" role="separator" aria-orientation="vertical" aria-label="Panel width (← wider, → narrower)" aria-valuenow={itemTab && outputsOpen ? prW : panelW} aria-valuemin={240} aria-valuemax={2000} tabindex="0" onpointerdown={grabEdge} onkeydown={edgeKey} title="Drag to make the panel wider or narrower"></div>
   <!-- Routine checks on this chat (schedules, watches) and their recent runs; quiet ones are listed here, not in the chat. -->
-  <div class="outputs" style="width:{panelW}px" role="complementary" aria-label="Routine checks">
-    <div class="ohead"><span>ROUTINE CHECKS</span><button class="small ghost" onclick={toggleRoutine} aria-label="Close">✕</button></div>
+  <div class="outputs" id="panel-routine" style="width:{panelW}px" role="complementary" aria-label="Routine checks">
+    <div class="ohead"><h2 class="eyebrow">Routine checks</h2><button class="small ghost" onclick={toggleRoutine} aria-label="Close routine checks">✕</button></div>
     {#each mySchedules as x (x.id)}
       <div class="rcheck"><div class="rline"><span class="rdot" class:bad={!!x.last_error}>●</span><b>{x.name}</b><span class="grow"></span><span class="muted small">{cronWords(x.cron)}</span></div>
         <div class="muted small">{x.last_run ? `last ${hhmm(x.last_run)}` : 'not run yet'}{x.next_run ? ` · next ${hhmm(x.next_run)}` : ''}</div>
@@ -1076,7 +1097,7 @@
         {#if x.problem}<div class="small rbad">{x.problem}</div>{/if}</div>
     {/each}
     {#if !mySchedules.length && !myWatches.length}<p class="muted small">No routine checks on this chat.</p>{/if}
-    <div class="ogroup">RECENT RUNS</div>
+    <h3 class="ogroup eyebrow">Recent runs</h3>
     {#if routine.running}<div class="rrun"><span class="muted small">now · {routine.running.replace(/^schedule /, '')}</span><span class="muted small">running…</span></div>{/if}
     {#each routine.runs.slice(-30).reverse() as r, i (i)}
       <div class="rrun"><div class="rline"><span class="muted small">{hhmm(r.at)} · {r.from.replace(/^schedule /, '')}</span><span class="grow"></span><span class="small" class:found={!r.quiet} class:muted={r.quiet}>{r.quiet ? 'quiet' : 'in the chat'}</span></div>
@@ -1087,15 +1108,15 @@
   </div>
 {/if}
 <!-- Tabs on the right edge, each opening a panel beside them. -->
-<div class="sidetabs" role="tablist" aria-label="Panels">
-  <button class="vtab" class:on={outputsOpen} role="tab" aria-selected={outputsOpen} onclick={toggleOutputs} title="Links and files this chat made">
+<div class="sidetabs" role="group" aria-label="Panels">
+  <button class="vtab" class:on={outputsOpen} aria-expanded={outputsOpen} aria-controls={outputsOpen ? 'panel-outputs' : undefined} onclick={toggleOutputs} title="Links and files this chat made">
     Outputs{outputs.asked.length + outputs.links.length + outputs.files.length ? ` · ${outputs.asked.length + outputs.links.length + outputs.files.length}` : ''}
   </button>
-  <button class="vtab" class:on={searchOpen} role="tab" aria-selected={searchOpen} onclick={() => (searchOpen ? (searchOpen = false) : openSearch())} title="Search this chat (Ctrl/Cmd+F)">Search</button>
-  <button class="vtab" class:on={promptsOpen} role="tab" aria-selected={promptsOpen} onclick={togglePrompts} title="Your prompts in this chat: find one and jump to it">
+  <button class="vtab" class:on={searchOpen} aria-expanded={searchOpen} aria-controls={searchOpen ? 'panel-search' : undefined} onclick={() => (searchOpen ? (searchOpen = false) : openSearch())} title="Search this chat (Ctrl/Cmd+F)">Search</button>
+  <button class="vtab" class:on={promptsOpen} aria-expanded={promptsOpen} aria-controls={promptsOpen ? 'panel-prompts' : undefined} onclick={togglePrompts} title="Your prompts in this chat: find one and jump to it">
     Prompts{myPrompts.length ? ` · ${myPrompts.length}` : ''}
   </button>
-  <button class="vtab" class:on={routineOpen} class:trouble={routineTrouble} role="tab" aria-selected={routineOpen} onclick={toggleRoutine} title="Routine checks: schedules and watches, and how their runs went">
+  <button class="vtab" class:on={routineOpen} class:trouble={routineTrouble} aria-expanded={routineOpen} aria-controls={routineOpen ? 'panel-routine' : undefined} onclick={toggleRoutine} title="Routine checks: schedules and watches, and how their runs went">
     Routine{mySchedules.length + myWatches.length ? ` · ${mySchedules.length + myWatches.length}` : ''}
   </button>
 </div>
@@ -1104,7 +1125,7 @@
 {#if ws.chat_view && ws.status === 'waiting'}
   <!-- Remote Control: its question or permission is in the terminal and on the phone. -->
   <div class="switchbar">
-    <b>{ws.activity || 'Claude is waiting for you'}</b>
+    <b>{ws.activity || `${who} is waiting for you`}</b>
     {#if asking}
       <pre class="asking">{asking}</pre>
       <div class="row"><button class="primary small" onclick={() => answerPermission(true)}>Allow</button><button class="small" onclick={() => answerPermission(false)}>Deny</button><button class="small ghost" onclick={() => (s.showTerminal[ws.id] = true)}>Show terminal</button></div>
@@ -1144,7 +1165,7 @@
     {/each}
     <div class="row">
       {#if ws.mcp_issues.some(([n]) => !n.includes('chrome') && !n.startsWith('claude.ai '))}
-        <button class="primary small" onclick={async () => { const t = await run(api<Ws>('POST', `/api/workspaces/${ws.id}/mcp`, { connect: true })); if (t) go({ k: 'ws', id: t.id }) }}>Connect…</button>
+        <button class="primary small" onclick={async () => { const t = await run(api<Ws>('POST', `/api/workspaces/${ws.id}/mcp`, { connect: true }), "Couldn't open the connection"); if (t) go({ k: 'ws', id: t.id }) }}>Connect…</button>
       {/if}
       {#if ws.mcp_issues.some(([n]) => n.includes('chrome'))}<a class="btnlink small" href="https://claude.ai/chrome" target="_blank" rel="noopener noreferrer">Get Claude in Chrome</a>{/if}
       {#if ws.mcp_issues.some(([n]) => n.startsWith('claude.ai '))}<a class="btnlink small" href="https://claude.ai/settings/connectors" target="_blank" rel="noopener noreferrer">claude.ai connectors</a>{/if}
@@ -1167,14 +1188,14 @@
 {#if ws.ask_trust}
   <!-- Claude ignores this folder's own settings until its account trusts it (a dialog -p never shows). -->
   <div class="trustbar">
-    <span>Claude does not trust <code>{shortPath(ws.cwd)}</code> for {accountName(ws.account)}, so it ignores this folder's own settings (allowed commands, MCP servers).</span>
-    <button class="primary small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/trust-folder`, { accept: true }))}>Trust folder</button>
+    <span>{who} does not trust <code>{shortPath(ws.cwd)}</code> for {accountName(ws.account)}, so it ignores this folder's own settings (allowed commands, MCP servers).</span>
+    <button class="primary small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/trust-folder`, { accept: true }), "Couldn't trust the folder")}>Trust folder</button>
     <button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${ws.id}/trust-folder`, { accept: false }))}>Not now</button>
   </div>
 {/if}
 {#if running.length}
   <div class="running" aria-label="Running sub-agents">
-    <div class="rhead">RUNNING NOW · {running.length}</div>
+    <h2 class="rhead eyebrow">Running now · {running.length}</h2>
     {#each running.slice(0, 8) as { a, depth }}
       <div class="rline" style:padding-left="{Math.min(depth, 4) * 16}px">
         <span class="rmark">{depth ? '↳' : '⎇'}</span>
@@ -1227,6 +1248,7 @@
     data-1p-ignore
     rows="2"
     placeholder={ws.status === 'working' ? 'Queue a message…' : `Message ${wsTitle(ws)}…`}
+    aria-label={`Message ${wsTitle(ws)}`}
   ></textarea>
   <!-- Not `disabled`: a disabled button cannot take focus, so Tab could not
        reach it; an empty message is ignored instead. -->
@@ -1238,12 +1260,12 @@
 <style>
   .rcheck, .rrun { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px solid var(--border); }
   .rline { display: flex; align-items: center; gap: 6px; }
-  .rdot { color: var(--green); font-size: 10px; }
+  .rdot { color: var(--green); font-size: var(--fs-xs); }
   .rdot.bad, .rbad { color: var(--orange); }
-  .found { color: var(--blue, #7fb5ff); }
+  .found { color: var(--blue); }
   .vtab.trouble { color: var(--orange); }
   .statusline {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     padding: 0 14px 6px;
     text-align: center;
   }
@@ -1268,7 +1290,7 @@
     align-items: flex-start;
     gap: 6px;
     color: var(--muted);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     margin-bottom: 6px;
   }
   .otabs {
@@ -1283,16 +1305,17 @@
   }
   .otab .x {
     padding: 2px 4px;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
   }
   .pedge {
-    width: 5px;
+    width: 6px;
     flex: none;
     cursor: col-resize;
     background: var(--border);
     touch-action: none;
   }
-  .pedge:hover {
+  .pedge:hover,
+  .pedge:focus-visible {
     background: var(--accent);
   }
   .prmask {
@@ -1307,10 +1330,10 @@
     flex-direction: column;
     min-width: 220px;
     padding: 4px;
-    background: var(--panel2, #252933);
+    background: var(--panel2);
     border: 1px solid var(--border);
     border-radius: 8px;
-    box-shadow: 0 8px 24px #0008;
+    box-shadow: 0 8px 24px var(--shadow-pop);
   }
   .prmenu button,
   .prmenu a {
@@ -1326,17 +1349,21 @@
   .prmenu button:hover,
   .prmenu a:hover {
     background: var(--accent);
-    color: #1a1206;
+    color: var(--on-accent);
   }
   .ogroup {
     margin: 12px 0 2px;
     color: var(--muted);
-    font-size: 11px;
-    letter-spacing: 0.04em;
+    font-size: var(--fs-xs);
+    font-weight: 400;
+  }
+  .ohead h2 {
+    font: inherit;
+    margin: 0;
   }
   .outputs h4 {
     margin: 12px 0 4px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .out {
     display: flex;
@@ -1353,7 +1380,7 @@
   }
   .out span {
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1400,7 +1427,7 @@
     border-radius: 6px;
     padding: 5px 6px;
     color: var(--fg);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     white-space: normal;
     overflow: hidden;
     display: -webkit-box;
@@ -1418,7 +1445,7 @@
   }
   .sidetabs {
     flex: none;
-    width: 30px;
+    width: 33px;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -1428,8 +1455,9 @@
   }
   .vtab {
     writing-mode: vertical-rl;
+    min-width: 28px;
     padding: 10px 4px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     background: transparent;
     border: 1px solid transparent;
     border-radius: 6px;
@@ -1445,7 +1473,7 @@
   @media (max-width: 640px) {
     .outputs {
       position: absolute;
-      inset: 0 26px 0 0;
+      inset: 0 33px 0 0;
       /* Over its dragged width: here it covers the chat. */
       width: auto !important;
       z-index: 5;
@@ -1454,7 +1482,7 @@
       display: none;
     }
     .sidetabs {
-      width: 26px;
+      width: 33px;
     }
   }
   .tolatest {
@@ -1488,8 +1516,8 @@
   }
   .welcome {
     border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--panel2, var(--panel));
+    border-radius: var(--r-lg);
+    background: var(--panel2);
     padding: 12px 14px;
     display: flex;
     flex-direction: column;
@@ -1560,7 +1588,7 @@
     align-items: flex-end;
   }
   .from {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--purple);
     text-align: right;
     margin-bottom: 2px;
@@ -1584,7 +1612,7 @@
     margin-top: -6px;
   }
   .tick {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     margin-top: 2px;
     color: var(--muted);
   }
@@ -1595,10 +1623,10 @@
     color: var(--blue);
   }
   .tick.lost {
-    color: var(--red, #f07272);
+    color: var(--red);
   }
   .bubble.lost {
-    border-color: var(--red, #f07272);
+    border-color: var(--red);
   }
   .bubble .command {
     color: var(--accent);
@@ -1646,9 +1674,9 @@
     float: right;
     margin: -4px 0 0 8px;
     color: var(--muted);
-    min-height: 0;
+    min-height: 24px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .streaming {
     opacity: 0.85;
@@ -1660,7 +1688,7 @@
     font-size: 13px;
   }
   details.err {
-    border-color: #6b2b2b;
+    border-color: var(--danger-border);
   }
   summary {
     padding: 6px 10px;
@@ -1678,7 +1706,7 @@
   .targ {
     color: var(--muted);
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1689,7 +1717,7 @@
     border-top: 1px solid var(--border);
     max-height: 360px;
     overflow: auto;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -1697,12 +1725,12 @@
     display: block;
   }
   .del {
-    background: #3a1d1d;
-    color: #f2b8b8;
+    background: var(--diff-del-bg);
+    color: var(--diff-del-fg);
   }
   .add {
-    background: #1b3322;
-    color: #b8f2c6;
+    background: var(--diff-add-bg);
+    color: var(--diff-add-fg);
   }
   .out {
     color: var(--muted);
@@ -1713,7 +1741,7 @@
   }
   .result,
   .sys {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
     text-align: center;
     white-space: pre-wrap;
@@ -1737,8 +1765,12 @@
     border-top: 1px solid var(--border);
     background: var(--panel);
   }
-  .dim {
-    opacity: 0.5;
+  /* An empty message: looks disabled (but keeps focus; see the Send button). */
+  .composer button.primary.dim {
+    background: var(--panel2);
+    border-color: var(--border);
+    color: var(--muted);
+    cursor: not-allowed;
   }
   .composer button:focus-visible {
     outline: 2px solid var(--fg);
@@ -1754,7 +1786,7 @@
     border: 1px solid var(--border);
     border-bottom: none;
     border-radius: 8px 8px 0 0;
-    font-family: var(--mono, ui-monospace, monospace);
+    font-family: var(--mono);
     font-size: 13px;
   }
   .sugg li {
@@ -1767,13 +1799,13 @@
   }
   .sugg li.on {
     background: var(--accent);
-    color: #1a1a1a;
+    color: var(--on-accent);
   }
   .sugg li.hint {
     cursor: default;
     opacity: 0.55;
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     padding-top: 6px;
   }
   .atts {
@@ -1788,24 +1820,24 @@
     border-top: 1px solid var(--border);
     background: var(--panel);
     padding: 6px max(16px, calc((100% - 860px) / 2));
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
-  .running .rhead { color: var(--muted); font-size: 11px; }
+  .running .rhead { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; margin: 0; }
   .running .rline { display: flex; gap: 6px; align-items: baseline; min-width: 0; white-space: nowrap; }
-  .running .rmark { color: var(--blue, #7fb5ff); }
+  .running .rmark { color: var(--blue); }
   .running b { color: var(--accent); }
   .running .rdesc { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-  .running .rdoing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--blue, #7fb5ff); }
-  .running .rmeta { color: var(--muted); font-size: 11px; }
+  .running .rdoing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--blue); }
+  .running .rmeta { color: var(--muted); font-size: var(--fs-xs); }
   .agent {
     border: 1px solid var(--border);
-    border-left: 3px solid var(--blue, #7fb5ff);
+    border-left: 3px solid var(--blue);
     border-radius: 8px;
     margin: 6px 0;
     background: var(--panel);
   }
-  .agent.completed { border-left-color: var(--green, #6fcf8e); }
-  .agent.failed, .agent.stopped { border-left-color: var(--red, #f07272); }
+  .agent.completed { border-left-color: var(--green); }
+  .agent.failed, .agent.stopped { border-left-color: var(--red); }
   .agent > summary {
     display: flex;
     gap: 8px;
@@ -1816,9 +1848,9 @@
     flex-wrap: wrap;
   }
   .agent .astate { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .agent .ameta { color: var(--muted); font-size: 11.5px; }
+  .agent .ameta { color: var(--muted); font-size: var(--fs-xs); }
   .agent .children { padding: 4px 10px 8px 18px; border-top: 1px solid var(--border); }
-  .agent .hist { color: var(--muted); font-size: 12.5px; padding: 1px 0; }
+  .agent .hist { color: var(--muted); font-size: var(--fs-sm); padding: 1px 0; }
   .agent .tell { display: flex; gap: 6px; padding: 0 10px 10px 18px; }
   .agent .tell input { flex: 1; min-width: 0; }
   .agent .tellbtn { display: none; }
@@ -1873,7 +1905,7 @@
     justify-content: flex-end;
   }
   .sent-at {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   .switchbar {
@@ -1910,13 +1942,6 @@
     gap: 8px;
     align-items: center;
   }
-  .btnlink {
-    color: var(--fg);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 3px 10px;
-    text-decoration: none;
-  }
   .tick svg path {
     fill: none;
     stroke: currentColor;
@@ -1924,6 +1949,6 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .pwhen { display: block; font-size: 11px; color: var(--muted); }
-  .asking { white-space: pre-wrap; font-size: 12.5px; margin: 4px 0; }
+  .pwhen { display: block; font-size: var(--fs-xs); color: var(--muted); }
+  .asking { white-space: pre-wrap; font-size: var(--fs-sm); margin: 4px 0; }
 </style>
