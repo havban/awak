@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, pluginsInOrder, run, s, toast, type GitListing, type GitSource, type PluginView } from './store.svelte'
+  import { api, pluginsInOrder, run, s, toast, type GitListing, type GitSource, type PluginView, confirmAsk } from './store.svelte'
   import PluginField from './PluginField.svelte'
 
   // Settings → Plugins: install, reload, and each plugin's state, order,
@@ -21,12 +21,12 @@
   async function install() {
     if (!folder.trim()) return
     installing = true
-    toast({ ws: null, title: 'Plugins', body: `Installing from ${folder.trim()}… (a Rust project is built first)` })
-    const r = await run(api<{ name: string }>('POST', '/api/plugins/install', { folder: folder.trim(), link }))
+    toast({ ws: null, title: 'Installing a plugin', body: `From ${folder.trim()}… (a Rust project is built first)` })
+    const r = await run(api<{ name: string }>('POST', '/api/plugins/install', { folder: folder.trim(), link }), "Couldn't install the plugin")
     installing = false
     if (r) {
       folder = ''
-      toast({ ws: null, title: 'Plugins', body: `Installed and started ${r.name}.` })
+      toast({ ws: null, title: 'Plugin installed', body: `Installed and started ${r.name}.` })
     }
   }
   // Add from git: the repo, its ref, the plugin folders found there and the ones picked.
@@ -63,7 +63,7 @@
   async function installGit() {
     if (!found || !picked.length) return
     gitBusy = 'install'
-    toast({ ws: null, title: 'Plugins', body: `Installing from ${found.url}… (a Rust plugin is built first)` })
+    toast({ ws: null, title: 'Installing plugins', body: `From ${found.url}… (a Rust plugin is built first)` })
     const r = await run(api<{ names: string[] }>('POST', '/api/plugin-git/install', { url: found.url, ref: found.ref, paths: picked, auto_update: gitAuto }))
     gitBusy = ''
     if (r) {
@@ -71,7 +71,7 @@
       gitRef = ''
       gitAuto = true
       resetFound()
-      toast({ ws: null, title: 'Plugins', body: `Installed and started ${r.names.join(', ')}.` })
+      toast({ ws: null, title: 'Plugins installed', body: `Installed and started ${r.names.join(', ')}.` })
     }
   }
   /** What an update or a ref change did, as a toast (nothing when nothing changed). */
@@ -97,28 +97,28 @@
   }
   async function save(p: PluginView) {
     const values = { ...(edits[p.name] ?? {}) }
-    if ((await run(api('POST', `/api/plugins/${encodeURIComponent(p.name)}/settings`, { values }))) === undefined) return
+    if ((await run(api('POST', `/api/plugins/${encodeURIComponent(p.name)}/settings`, { values }), `Couldn't save ${p.name}'s settings`)) === undefined) return
     delete edits[p.name]
-    toast({ ws: null, title: p.name, body: 'Settings saved' })
+    toast({ ws: null, title: `${p.name}: settings saved`, body: '' })
   }
   async function move(p: PluginView, up: boolean) {
-    const r = await run(api<any>('POST', `/api/plugins/${encodeURIComponent(p.name)}/move`, { up }))
+    const r = await run(api<any>('POST', `/api/plugins/${encodeURIComponent(p.name)}/move`, { up }), "Couldn't move the plugin")
     if (r && s.settings) s.settings.plugin_order = r.plugin_order
   }
   async function remove(p: PluginView) {
-    if (!confirm(`Remove the plugin ${p.name}?`)) return
-    await run(api('POST', `/api/plugins/${encodeURIComponent(p.name)}/remove`, {}))
+    if (!(await confirmAsk({ title: `Remove plugin “${p.name}”?`, body: 'Its pages and settings go away.', confirm: 'Remove', cancel: 'Keep', danger: true }))) return
+    await run(api('POST', `/api/plugins/${encodeURIComponent(p.name)}/remove`, {}), "Couldn't remove the plugin")
   }
 </script>
 
 <section class="card">
   <h3>Plugins</h3>
-  <p class="muted small">Programs in {s.pluginsDir || 'awak’s plugins folder'}, one folder each (see docs/plugins.md), on {s.host || 'the machine awak runs on'}.</p>
+  <p class="muted small">Programs in {s.pluginsDir || 'awak’s plugins folder'}, one folder each (how to make one: <a href="https://awak.sh/docs/plugins/" target="_blank" rel="noopener noreferrer">the plugins guide on awak.sh</a>), on {s.host || 'the machine awak runs on'}.</p>
   <div class="row">
-    <input class="grow" bind:value={folder} placeholder="Install from folder: a plugin, or its Rust project (built for you)" />
+    <input class="grow" bind:value={folder} placeholder="Install from folder: a plugin, or its Rust project (built for you)" aria-label="Install from folder" />
     <label class="check small"><input type="checkbox" bind:checked={link} />for development (link)</label>
     <button class="small primary" disabled={!folder.trim() || installing} onclick={install}>{installing ? 'Installing…' : 'Install'}</button>
-    <button class="small" onclick={() => run(api('POST', '/api/plugins/reload', {}))}>Reload plugins</button>
+    <button class="small" onclick={() => run(api('POST', '/api/plugins/reload', {}), "Couldn't reload the plugins")}>Reload plugins</button>
   </div>
   <p class="muted small">Or in a terminal: <code>awak plugin install &lt;folder&gt; [--link]</code>. Linked: runs from the project; rebuild, then Restart.</p>
 </section>

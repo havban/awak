@@ -80,17 +80,17 @@
   .head { display: flex; flex-direction: column; gap: 4px; }
   .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { font-weight: 700; font-size: 15px; }
-  .pill { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: 11.5px; color: var(--muted); }
+  .pill { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: var(--fs-xs); color: var(--muted); }
   .pill.lab { margin-right: 4px; }
-  .pill.open { color: var(--green, #6fcf8e); border-color: currentColor; }
-  .pill.closed { color: #b99cff; border-color: currentColor; }
+  .pill.open { color: var(--green); border-color: currentColor; }
+  .pill.closed { color: var(--purple); border-color: currentColor; }
   .facts { display: grid; grid-template-columns: 82px 1fr; gap: 3px 6px; margin: 0; }
   .facts dt { color: var(--muted); }
   .facts dd { margin: 0; }
   .group { display: flex; flex-direction: column; gap: 1px; }
-  .rel { padding: 3px 6px; color: var(--blue, #7fb5ff); text-decoration: none; font-size: 12.5px; }
+  .rel { padding: 3px 6px; color: var(--blue); text-decoration: none; font-size: var(--fs-sm); }
   hr { border: 0; border-top: 1px solid var(--border); width: 100%; margin: 2px 0; }
-  .comment { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--panel2, #252933); }
+  .comment { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--panel2); }
   .md { overflow-wrap: anywhere; font-size: 13.5px; }
-  .err { color: var(--red, #f07272); }
+  .err { color: var(--red); }
 </style>

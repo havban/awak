@@ -14,7 +14,7 @@
     e.preventDefault()
     if (!text.trim()) return
     busy = true
-    const w = await run(api('POST', '/api/ask', { cwd, model: model || null, permission_mode: mode, prompt: text, account: account || null }))
+    const w = await run(api('POST', '/api/ask', { cwd, model: model || null, permission_mode: mode, prompt: text, account: account || null }), "Couldn't ask")
     busy = false
     if (w) go({ k: 'ws', id: w.id }, 'replace')
   }
@@ -35,7 +35,7 @@
     </div>
     <AccountSelect bind:value={account} inherit />
     <datalist id="qmodels"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
-    <p class="muted">The answer is kept under Quick prompts. Open it to reply, or keep it as a workspace.</p>
+    <p class="muted">The answer opens here as a chat once it starts. Reply in it to go on, or use its ⋯ menu to keep it as a chat.</p>
     <div><button class="primary" disabled={busy || !text.trim()}>Ask</button></div>
   </form>
 </div>

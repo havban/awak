@@ -113,14 +113,14 @@
   }
   .toast span {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .more {
     pointer-events: auto;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     padding: 2px 10px;
     min-height: 0;
-    border-radius: 10px;
+    border-radius: var(--r-lg);
     background: var(--panel2);
     color: var(--muted);
   }

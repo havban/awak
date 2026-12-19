@@ -24,7 +24,7 @@
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 8px;
-    font-family: var(--mono, ui-monospace, monospace);
+    font-family: var(--mono);
     font-size: 13px;
   }
   .sugg li {
@@ -37,12 +37,12 @@
   }
   .sugg li.on {
     background: var(--accent);
-    color: #1a1a1a;
+    color: var(--on-accent);
   }
   .sugg li.hint {
     cursor: default;
     opacity: 0.55;
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
 </style>

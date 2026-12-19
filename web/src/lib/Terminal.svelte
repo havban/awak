@@ -86,7 +86,7 @@
   <div class="term" bind:this={el}></div>
   {#if closed}
     <div class="closed">
-      Disconnected. <button onclick={() => (window as any).__reconnect?.()}>Reconnect</button>
+      Lost the connection to the terminal. <button onclick={() => (window as any).__reconnect?.()}>Reconnect</button>
     </div>
   {/if}
 </div>

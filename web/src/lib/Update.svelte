@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, run, s, toast } from './store.svelte'
+  import { api, run, s, toast, confirmAsk } from './store.svelte'
 
   // The server's version and its update: check, install (with its progress)
   // and restart, like the desktop app's panel under the sidebar.
@@ -74,13 +74,13 @@
   })
 
   async function install() {
-    const r = await run(api<Status>('POST', '/api/update/install', {}))
+    const r = await run(api<Status>('POST', '/api/update/install', {}), "Couldn't install the update")
     if (r) st = r
   }
   async function restart() {
-    if (st?.busy && !confirm(`${st.busy} chat${st.busy === 1 ? ' is' : 's are'} working. Restarting cuts their replies short; they carry on after it. Restart now?`)) return
+    if (st?.busy && !(await confirmAsk({ title: 'Restart awak now?', body: `${st.busy} chat${st.busy === 1 ? ' is' : 's are'} working. Restarting cuts their replies short; they carry on after it.`, confirm: 'Restart now', cancel: 'Wait' }))) return
     restarting = true
-    await run(api('POST', '/api/update/restart', {}))
+    await run(api('POST', '/api/update/restart', {}), "Couldn't restart")
     // Back on the new version: the page loads again with its web app.
     const was = st?.current
     for (let i = 0; i < 60; i++) {

@@ -82,7 +82,7 @@
 <div class="page">
   <div class="page-body">
     <KnowledgeTabs on="skills" />
-    <p class="muted small">Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat. The chat drafts it; nothing is saved until you say where.</p>
+    <p class="muted small">Make one from a chat: open the chat's Prompts panel, then Make a skill from this chat. The chat drafts it; nothing is saved until you say where.</p>
 
     {#if drafts.length}
       <h3>Drafts to save</h3>
@@ -104,9 +104,9 @@
     {/if}
 
     {#if skills === null}
-      <p class="muted">Looking…</p>
+      <p class="muted">Loading…</p>
     {:else if !skills.length && !drafts.length}
-      <p class="muted">No skills yet.</p>
+      <p class="muted">No skills yet. Make one from a chat's Prompts panel.</p>
     {/if}
     {#each groups as g (g.head)}
       <section class="card">
@@ -178,7 +178,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     word-break: break-word;
     margin: 6px 0 0;

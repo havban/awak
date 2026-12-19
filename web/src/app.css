@@ -2,7 +2,10 @@
   --bg: #16181d;
   --panel: #1c1f26;
   --panel2: #252933;
-  --border: #323744;
+  /* Decorative edges (cards, dividers). */
+  --border: #434a5b;
+  /* Form fields and controls: 3:1 against --bg and --panel. */
+  --field-border: #666e80;
   --fg: #e3e6ec;
   --muted: #8d94a3;
   --accent: #e8a15c;
@@ -11,6 +14,31 @@
   --orange: #f0a04b;
   --red: #f07272;
   --purple: #b99cff;
+  /* Text on accent-coloured fills (primary buttons, badges). */
+  --on-accent: #1a1206;
+  --danger-border: #6b2b2b;
+  --danger-bg: #3a1d1d;
+  --info-border: #3a5a8c;
+  --hover: #2e3341;
+  --press: #20242c;
+  --stopped: var(--muted);
+  --shadow-pop: #0008;
+  --diff-add-bg: #1d3527;
+  --diff-add-fg: #d3f5dc;
+  --diff-del-bg: #3b2124;
+  --diff-del-fg: #f7d4d6;
+  --diff-hunk-bg: #1c2535;
+  /* Type scale. */
+  --fs-xs: 12px;
+  --fs-sm: 12.5px;
+  --fs-md: 14.5px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  /* Radii. */
+  --r-sm: 4px;
+  --r-md: 7px;
+  --r-lg: 10px;
+  --r-pill: 999px;
   --mono: ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
   color-scheme: dark;
 }
@@ -24,7 +52,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 14.5px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font: var(--fs-md) / 1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   overscroll-behavior: none;
 }
 
@@ -41,18 +69,24 @@ textarea {
   font: inherit;
   color: var(--fg);
   background: var(--panel2);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-md);
   padding: 7px 11px;
+}
+
+::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 button {
   cursor: pointer;
 }
-
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
+button:hover {
+  background: var(--hover);
+}
+button:active {
+  background: var(--press);
 }
 
 input:focus,
@@ -61,27 +95,158 @@ textarea:focus {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+:is(button, a, [role='tab'], [role='menuitem'], [role='button'], [role='separator'], summary, [tabindex]:not([tabindex='-1'])):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #1a1206;
+  color: var(--on-accent);
   font-weight: 600;
+}
+button.primary:hover {
+  background: #f0b273;
+  border-color: #f0b273;
+}
+button.primary:active {
+  background: #d4914f;
+  border-color: #d4914f;
 }
 
 button.danger {
-  border-color: #6b2b2b;
+  border-color: var(--danger-border);
   color: var(--red);
 }
+button.danger:hover {
+  background: var(--danger-bg);
+}
 
+/* Ghost: quieter than a button, but still one (a faint edge, not bare text). */
 button.ghost {
   background: transparent;
-  border-color: transparent;
+  border-color: var(--border);
+}
+button.ghost:hover {
+  background: var(--panel2);
+  border-color: var(--field-border);
+}
+button.ghost:active {
+  background: var(--press);
+}
+
+button:disabled,
+button:disabled:hover,
+button.primary:disabled,
+button.danger:disabled,
+button.ghost:disabled {
+  opacity: 1;
+  background: var(--panel2);
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: not-allowed;
 }
 
 button.small {
   padding: 3px 9px;
   font-size: 13px;
+}
+
+/* A link that looks like a small button (Open in browser ↗). */
+a.btnlink,
+a.button {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg);
+  background: var(--panel2);
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-md);
+  padding: 3px 10px;
+  font-size: 13px;
+  text-decoration: none;
+}
+a.btnlink:hover,
+a.button:hover {
+  background: var(--hover);
+}
+a.button.ghost {
+  background: transparent;
+  border-color: var(--border);
+}
+
+/* Segmented choices and tabs: one look for the selected one. */
+.seg {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 5px 12px;
+  color: var(--fg);
+}
+.seg:hover {
+  background: var(--panel2);
+}
+.seg.on,
+.seg[aria-current='page'],
+.seg[aria-current='true'],
+.seg[aria-pressed='true'] {
+  background: var(--panel2);
+  border-color: var(--field-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* An on/off switch: a dot that is green when on. */
+.switch i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  margin-right: 6px;
+}
+.switch.on i {
+  background: var(--green);
+}
+
+/* Small headings shown in capitals; the text itself is sentence case. */
+.eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip {
+  position: absolute;
+  left: 8px;
+  top: -60px;
+  z-index: 100;
+  padding: 8px 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--r-md);
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip:focus {
+  top: 8px;
 }
 
 a {
@@ -114,7 +279,8 @@ a {
   background: var(--red);
 }
 .dot.stopped {
-  background: #4b5160;
+  background: transparent;
+  border: 1.5px solid var(--stopped);
 }
 
 .spin {
@@ -148,7 +314,7 @@ a {
     font-size: 16px; /* below 16px iOS zooms into the field */
   }
   button.small {
-    min-height: 34px;
+    min-height: 40px;
     font-size: 14px;
   }
 }
@@ -185,6 +351,9 @@ body {
 .page-body.wide {
   max-width: none;
 }
+.page-body.wide p {
+  max-width: 80ch;
+}
 .field {
   display: flex;
   flex-direction: column;
@@ -196,7 +365,7 @@ body {
 .field select,
 .field textarea {
   color: var(--fg);
-  font-size: 14.5px;
+  font-size: var(--fs-md);
 }
 .fields {
   display: grid;
@@ -206,7 +375,7 @@ body {
 .card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   padding: 12px 14px;
 }
 .row {
@@ -223,7 +392,7 @@ h3 {
   font-size: 15px;
 }
 .chip {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -244,7 +413,7 @@ h3 {
   margin: 0.4em 0;
 }
 html {
-  height: var(--vh, 100%);
+  height: var(--vh);
   overflow: hidden;
 }
 body {
@@ -257,7 +426,7 @@ body {
 
 /* Message boxes that take files (lib/attach.ts). */
 textarea.dropping {
-  outline: 2px dashed var(--accent, #e8a33d);
+  outline: 2px dashed var(--accent);
   outline-offset: -2px;
 }
 textarea.uploading {

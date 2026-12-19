@@ -738,14 +738,64 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   return (t ? JSON.parse(t) : null) as T
 }
 
-/** Runs an API call and shows its error, if any, as a toast. */
-export async function run<T>(p: Promise<T>): Promise<T | undefined> {
+/** Runs an API call and shows its error, if any, as a toast titled with
+ *  what failed ("Couldn't rename"). */
+export async function run<T>(p: Promise<T>, title = "Couldn't finish that"): Promise<T | undefined> {
   try {
     return await p
   } catch (e: any) {
-    toast({ ws: null, title: 'Something went wrong', body: e?.message ?? String(e) })
+    toast({ ws: null, title, body: e?.message ?? String(e) })
     return undefined
   }
+}
+
+/** A question for the shared ConfirmDialog (App.svelte). */
+export interface ConfirmAsk {
+  title: string
+  body?: string
+  /** The verb on the confirm button ("Delete"). */
+  confirm: string
+  /** The safe button ("Keep"); default "Cancel". */
+  cancel?: string
+  /** Destructive: the confirm button is red and the safe one has focus. */
+  danger?: boolean
+}
+export const confirming = $state({ ask: null as (ConfirmAsk & { done: (ok: boolean) => void }) | null })
+
+/** Asks in the shared dialog; resolves true when confirmed. */
+export function confirmAsk(ask: ConfirmAsk): Promise<boolean> {
+  confirming.ask?.done(false)
+  return new Promise((resolve) => {
+    confirming.ask = {
+      ...ask,
+      done: (ok) => {
+        confirming.ask = null
+        resolve(ok)
+      },
+    }
+  })
+}
+
+/** Screen-reader announcements (a polite live region in App.svelte). */
+export const live = $state({ msg: '' })
+export function announce(msg: string) {
+  live.msg = ''
+  setTimeout(() => (live.msg = msg), 50)
+}
+
+/** The agent a chat runs, by name: "Claude" or "Codex". */
+export const agentName = (account: string | null | undefined) => (agentOf(account) === 'codex' ? 'Codex' : 'Claude')
+
+/** A tool id as people read it: mcp__claude_ai_Slack__send_message →
+ *  "Slack: send message"; built-ins (Bash, Edit) stay as they are. */
+export function toolLabel(name: string): string {
+  if (!name.startsWith('mcp__')) return name
+  const rest = name.slice(5)
+  const i = rest.indexOf('__')
+  if (i < 0) return rest.replace(/_/g, ' ')
+  const server = rest.slice(0, i).replace(/^claude_ai_/, '').replace(/_/g, ' ')
+  const tool = rest.slice(i + 2).replace(/_/g, ' ')
+  return `${server}: ${tool}`
 }
 
 /** Each view has its own URL, so Back/Forward (and the iPad's swipe) move
