@@ -319,7 +319,7 @@ pub async fn send(
     timeout: Option<u64>,
 ) -> anyhow::Result<(Workspace, Option<String>)> {
     if text.trim().is_empty() {
-        bail!("empty message");
+        bail!("Type a message first.");
     }
     let from = from.map(|f| app.resolve(f).map(|w| w.name).unwrap_or_else(|| f.to_string()));
     let mut rx = app.tx.subscribe();
@@ -389,7 +389,7 @@ pub fn set_model(app: &Shared, id: &str, model: &str) {
 /// starts a new conversation. A running Claude is stopped (it resumes with
 /// the next message), unless it is busy.
 pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
-    let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     // On Remote Control (a chat shown over a terminal): that ends, and the
     // chat moves as a chat. The phone starts again with 📱 Phone.
     if w.kind == Kind::Terminal && w.chat_view {
@@ -402,7 +402,7 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         }
         to_chat(app, id)?;
         app.record(id, json!({"type": "awak_note", "text": "Remote Control stopped to change the account: use 📱 Phone to continue on the phone again."}));
-        w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+        w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     }
     if w.kind != Kind::Chat {
         bail!("only chats can change account; a terminal keeps the one it started with");
@@ -453,7 +453,7 @@ const COMPACT_BEFORE_MOVE: u64 = 20_000;
 /// (Codex keeps no conversation awak can copy), the chat goes on in a fresh
 /// conversation, told this chat's recent messages.
 pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let to = to.to_string();
     if app.procs.lock().unwrap().contains_key(id) {
         chat::stop(app, id);
@@ -636,7 +636,7 @@ pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<Str
 /// chat mode. At work: its current step is cut short and Claude is told to
 /// go on.
 pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     if w.kind != Kind::Terminal {
         bail!("{} is a chat already", w.name);
     }
@@ -656,7 +656,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
             x.status = Status::Stopped;
             x.activity.clear();
         })
-        .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+        .ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
     let left = left.map(|n| format!(" Its session \"{n}\" stays in the Claude app: archive it there when you no longer need it.")).unwrap_or_default();
     app.record(id, json!({"type": "awak_note", "text": format!("Back in chat mode: the same conversation goes on here (Remote Control is off).{filled}{left}")}));
@@ -670,7 +670,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
 /// on from the Claude app on a phone: the same conversation (resumed), in an
 /// interactive Claude, which Remote Control needs.
 pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     if app.agent(&w) != Agent::Claude {
         bail!("Remote Control is Claude's: switch this chat's agent to Claude to continue on the phone");
     }
@@ -700,7 +700,7 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
         w.remote_control = true;
         w.chat_view = true;
     })
-    .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    .ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let a = app.clone();
     let w2 = w.clone();
     // Claude may ask first (a conversation from another account): answered
@@ -937,7 +937,7 @@ fn answered_in(transcript: &str, id: &str) -> bool {
 
 /// Status reports from Claude Code hooks in terminal workspaces.
 pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()> {
-    let w = app.get(ws).ok_or_else(|| anyhow!("no such workspace"))?;
+    let w = app.get(ws).ok_or_else(|| anyhow!("That chat no longer exists."))?;
     if let Some(sid) = p["session_id"].as_str()
         && w.session_id.as_deref() != Some(sid) {
             let sid = sid.to_string();
@@ -1292,7 +1292,7 @@ is checked without AI and wakes you only on a change; use one of those instead u
 pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> anyhow::Result<String> {
     let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
     if !app.settings().background_browser {
-        bail!("watching a page needs the background browser (Settings → Background browser); use `awak watch --every <minutes> \"<what to check>\"` instead");
+        bail!("watching a page needs Teams read through the Chrome extension (Settings → Slack and Teams → Read Teams with the Chrome extension); use `awak watch --every <minutes> \"<what to check>\"` instead");
     }
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("a page is a web link (https://…)");
@@ -1734,7 +1734,7 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
 /// interface: opens it for the chat's account in its folder, in a terminal
 /// workspace, and types `/mcp`, where the server's Authenticate is.
 pub async fn connect_mcp(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     if !term::available() {
         bail!("connecting from awak needs tmux (macOS: brew install tmux); or run `claude` in a terminal and type /mcp");
     }
@@ -1796,7 +1796,7 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
         bail!("no such account");
     }
     if app.agent_of(Some(id)) == Agent::Codex {
-        bail!("a Codex account signs in with a code (codex::login_start)");
+        bail!("Codex accounts sign in with a code: press Sign in.");
     }
     if !term::available() {
         bail!("it opens Claude's sign-in in a terminal, which needs tmux: install it (brew install tmux) and press Sign in again");

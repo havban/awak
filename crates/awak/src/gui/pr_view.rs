@@ -4,10 +4,10 @@
 //! files start folded.
 
 use iced::border::Radius;
-use iced::widget::{Column, button, column, container, row, rule, scrollable, space, text};
+use iced::widget::{Column, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, color};
 
-use super::view::{BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL, PURPLE, RED, btn, muted, small};
+use super::view::{FS_XS, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL, PURPLE, RED, btn, hr, muted, small};
 use super::{Gui, Msg, pr_key};
 use crate::prs::Kind;
 
@@ -34,12 +34,12 @@ impl Gui {
             r = r.push(
                 row![
                     tab(short(u.as_str()), on, Msg::ItemTab(Some(u.clone()))),
-                    button(text("✕").size(10.5).color(MUTED)).padding([2, 4]).style(btn("ghost")).on_press(Msg::ItemClose(u.clone())),
+                    super::view::icon_btn("✕", "Close this tab", Msg::ItemClose(u.clone())),
                 ]
                 .align_y(Alignment::Center),
             );
         }
-        row![r.wrap(), space().width(Length::Fill), small("✕", "ghost", Msg::ToggleOutputs)].align_y(Alignment::Start).into()
+        row![r.wrap(), space().width(Length::Fill), super::view::icon_btn("✕", "Close Outputs (Esc)", Msg::ToggleOutputs)].align_y(Alignment::Start).into()
     }
 
     /// A pull request's tab: its title, state, branches and checks, its
@@ -135,7 +135,7 @@ impl Gui {
                         }
                         let top = container(col).padding(Padding { top: 12.0, right: 12.0, bottom: 6.0, left: 12.0 });
                         return panel_box(
-                            column![top, rule::horizontal(1), scrollable(container(diffs).padding([8, 12])).id(pr_scroll_id()).height(Length::Fill)].into(),
+                            column![top, hr(), scrollable(container(diffs).padding([8, 12])).id(pr_scroll_id()).height(Length::Fill)].into(),
                             self.side_w(true),
                         );
                     }
@@ -236,9 +236,9 @@ fn line_view<'a>(l: &crate::prs::Line) -> Element<'a, Msg> {
         Kind::Hunk => (Some(color!(0x1c2535)), BLUE, ""),
         Kind::Context => (None, color!(0xc9ced8), " "),
     };
-    let num = |n: Option<u32>| text(n.map(|n| n.to_string()).unwrap_or_default()).font(MONO).size(11).color(MUTED).width(34).align_x(Alignment::End);
+    let num = |n: Option<u32>| text(n.map(|n| n.to_string()).unwrap_or_default()).font(MONO).size(FS_XS).color(MUTED).width(34).align_x(Alignment::End);
     let body = format!("{sign}{}", l.text.replace('\t', "    "));
-    container(row![num(l.old), num(l.new), text(body).font(MONO).size(11.5).color(fg).width(Length::Fill)].spacing(8))
+    container(row![num(l.old), num(l.new), text(body).font(MONO).size(FS_XS).color(fg).width(Length::Fill)].spacing(8))
         .padding(Padding { top: 0.0, right: 6.0, bottom: 0.0, left: 2.0 })
         .width(Length::Fill)
         .style(move |_| container::Style { background: bg.map(|c: Color| c.into()), ..container::Style::default() })
