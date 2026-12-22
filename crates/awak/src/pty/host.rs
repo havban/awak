@@ -70,8 +70,10 @@ struct Session {
     /// end, which ends that thread.
     input: Mutex<Option<Sender<Vec<u8>>>>,
     inner: Mutex<Inner>,
-    /// It ended: its threads stop.
+    /// It ended: nothing more of it is shown or typed.
     stop: AtomicBool,
+    /// Its process was waited for: its reader stops (see read).
+    reaped: AtomicBool,
     /// Its reader pauses (a handover in progress).
     pause: AtomicBool,
     reader: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -412,6 +414,7 @@ impl Host {
         std::thread::spawn(move || {
             let st = child.wait().ok().map(|st| if st.signal().is_some() { -1 } else { st.exit_code() as i32 });
             h.end(&s, st);
+            s.reaped.store(true, Ordering::SeqCst);
         });
         Ok(json!({"ok": true, "pid": pid}))
     }
@@ -430,6 +433,7 @@ impl Host {
             input: Mutex::new(Some(tx)),
             inner: Mutex::new(Inner { screen, viewers: vec![], size }),
             stop: AtomicBool::new(false),
+            reaped: AtomicBool::new(false),
             pause: AtomicBool::new(false),
             reader: Mutex::new(None),
             live: self.live.clone(),
@@ -450,22 +454,33 @@ impl Host {
     }
 
     /// Starts (or resumes) a session's reader: what its program writes,
-    /// until it ends or pauses.
+    /// until it ends or pauses. A killed session is still read, for nobody,
+    /// until its process is gone: on macOS a process cannot finish exiting
+    /// while its terminal holds output nobody reads (SIGKILL does not help
+    /// then), and anywhere one that writes as it ends would hang.
     fn read(self: &Arc<Self>, s: &Arc<Session>) {
         let (r, h) = (s.clone(), self.clone());
         let reader = std::thread::spawn(move || {
             let mut buf = vec![0u8; 16384];
             let fd = r.fd.as_raw_fd();
-            while !r.stop.load(Ordering::SeqCst) && !r.pause.load(Ordering::SeqCst) {
+            while !r.pause.load(Ordering::SeqCst) {
+                let ended = r.stop.load(Ordering::SeqCst);
+                if ended && (r.reaped.load(Ordering::SeqCst) || (r.adopted && unsafe { libc::kill(r.pid as i32, 0) } != 0)) {
+                    return;
+                }
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 let n = unsafe { libc::poll(&mut p, 1, 100) };
                 if n == 0 || (n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted) {
-                    r.inner.lock().unwrap().screen.tick();
+                    if !ended {
+                        r.inner.lock().unwrap().screen.tick();
+                    }
                     continue;
                 }
                 let got = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
                 if got > 0 {
-                    r.output(&buf[..got as usize]);
+                    if !ended {
+                        r.output(&buf[..got as usize]);
+                    }
                     continue;
                 }
                 if got < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -846,6 +861,29 @@ mod tests {
         until("all but one freed", || live(&d) == 1);
         call(&d, json!({"op": "write", "id": "keep", "text": "still\r"})).unwrap();
         until("the one left runs", || screen(&d, "keep").contains("got:still"));
+        call(&d, json!({"op": "kill", "id": "keep"})).unwrap();
+        until("host ended", || Client::connect(&d).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A killed session's program can finish: what it still writes is read
+    /// (and dropped), so it is not stuck on a full terminal, and it is gone
+    /// and freed soon after. One that writes without end too.
+    #[test]
+    fn a_killed_session_that_writes_can_end() {
+        let d = dir("drain");
+        spawn(&d, "keep");
+        let done = d.join("done");
+        let last = format!("trap 'i=0; while [ $i -lt 3000 ]; do printf %01000d 7; i=$((i+1)); done; : > {}; exit' HUP; echo ready; while :; do sleep 0.05; done", done.display());
+        let pid = |id: &str, sh: &str| call(&d, json!({"op": "spawn", "id": id, "cmd": ["/bin/bash", "-c", sh]})).unwrap()["pid"].as_i64().unwrap() as i32;
+        let (a, b) = (pid("last", &last), pid("flood", "trap '' HUP; echo ready; while :; do printf %01000d 7; done"));
+        until("ready", || screen(&d, "last").contains("ready"));
+        for id in ["last", "flood"] {
+            call(&d, json!({"op": "kill", "id": id})).unwrap();
+        }
+        until("both gone", || [a, b].iter().all(|p| unsafe { libc::kill(*p, 0) } != 0));
+        assert!(done.exists(), "it wrote its last and ended by itself");
+        until("freed", || live(&d) == 1);
         call(&d, json!({"op": "kill", "id": "keep"})).unwrap();
         until("host ended", || Client::connect(&d).is_err());
         let _ = std::fs::remove_dir_all(&d);
