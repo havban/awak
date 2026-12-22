@@ -1251,7 +1251,9 @@ impl Gui {
             if w.kind == Kind::Chat {
                 actions = actions.push(if w.trusted { small("Stop trusting", "", Msg::Trust(false)) } else { small("Trust this workspace…", "", Msg::Trust(true)) });
             }
-            if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) {
+            // Not while its terminal runs (after a restart the window has no
+            // widget on it yet; a stopped terminal shows as Stopped).
+            if w.kind == Kind::Terminal && !self.terms.contains_key(&w.id) && w.status == Status::Stopped {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
             if w.status != Status::Stopped {

@@ -5156,14 +5156,24 @@ mod tests {
         assert!(gui.menu);
         for (name, terminal) in [("chat", false), ("terminal", true)] {
             if terminal {
-                let _ = gui.update(Msg::ToggleTermView("in1".into()));
-                gui.menu = true;
+                // The terminal view, without a widget on a real terminal.
+                gui.show_terminal.insert("in1".into());
             }
             let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
             let b = sim.find("Stop Remote Control").expect("in the action row").visible_bounds().expect("on screen");
             assert!(b.x + b.width <= 1280.0 && b.width > 100.0, "{name}: the whole button in sight: {b:?}");
+            if !terminal {
+                // Its terminal runs (idle): nothing to start.
+                assert!(sim.find("Start Claude").is_err(), "no Start Claude while its terminal runs");
+            }
             sim.snapshot(&gui.theme).unwrap().matches_image(out.join(format!("{name}.png"))).unwrap();
         }
+        // Stopped: Start Claude is offered.
+        gui.show_terminal.clear();
+        gui.app.update("in1", |w| w.status = Status::Stopped);
+        gui.workspaces = gui.app.list();
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        assert!(sim.find("Start Claude").is_ok());
     }
 
     /// A reply with a table: columns line up, long cells wrap in place.
