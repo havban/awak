@@ -28,13 +28,21 @@ use crate::sched::Schedule;
 use crate::{chat, ops, term};
 use log::ChatLog;
 
+/// The window's size as last left (ui.json), within reason; else the default.
+fn window_size(app: &Shared) -> iced::Size {
+    let ui: serde_json::Value = std::fs::read(ui_state_path(app)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let side = |k: &str, least: f64, default: f32| ui["win"][k].as_f64().filter(|v| (least..=8000.0).contains(v)).map_or(default, |v| v as f32);
+    iced::Size::new(side("w", 480.0, 1280.0), side("h", 360.0, 820.0))
+}
+
 pub fn run(app: Shared) -> iced::Result {
+    let size = window_size(&app);
     iced::application(move || Gui::new(app.clone()), Gui::update, Gui::view)
         .title(Gui::title)
         .theme(Gui::theme)
         .subscription(Gui::subscription)
         .window(window::Settings {
-            size: iced::Size::new(1280.0, 820.0),
+            size,
             icon: crate::icon::window(),
             ..window::Settings::default()
         })
@@ -176,7 +184,9 @@ pub enum Msg {
     PanelMove(f32),
     PanelDrop,
     /// The window's width (to keep the chat beside the panel readable).
-    Resized(f32),
+    Resized(iced::Size),
+    /// Resized a moment ago: kept, if that is still its size.
+    KeepSize(iced::Size),
     /// Rename a job from that menu: its chat opens with the title to edit.
     RenameJobChat(String),
     /// A crew member's board (a pinned queued job in the sidebar).
@@ -1004,6 +1014,8 @@ pub struct Gui {
     /// A drag of the panel's edge: (pointer x when it started, width then).
     panel_drag: Option<(Option<f32>, f32)>,
     win_w: f32,
+    /// The window's size, for the next start.
+    win_size: iced::Size,
     /// A switch to another agent waiting for the user's OK: (chat, account).
     pub agent_switch: Option<(String, String)>,
     /// Pull requests, issues and tickets open beside the chat (their
@@ -1136,6 +1148,7 @@ impl Gui {
         let usages = app.usages.lock().unwrap().clone();
         crate::icon::set_dock_icon();
         notify_as_awak();
+        let win_size = window_size(&app);
         let ui: serde_json::Value = std::fs::read_to_string(ui_state_path(&app))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -1252,7 +1265,8 @@ impl Gui {
             panel_w: ui["panel_w"].as_f64().map(|v| v as f32).unwrap_or(320.0),
             pr_w: ui["pr_w"].as_f64().map(|v| v as f32).unwrap_or(600.0),
             panel_drag: None,
-            win_w: 1280.0,
+            win_w: win_size.width,
+            win_size,
             agent_switch: None,
             item_tabs: vec![],
             nav_back: vec![],
@@ -1397,6 +1411,17 @@ impl Gui {
         self.app.accounts().into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_else(|| id.to_string())
     }
 
+    /// A chat's log from its events. In a stopped chat nothing runs, even
+    /// when no event ever said it ended (awak quit under it, before the
+    /// cut-off note said so).
+    fn log_of(&self, id: &str, evs: &[serde_json::Value]) -> ChatLog {
+        let mut log = ChatLog::from_events_on(evs, self.settings_jira_site());
+        if self.app.get(id).is_some_and(|w| w.kind == Kind::Chat && w.status == Status::Stopped) {
+            log.stop_running();
+        }
+        log
+    }
+
     fn save_ui(&self) {
         let mut drafts = self.drafts.clone();
         if let Some(id) = &self.draft_for {
@@ -1407,7 +1432,7 @@ impl Gui {
                 drafts.insert(id.clone(), t);
             }
         }
-        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default(), "drafts": drafts, "panel_w": self.panel_w, "pr_w": self.pr_w});
+        let v = json!({"selected": self.selected, "last_cwd": self.new.parent.clone().unwrap_or_default(), "drafts": drafts, "panel_w": self.panel_w, "pr_w": self.pr_w, "win": {"w": self.win_size.width, "h": self.win_size.height}});
         let _ = std::fs::write(ui_state_path(&self.app), v.to_string());
     }
 
@@ -1500,7 +1525,7 @@ impl Gui {
         match w.kind {
             // Opened: at its end, with the message box focused to type at once.
             Kind::Chat => {
-                let log = ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site());
+                let log = self.log_of(&id, &self.app.events(&id, 600));
                 self.prompts = self.app.prompts(&id);
                 self.logs.insert(id, log);
                 self.follow = true;
@@ -1509,7 +1534,7 @@ impl Gui {
             Kind::Terminal => {
                 // Remote Control with the chat view: its log too.
                 if w.chat_view {
-                    self.logs.insert(id.clone(), ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site()));
+                    self.logs.insert(id.clone(), self.log_of(&id, &self.app.events(&id, 600)));
                     self.prompts = self.app.prompts(&id);
                     self.follow = true;
                     // Its terminal widget only while the terminal is shown:
@@ -1696,7 +1721,7 @@ impl Gui {
             }
             Out::Reload { id } => {
                 if self.logs.contains_key(&id) {
-                    self.logs.insert(id.clone(), ChatLog::from_events_on(&self.app.events(&id, 600), self.settings_jira_site()));
+                    self.logs.insert(id.clone(), self.log_of(&id, &self.app.events(&id, 600)));
                 }
             }
             Out::Usage { usage } => self.usage = Some(usage),
@@ -2609,7 +2634,7 @@ impl Gui {
                     Some(i) => Some(i),
                     None => {
                         // Older than what is loaded: load back to it.
-                        let log = ChatLog::from_events_on(&self.app.events_from(&id, seq, 20), self.settings_jira_site());
+                        let log = self.log_of(&id, &self.app.events_from(&id, seq, 20));
                         let at = find(&log);
                         self.logs.insert(id, log);
                         self.follow = false;
@@ -2761,7 +2786,7 @@ impl Gui {
             Msg::SearchOpen => {
                 // The whole chat, not only what is loaded.
                 if let Some(id) = self.selected.clone() {
-                    let all = ChatLog::from_events_on(&self.app.events(&id, usize::MAX), self.settings_jira_site());
+                    let all = self.log_of(&id, &self.app.events(&id, usize::MAX));
                     if all.items.len() > self.logs.get(&id).map_or(0, |l| l.items.len()) {
                         self.logs.insert(id, all);
                     }
@@ -3554,7 +3579,17 @@ impl Gui {
                     self.save_ui();
                 }
             }
-            Msg::Resized(w) => self.win_w = w,
+            Msg::Resized(size) => {
+                self.win_w = size.width;
+                self.win_size = size;
+                // Once the dragging stops, not at every step of it.
+                return Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(600)).await }, move |()| Msg::KeepSize(size));
+            }
+            Msg::KeepSize(size) => {
+                if size == self.win_size {
+                    self.save_ui();
+                }
+            }
             Msg::RenameJobChat(w) => {
                 self.job_menu = None;
                 return self.select(w).chain(Task::done(Msg::EditTitle(true)));
@@ -4003,7 +4038,7 @@ impl Gui {
                 iced::Event::Window(window::Event::Unfocused) => Some(Msg::Focus(false)),
                 iced::Event::Window(window::Event::FileDropped(p)) => Some(Msg::Dropped(p)),
                 iced::Event::Window(window::Event::Opened { size, .. }) => Some(Msg::Opened(size.width)),
-                iced::Event::Window(window::Event::Resized(size)) => Some(Msg::Resized(size.width)),
+                iced::Event::Window(window::Event::Resized(size)) => Some(Msg::Resized(size)),
                 _ => None,
             }),
         ];
@@ -4614,6 +4649,39 @@ mod tests {
         }
         gui.workspaces = app.workspaces.lock().unwrap().clone();
         assert_eq!(gui.busy_chats(), 0);
+    }
+
+    /// The window opens at the size it was left at; a size out of reason, or
+    /// none kept, gives the default.
+    #[test]
+    fn window_size_is_kept() {
+        let dir = crate::test_dir().join(format!("awak-window-size-{}", std::process::id()));
+        let app = sample_app(&dir);
+        assert_eq!(window_size(&app), iced::Size::new(1280.0, 820.0));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Resized(iced::Size::new(1500.0, 900.0)));
+        let _ = gui.update(Msg::Resized(iced::Size::new(1747.0, 1098.0)));
+        let _ = gui.update(Msg::KeepSize(iced::Size::new(1500.0, 900.0)));
+        assert_eq!(window_size(&app), iced::Size::new(1280.0, 820.0), "still being dragged");
+        let _ = gui.update(Msg::KeepSize(iced::Size::new(1747.0, 1098.0)));
+        assert_eq!(window_size(&app), iced::Size::new(1747.0, 1098.0));
+        assert_eq!(Gui::new(app.clone()).0.win_w, 1747.0);
+        std::fs::write(dir.join("ui.json"), json!({"win": {"w": 3, "h": 900}}).to_string()).unwrap();
+        assert_eq!(window_size(&app), iced::Size::new(1280.0, 900.0));
+    }
+
+    /// A chat awak quit under before the cut-off note marked its work as
+    /// ended: stopped, so nothing in it shows as running.
+    #[test]
+    fn nothing_runs_in_a_stopped_chat() {
+        let app = sample_app(&crate::test_dir().join(format!("awak-stopped-log-{}", std::process::id())));
+        let id = app.workspaces.lock().unwrap().iter().find(|w| w.kind == Kind::Chat).unwrap().id.clone();
+        let (gui, _) = Gui::new(app.clone());
+        let evs = [json!({"type": "system", "subtype": "task_started", "task_id": "b1", "description": "Wait", "task_type": "local_bash"}), json!({"type": "awak_note", "text": "awak quit while Claude was at work here"})];
+        app.update(&id, |w| w.status = Status::Working);
+        assert_eq!(gui.log_of(&id, &evs).running().len(), 1);
+        app.update(&id, |w| w.status = Status::Stopped);
+        assert!(gui.log_of(&id, &evs).running().is_empty());
     }
 
     /// Each chat keeps its unsent text when another one is shown.

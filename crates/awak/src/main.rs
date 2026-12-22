@@ -890,6 +890,7 @@ fn main() -> anyhow::Result<()> {
             // Agents an earlier awak left running end first, so the notes are true.
             chat::sweep(&app);
             chat::end_at_exit(&app);
+            chat::note_started(&app);
             chat::note_cut_off(&app);
             rt.spawn(ipc::serve(app.clone(), listener));
             rt.spawn(sched::run(app.clone()));
@@ -1065,6 +1066,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     // Agents an earlier awak left running end first, so the notes are true.
     chat::sweep(&app);
     chat::end_at_exit(&app);
+    chat::note_started(&app);
     chat::note_cut_off(&app);
     tokio::spawn(ipc::serve(app.clone(), listener));
     tokio::spawn(sched::run(app.clone()));

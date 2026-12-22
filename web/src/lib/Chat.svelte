@@ -595,6 +595,9 @@
           break
       }
     }
+    // In a stopped chat nothing runs, even when no event ever said it ended
+    // (as Gui::log_of).
+    if (ws.kind === 'chat' && ws.status === 'stopped') for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = 'stopped'
     return { out, waiting: [...queued.values()] }
   })
   const items = $derived(built.out)
