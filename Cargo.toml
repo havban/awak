@@ -22,3 +22,5 @@ debug = false
 # iced_term with a fix for a freeze (vendor/iced_term/AWAK-PATCH.md).
 [patch.crates-io]
 iced_term = { path = "vendor/iced_term" }
+# Screenshots with all their text (vendor/iced_winit/AWAK-PATCH.md).
+iced_winit = { path = "vendor/iced_winit" }

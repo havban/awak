@@ -1038,6 +1038,60 @@ fn forget_pid(data: &std::path::Path, id: &str, pid: u32) {
     });
 }
 
+/// Notes what each chat's agent has running right now, every few seconds
+/// while one works: if both awak and the agent are killed, the next start can
+/// still end those (sweep). Only its latest: what has since left the agent
+/// (a server put in the background for good) is not on it.
+pub fn note_started(app: &Shared) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut before: std::collections::HashMap<String, Vec<(u32, String)>> = Default::default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let agents: Vec<(String, u32)> = app
+                .procs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, p)| p.busy || p.in_tool || p.background > 0)
+                .filter_map(|(id, p)| Some((id.clone(), p.pid?)))
+                .collect();
+            // One more look at those that just finished, to clear theirs.
+            let done: Vec<(String, u32)> = before.keys().filter(|id| !agents.iter().any(|(x, _)| x == *id)).filter_map(|id| Some((id.clone(), app.procs.lock().unwrap().get(id)?.pid?))).collect();
+            before.retain(|id, _| agents.iter().chain(&done).any(|(x, _)| x == id));
+            for (id, pid) in agents.iter().chain(&done) {
+                let kids = started_by(&[*pid]);
+                if before.get(id) != Some(&kids) {
+                    note_kids(&app.data, id, *pid, &kids);
+                }
+                if kids.is_empty() {
+                    before.remove(id);
+                } else {
+                    before.insert(id.clone(), kids);
+                }
+            }
+        }
+    });
+}
+
+fn note_kids(data: &std::path::Path, id: &str, pid: u32, kids: &[(u32, String)]) {
+    change_pids(data, |m| {
+        if let Some(e) = m.get_mut(id).filter(|e| e["pid"] == pid) {
+            e["kids"] = json!(kids);
+        }
+    });
+}
+
+/// What the noted agents had running when last noted, and still runs so.
+fn kids_left(data: &std::path::Path) -> Vec<(u32, String)> {
+    let map = std::fs::read(pids_path(data)).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()).unwrap_or_default();
+    map.values()
+        .filter_map(|e| serde_json::from_value::<Vec<(u32, String)>>(e["kids"].clone()).ok())
+        .flatten()
+        .filter(|(pid, mark)| *pid > 1 && !mark.is_empty() && fingerprint(*pid) == *mark)
+        .collect()
+}
+
 /// The noted processes that still run as noted (same start, same command).
 fn left_running(data: &std::path::Path) -> Vec<(String, u32, String)> {
     let map = std::fs::read(pids_path(data)).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()).unwrap_or_default();
@@ -1083,7 +1137,16 @@ fn started_by(roots: &[u32]) -> Vec<(u32, String)> {
 pub fn sweep(app: &Shared) -> usize {
     let left = left_running(&app.data);
     // Noted while their parents still run: afterwards nothing links them.
-    let kids = if left.is_empty() { vec![] } else { started_by(&left.iter().map(|(_, pid, _)| *pid).collect::<Vec<_>>()) };
+    let mut kids = if left.is_empty() { vec![] } else { started_by(&left.iter().map(|(_, pid, _)| *pid).collect::<Vec<_>>()) };
+    // Those whose agent is gone too (note_started): nobody else ends them.
+    for (pid, mark) in kids_left(&app.data) {
+        if !kids.iter().any(|(p, _)| *p == pid) {
+            if let Ok(p) = i32::try_from(pid) {
+                unsafe { libc::kill(p, libc::SIGTERM) };
+            }
+            kids.push((pid, mark));
+        }
+    }
     let kid_left = || kids.iter().any(|(pid, mark)| fingerprint(*pid) == *mark);
     for (id, pid, _) in &left {
         tracing::info!("ending {id}'s agent (pid {pid}) left running by an earlier awak");
@@ -2831,6 +2894,39 @@ mod tests {
         let _ = other.kill();
         let _ = other.wait();
         assert!(!pids_path(&data).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Awak and the agent both killed: what the agent had running when last
+    /// noted is ended at the next start; a reused pid is left alone.
+    #[test]
+    fn what_a_killed_agent_left_is_ended_at_start() {
+        let dir = crate::test_dir().join(format!("awak-orphan-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        use std::os::unix::process::CommandExt;
+        let mut agent = std::process::Command::new("bash").args(["-c", "trap '' TERM; set -m; sleep 302 & wait"]).process_group(0).spawn().unwrap();
+        let kids = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Some(started_by(&[agent.id()])).filter(|k| k.iter().any(|(_, m)| m.contains("sleep 302")))
+            })
+            .expect("its child");
+        note_pid(&dir, "w1", agent.id());
+        note_kids(&dir, "w1", agent.id(), &kids);
+        let mut other = std::process::Command::new("sleep").arg("303").spawn().unwrap();
+        change_pids(&dir, |m| {
+            m["w1"]["kids"].as_array_mut().unwrap().push(json!([other.id(), "Mon Jan  1 00:00:00 2026 sleep 302"]));
+        });
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        assert_eq!(kids_left(&dir), kids, "its command runs on alone");
+        assert_eq!(sweep(&app), 0, "no agent left");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(kids.iter().all(|(p, m)| fingerprint(*p) != *m), "ended");
+        assert!(other.try_wait().unwrap().is_none(), "an unrelated process runs on");
+        let _ = other.kill();
+        let _ = other.wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

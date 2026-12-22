@@ -375,7 +375,7 @@ impl ChatLog {
 
     /// Claude's process ended (or a new one started): its sub-agents and
     /// background commands ended with it, though it never said so.
-    fn stop_running(&mut self) {
+    pub fn stop_running(&mut self) {
         for s in self.subs.values_mut().filter(|s| s.status == "running") {
             s.status = "stopped".into();
         }
