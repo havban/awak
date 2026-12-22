@@ -281,6 +281,9 @@ pub struct Job {
     /// member's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Its own effort (ops::EFFORTS); None: the setting for jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The playbook run this job is one repository of (playbooks.rs): its
     /// steps are sent one at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,6 +308,7 @@ pub struct JobExtra {
     pub jira: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub run: Option<String>,
     /// Its own branch and worktree or not; None: the crew member's choice.
     pub worktree: Option<bool>,
@@ -917,6 +921,7 @@ pub fn add_job_with(app: &Shared, crew: &str, title: &str, prompt: &str, x: JobE
         tree: None,
         cwd: x.cwd,
         model: x.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()),
+        effort: ops::effort(x.effort.as_deref())?,
         run: x.run,
         budget: x.budget.filter(|b| *b > 0.0),
         paused: None,
@@ -990,6 +995,7 @@ pub fn adopt(app: &Shared, chat: &str, crew: &str, title: Option<&str>) -> anyho
         tree: None,
         cwd: None,
         model: None,
+        effort: None,
         run: None,
         budget: None,
         paused: None,
@@ -1149,6 +1155,7 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
             cwd: tree.as_ref().map(|t| t.cwd.clone()).or_else(|| j.cwd.clone()).unwrap_or_else(|| c.cwd.clone()),
             kind: Some(Kind::Chat),
             model,
+            effort: j.effort.clone(),
             permission_mode: Some(c.permission_mode.clone()),
             account: j.account.clone().or_else(|| c.account.clone()),
             ..NewWs::default()
@@ -1943,7 +1950,7 @@ done
             id: "j".into(), crew: "c".into(), title: "GCP Cost reduction".into(), prompt: "Check the FinOps hub".into(),
             column: Column::Done, failed: false, worker: None, result: "Saved $248 a day on idle VMs".into(),
             feedback: vec!["also the IPs".into()], notes: vec![], created_at: Utc::now(), started_at: None, finished_at: None,
-            account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None, budget: None, paused: None,
+            account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, effort: None, run: None, budget: None, paused: None,
         };
         assert!(job_matches(&j, "gcp"));
         assert!(job_matches(&j, "finops idle"), "words from the instructions and the result");
@@ -3093,7 +3100,7 @@ mod suggest_real {
         let mut j = super::Job {
             id: "j".into(), crew: "c".into(), title: "Fix login".into(), prompt: "Fix the login page".into(), column: super::Column::Backlog,
             failed: false, worker: None, result: String::new(), feedback: vec![], notes: vec![], created_at: chrono::Utc::now(),
-            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, run: None, budget: None, paused: None,
+            started_at: None, finished_at: None, account: None, pinned: false, error_seen: true, jira: None, worktree: None, tree: None, cwd: None, model: None, effort: None, run: None, budget: None, paused: None,
         };
         assert_eq!(super::work_prompt(&j), "Fix the login page");
         j.jira = Some("PROJ".into());

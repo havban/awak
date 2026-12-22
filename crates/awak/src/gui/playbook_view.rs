@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use iced::widget::{Column, button, checkbox, column, container, pick_list, row, rule, scrollable, space, text, text_editor, text_input};
+use iced::widget::{Column, button, column, container, row, scrollable, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Length, Task};
 
-use super::view::{ACCENT, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, editor_style, input_style, muted, panel, small};
+use super::view::{FS_XS, ACCENT, BLUE, BOLD, BORDER, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, check_box, hr, picker, editor_style, input_style, muted, panel, small};
 use super::{Choice, Gui, Msg, Page};
 use crate::learn::{Draft, Suggestion};
 use crate::playbooks::{self, LaneState, Playbook, Run, StepState};
@@ -20,6 +20,8 @@ pub enum PbMsg {
     EditAction(text_editor::Action),
     EditSave,
     Delete(String),
+    /// "Delete…": asked first (false: kept).
+    AskDelete(bool),
     /// The run dialog for a playbook.
     RunDialog(String),
     Param(String, String),
@@ -94,6 +96,8 @@ pub struct PbState {
     /// The draft reviewed, and its text.
     pub draft: Option<String>,
     pub draft_editor: text_editor::Content,
+    /// The playbook being edited waits for a yes to its deletion.
+    pub confirm_delete: bool,
 }
 
 /// A new playbook's text.
@@ -132,6 +136,7 @@ impl Gui {
             PbMsg::Edit(name) => match playbooks::text(&self.app.data, &name) {
                 Ok(t) => {
                     self.pb.editing = Some(name);
+                    self.pb.confirm_delete = false;
                     self.pb.editor = text_editor::Content::with_text(&t);
                     self.pb.error = None;
                     self.pb.view = PbView::Edit;
@@ -151,7 +156,9 @@ impl Gui {
                 }
                 Err(e) => self.pb.error = Some(e.to_string()),
             },
+            PbMsg::AskDelete(on) => self.pb.confirm_delete = on,
             PbMsg::Delete(name) => {
+                self.pb.confirm_delete = false;
                 if let Err(e) = playbooks::delete(&self.app.data, &name) {
                     return toast(e.to_string());
                 }
@@ -348,7 +355,7 @@ impl Gui {
             PbView::Review => self.pb_review(),
             PbView::List => self.pb_list(),
         };
-        let page = scrollable(container(body).padding(20).center_x(Length::Fill)).height(Length::Fill);
+        let page = scrollable(container(body).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill);
         match &self.pb.dialog {
             Some(f) => iced::widget::stack![page, self.pb_dialog(f)].into(),
             None => page.into(),
@@ -361,7 +368,7 @@ impl Gui {
         let mut col = column![].spacing(8);
         for s in &self.pb.suggestions {
             let mut c = column![
-                row![text("↻ Repetitive work").font(BOLD).size(13).color(PURPLE), space().width(Length::Fill), muted(format!("{} times · {} finished", s.times, s.finished)).size(11.5)]
+                row![text("↻ Repetitive work").font(BOLD).size(13).color(PURPLE), space().width(Length::Fill), muted(format!("{} times · {} finished", s.times, s.finished)).size(FS_XS)]
                     .align_y(Alignment::Center),
                 text(s.line()).size(13.5),
             ]
@@ -399,10 +406,10 @@ impl Gui {
             col = col.push(self.suggestion_cards());
         }
         if !self.pb.drafts.is_empty() {
-            col = col.push(rule::horizontal(1)).push(text("Drafts to review").font(BOLD).size(16));
+            col = col.push(hr()).push(text("Drafts to review").font(BOLD).size(16));
             for d in self.pb.drafts.iter().rev() {
                 let mut c = column![
-                    row![text(&d.name).font(MONO).size(14).color(BLUE), space().width(Length::Fill), muted(format!("from {} · {}", d.chat, d.at.with_timezone(&chrono::Local).format("%a %d %b %H:%M"))).size(11.5)].align_y(Alignment::Center),
+                    row![text(&d.name).font(MONO).size(14).color(BLUE), space().width(Length::Fill), muted(format!("from {} · {}", d.chat, d.at.with_timezone(&chrono::Local).format("%a %d %b %H:%M"))).size(FS_XS)].align_y(Alignment::Center),
                     text(&d.description).size(13),
                 ]
                 .spacing(6);
@@ -428,7 +435,7 @@ impl Gui {
             }
         }
         if !self.pb.runs.is_empty() {
-            col = col.push(rule::horizontal(1)).push(text("Runs").font(BOLD).size(16));
+            col = col.push(hr()).push(text("Runs").font(BOLD).size(16));
             for r in self.pb.runs.iter().rev().take(8) {
                 let wait = r.lanes.iter().any(|l| l.state == LaneState::Gate) || r.pilot_waiting();
                 col = col.push(
@@ -449,7 +456,7 @@ impl Gui {
                 );
             }
         }
-        col = col.push(rule::horizontal(1)).push(
+        col = col.push(hr()).push(
             row![text("Playbooks").font(BOLD).size(16), space().width(Length::Fill), small("New playbook", "", Msg::Pb(PbMsg::New))].align_y(Alignment::Center),
         );
         for p in &self.pb.list {
@@ -469,7 +476,7 @@ impl Gui {
             col = col.push(
                 container(
                     row![
-                        column![text(&p.name).font(MONO).size(14).color(BLUE), text(&p.description).size(12.5), muted(about).size(11.5)].spacing(3).width(Length::Fill),
+                        column![text(&p.name).font(MONO).size(14).color(BLUE), text(&p.description).size(12.5), muted(about).size(FS_XS)].spacing(3).width(Length::Fill),
                         small("Edit", "ghost", Msg::Pb(PbMsg::Edit(p.name.clone()))),
                         small("Run…", "primary", Msg::Pb(PbMsg::RunDialog(p.name.clone()))),
                     ]
@@ -512,7 +519,21 @@ impl Gui {
         }
         let mut actions = row![button(text("Save").size(13)).padding([4, 12]).style(btn("primary")).on_press(Msg::Pb(PbMsg::EditSave)), small("Cancel", "ghost", Msg::Pb(PbMsg::List))].spacing(6);
         if let Some(n) = &self.pb.editing {
-            actions = actions.push(space().width(Length::Fill)).push(small("Delete", "danger", Msg::Pb(PbMsg::Delete(n.clone()))));
+            actions = actions.push(space().width(Length::Fill)).push(small("Delete…", "danger", Msg::Pb(PbMsg::AskDelete(true))));
+            if self.pb.confirm_delete {
+                return col
+                    .push(actions)
+                    .push(
+                        row![
+                            text(format!("Delete playbook “{n}”? This can't be undone.")).size(13).color(RED).width(Length::Fill),
+                            small("Delete", "danger", Msg::Pb(PbMsg::Delete(n.clone()))),
+                            small("Keep", "ghost", Msg::Pb(PbMsg::AskDelete(false))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .into();
+            }
         }
         col.push(actions).into()
     }
@@ -604,10 +625,10 @@ impl Gui {
         let cell = |w: f32| Length::Fixed(w);
         let mut head = row![text("Repository").font(BOLD).size(12.5).width(cell(170.0))].spacing(4);
         for (i, s) in r.playbook.steps.iter().enumerate() {
-            head = head.push(text(format!("{}. {}{}", i + 1, crate::app::shorten(&s.title, 16), if s.gate { " ⏸" } else { "" })).font(BOLD).size(11.5).width(cell(112.0)));
+            head = head.push(text(format!("{}. {}{}", i + 1, crate::app::shorten(&s.title, 16), if s.gate { " ⏸" } else { "" })).font(BOLD).size(FS_XS).width(cell(112.0)));
         }
         head = head.push(text("Cost").font(BOLD).size(12.5).width(cell(230.0)));
-        let mut grid = column![head, rule::horizontal(1)].spacing(6);
+        let mut grid = column![head, hr()].spacing(6);
         for (l, c) in r.lanes.iter().zip(&costs) {
             let name = std::path::Path::new(&l.repo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| l.repo.clone());
             let (state, color) = match l.state {
@@ -618,7 +639,7 @@ impl Gui {
                 LaneState::Failed => ("failed", RED),
                 LaneState::Stopped => ("stopped", MUTED),
             };
-            let mut line = row![column![text(name).font(MONO).size(13), text(state).size(11.5).color(color)].spacing(1).width(cell(170.0))].spacing(4).align_y(Alignment::Center);
+            let mut line = row![column![text(name).font(MONO).size(13), text(state).size(FS_XS).color(color)].spacing(1).width(cell(170.0))].spacing(4).align_y(Alignment::Center);
             for (i, s) in l.steps.iter().enumerate() {
                 let (mark, color) = match s.state {
                     StepState::Pending if l.state == LaneState::Gate && i == l.step => ("⏸ your OK", ORANGE),
@@ -662,7 +683,7 @@ impl Gui {
         let mut repos = column![].spacing(2);
         for (r, on) in &f.repos {
             let r2 = r.clone();
-            repos = repos.push(checkbox(*on).label(self.short_path(r)).text_size(12.5).on_toggle(move |b| Msg::Pb(PbMsg::Repo(r2.clone(), b))));
+            repos = repos.push(check_box(*on).label(self.short_path(r)).text_size(12.5).on_toggle(move |b| Msg::Pb(PbMsg::Repo(r2.clone(), b))));
         }
         col = col.push(scrollable(repos).height(Length::Fixed((f.repos.len().max(1) as f32 * 26.0).min(220.0))));
         col = col.push(
@@ -677,7 +698,7 @@ impl Gui {
         let crew = crews.iter().find(|c| Some(&c.0) == f.crew.as_ref()).cloned().or_else(|| crews.first().cloned());
         col = col.push(
             row![
-                column![muted("Crew member"), pick_list(crews, crew, |c| Msg::Pb(PbMsg::Crew(c))).text_size(13)].spacing(3),
+                column![muted("Crew member"), picker(crews, crew, |c| Msg::Pb(PbMsg::Crew(c))).text_size(13)].spacing(3),
                 column![muted("Model (empty: the crew worker model)"), text_input("", &f.model).on_input(|v| Msg::Pb(PbMsg::Model(v))).size(13).style(input_style)].spacing(3).width(Length::Fill),
                 column![muted("At once"), text_input("3", &f.concurrency).on_input(|v| Msg::Pb(PbMsg::Concurrency(v))).size(13).width(70).style(input_style)].spacing(3),
                 column![muted("Pilot first"), text_input("0", &f.pilot).on_input(|v| Msg::Pb(PbMsg::Pilot(v))).size(13).width(70).style(input_style)].spacing(3),

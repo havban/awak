@@ -46,6 +46,10 @@ pub struct Workspace {
     pub kind: Kind,
     #[serde(default)]
     pub model: Option<String>,
+    /// How hard Claude thinks (ops::EFFORTS); None: the setting for this
+    /// kind of chat (effort_of).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub permission_mode: String,
     #[serde(default)]
     pub session_id: Option<String>,
@@ -361,6 +365,8 @@ pub struct Settings {
     pub folder: String,
     /// Model; empty: Claude Code's default.
     pub model: String,
+    /// Effort for every chat without its own; empty: Claude Code's default.
+    pub effort: String,
     pub permission_mode: String,
     pub kind: Kind,
     pub quick_folder: String,
@@ -379,6 +385,8 @@ pub struct Settings {
     /// Model for crew members' sub-agents (jobs); empty: the crew member's.
     /// A cheaper model here saves plan usage on routine jobs.
     pub crew_worker_model: String,
+    /// Effort for crew jobs; empty: `effort`.
+    pub crew_worker_effort: String,
     /// Each crew job in a git repository gets its own branch and worktree
     /// (worktree.rs); crew members and jobs can say otherwise.
     pub job_worktrees: bool,
@@ -453,6 +461,8 @@ pub struct Settings {
     /// The model review chats use (e.g. "opus", "sonnet"); empty: the one
     /// for new work (Model), else Claude Code's default for the account.
     pub review_model: String,
+    /// Effort for review chats; empty: `effort`.
+    pub review_effort: String,
     /// How many places (pages, chats) the window's back and forward buttons
     /// remember; 0: no buttons.
     pub nav_history: u8,
@@ -587,6 +597,7 @@ impl Default for Settings {
         Settings {
             folder: String::new(),
             model: String::new(),
+            effort: String::new(),
             permission_mode: "default".into(),
             kind: Kind::Chat,
             quick_folder: String::new(),
@@ -598,6 +609,7 @@ impl Default for Settings {
             account: DEFAULT_ACCOUNT.into(),
             quick_account: DEFAULT_ACCOUNT.into(),
             crew_worker_model: String::new(),
+            crew_worker_effort: String::new(),
             job_worktrees: true,
             idle_stop_minutes: 30,
             sidebar_order: vec![],
@@ -624,6 +636,7 @@ impl Default for Settings {
             review_log_labels: "awak-work-log".into(),
             review_account: String::new(),
             review_model: String::new(),
+            review_effort: String::new(),
             nav_history: 3,
             chrome_in_chats: false,
             background_browser: false,

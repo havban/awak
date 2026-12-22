@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import { leaving, api, run, s, toast, type Settings, type View, SIDEBAR_SECTIONS, sidebarOrder } from './store.svelte'
+  import EffortSelect from './EffortSelect.svelte'
+  import { onMount, tick } from 'svelte'
+  import { leaving, api, confirmAsk, run, s, toast, type Settings, type View, SIDEBAR_SECTIONS, sidebarOrder } from './store.svelte'
   import TopBar from './TopBar.svelte'
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
@@ -11,7 +12,7 @@
 
   async function check(id: string) {
     status[id] = 'checking'
-    const r = await run(api('POST', `/api/accounts/${id}/status`))
+    const r = await run(api('POST', `/api/accounts/${id}/status`), "Couldn't check the account")
     if (r) status[id] = r
     else delete status[id]
   }
@@ -27,12 +28,12 @@
   }
   /** Codex sign-ins waiting for the user: the link and the code. */
   let codexLogin: Record<string, { url: string; code: string }> = $state({})
-  function removeAccount(a: Account) {
-    if (confirm(`Remove ${a.name || 'this account'} from awak? Its config folder and login are kept on the server.`))
+  async function removeAccount(a: Account) {
+    if (await confirmAsk({ title: `Remove account “${a.name || 'this account'}” from awak?`, body: 'Its config folder and login are kept on the server. It goes when you save settings.', confirm: 'Remove', cancel: 'Keep', danger: true }))
       f.accounts = f.accounts.filter((x) => x !== a)
   }
   async function signIn(id: string) {
-    const w = await run(api('POST', `/api/accounts/${id}/login`))
+    const w = await run(api('POST', `/api/accounts/${id}/login`), "Couldn't start the sign-in")
     if (w?.codex) codexLogin[id] = w.codex
     else if (w) go({ k: 'ws', id: w.id })
   }
@@ -111,9 +112,9 @@
   let restorePath = $state('')
   let restoring = $state(false)
   async function restoreNow() {
-    if (!confirm(`Restore ${restorePath.trim()}? awak starts again and replaces its chats, crew and settings here with the backup's.`)) return
+    if (!(await confirmAsk({ title: `Restore ${restorePath.trim()}?`, body: "awak starts again and replaces its chats, crew and settings here with the backup's. This can't be undone.", confirm: 'Restore and restart', cancel: 'Keep what is here', danger: true }))) return
     restoring = true
-    if ((await run(api('POST', '/api/restore', { path: restorePath.trim() }))) === undefined) {
+    if ((await run(api('POST', '/api/restore', { path: restorePath.trim() }), "Couldn't restore the backup")) === undefined) {
       restoring = false
       return
     }
@@ -126,7 +127,7 @@
   })
   async function backupNow() {
     backingUp = true
-    const f = await run(api<string>('POST', '/api/backup', {}))
+    const f = await run(api<string>('POST', '/api/backup', {}), "Couldn't back up")
     backingUp = false
     if (f) toast({ ws: null, title: 'Backed up', body: f })
   }
@@ -139,11 +140,11 @@
   }
   async function syncExt() {
     syncing = true
-    const r = await run(api<{ dir: string; version: string }>('POST', '/api/extension/sync', {}))
+    const r = await run(api<{ dir: string; version: string }>('POST', '/api/extension/sync', {}), "Couldn't sync the extension")
     syncing = false
     if (r) {
       extDir = r.dir
-      toast({ ws: null, title: 'Teams extension', body: `Version ${r.version} written to ${r.dir}. In chrome://extensions, click reload on it if Chrome has it loaded.` })
+      toast({ ws: null, title: 'Teams extension synced', body: `Version ${r.version} written to ${r.dir}. In chrome://extensions, click reload on it if Chrome has it loaded.` })
     }
   }
   let pushOn = $state(false)
@@ -158,10 +159,10 @@
   async function save(e?: Event) {
     e?.preventDefault()
     if (dayParsed instanceof Error) {
-      toast({ ws: null, title: 'Day budget', body: dayParsed.message })
+      toast({ ws: null, title: "Couldn't save: the day budget", body: dayParsed.message })
       return
     }
-    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens), backup_hours: Number(f.backup_hours), forecast_warn_hours: Number(f.forecast_warn_hours) }))
+    const r = await run(api<Settings>('PUT', '/api/settings', { ...f, crew_max_subagents: Number(f.crew_max_subagents), idle_stop_minutes: Number(f.idle_stop_minutes), compact_at_tokens: Number(f.compact_at_tokens), backup_hours: Number(f.backup_hours), forecast_warn_hours: Number(f.forecast_warn_hours) }), "Couldn't save settings")
     if (r) {
       // Accounts got ids and folders on the server; reload them.
       const st = await api('POST', '/api/state')
@@ -183,17 +184,25 @@
       else await push.enable()
       pushOn = !pushOn
     } catch (e: any) {
-      toast({ ws: null, title: 'Notifications', body: e.message })
+      toast({ ws: null, title: pushOn ? "Couldn't turn notifications off" : "Couldn't turn notifications on", body: e.message })
     } finally {
       pushBusy = false
     }
   }
 
   /** Back to the defaults; accounts and knowledge folders are kept. */
+  let resetDone = $state(false)
   function reset() {
     if (!s.defaults) return
     f = { ...s.defaults, accounts: f.accounts, knowledge: f.knowledge }
+    resetDone = true
   }
+  // The unsaved-changes question takes focus when it shows.
+  let leaveBtn = $state<HTMLButtonElement>()
+  $effect(() => {
+    if (pending) tick().then(() => leaveBtn?.focus())
+  })
+  const accountNameOf = (id: string) => (id === 'default' ? 'Default' : (s.accounts.find((a) => a.id === id)?.name ?? id))
 
   async function signOut() {
     await push.disable().catch(() => {})
@@ -209,9 +218,9 @@
 
 <TopBar title="Settings" sub={`awak ${s.version}${s.version?.includes('-') ? ' (beta)' : ''} on ${s.host}`} />
 {#if pending}
-  <div class="unsaved">
-    <span>You changed settings without saving them.</span>
-    <button class="small primary" onclick={saveAndLeave}>Save and leave</button>
+  <div class="unsaved" role="alertdialog" aria-labelledby="unsaved-q">
+    <span id="unsaved-q">You changed settings without saving them.</span>
+    <button class="small primary" bind:this={leaveBtn} onclick={saveAndLeave}>Save and leave</button>
     <button class="small" onclick={discard}>Discard</button>
     <button class="small ghost" onclick={() => (pending = null)}>Stay</button>
   </div>
@@ -219,9 +228,9 @@
 <div class="page">
   <form class="page-body" onsubmit={save}>
     <!-- One tab at a time: the page was too long to read. -->
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="group" aria-label="Settings sections">
       {#each TABS as [k, name] (k)}
-        <button type="button" role="tab" aria-selected={tab === k} class="tab" class:on={tab === k} onclick={() => (tab = k)}>{name}</button>
+        <button type="button" aria-current={tab === k ? 'true' : undefined} class="tab seg" onclick={() => (tab = k)}>{name}</button>
       {/each}
     </div>
     {#if tab === 'general'}
@@ -230,10 +239,11 @@
       <p class="muted small">The order of the sidebar's sections, top to bottom.</p>
       {#each sidebarOrder(f.sidebar_order) as key, i (key)}
         {@const all = sidebarOrder(f.sidebar_order)}
+        {@const label = SIDEBAR_SECTIONS.find(([k]) => k === key)?.[1] ?? key}
         <div class="row order">
-          <span class="grow">{SIDEBAR_SECTIONS.find(([k]) => k === key)?.[1] ?? key}</span>
-          <button type="button" class="ghost small" disabled={i === 0} aria-label="Move up" onclick={() => { const o = [...all]; [o[i - 1], o[i]] = [o[i], o[i - 1]]; f.sidebar_order = o }}>↑</button>
-          <button type="button" class="ghost small" disabled={i === all.length - 1} aria-label="Move down" onclick={() => { const o = [...all]; [o[i + 1], o[i]] = [o[i], o[i + 1]]; f.sidebar_order = o }}>↓</button>
+          <span class="grow">{label}</span>
+          <button type="button" class="small iconbtn" disabled={i === 0} aria-label={`Move ${label} up`} onclick={() => { const o = [...all]; [o[i - 1], o[i]] = [o[i], o[i - 1]]; f.sidebar_order = o }}>↑</button>
+          <button type="button" class="small iconbtn" disabled={i === all.length - 1} aria-label={`Move ${label} down`} onclick={() => { const o = [...all]; [o[i + 1], o[i]] = [o[i], o[i + 1]]; f.sidebar_order = o }}>↓</button>
         </div>
       {/each}
     </section>
@@ -252,7 +262,7 @@
         {/if}
       </div>
       {#if why}<p class="note">{why}</p>{/if}
-      {#if pushOn}<button type="button" class="small" onclick={() => run(api('POST', '/api/push/test'))}>Send a test notification</button>{/if}
+      {#if pushOn}<button type="button" class="small" onclick={() => run(api('POST', '/api/push/test'), "Couldn't send a test notification")}>Send a test notification</button>{/if}
       <div class="row between top-gap">
         <span class="muted small">Signed in on this device.</span>
         <button type="button" class="danger small" onclick={signOut}>Sign out</button>
@@ -266,7 +276,7 @@
       {#snippet capBox(id: string, week: boolean)}
         {@const caps = week ? (f.account_week_caps ?? f.account_caps ?? {}) : (f.account_caps ?? {})}
         <label class="cap small" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.'}>
-          <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''}
+          <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''} aria-label={`${week ? 'Week' : '5-hour'} cap for ${accountNameOf(id)} (percent)`}
             oninput={(e) => {
               const n = Number(e.currentTarget.value)
               const next = { ...caps }
@@ -311,17 +321,17 @@
         {@const st = saved ? status[saved.id] : undefined}
         <div class="acctbox">
           <div class="acct">
-            <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" />
-            <input class="grow" bind:value={a.config_dir} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
+            <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" aria-label="Account name" />
+            <input class="grow" bind:value={a.config_dir} aria-label={`Config folder of ${a.name || 'this account'}`} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
             <span class="use small">{saved ? `${pct(saved.id, 'five_hour')} · ${pct(saved.id, 'seven_day')}` : ''}</span>
             <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
             <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
             <span class="act">
               {#if saved}<button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>{/if}
-              <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
+              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
             </span>
           </div>
-          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">save first</div>{/if}
+          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
         </div>
       {/each}
       <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
@@ -333,17 +343,17 @@
         {@const tags = saved ? windowTags(saved.id) : ['', '']}
         <div class="acctbox">
           <div class="acct">
-            <input class="name" bind:value={a.name} placeholder="Name, e.g. Codex" />
-            <input class="grow" bind:value={a.config_dir} placeholder={`~/.codex-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
+            <input class="name" bind:value={a.name} placeholder="Name, e.g. Codex" aria-label="Codex account name" />
+            <input class="grow" bind:value={a.config_dir} aria-label={`Config folder of ${a.name || 'this account'}`} placeholder={`~/.codex-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
             <span class="use small">{saved ? [s.usages[saved.id]?.five_hour ? `${pct(saved.id, 'five_hour')} ${tags[0]}` : '', s.usages[saved.id]?.seven_day ? `${pct(saved.id, 'seven_day')} ${tags[1]}` : ''].filter(Boolean).join(' · ') || '–' : ''}</span>
             <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
             <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
             <span class="act">
               {#if saved}{#if st && st !== 'checking' && st.logged_in}<button type="button" class="small" onclick={() => check(saved.id)}>Check</button>{:else}<button type="button" class="small primary" onclick={() => signIn(saved.id)}>Sign in</button>{/if}{/if}
-              <button type="button" class="small ghost danger" onclick={() => removeAccount(a)}>✕</button>
+              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
             </span>
           </div>
-          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">save first</div>{/if}
+          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
           {#if saved && codexLogin[saved.id]}
             <div class="who small codexlogin">Open <a href={codexLogin[saved.id].url} target="_blank" rel="noopener">{codexLogin[saved.id].url}</a> and enter the code <code class="code">{codexLogin[saved.id].code}</code> (it expires in 15 minutes), then press <button type="button" class="small" onclick={() => { delete codexLogin[saved.id]; check(saved.id) }}>Done</button></div>
           {/if}
@@ -365,21 +375,34 @@
         <input bind:value={f.review_model} placeholder="same as new work, e.g. opus or sonnet" list="models" />
       </label>
       <p class="muted small">The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.</p>
+      <label class="field">Review effort
+        <EffortSelect bind:value={f.review_effort} none="Same as other chats" />
+      </label>
     </section>
     {/if}
 
     {#if tab === 'speed'}
     <section class="card">
       <h3>Speed and tokens</h3>
-      <p class="muted small">Applies to Claude processes started from now on.</p>
+      <p class="muted small">Applies to chats started from now on.</p>
       <div class="fields">
-        <label class="field">Model for crew sub-agents (jobs)
+        <label class="field">Model for new work
+          <input bind:value={f.model} placeholder="e.g. claude-opus-5-6" list="models" />
+        </label>
+        <label class="field">Effort
+          <EffortSelect bind:value={f.effort} none="Claude Code's default" />
+        </label>
+        <label class="field">Effort for jobs
+          <EffortSelect bind:value={f.crew_worker_effort} none="Same as other chats" />
+        </label>
+        <label class="field">Model for jobs
           <input bind:value={f.crew_worker_model} placeholder="the crew member's model" list="models" />
         </label>
-        <label class="field">Stop idle Claude processes after (minutes, 0 for never)
+        <label class="field">End idle sessions after (minutes; 0 = never)
           <input type="number" min="0" bind:value={f.idle_stop_minutes} />
         </label>
       </div>
+      <p class="muted small">Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. Claude only.</p>
       <div class="row2">
         <label class="field">Compact a chat before the next message when its context is over
           <select bind:value={f.compact_at_tokens}>
@@ -403,7 +426,7 @@
       <label class="check"><input type="checkbox" bind:checked={f.auto_approve_readonly} />{@render opt('Allow read-only commands without asking', 'ls, cat, grep, git log/status/diff, gh pr view… For accounts that ask before every command; anything that writes still asks.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.rag} />{@render opt('Search tool for agents', 'Over their folder and your knowledge folders, so they read less to find things. With it, a map of the project (find a function, a file\'s outline, who uses what), built without AI.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.project_brief} />{@render opt('Project brief at chat start', 'A short summary of the repository (commands, main folders, recent changes), made without AI, so agents do not explore it again in every chat.')}</label>
-      <label class="check"><input type="checkbox" bind:checked={f.remote_control} />{@render opt('Remote Control for terminal workspaces', 'They show in the Claude app (Code) on your phone and at claude.ai/code.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.remote_control} />{@render opt('Remote Control for terminal chats', 'They show in the Claude app (Code) on your phone and at claude.ai/code.')}</label>
       <div><button type="button" class="small" onclick={() => go({ k: 'knowledge' })}>Knowledge folders…</button></div>
     </section>
     {/if}
@@ -420,11 +443,11 @@
       <label class="field sub">Extension folder <input bind:value={f.teams_extension_dir} placeholder={extDir || '~/Downloads/awak-teams-extension'} /></label>
       <div class="row sub"><button type="button" class="small" disabled={syncing} onclick={syncExt}>{syncing ? 'Syncing…' : 'Sync now'}</button><span class="small muted">Point Chrome's Load unpacked at this folder; awak keeps it up to date.{extDir ? ` Now: ${extDir}` : ''}</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.review_inbox} />{@render opt('Auto review', 'PRs you are asked to review in Slack or Teams start in Reviews and answer in that thread.')}</label>
-      <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} /><span class="muted small">minutes</span></div>
-      <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} /><span class="muted small">minutes (0: never)</span></div>
+      <div class="row sub"><span class="muted small">Check Slack and Teams every</span><input class="time" type="number" min="2" bind:value={f.review_inbox_minutes} aria-label="Check Slack and Teams every (minutes)" /><span class="muted small">minutes</span></div>
+      <div class="row sub"><span class="muted small">A review's thread, while it waits for fixes, every</span><input class="time" type="number" min="0" bind:value={f.review_thread_minutes} aria-label="Check a review's thread every (minutes; 0 = never)" /><span class="muted small">minutes (0: never)</span></div>
       <label class="check"><input type="checkbox" bind:checked={f.inbox_remote_control} />{@render opt('Inbox on your phone (Remote Control)', 'Talk to the inbox chat from the Claude app on your phone: ask what came in, or have it add or steer jobs.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.slack_with_teams} />{@render opt('Check Slack together with Teams', 'Each time Teams is checked, Slack is too, through its connector (a short Claude turn each time).')}</label>
-      {#if !f.slack_with_teams}<div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} /><span class="muted small">minutes (0: only when Teams has something new)</span></div>{/if}
+      {#if !f.slack_with_teams}<div class="row sub"><span class="muted small">Slack, through its connector, every</span><input class="time" type="number" min="0" bind:value={f.slack_minutes} aria-label="Check Slack every (minutes; 0 = only when Teams has something new)" /><span class="muted small">minutes (0: only when Teams has something new)</span></div>{/if}
       <label class="check"><input type="checkbox" bind:checked={f.chrome_in_chats} />{@render opt('Claude in Chrome in every chat', 'Browser control in your own Chrome (with its extension). Review chats always have it.')}</label>
     </section>
     {/if}
@@ -433,10 +456,9 @@
     <section class="card">
       <h3>Reading tickets</h3>
       <p class="muted small">Ticket keys and Jira links in a chat open beside it, read with your own Jira credentials.</p>
-      <div class="row"><span class="muted small">Site</span><input bind:value={f.jira_site} placeholder="JIRA_URL, else e.g. https://acme.atlassian.net" autocomplete="off" /></div>
-      <div class="row"><span class="muted small">Email</span><input bind:value={f.jira_user} placeholder="your Jira login email (Cloud)" autocomplete="off" /></div>
-      <p class="muted small">Filled in at start from your shell's JIRA_* variables when empty; used when no variable gives them.</p>
-      <p class="muted small">Used when <code>JIRA_URL</code> is not set; empty: the Jira Cloud site a chat's links name.</p>
+      <div class="row"><span class="muted small" id="jira-site">Site</span><input bind:value={f.jira_site} aria-labelledby="jira-site" placeholder="JIRA_URL, else e.g. https://acme.atlassian.net" autocomplete="off" /></div>
+      <div class="row"><span class="muted small" id="jira-email">Email</span><input bind:value={f.jira_user} aria-labelledby="jira-email" placeholder="your Jira login email (Cloud)" autocomplete="off" /></div>
+      <p class="muted small">Filled in at start from your shell's JIRA_* variables when empty. Used when <code>JIRA_URL</code> isn't set. Leave the site empty to use the Jira site in the link you open.</p>
       <p class="small">From the environment (awak stores no Jira secret)</p>
       <dl class="jenv small">
         {#each [['JIRA_TOKEN', jenv?.token_var, jenv?.token_set ? 'set' : ''], ['JIRA_USER', jenv?.email_var, jenv?.email], ['JIRA_URL', jenv?.url_var, jenv?.url]] as [name, v, shown] (name)}
@@ -444,16 +466,16 @@
         {/each}
       </dl>
       <p class="muted small">{#if !jenv}Reading them…{:else if jenv.from_shell}Found in your login shell's environment.{:else}<code>JIRA_USER</code> (your login email) makes it Jira Cloud (API token); without it, <code>JIRA_TOKEN</code> is a Server/Data Center personal access token. Export them in ~/.zshrc or ~/.bashrc; awak reads them from your login shell too.{/if}</p>
-      <div class="row"><button type="button" class="small jtest" onclick={jiraTest} disabled={jiraTesting}>Test</button>{#if jiraResult}<span class="small" class:ok={jiraResult.ok} class:bad={!jiraResult.ok}>{jiraResult.text}</span>{/if}</div>
+      <div class="row"><button type="button" class="small jtest" onclick={jiraTest} disabled={jiraTesting}>{jiraTesting ? 'Testing…' : 'Test connection'}</button>{#if jiraResult}<span class="small" class:ok={jiraResult.ok} class:bad={!jiraResult.ok}>{jiraResult.text}</span>{/if}</div>
     </section>
     <section class="card">
       <h3>Jira</h3>
       <p class="muted small">Tickets for crew jobs and the daily review log.</p>
-      <div class="row"><span class="muted small">Project key</span><input class="key" bind:value={f.jira_project} placeholder="e.g. PROJ" autocomplete="off" /></div>
+      <div class="row"><span class="muted small" id="jira-project">Project key</span><input class="key" aria-labelledby="jira-project" bind:value={f.jira_project} placeholder="e.g. PROJ" autocomplete="off" /></div>
       <label class="check"><input type="checkbox" bind:checked={f.jira_for_jobs} />{@render opt('A Jira ticket for every crew job', 'Found or created in that project; each job can turn it off.')}</label>
       <label class="check"><input type="checkbox" bind:checked={f.review_log} />{@render opt('Daily work log', 'The day\'s work (pull requests, crew jobs, code reviews, replies) goes in a ticket in that project, marked Done.')}</label>
-      <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" /></div>
-      <div class="row sub"><span class="muted small">Labels</span><input bind:value={f.review_log_labels} placeholder="awak-work-log" /><span class="muted small">On every daily ticket, comma separated, so a Jira filter finds them all.</span></div>
+      <div class="row sub"><span class="muted small">On weekdays at</span><input class="time" bind:value={f.review_log_time} placeholder="17:30" aria-label="Daily work log time, on weekdays" /></div>
+      <div class="row sub"><span class="muted small">Labels</span><input bind:value={f.review_log_labels} placeholder="awak-work-log" aria-label="Labels" /><span class="muted small">On every daily ticket, comma separated, so a Jira filter finds them all.</span></div>
     </section>
     {/if}
 
@@ -462,7 +484,7 @@
       <h3>Crew</h3>
       <div class="fields">
         <label class="field">Jobs each crew member runs at once <input type="number" min="1" max="10" bind:value={f.crew_max_subagents} /></label>
-        <label class="field">Back and forward remember (places; 0: no buttons) <input type="number" min="0" max="20" bind:value={f.nav_history} /></label>
+        <label class="field">Back/Forward history length (0 hides the buttons) <input type="number" min="0" max="20" bind:value={f.nav_history} /></label>
       </div>
       <label class="check"><input type="checkbox" bind:checked={f.job_worktrees} />{@render opt('A worktree per job', 'Each job in a git repository runs on its own branch, in its own git worktree, so jobs working at once never step on each other or on your checkout. A crew member (their About tab) or a job can say otherwise.')}</label>
     </section>
@@ -485,23 +507,23 @@
       <h3>Backup</h3>
       <p class="muted small">To move to another computer: chats, crew memory, settings, and the Claude accounts' sessions and memory (not their sign-in). Made on the machine awak runs on ({s.host}).</p>
       <label class="field">Automatic backups to <input bind:value={f.backup_folder} placeholder="a folder, e.g. a synced one" /></label>
-      <div class="row sub"><span class="muted small">every</span><input class="time" type="number" min="0" bind:value={f.backup_hours} /><span class="muted small">hours (0: never; the last 7 are kept)</span></div>
+      <div class="row sub"><span class="muted small">every</span><input class="time" type="number" min="0" bind:value={f.backup_hours} aria-label="Back up every (hours; 0 = never)" /><span class="muted small">hours (0: never; the last 7 are kept)</span></div>
       <div class="row sub">
         <button type="button" class="small" disabled={backingUp} onclick={backupNow}>{backingUp ? 'Backing up…' : 'Back up now'}</button>
       </div>
       <p class="muted small">Restore a backup made elsewhere: its file on {s.host || 'the machine awak runs on'}. awak starts again and restores it first; what is here now is replaced.</p>
       <div class="row sub">
-        <input class="grow" bind:value={restorePath} placeholder="~/Backups/awak-backup-….tar.gz" />
+        <input class="grow" bind:value={restorePath} placeholder="~/Backups/awak-backup-….tar.gz" aria-label="Backup file to restore" />
         <button type="button" class="small danger" disabled={!restorePath.trim() || restoring} onclick={restoreNow}>{restoring ? 'Restarting…' : 'Restore and restart'}</button>
       </div>
     </section>
     {/if}
-    <datalist id="models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
+    <datalist id="models"><option value="opus"></option><option value="claude-opus-5-6"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
 
     <div class="row">
       <button class="primary">Save</button>
-      <button type="button" class="ghost" onclick={reset}>Reset to defaults</button>
-      {#if saved}<span class="muted">Saved.</span>{/if}
+      <button type="button" class="ghost" onclick={reset} title="Fills in the defaults (accounts and knowledge folders are kept); Save keeps them">Reset to defaults</button>
+      {#if saved}<span class="muted" role="status">Saved.</span>{:else if resetDone && dirty}<span class="muted">Defaults filled in: they take effect when you save.</span>{/if}
     </div>
   </form>
 </div>
@@ -516,17 +538,10 @@
     border-bottom: 1px solid var(--border);
     padding-bottom: 8px;
   }
-  .tab {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    padding: 5px 12px;
-    color: var(--fg, inherit);
-  }
-  .tab.on {
-    background: var(--panel2, var(--panel));
-    border-color: var(--border);
-    font-weight: 600;
+  .iconbtn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
   }
   .unsaved {
     position: sticky;
@@ -538,9 +553,9 @@
     gap: 8px;
     margin: 8px 16px;
     padding: 10px 14px;
-    border: 1px solid var(--orange, #e8964a);
+    border: 1px solid var(--orange);
     border-radius: 8px;
-    background: var(--panel2, var(--panel));
+    background: var(--panel2);
   }
   .unsaved span {
     flex: 1 1 200px;
@@ -555,7 +570,7 @@
     flex-wrap: nowrap;
   }
   .small {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .acctbox {
     border-top: 1px solid var(--border);
@@ -611,7 +626,7 @@
   }
   .note2 {
     display: block;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--muted);
     font-weight: normal;
   }

@@ -265,16 +265,21 @@ try {
       check(await keptCard.locator('.dirty', { hasText: '1 changed' }).count() === 1 && await keptCard.locator('.kept', { hasText: 'Worktree kept: 1 uncommitted change' }).count() === 1, 'Board: the kept worktree, and why (as the server checked it)')
       await page.fill('input[placeholder^="New job for"]', 'Add a coupon endpoint')
       check(await page.locator('.own-tree').first().isChecked(), 'Board: "Own worktree" checked by default')
-      // Removing it: asked, and asked again over the uncommitted change.
+      // Removing it: asked (awak's own dialog), and asked again over the uncommitted change.
       const asked: string[] = []
-      page.on('dialog', (d) => { asked.push(d.message()); d.accept() })
       await keptCard.locator('button', { hasText: 'Remove worktree' }).click()
+      for (const verb of ['Remove worktree', 'Discard and remove']) {
+        const dlg = page.locator('dialog.confirm[open]')
+        await dlg.waitFor({ timeout: 5000 }).catch(() => {})
+        asked.push((await dlg.innerText().catch(() => '')).replace(/\n+/g, ' '))
+        await dlg.locator('button', { hasText: verb }).click().catch(() => {})
+        await Bun.sleep(200)
+      }
       await page.waitForSelector('.job:has-text("Draft the cart") >> text=worktree removed', { timeout: 10000 }).catch(() => {})
       const after = await api(token, 'POST', '/api/state', {})
       const t = after.jobs.find((j: any) => j.id === 'k1a2b3c4').tree
-      check(asked.length === 2 && asked[1].includes('discards it for good'), `Board: two confirmations (${asked.join(' / ')})`)
+      check(asked.length === 2 && asked[0].includes('Remove the worktree of') && asked[1].includes('discards it for good'), `Board: two confirmations (${asked.join(' / ')})`)
       check(t.removed === true && !spawnSync('git', ['worktree', 'list'], { cwd: repo }).stdout.toString().includes(kept.path), 'Board: the worktree removed')
-      page.removeAllListeners('dialog')
       // A crew member's own choice, on their About tab.
       await page.goto(base + '/crew/c1/about')
       await page.selectOption('select.crew-tree', 'off')
@@ -445,7 +450,7 @@ try {
       await page.locator(`.md a[href="${jira}PROJ-5761"]`).click()
       await page.locator('.outputs.wide button', { hasText: 'Jira settings' }).click()
       await page.waitForSelector('h3 >> text=Reading tickets', { timeout: 10000 }).catch(() => {})
-      check(await page.locator('.tabs .tab.on', { hasText: 'Jira' }).count() === 1, 'Tickets: "Jira settings" opens Settings on its Jira tab')
+      check(await page.locator('.tabs .tab[aria-current="true"]', { hasText: 'Jira' }).count() === 1, 'Tickets: "Jira settings" opens Settings on its Jira tab')
       check(await page.locator('.jenv', { hasText: 'set' }).count() === 1 && (await page.locator('.jenv', { hasText: 'dana@example.com' }).count()) === 1 && !(await page.content()).includes(JIRA_SECRET), 'Settings → Jira: which variables are set, never the token')
       await page.locator('button.jtest').click()
       await page.waitForSelector('text=/HTTP|reach|Jira/', { timeout: 15000 }).catch(() => {})
@@ -456,7 +461,7 @@ try {
       await page.goto(base + '/skills')
       await page.waitForSelector('text=Drafts to save', { timeout: 10000 })
       check(await page.locator('.draft', { hasText: 'release-shop' }).count() === 1, 'Skills: the drafted skill waits')
-      check(await page.locator('.links button', { hasText: 'Knowledge · 1' }).count() === 1 && (await page.locator('.tabs .tab.on', { hasText: 'Skills' }).count()) === 1, 'Skills: under Knowledge, the waiting draft counted on its link')
+      check(await page.locator('.links button', { hasText: 'Knowledge · 1' }).count() === 1 && (await page.locator('.tabs .tab[aria-current="page"]', { hasText: 'Skills' }).count()) === 1, 'Skills: under Knowledge, the waiting draft counted on its link')
       await page.locator('.draft button', { hasText: 'Save for' }).nth(1).click()
       await page.waitForSelector('.skill >> text=release-shop', { timeout: 5000 }).catch(() => {})
       check(await page.locator('.skill', { hasText: 'release-shop' }).count() === 1 && (await page.locator('.draft').count()) === 0, 'Skills: saved for the project, listed')
@@ -502,7 +507,7 @@ try {
       await page.goto(base + '/playbooks')
       await page.waitForSelector('.pb', { timeout: 10000 }).catch(() => {})
       const pbs = await page.locator('.pb code.name').allInnerTexts()
-      check(['add-feature-flag', 'release', 'upgrade-dependencies', 'upgrade-http-client'].every((n) => pbs.includes(n)) && (await page.locator('.tabs .tab.on', { hasText: 'Playbooks' }).count()) === 1, `Playbooks: listed under Knowledge (${pbs.join(', ')})`)
+      check(['add-feature-flag', 'release', 'upgrade-dependencies', 'upgrade-http-client'].every((n) => pbs.includes(n)) && (await page.locator('.tabs .tab[aria-current="page"]', { hasText: 'Playbooks' }).count()) === 1, `Playbooks: listed under Knowledge (${pbs.join(', ')})`)
       const card = page.locator('.repeat', { hasText: 'Upgrade the http client' })
       check(await card.count() === 1 && (await card.innerText()).includes('in 3 repos') && (await card.innerText()).includes('3 similar repos left?'), 'Playbooks: the repetitive work is noticed, with the repos left')
       await card.locator('button', { hasText: 'Learn it' }).click()

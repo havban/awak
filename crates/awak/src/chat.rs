@@ -146,6 +146,9 @@ fn claude_command(app: &Shared, w: &Workspace) -> Command {
     if let Some(m) = &w.model {
         cmd.args(["--model", m]);
     }
+    if let Some(e) = crate::ops::effort_of(app, w) {
+        cmd.args(["--effort", &e]);
+    }
     if w.chrome || app.settings().chrome_in_chats {
         cmd.arg("--chrome");
     }
@@ -678,12 +681,18 @@ fn compacting_unanswered(events: &[Value]) -> bool {
         .is_some_and(|t| t.starts_with("Compacting the conversation"))
 }
 
+/// The chat's agent is not running: said so, with the way out.
+fn not_running(app: &Shared, id: &str) -> anyhow::Error {
+    let name = app.get(id).map(|w| app.agent(&w).name()).unwrap_or("The agent");
+    anyhow::anyhow!("{name} isn't running in this chat. Send a message to start it.")
+}
+
 /// Sends Claude's /compact (starting Claude if needed). With `then_account`,
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
     ensure(app, w)?;
     if !write(app, &w.id, Input::Compact) {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, &w.id));
     }
     if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
         p.compacting = true;
@@ -767,11 +776,11 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
                 p.busy = true;
                 false
             }
-            None => anyhow::bail!("claude is not running"),
+            None => return Err(not_running(app, &w.id)),
         }
     };
     if !held && !write(app, &w.id, msg) {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, &w.id));
     }
     app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from, "uuid": uuid, "held": held}));
     app.update(&w.id, |w| {
@@ -1115,7 +1124,7 @@ pub fn stop(app: &Shared, id: &str) {
 
 /// Answers a permission request: "allow", "always" or "deny".
 pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message: Option<String>, input: Option<Value>) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let req = w
         .pending
         .iter()
@@ -1172,7 +1181,7 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
     };
     let ok = write(app, id, Input::Answer { request_id: request_id.to_string(), reply });
     if !ok {
-        anyhow::bail!("claude is not running");
+        return Err(not_running(app, id));
     }
     app.record(id, json!({"type": "awak_perm_answer", "request_id": request_id, "decision": decision}));
     app.update(id, |w| {
@@ -1996,7 +2005,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
@@ -2039,7 +2048,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
@@ -2122,7 +2131,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "chat".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Idle, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
@@ -2224,7 +2233,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
@@ -2304,7 +2313,7 @@ mod tests {
         app.connectors.lock().unwrap().clear();
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "chat".into(), cwd: dir.display().to_string(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Stopped, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: false, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
@@ -2544,7 +2553,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         let now = chrono::Utc::now();
         let w: Workspace = serde_json::from_value(json!({"id": "w1", "name": "review api#7", "cwd": dir.display().to_string(), "kind": "chat",
-            "permission_mode": "default", "status": "stopped", "chrome": true, "created_at": now, "updated_at": now})).unwrap();
+            "permission_mode": "default", "status": "stopped", "chrome": true, "effort": "high", "created_at": now, "updated_at": now})).unwrap();
         app.insert(w);
         send(&app, &app.get("w1").unwrap(), "post the verdict to the Slack thread", None).unwrap();
         for _ in 0..100 {
@@ -2554,6 +2563,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--chrome"), "started with Claude in Chrome");
+        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--effort high"), "started with its effort");
         let w = app.get("w1").unwrap();
         assert_eq!(w.mcp_issues, [("plugin:slack:slack".to_string(), "needs-auth".to_string()), ("claude-in-chrome".to_string(), "missing".to_string())], "Slack (named in the chat) and Chrome, not Gmail");
         assert!(crate::app::mcp_guidance("claude.ai Slack", "needs-auth", "gdn").1.contains("connector settings"));
@@ -3078,7 +3088,7 @@ mod tests {
         let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
         let now = chrono::Utc::now();
         app.insert(Workspace {
-            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None,
+            id: "w1".into(), name: "job".into(), cwd: "/tmp".into(), kind: Kind::Chat, model: None, effort: None,
             permission_mode: "default".into(), session_id: None, status: Status::Working, unread: 0,
             preview: String::new(), activity: String::new(), pending: vec![], branch: None,
             oneshot: true, persona: String::new(), crew: None, job: None, account: None, context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],

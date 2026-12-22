@@ -621,6 +621,8 @@ async fn ask(State(web): State<Web>, Json(b): Json<NewWs>) -> Res<Json<Value>> {
 struct Patch {
     name: Option<String>,
     model: Option<String>,
+    /// Its own effort; "": the setting.
+    effort: Option<String>,
     permission_mode: Option<String>,
     /// Another account: an id, "default" or "auto" (of the chat's agent).
     /// One of another agent switches the chat to it (ops::set_account).
@@ -636,6 +638,9 @@ async fn patch(State(web): State<Web>, Path(id): Path<String>, Json(p): Json<Pat
     }
     if let Some(m) = p.model {
         ops::set_model(&web.app, &w.id, &m);
+    }
+    if let Some(e) = p.effort {
+        ops::set_effort(&web.app, &w.id, &e).map_err(bad)?;
     }
     if let Some(a) = p.account {
         // Carrying a conversation to another agent reads and writes files
@@ -1141,6 +1146,9 @@ struct JobBody {
     /// Its own branch and worktree or not; absent: the crew member's choice.
     #[serde(default)]
     worktree: Option<bool>,
+    /// Its own effort; empty: the setting for jobs.
+    #[serde(default)]
+    effort: Option<String>,
     /// Its budget as typed ("$5", "2M"); empty: the crew member's per job.
     #[serde(default)]
     budget: String,
@@ -1151,7 +1159,7 @@ async fn job_add(State(web): State<Web>, Path(id): Path<String>, Json(b): Json<J
         return Err(bad("a job needs a title"));
     }
     let budget = crate::budget::parse(&b.budget, crate::budget::rate(&web.app)).map_err(bad)?;
-    let mut j = crew::add_job_with(&web.app, &id, &b.title, &b.prompt, crew::JobExtra { account: b.account, jira: b.jira, budget, worktree: b.worktree, ..Default::default() }).map_err(bad)?;
+    let mut j = crew::add_job_with(&web.app, &id, &b.title, &b.prompt, crew::JobExtra { account: b.account, jira: b.jira, budget, worktree: b.worktree, effort: b.effort, ..Default::default() }).map_err(bad)?;
     if b.pinned {
         crew::set_pinned(&web.app, &j.id, true).map_err(bad)?;
         j.pinned = true;

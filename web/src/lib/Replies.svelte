@@ -9,7 +9,7 @@
   // Discarded: kept to look back at, and restorable (folded away).
   const gone = $derived(s.replies.filter((r) => r.state === 'discarded').slice().reverse().slice(0, 200))
   let showGone = $state(false)
-  const restore = (r: Reply) => run(api('POST', `/api/replies/${r.id}/restore`, {}))
+  const restore = (r: Reply) => run(api('POST', `/api/replies/${r.id}/restore`, {}), "Couldn't restore the reply")
   const on = $derived(!!s.settings?.auto_reply)
   // Everything agents posted in Slack and Teams (posts.rs), newest first.
   let postsOf = $state('')
@@ -35,12 +35,12 @@
   async function sendTo(r: Reply) {
     const workspace = targetOf[r.id]
     if (!workspace) return
-    await run(api('POST', `/api/replies/${r.id}/send-to`, { workspace }))
+    await run(api('POST', `/api/replies/${r.id}/send-to`, { workspace }), "Couldn't send it there")
   }
   async function answer(r: Reply) {
     const text = (alts[r.id] ?? '').trim()
     if (!text) return
-    const ok = await run(api('POST', `/api/replies/${r.id}/answer`, { text }))
+    const ok = await run(api('POST', `/api/replies/${r.id}/answer`, { text }), "Couldn't send your answer")
     if (ok !== undefined) delete alts[r.id]
   }
   const crews = $derived(s.crews.filter((c) => !c.archived_at))
@@ -52,7 +52,7 @@
   async function makeJob(r: Reply) {
     const crew = crewOf[r.id] ?? crews[0]?.name
     if (!crew) return
-    await run(api('POST', `/api/replies/${r.id}/job`, { crew, title: edits[r.id] ?? null }))
+    await run(api('POST', `/api/replies/${r.id}/job`, { crew, title: edits[r.id] ?? null }), "Couldn't create the job")
     delete edits[r.id]
   }
 
@@ -88,10 +88,10 @@
     if (r !== undefined) s.settings = { ...s.settings, auto_reply: next }
   }
   async function send(r: Reply) {
-    await run(api('POST', `/api/replies/${r.id}/send`, { text: edits[r.id] ?? null }))
+    await run(api('POST', `/api/replies/${r.id}/send`, { text: edits[r.id] ?? null }), "Couldn't send the reply")
     delete edits[r.id]
   }
-  const discard = (r: Reply) => run(api('POST', `/api/replies/${r.id}/discard`, {}))
+  const discard = (r: Reply) => run(api('POST', `/api/replies/${r.id}/discard`, {}), "Couldn't discard the reply")
 </script>
 
 <TopBar title="Replies" />
@@ -99,11 +99,11 @@
 <div class="page-body">
   <div class="row">
     <p class="muted grow">Every {Math.max(5, s.settings?.review_inbox_minutes ?? 5)} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.</p>
-    <button class="switch" class:on onclick={toggle}><i></i>{on ? 'Auto reply on' : 'Auto reply off'}</button>
+    <button class="switch" class:on aria-pressed={on} onclick={toggle}><i></i>{on ? 'Auto reply on' : 'Auto reply off'}</button>
   </div>
   <label class="check"><input type="checkbox" checked={!!s.settings?.auto_send_answers} onchange={(e) => setAnswers((e.target as HTMLInputElement).checked)} /> <span>Send answers without asking, in channels too</span></label>
   <label class="check">Requests for work become jobs for
-    <select value={s.settings?.auto_job_crew ?? ''} onchange={async (e) => { if (!s.settings) return; const v = (e.target as HTMLSelectElement).value; const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_job_crew: v })); if (r !== undefined) s.settings = { ...s.settings, auto_job_crew: v } }}>
+    <select aria-label="Requests for work become jobs for" value={s.settings?.auto_job_crew ?? ''} onchange={async (e) => { if (!s.settings) return; const v = (e.target as HTMLSelectElement).value; const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_job_crew: v })); if (r !== undefined) s.settings = { ...s.settings, auto_job_crew: v } }}>
       <option value="">Ask me</option>
       {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
     </select>
@@ -118,14 +118,14 @@
       {#if r.error}<div class="err">Not sent: {r.error}</div>{/if}
       {#if r.job && !r.job.id}
         <div class="jobtag">Job request</div>
-        <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" />
+        <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" aria-label="Job title" />
         <div class="msg">{r.job.prompt}</div>
         <div class="msg">{r.acked ? "Posted in the thread already" : "Then posted in the thread"}: {r.text}</div>
         <!-- Or no job: the user's own answer, posted instead. -->
-        <div class="row"><input class="grow" value={alts[r.id] ?? ''} oninput={(e) => (alts[r.id] = (e.target as HTMLInputElement).value)} placeholder="Or answer it yourself instead (no job)…" /><button class="small" disabled={!(alts[r.id] ?? '').trim()} onclick={() => answer(r)}>Send my answer</button></div>
+        <div class="row"><input class="grow" value={alts[r.id] ?? ''} oninput={(e) => (alts[r.id] = (e.target as HTMLInputElement).value)} placeholder="Or answer it yourself instead (no job)…" aria-label="Or answer it yourself instead (no job)" /><button class="small" disabled={!(alts[r.id] ?? '').trim()} onclick={() => answer(r)}>Send my answer</button></div>
         {#if targets[r.id]?.length}
           <div class="row"><span class="muted">Or send to existing work</span>
-            <select value={targetOf[r.id] ?? ''} onchange={(e) => (targetOf[r.id] = (e.target as HTMLSelectElement).value)}>
+            <select aria-label="Send to existing work" value={targetOf[r.id] ?? ''} onchange={(e) => (targetOf[r.id] = (e.target as HTMLSelectElement).value)}>
               <option value="" disabled>a job or chat</option>
               {#each targets[r.id] as t (t.workspace)}<option value={t.workspace}>{t.related ? `★ ${t.label} (same PR, ticket or thread)` : t.label}</option>{/each}
             </select>
@@ -133,14 +133,14 @@
           </div>
         {/if}
         <div class="row">
-          <select value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
+          <select aria-label="Crew member for the job" value={crewOf[r.id] ?? crews[0]?.name ?? ''} onchange={(e) => (crewOf[r.id] = (e.target as HTMLSelectElement).value)}>
             {#each crews as c}<option value={c.name}>{c.name}</option>{/each}
           </select>
           <button class="primary small" disabled={!crews.length} onclick={() => makeJob(r)}>Create job</button><button class="small" onclick={() => discard(r)}>Discard</button>
         </div>
       {:else}
-        <textarea rows={rows(edits[r.id] ?? r.text)} value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
-        <div class="row"><button class="primary small" onclick={() => send(r)}>Send</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
+        <textarea aria-label={`Reply to ${title(r)}`} rows={rows(edits[r.id] ?? r.text)} value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
+        <div class="row"><button class="primary small" onclick={() => send(r)}>Send reply</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
       {/if}
     </div>
   {:else}
@@ -148,7 +148,7 @@
   {/each}
 
   {#if gone.length}
-    <div class="row"><h3>Discarded ({gone.length})</h3><button class="small ghost" onclick={() => (showGone = !showGone)}>{showGone ? 'Hide' : 'Show'}</button></div>
+    <div class="row"><h3>Discarded ({gone.length})</h3><button class="small ghost" aria-expanded={showGone} onclick={() => (showGone = !showGone)}>{showGone ? 'Hide' : 'Show'}</button></div>
     {#if showGone}
       {#each gone as r (r.id)}
         <div class="card">
@@ -164,7 +164,7 @@
   {/if}
 
   <div class="row"><h3>Posted in Slack and Teams ({posts.length})</h3><span class="grow"></span>
-    {#each [['', 'All'], ['slack', 'Slack'], ['teams', 'Teams']] as [k, label] (k)}<button class="small ghost" class:on={postsOf === k} onclick={() => (postsOf = k)}>{label}</button>{/each}
+    {#each [['', 'All'], ['slack', 'Slack'], ['teams', 'Teams']] as [k, label] (k)}<button class="small seg" aria-pressed={postsOf === k} onclick={() => (postsOf = k)}>{label}</button>{/each}
   </div>
   {#each posts as p (p.id + p.at)}
     <div class="card post">
@@ -200,19 +200,16 @@
   .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .grow { flex: 1; }
   .card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
-  .card.asks { border-color: var(--orange, #e8a15c); }
-  .state.bad { color: var(--red, #e06c6c); }
-  button.on { text-decoration: underline; }
+  .card.asks { border-color: var(--orange); }
+  .state.bad { color: var(--red); }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .msg { color: var(--muted); font-size: 13px; }
   .text { white-space: pre-wrap; }
-  .state { font-size: 12px; color: var(--muted); }
+  .state { font-size: var(--fs-xs); color: var(--muted); }
   .state.ok { color: var(--green); }
-  .jobtag { font-size: 12px; font-weight: 700; color: var(--accent, #e8a15c); }
+  .jobtag { font-size: var(--fs-xs); font-weight: 700; color: var(--accent); }
   .check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-  .err { color: var(--red, #e06c6c); font-size: 13px; }
+  .err { color: var(--red); font-size: 13px; }
   textarea { width: 100%; box-sizing: border-box; resize: vertical; }
-  .by { color: var(--muted); font-size: 12.5px; margin-top: -4px; }
-  .switch i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
-  .switch.on i { background: var(--green); }
+  .by { color: var(--muted); font-size: var(--fs-sm); margin-top: -4px; }
 </style>

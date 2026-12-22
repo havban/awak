@@ -25,6 +25,12 @@ pub(super) const BG: Color = color!(0x16181d);
 pub(super) const PANEL: Color = color!(0x1c1f26);
 pub(super) const PANEL2: Color = color!(0x252933);
 pub(super) const BORDER: Color = color!(0x323744);
+/// Edges of things you type in or pick from (inputs, pick lists, check
+/// boxes): at least 3:1 against the page and the panels (WCAG 1.4.11).
+/// BORDER stays for decorative card edges.
+pub(super) const INPUT_BORDER: Color = color!(0x646d82);
+/// A stopped chat's dot: dim, yet 3:1 against the sidebar.
+pub(super) const STOPPED: Color = color!(0x6b7385);
 pub(super) const FG: Color = color!(0xe3e6ec);
 pub(super) const MUTED: Color = color!(0x8d94a3);
 pub(super) const ACCENT: Color = color!(0xe8a15c);
@@ -33,6 +39,13 @@ pub(super) const GREEN: Color = color!(0x6fcf8e);
 pub(super) const ORANGE: Color = color!(0xf0a04b);
 pub(super) const RED: Color = color!(0xf07272);
 pub(super) const PURPLE: Color = color!(0xb99cff);
+
+/// The type scale: no text smaller than FS_XS.
+pub(super) const FS_XS: f32 = 12.0;
+pub(super) const FS_SM: f32 = 12.5;
+pub(super) const FS_MD: f32 = 14.0;
+pub(super) const FS_LG: f32 = 16.0;
+pub(super) const FS_XL: f32 = 20.0;
 
 pub(super) const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
 pub(super) const MONO: Font = Font::MONOSPACE;
@@ -44,13 +57,25 @@ pub fn theme() -> Theme {
     )
 }
 
+/// A connection's state by shape too, not only by colour: ✓ fine, !
+/// a problem, ○ not known or off.
+fn mark(c: Color) -> &'static str {
+    if c == GREEN {
+        "✓"
+    } else if c == RED {
+        "!"
+    } else {
+        "○"
+    }
+}
+
 fn status_color(s: Status) -> Color {
     match s {
         Status::Idle => GREEN,
         Status::Working => BLUE,
         Status::Waiting => ORANGE,
         Status::Error => RED,
-        Status::Stopped => color!(0x4b5160),
+        Status::Stopped => STOPPED,
     }
 }
 
@@ -82,7 +107,7 @@ fn logo<'a>(size: f32) -> Element<'a, Msg> {
 }
 
 pub(super) fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(12.5).color(MUTED)
+    text(s).size(FS_SM).color(MUTED)
 }
 
 pub(super) fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::Style {
@@ -96,17 +121,30 @@ pub(super) fn panel(bg: Color, border: Color) -> impl Fn(&Theme) -> container::S
 
 pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let hover = matches!(status, button::Status::Hovered);
+        let pressed = matches!(status, button::Status::Pressed);
+        // Resting, hovered, pressed (a shade darker than hovered).
+        let pick = |rest: Color, h: Color, p: Color| if pressed { p } else if hover { h } else { rest };
         let (bg, fg, border) = match kind {
-            "primary" => (if hover { color!(0xf0b274) } else { ACCENT }, color!(0x1a1206), ACCENT),
-            "danger" => (if hover { color!(0x3a1d1d) } else { PANEL2 }, RED, color!(0x6b2b2b)),
-            "ghost" => (if hover { PANEL2 } else { Color::TRANSPARENT }, FG, Color::TRANSPARENT),
-            _ => (if hover { color!(0x2e3340) } else { PANEL2 }, FG, BORDER),
+            "primary" => (pick(ACCENT, color!(0xf0b274), color!(0xcf8a48)), color!(0x1a1206), ACCENT),
+            "danger" => (pick(PANEL2, color!(0x3a1d1d), color!(0x2c1616)), RED, color!(0x6b2b2b)),
+            // Quiet, but still a button: a faint edge at rest.
+            "ghost" => (pick(Color::TRANSPARENT, PANEL2, color!(0x20232b)), FG, Color { a: 0.8, ..BORDER }),
+            _ => (pick(PANEL2, color!(0x2e3340), color!(0x22262f)), FG, BORDER),
         };
-        let disabled = matches!(status, button::Status::Disabled);
+        if matches!(status, button::Status::Disabled) {
+            // Plainly not clickable: no colour, muted words.
+            let bg = if kind == "ghost" { Color::TRANSPARENT } else { PANEL2 };
+            return button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: MUTED,
+                border: Border { color: Color { a: 0.8, ..BORDER }, width: 1.0, radius: Radius::new(7) },
+                ..button::Style::default()
+            };
+        }
         button::Style {
-            background: Some(Background::Color(if disabled { Color { a: 0.5, ..bg } } else { bg })),
-            text_color: if disabled { MUTED } else { fg },
+            background: Some(Background::Color(bg)),
+            text_color: fg,
             border: Border { color: border, width: 1.0, radius: Radius::new(7) },
             ..button::Style::default()
         }
@@ -207,15 +245,20 @@ pub(super) fn own_review_chat(w: &Workspace, reviews: &[crate::review::Review]) 
         && !reviews.iter().any(|r| r.workspace.as_deref() == Some(&w.id) && !r.dismissed)
 }
 
+/// An icon-only button: 28×28 (an easy target), its name on hover.
+pub(super) fn icon_btn<'a>(icon: &'a str, hint: impl text::IntoFragment<'a>, msg: Msg) -> Element<'a, Msg> {
+    tip(button(container(text(icon).size(13)).center(Length::Fill)).width(28).height(28).padding(0).style(btn("ghost")).on_press(msg), hint)
+}
+
 pub(super) fn small<'a>(label: &'a str, kind: &'static str, msg: Msg) -> button::Button<'a, Msg> {
-    button(text(label).size(13)).padding([4, 10]).style(btn(kind)).on_press(msg)
+    button(text(label).size(13)).padding([5, 10]).style(btn(kind)).on_press(msg)
 }
 
 pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
         background: PANEL2.into(),
-        border: Border { color: if focused { ACCENT } else { BORDER }, width: 1.0, radius: Radius::new(7) },
+        border: Border { color: if focused { BLUE } else { INPUT_BORDER }, width: 1.0, radius: Radius::new(7) },
         icon: MUTED,
         placeholder: MUTED,
         value: FG,
@@ -223,11 +266,110 @@ pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::
     }
 }
 
+/// Claude's effort levels, "" (shown as `none`) first.
+pub(super) fn effort_picker<'a>(none: &str, now: &str, on: impl Fn(Choice) -> Msg + 'a) -> iced::widget::PickList<'a, Choice, Vec<Choice>, Choice, Msg> {
+    let mut choices = vec![Choice(String::new(), none.to_string())];
+    choices.extend(crate::ops::EFFORTS.iter().map(|(k, l)| Choice(k.to_string(), l.to_string())));
+    let sel = choices.iter().find(|c| c.0 == now).cloned();
+    picker(choices, sel, on)
+}
+
+/// A pick list in awak's colours: a 3:1 edge at rest, blue while open.
+pub(super) fn picker<'a, T, L, V>(options: L, selected: Option<V>, on: impl Fn(T) -> Msg + 'a) -> iced::widget::PickList<'a, T, L, V, Msg>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+{
+    pick_list(options, selected, on).style(pick_style).menu_style(menu_style)
+}
+
+fn pick_style(_: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let live = !matches!(status, pick_list::Status::Active);
+    pick_list::Style {
+        text_color: FG,
+        background: PANEL2.into(),
+        placeholder_color: MUTED,
+        handle_color: MUTED,
+        border: Border { color: if live { BLUE } else { INPUT_BORDER }, width: 1.0, radius: Radius::new(7) },
+    }
+}
+
+fn menu_style(_: &Theme) -> iced::widget::overlay::menu::Style {
+    iced::widget::overlay::menu::Style {
+        background: PANEL2.into(),
+        border: Border { color: INPUT_BORDER, width: 1.0, radius: Radius::new(7) },
+        text_color: FG,
+        selected_text_color: FG,
+        selected_background: color!(0x3a4152).into(),
+        shadow: iced::Shadow::default(),
+    }
+}
+
+/// A check box in awak's colours: a 3:1 edge, blue when ticked.
+pub(super) fn check_box<'a>(on: bool) -> iced::widget::Checkbox<'a, Msg> {
+    iced::widget::checkbox(on).style(|_, status| {
+        use iced::widget::checkbox::Status as S;
+        let (ticked, hover, off) = match status {
+            S::Active { is_checked } => (is_checked, false, false),
+            S::Hovered { is_checked } => (is_checked, true, false),
+            S::Disabled { is_checked } => (is_checked, false, true),
+        };
+        let edge = if off { BORDER } else if ticked { BLUE } else { INPUT_BORDER };
+        iced::widget::checkbox::Style {
+            background: (if ticked && !off { BLUE } else if hover { PANEL2 } else { BG }).into(),
+            icon_color: color!(0x0e1420),
+            border: Border { color: edge, width: 1.0, radius: Radius::new(3) },
+            text_color: None,
+        }
+    })
+}
+
+/// A dividing line: decorative, so the quiet BORDER.
+pub(super) fn hr<'a>() -> iced::widget::Rule<'a> {
+    rule::horizontal(1).style(|_| rule::Style { color: BORDER, radius: Radius::default(), fill_mode: rule::FillMode::Full, snap: true })
+}
+
+/// A square 28×28 ghost button (review actions in the sidebar).
+fn sq<'a>(b: button::Button<'a, Msg>) -> button::Button<'a, Msg> {
+    b.width(28).height(28).padding(0).style(btn("ghost"))
+}
+
+fn sq_in<'a>(icon: &'a str) -> Element<'a, Msg> {
+    container(muted(icon).size(12)).center(Length::Fill).into()
+}
+
+/// The modifier key of shortcuts, as named on this system.
+pub(super) const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
+/// A tool's name as people read it. A connector's tool
+/// (`mcp__<server>__<tool>`) becomes "<Server>: <tool in words>", the
+/// server without a `claude_ai_` prefix (claude.ai's connectors), its
+/// underscores and dashes as spaces, its first letter upper case; the
+/// tool's underscores as spaces. Anything else (Bash, Edit, …) stays.
+pub(super) fn tool_label(id: &str) -> String {
+    let Some(rest) = id.strip_prefix("mcp__") else { return id.to_string() };
+    let Some((server, tool)) = rest.split_once("__") else { return id.to_string() };
+    let server = server.strip_prefix("claude_ai_").unwrap_or(server).replace(['_', '-'], " ");
+    let mut chars = server.trim().chars();
+    let server: String = match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => return id.to_string(),
+    };
+    format!("{server}: {}", tool.replace('_', " "))
+}
+
+/// A hint on hover, below: for icon-only buttons and anything that needs
+/// a word more.
+pub(super) fn tip<'a>(content: impl Into<Element<'a, Msg>>, hint: impl text::IntoFragment<'a>) -> Element<'a, Msg> {
+    iced::widget::tooltip(content, container(text(hint).size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
+}
+
 pub(super) fn editor_style(_: &Theme, status: text_editor::Status) -> text_editor::Style {
     let focused = matches!(status, text_editor::Status::Focused { .. });
     text_editor::Style {
         background: PANEL2.into(),
-        border: Border { color: if focused { ACCENT } else { BORDER }, width: 1.0, radius: Radius::new(8) },
+        border: Border { color: if focused { BLUE } else { INPUT_BORDER }, width: 1.0, radius: Radius::new(8) },
         placeholder: MUTED,
         value: FG,
         selection: color!(0x4a5268),
@@ -296,7 +438,7 @@ impl Gui {
     fn sidebar(&self) -> Element<'_, Msg> {
         // Back and forward between the places shown (Settings: how many).
         let arrow = |t: &'static str, on: bool, m: Msg, tip: &'static str| {
-            let b = button(text(t).size(14)).padding([2, 7]).style(btn("ghost"));
+            let b = button(container(text(t).size(FS_MD)).center(Length::Fill)).width(28).height(28).padding(0).style(btn("ghost"));
             iced::widget::tooltip(
                 if on { b.on_press(m) } else { b },
                 container(text(tip).size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
@@ -319,11 +461,12 @@ impl Gui {
         .align_y(Alignment::Center)
         .padding([10, 12]);
 
-        let mut list = Column::new().spacing(3).padding(6);
+        // Room at the bottom, so the last card is never cut by the footer.
+        let mut list = Column::new().spacing(3).padding(Padding { top: 6.0, right: 6.0, bottom: 16.0, left: 6.0 });
         if self.workspaces.is_empty() && self.crews.is_empty() {
-            list = list.push(muted("Nobody here yet. Press + Hire.").size(13));
+            list = list.push(container(muted("Hire a crew member to hand out work.").size(13)).padding([6, 6]));
         }
-        let section = |t: &'static str| container(muted(t).size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
+        let section = |t: &'static str| container(muted(t).size(FS_XS)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
         // The sections in the user's order (Settings → Sidebar).
         for key in self.settings.sidebar_order() {
             match key {
@@ -350,17 +493,25 @@ impl Gui {
         list = list.push(self.plugin_sidebar());
         // One even row: each link an equal share of the width.
         let link = |t: String, on: bool, color: iced::Color, m: Msg| {
-            button(container(text(t).size(12).color(color).wrapping(iced::widget::text::Wrapping::None)).center_x(Length::Fill))
-                .width(Length::Fill)
-                .padding([3, 0])
+            // A share of the row as long as its words; one with a count
+            // (Knowledge · 2) takes the room its words need, never clipped.
+            let counted = t.contains(" · ");
+            let share = t.chars().count().max(5) as u16;
+            let label = text(t).size(12).color(color).wrapping(iced::widget::text::Wrapping::None);
+            let b = if counted {
+                button(container(label).center_x(Length::Shrink)).width(Length::Shrink).padding([3, 6])
+            } else {
+                button(container(label).center_x(Length::Fill)).width(Length::FillPortion(share)).padding([3, 0])
+            };
+            b
                 .style(btn(if on { "" } else { "ghost" }))
                 .on_press(m)
         };
         // Knowledge holds Skills too (its tabs): a skill waiting to be saved
         // shows here, and opens there.
         let drafts = self.skill_drafts.len();
-        // Orange while one waits (its count is on the Skills tab: the row has no room).
-        let knowledge = "Knowledge".to_string();
+        // Orange while one waits, with how many (not by colour alone).
+        let knowledge = if drafts == 0 { "Knowledge".to_string() } else { format!("Knowledge · {drafts}") };
         let hint = row![
             link("Schedules".into(), self.page == Page::Schedules, FG, Msg::ShowSchedules),
             link(
@@ -377,8 +528,10 @@ impl Gui {
         let usage = self.usage_view();
         container(column![
             header,
-            rule::horizontal(1),
+            hr(),
             scrollable(list).height(Length::Fill),
+            // Where the list ends and the footer starts.
+            hr(),
             self.update_view(),
             self.web_strip(),
             usage,
@@ -413,19 +566,19 @@ impl Gui {
                 (a, b) => a.or(b),
             };
             let (color, tip) = match (&known, browser) {
-                (_, false) => (MUTED, "The background browser is off (Settings): Slack and Teams are not read.".to_string()),
+                (_, false) => (MUTED, "Reading Teams is off: turn on Settings → Slack and Teams → Read Teams with the Chrome extension.".to_string()),
                 (Some((true, _, at)), _) => (GREEN, format!("{name} is signed in (checked {}).", at.with_timezone(&chrono::Local).format("%H:%M"))),
                 (Some((false, why, _)), _) => (RED, format!("{name}: {why}.")),
-                (None, _) => (MUTED, format!("{name}: not checked yet. Test checks it now.")),
+                (None, _) => (MUTED, format!("{name}: not checked yet. Test connections checks it now.")),
             };
             iced::widget::tooltip(
-                button(row![text("●").size(11).color(color), text(name).size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]).style(btn("ghost")).on_press(Msg::TestConnections),
+                button(row![text(mark(color)).size(FS_XS).color(color), text(name).size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]).style(btn("ghost")).on_press(Msg::TestConnections),
                 container(text(tip).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             )
             .into()
         };
-        let test = button(text(if self.testing_connections { "Testing…" } else { "Test" }).size(11.5)).padding([1, 6]).style(btn("ghost"));
+        let test = button(text(if self.testing_connections { "Testing…" } else { "Test connections" }).size(FS_XS)).padding([1, 6]).style(btn("ghost"));
         let test = if self.testing_connections { test } else { test.on_press(Msg::TestConnections) };
         // Slack goes through its connector (MCP): connected on an account or not.
         let slack = {
@@ -435,7 +588,7 @@ impl Gui {
                 None => (MUTED, "Slack connector: not seen yet (it shows once a chat starts).".to_string()),
             };
             iced::widget::tooltip(
-                container(row![text("●").size(11).color(color), text("Slack").size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]),
+                container(row![text(mark(color)).size(FS_XS).color(color), text("Slack").size(12)].spacing(4).align_y(Alignment::Center)).padding([1, 6]),
                 container(text(tip).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             )
@@ -451,11 +604,11 @@ impl Gui {
         let mut col = column![chips].spacing(2).padding(Padding { top: 0.0, right: 6.0, bottom: 2.0, left: 6.0 });
         // Testing: what it is doing, step by step.
         if self.testing_connections && !self.browser_step.is_empty() {
-            col = col.push(text(self.browser_step.clone()).size(11.5).color(GREEN));
+            col = col.push(text(self.browser_step.clone()).size(FS_XS).color(GREEN));
         }
         if teams_out {
             col = col.push(
-                row![text("Teams: the Chrome extension is not connected").size(11.5).color(ORANGE).width(Length::Fill), small("Get the extension…", "primary", Msg::GetExtension)]
+                row![text("Teams: the Chrome extension is not connected").size(FS_XS).color(ORANGE).width(Length::Fill), small("Get the extension…", "primary", Msg::GetExtension)]
                     .spacing(6)
                     .align_y(Alignment::Center),
             );
@@ -466,14 +619,14 @@ impl Gui {
     fn reviews_section(&self) -> Element<'_, Msg> {
         use crate::review::State as R;
         let head = row![
-            container(muted("REVIEWS").size(11)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 }),
+            container(muted("REVIEWS").size(FS_XS)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 }),
             space().width(Length::Fill),
             {
                 // Auto review: Slack and Teams are checked for reviews asked
                 // of you (review::ensure_inbox).
                 let on = self.app.settings().review_inbox;
                 iced::widget::tooltip(
-                    button(row![text("●").size(11).color(if on { GREEN } else { MUTED }), text("Auto").size(12)].spacing(4).align_y(Alignment::Center))
+                    button(row![text(if on { "✓" } else { "○" }).size(FS_XS).color(if on { GREEN } else { MUTED }), text(if on { "Auto: on" } else { "Auto: off" }).size(12)].spacing(4).align_y(Alignment::Center))
                         .padding([2, 8])
                         .style(btn("ghost"))
                         .on_press(Msg::AutoReview(!on)),
@@ -503,13 +656,13 @@ impl Gui {
                         .on_input(|v| Msg::ReviewBox(Some(v)))
                         .on_submit(Msg::ReviewOpen)
                         .size(13)
-                        .padding([5, 8]),
+                        .padding([5, 8]).style(input_style),
                     row![
                         iced::widget::text_input("Slack/Teams link (optional)", &self.review_reply)
                             .on_input(Msg::ReviewReply)
                             .on_submit(Msg::ReviewOpen)
-                            .size(12.5)
-                            .padding([5, 8]),
+                            .size(FS_SM)
+                            .padding([5, 8]).style(input_style),
                         small("Review", "primary", Msg::ReviewOpen),
                     ]
                     .spacing(6)
@@ -567,7 +720,7 @@ impl Gui {
                 .align_y(Alignment::Center);
             if let Some(w) = chat.filter(|w| w.unread > 0) {
                 top = top.push(
-                    container(text(w.unread.to_string()).size(11).font(BOLD).color(color!(0x111111)))
+                    container(text(w.unread.to_string()).size(FS_XS).font(BOLD).color(color!(0x111111)))
                         .padding([0, 6])
                         .style(|_| container::Style { background: Some(ACCENT.into()), border: Border { radius: Radius::new(9), ..Border::default() }, ..container::Style::default() }),
                 );
@@ -576,20 +729,20 @@ impl Gui {
                 iced::widget::span(label).color(color),
                 iced::widget::span(if title.is_empty() && by.is_empty() { String::new() } else { format!(" · {title}{by}") }).color(MUTED),
             ])
-            .size(11.5)
+            .size(FS_XS)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
             let mut body = column![top, state].spacing(2);
             if let Some(why) = &r.hold {
-                body = body.push(text(crate::app::shorten(why, 140)).size(11.5).color(ORANGE));
+                body = body.push(text(crate::app::shorten(why, 140)).size(FS_XS).color(ORANGE));
             }
             match chat {
                 // Waiting: the label already says so; the line only for what it asks.
                 Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
                     let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
-                    body = body.push(text(crate::app::shorten(&t, 140)).size(11.5).color(status_color(w.status)).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
+                    body = body.push(text(crate::app::shorten(&t, 140)).size(FS_XS).color(status_color(w.status)).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
                 }
                 Some(w) if w.problem.is_some() => {
-                    body = body.push(text(crate::app::shorten(w.problem.as_deref().unwrap_or(""), 140)).size(11.5).color(RED).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
+                    body = body.push(text(crate::app::shorten(w.problem.as_deref().unwrap_or(""), 140)).size(FS_XS).color(RED).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
                 }
                 _ => {}
             }
@@ -624,34 +777,40 @@ impl Gui {
                     iced::widget::tooltip(b, container(text(t).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Right).gap(6)
                 };
                 actions = actions.push(if r.paused {
-                    tip(button(muted("▶").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewResume(r.url.clone())), "Resume: watched again, and a review under way goes on")
+                    tip(sq(button(sq_in("▶")).on_press(Msg::ReviewResume(r.url.clone()))), "Resume: watched again, and a review under way goes on")
                 } else {
-                    tip(button(muted("⏸").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewPause(r.url.clone())), "Pause: its chat stops, and awak does not watch the PR until resumed")
+                    tip(sq(button(sq_in("⏸")).on_press(Msg::ReviewPause(r.url.clone()))), "Pause: its chat stops, and awak does not watch the PR until resumed")
                 });
                 actions = actions.push(tip(
-                    button(muted("■").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewStop(r.url.clone())),
-                    "Stop: not wanted. Its chat stops, nothing more is done, and it goes to History",
+                    sq(button(sq_in("■")).on_press(Msg::ReviewStop(r.url.clone()))),
+                    "End review: not wanted. Its chat stops, nothing more is done, and it goes to History",
                 ));
             }
             // Finished: can be reviewed again (e.g. after a new push).
             if !matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting) {
                 actions = actions.push(iced::widget::tooltip(
-                    button(muted("↻").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewAgain(r.url.clone())),
+                    sq(button(sq_in("↻")).on_press(Msg::ReviewAgain(r.url.clone()))),
                     container(text("Review again: back on the list, reviewed in its chat").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
                     iced::widget::tooltip::Position::Right,
                 ).gap(6));
             }
-            actions.push(button(muted("×").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ReviewDismiss(r.url.clone()))).into()
+            actions
+                .push(iced::widget::tooltip(
+                    sq(button(sq_in("×")).on_press(Msg::ReviewDismiss(r.url.clone()))),
+                    container(text("Take off the list (Review again brings it back)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Right,
+                ).gap(6))
+                .into()
         };
         if current.is_empty() && self.review_box.is_none() {
-            col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(11.5)).padding([0, 10]));
+            col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(FS_XS)).padding([0, 10]));
         }
         for r in current {
             col = col.push(line(r));
         }
         if !old.is_empty() {
             let arrow = if self.show_old_reviews { "▾" } else { "▸" };
-            col = col.push(button(muted(format!("{arrow} History ({})", old.len())).size(11.5)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ToggleOldReviews));
+            col = col.push(button(muted(format!("{arrow} History ({})", old.len())).size(FS_XS)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ToggleOldReviews));
             if self.show_old_reviews {
                 for r in old {
                     col = col.push(line(r));
@@ -670,7 +829,7 @@ impl Gui {
             let label = if waiting > 0 { format!("💬 Replies · {waiting} to approve") } else { "💬 Replies".into() };
             let active = self.page == Page::Replies;
             col = col.push(
-                button(text(label).size(12.5).color(if waiting > 0 { ORANGE } else { FG }))
+                button(text(label).size(FS_SM).color(if waiting > 0 { ORANGE } else { FG }))
                     .width(Length::Fill)
                     .padding([5, 10])
                     .style(move |_, status| button::Style {
@@ -718,8 +877,8 @@ impl Gui {
                 };
                 col = col.push(
                     row![
-                        text(if bad { format!("⚠ {line}") } else { line }).size(11.5).color(color).width(Length::Fill),
-                        button(text("Check now").size(11.5)).padding([1, 6]).style(btn("ghost")).on_press(Msg::WatchNow(w.id.clone())),
+                        text(if bad { format!("⚠ {line}") } else { line }).size(FS_XS).color(color).width(Length::Fill),
+                        button(text("Check now").size(FS_XS)).padding([1, 6]).style(btn("ghost")).on_press(Msg::WatchNow(w.id.clone())),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center)
@@ -746,25 +905,25 @@ impl Gui {
         let live = serving.is_some();
         let row = match (serving, error) {
             (Some(at), _) => row![
-                text("●").size(11).color(GREEN),
+                text("●").size(FS_XS).color(GREEN),
                 column![
                     text("Web app on").size(12).font(BOLD).color(GREEN),
-                    muted(at.split(',').map(|a| a.trim().to_string()).collect::<Vec<_>>().join(", ")).size(11),
+                    muted(at.split(',').map(|a| a.trim().to_string()).collect::<Vec<_>>().join(", ")).size(FS_XS),
                 ]
                 .width(Length::Fill),
-                button(text("Copy token").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CopyWebToken),
-                button(text("Stop").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+                button(text("Copy token").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CopyWebToken),
+                button(text("Stop web app").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
             ],
             (None, Some(e)) if on => row![
-                text("●").size(11).color(RED),
-                column![text("Web app not running").size(12).font(BOLD).color(RED), muted(e).size(11)].width(Length::Fill),
-                button(text("Retry").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::RetryWeb),
-                button(text("Off").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+                text("●").size(FS_XS).color(RED),
+                column![text("Web app not running").size(12).font(BOLD).color(RED), muted(e).size(FS_XS)].width(Length::Fill),
+                button(text("Retry").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::RetryWeb),
+                button(text("Stop web app").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
             ],
             _ => row![
-                text("●").size(11).color(MUTED),
+                text("●").size(FS_XS).color(MUTED),
                 muted("Web app off").size(12).width(Length::Fill),
-                button(text("Start").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
+                button(text("Start web app").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWeb),
             ],
         };
         // On: a tinted, bordered strip, plain to see from anywhere.
@@ -778,31 +937,31 @@ impl Gui {
 
     fn update_view(&self) -> Element<'_, Msg> {
         use super::Update;
-        let version = muted(format!("awak v{}", crate::update::LABEL)).size(11.5);
-        let check = || button(text("Check for updates").size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CheckNow);
+        let version = muted(format!("awak v{}", crate::update::LABEL)).size(FS_XS);
+        let check = || button(text("Check for updates").size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::CheckNow);
         let body: Element<Msg> = match &self.update {
             // Just updated: what is new in it, until dismissed.
             Update::None if crate::update::whats_new_now().is_some() => {
                 let (v, notes) = crate::update::whats_new_now().unwrap_or_default();
                 let mut c = column![
                     row![
-                        text(format!("Updated to v{v}")).size(12.5).color(GREEN),
+                        text(format!("Updated to v{v}")).size(FS_SM).color(GREEN),
                         space().width(Length::Fill),
-                        button(text(if self.whats_new_open { "Hide" } else { "What's new" }).size(11.5)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWhatsNew),
-                        button(text("✕").size(11)).padding([2, 6]).style(btn("ghost")).on_press(Msg::DismissWhatsNew),
+                        button(text(if self.whats_new_open { "Hide" } else { "What's new" }).size(FS_XS)).padding([2, 6]).style(btn("ghost")).on_press(Msg::ToggleWhatsNew),
+                        icon_btn("✕", "Dismiss", Msg::DismissWhatsNew),
                     ]
                     .align_y(Alignment::Center)
                 ]
                 .spacing(4);
                 if self.whats_new_open {
                     let body = if notes.is_empty() { "The release notes could not be fetched.".to_string() } else { notes };
-                    c = c.push(muted(body).size(11.5));
+                    c = c.push(muted(body).size(FS_XS));
                 }
                 c.into()
             }
             Update::None => row![version, space().width(Length::Fill), check()].align_y(Alignment::Center).into(),
-            Update::Checking => muted("Checking for updates…").size(11.5).into(),
-            Update::UpToDate => row![text(format!("v{} is the latest", crate::update::LABEL)).size(11.5).color(GREEN), space().width(Length::Fill), check()]
+            Update::Checking => muted("Checking for updates…").size(FS_XS).into(),
+            Update::UpToDate => row![text(format!("v{} is the latest", crate::update::LABEL)).size(FS_XS).color(GREEN), space().width(Length::Fill), check()]
                 .align_y(Alignment::Center)
                 .into(),
             Update::Available(l) => button(text(format!("Update to v{}{}", l.version, if crate::update::is_beta(&l.version) { " (beta)" } else { "" })).font(BOLD).size(13))
@@ -821,11 +980,11 @@ impl Gui {
                 };
                 let stage = if p.stage.is_empty() { "Starting".to_string() } else { p.stage };
                 let v = if p.version.is_empty() { v.clone() } else { p.version.clone() };
-                let mut c = column![text(format!("Updating to v{v}")).size(12.5)].spacing(4);
+                let mut c = column![text(format!("Updating to v{v}")).size(FS_SM)].spacing(4);
                 if let Some(t) = p.total.filter(|t| *t > 0) {
                     c = c.push(progress_bar(0.0..=t as f32, p.done as f32).girth(4));
                 }
-                c = c.push(muted(if amount.is_empty() { format!("{stage}…") } else { format!("{stage}… {amount}") }).size(11));
+                c = c.push(muted(if amount.is_empty() { format!("{stage}…") } else { format!("{stage}… {amount}") }).size(FS_XS));
                 c.into()
             }
             Update::Ready(v) => {
@@ -842,9 +1001,9 @@ impl Gui {
                     buttons = buttons.push(small("I'll restart it myself", "ghost", Msg::RestartLater));
                 }
                 column![
-                    text(format!("v{v} is installed.")).size(12.5).color(GREEN),
-                    muted(when).size(11),
-                    muted("After it: the open chat and your drafts come back, and each chat resumes its conversation with your next message. Terminal workspaces keep running.").size(11),
+                    text(format!("v{v} is installed.")).size(FS_SM).color(GREEN),
+                    muted(when).size(FS_XS),
+                    muted("After it: the open chat and your drafts come back, and each chat resumes its conversation with your next message. Terminal workspaces keep running.").size(FS_XS),
                     buttons,
                 ]
                 .spacing(4)
@@ -852,7 +1011,7 @@ impl Gui {
             }
             Update::Failed(e) => column![
                 text(format!("Couldn't update: {}", crate::app::shorten(e, 160))).size(12).color(ORANGE),
-                muted("Nothing changed: you are still on this version. awak checks again within the hour.").size(11),
+                muted("Nothing changed: you are still on this version. awak checks again within the hour.").size(FS_XS),
                 small("Try again", "", Msg::CheckNow),
             ]
             .spacing(4)
@@ -914,14 +1073,14 @@ impl Gui {
             } else {
                 "Using your Claude plan"
             };
-            return container(muted(text).size(11.5)).padding([4, 12]).into();
+            return container(muted(text).size(FS_XS)).padding([4, 12]).into();
         };
         let bar = |label: &'static str, w: Option<(f64, i64)>| -> Element<'_, Msg> {
             // A passed reset: the window is empty again.
             let Some((pct, resets)) = window(w) else { return space().into() };
             let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
             column![
-                row![muted(label).size(11.5), space().width(Length::Fill), muted(if resets.is_empty() { format!("{pct:.0}%") } else { format!("{pct:.0}% · resets {resets}") }).size(11.5)],
+                row![muted(label).size(FS_XS), space().width(Length::Fill), muted(if resets.is_empty() { format!("{pct:.0}%") } else { format!("{pct:.0}% · resets {resets}") }).size(FS_XS)],
                 progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
                     background: PANEL2.into(),
                     bar: color.into(),
@@ -949,14 +1108,14 @@ impl Gui {
             Some(at) => format!("⚠ {} runs out {} at this pace", f.tag, crate::budget::when(at)),
             None => format!("⚠ {} at its cap", f.tag),
         };
-        Some(text(said).size(10.5).color(ORANGE).into())
+        Some(text(said).size(FS_XS).color(ORANGE).into())
     }
 
     /// The day budget under the plan bars, when there is one.
     fn day_budget_line(&self) -> Option<Element<'_, Msg>> {
         let (used, limit, o) = crate::budget::day_forecast(&self.app, chrono::Local::now())?;
         let color = if used >= limit || matches!(o, crate::budget::Outlook::RunsOut(_)) { ORANGE } else { MUTED };
-        Some(text(format!("Day budget · {}", crate::budget::day_text(used, limit, o))).size(10.5).color(color).into())
+        Some(text(format!("Day budget · {}", crate::budget::day_text(used, limit, o))).size(FS_XS).color(color).into())
     }
 
     fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
@@ -981,19 +1140,20 @@ impl Gui {
         };
         // The inbox is the Concierge: its face and name.
         let mut top = if is_concierge(w) {
-            row![mark, concierge_avatar(24.0), text(CONCIERGE).font(BOLD).size(14.5), muted("inbox").size(11.5)].spacing(8).align_y(Alignment::Center)
+            row![mark, concierge_avatar(24.0), text(CONCIERGE).font(BOLD).size(14.5), muted("inbox").size(FS_XS)].spacing(8).align_y(Alignment::Center)
         } else {
             row![mark, text(&w.name).font(BOLD).size(14.5)].spacing(8).align_y(Alignment::Center)
         };
         if w.remote_control {
-            top = top.push(row![text("●").size(9).color(rc_state(w).0), muted("📱").size(10.5)].spacing(2).align_y(Alignment::Center));
+            let (color, said, _) = rc_state(w);
+            top = top.push(tip(row![text("●").size(FS_XS).color(color), muted("📱").size(FS_XS)].spacing(2).align_y(Alignment::Center), format!("Remote Control: {said}")));
         } else if w.kind == Kind::Terminal {
-            top = top.push(muted("tty").size(10.5));
+            top = top.push(muted("tty").size(FS_XS));
         }
         top = top.push(space().width(Length::Fill));
         if w.unread > 0 {
             top = top.push(
-                container(text(w.unread.to_string()).size(11).font(BOLD).color(color!(0x111111)))
+                container(text(w.unread.to_string()).size(FS_XS).font(BOLD).color(color!(0x111111)))
                     .padding([0, 6])
                     .style(|_| container::Style {
                         background: Some(ACCENT.into()),
@@ -1004,17 +1164,17 @@ impl Gui {
         }
         let mut meta = row![].spacing(8);
         if let Some(b) = &w.branch {
-            meta = meta.push(text(format!("⎇ {b}")).size(11.5).color(PURPLE));
+            meta = meta.push(text(format!("⎇ {b}")).size(FS_XS).color(PURPLE));
         }
-        meta = meta.push(muted(self.short_path(&w.cwd)).size(11.5));
+        meta = meta.push(muted(self.short_path(&w.cwd)).size(FS_XS));
         let detail = match w.status {
             Status::Working | Status::Waiting => {
                 let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
-                text(t).size(12.5).color(status_color(w.status))
+                text(t).size(FS_SM).color(status_color(w.status))
             }
             // Why it stopped (the usage limit, an error), not its last words.
             _ => match &w.problem {
-                Some(p) => text(crate::app::shorten(p, 110)).size(12.5).color(RED),
+                Some(p) => text(crate::app::shorten(p, 110)).size(FS_SM).color(RED),
                 None => muted(crate::app::shorten(&w.preview, 110)),
             },
         };
@@ -1083,7 +1243,12 @@ impl Gui {
         // wrap over three and push the header's other parts into each other.
         // The whole title shows on hover.
         let full = self.ws_title(w);
-        let one = crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 90);
+        // As many characters as the header has room for beside its menus
+        // (about 8px each in bold 15), so a long one ends in "…" instead of
+        // being cut off mid-letter.
+        let room = self.win_w - 300.0 - 28.0 - 560.0 - if w.job.is_some() { 120.0 } else { 0.0 };
+        let cap = ((room / 8.0) as usize).clamp(16, 90);
+        let one = crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), cap);
         let b = button(text(one.clone()).font(BOLD).size(15).wrapping(iced::widget::text::Wrapping::None))
             .padding([0, 4])
             .style(btn("ghost"))
@@ -1091,7 +1256,7 @@ impl Gui {
         if one == full {
             return b.into();
         }
-        iced::widget::tooltip(b, container(text(full).size(12.5)).padding([4, 8]).max_width(520).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
+        iced::widget::tooltip(b, container(text(full).size(FS_SM)).padding([4, 8]).max_width(520).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
     }
 
     fn header<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
@@ -1179,13 +1344,13 @@ impl Gui {
                     iced::widget::tooltip::Position::Bottom,
                 ));
             } else {
-                right = right.push(pick_list(choices, selected, Msg::SetAccount).text_size(13).padding([5, 8]));
+                right = right.push(picker(choices, selected, Msg::SetAccount).text_size(13).padding([5, 8]));
             }
         }
-        right = right.push(pick_list(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
+        right = right.push(picker(modes(), Some(super::mode_of(&w.permission_mode)), Msg::Mode).text_size(13).padding([5, 8]));
         let mut bar = bar.push(right);
         bar = bar.push(iced::widget::tooltip(
-            button(text("Search").size(12.5)).padding([4, 10]).style(btn("")).on_press(Msg::SearchOpen),
+            button(text("Search").size(FS_SM)).padding([4, 10]).style(btn("")).on_press(Msg::SearchOpen),
             container(text("Search this chat (Ctrl/Cmd+F)").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
             iced::widget::tooltip::Position::Bottom,
         ));
@@ -1194,13 +1359,13 @@ impl Gui {
         // Remote Control is Claude's own.
         if w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) && agent == crate::agent::Agent::Claude {
             bar = bar.push(iced::widget::tooltip(
-                button(text("📱 Phone").size(12.5)).padding([4, 10]).style(btn("")).on_press(Msg::ToPhone),
+                button(text("📱 Phone").size(FS_SM)).padding([4, 10]).style(btn("")).on_press(Msg::ToPhone),
                 container(text("Continue on phone: Remote Control in the Claude app. The chat stays here too.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             ));
         } else if w.remote_control {
             let (color, label, tip) = rc_state(w);
-            let b = button(row![text("●").size(12).color(color), text("📱 Remote Control").size(12.5)].spacing(5).align_y(Alignment::Center)).padding([4, 10]).style(btn(""));
+            let b = button(row![text("●").size(12).color(color), text("📱 Remote Control").size(FS_SM)].spacing(5).align_y(Alignment::Center)).padding([4, 10]).style(btn(""));
             let b = match &w.remote_url {
                 Some(url) => b.on_press(Msg::OpenUrl(url.clone())),
                 None => b,
@@ -1218,7 +1383,7 @@ impl Gui {
         if matches!(w.status, Status::Working | Status::Waiting) {
             bar = bar.push(small("Stop", "danger", Msg::Interrupt));
         }
-        bar = bar.push(small("⋯", "ghost", Msg::ToggleMenu));
+        bar = bar.push(tip(small("⋯", "ghost", Msg::ToggleMenu), "More: rename, model, schedule, archive, delete…"));
         let mut col = column![bar].spacing(8);
         if self.menu {
             // Remote Control's own action first: at the end of a long row it
@@ -1241,15 +1406,21 @@ impl Gui {
             ]
             .spacing(6)
             .align_y(Alignment::Center));
+            // Codex has its own (config.toml).
+            let actions = if self.app.agent(w) == crate::agent::Agent::Claude {
+                actions.push(row![muted("Effort").size(FS_SM), effort_picker("Default", w.effort.as_deref().unwrap_or(""), Msg::SetEffort).text_size(13).padding([4, 8])].spacing(6).align_y(Alignment::Center))
+            } else {
+                actions
+            };
             let mut actions = actions
-                .push(small("Schedule…", "", Msg::ShowSchedules))
-                .push(small("New conversation", "", Msg::Clear))
+                .push(small("Schedule a prompt…", "", Msg::ShowSchedules))
+                .push(small("New conversation…", "", Msg::AskClear(!self.confirm_clear)))
                 .push(if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) });
             if w.oneshot {
-                actions = actions.push(small("Keep as workspace", "", Msg::Keep));
+                actions = actions.push(small("Keep as a chat", "", Msg::Keep));
             }
             if w.kind == Kind::Chat {
-                actions = actions.push(if w.trusted { small("Stop trusting", "", Msg::Trust(false)) } else { small("Trust this workspace…", "", Msg::Trust(true)) });
+                actions = actions.push(if w.trusted { small("Stop trusting", "", Msg::Trust(false)) } else { small("Trust this chat…", "", Msg::Trust(true)) });
             }
             // Not while its terminal runs (after a restart the window has no
             // widget on it yet; a stopped terminal shows as Stopped).
@@ -1257,19 +1428,40 @@ impl Gui {
                 actions = actions.push(small("Start Claude", "", Msg::StartTerminal));
             }
             if w.status != Status::Stopped {
-                actions = actions.push(small("Stop process", "", Msg::StopProcess));
+                actions = actions.push(tip(
+                    small("End session", "", Msg::StopProcess),
+                    format!("Ends {}'s process to free memory. The next message starts it again, in the same conversation.", agent.name()),
+                ));
             }
-            actions = actions.push(if self.confirm_delete {
-                small("Really delete?", "danger", Msg::Delete)
-            } else {
-                small("Delete", "danger", Msg::AskDelete)
-            });
+            actions = actions.push(small("Delete chat…", "danger", Msg::AskDelete));
             // Wrapped, not scrolled sideways: every action in sight.
             col = col.push(actions.wrap().vertical_spacing(6));
+            if self.confirm_clear {
+                col = col.push(
+                    row![
+                        text(format!("Start a new conversation? {} forgets this one; its messages stay above.", agent.name())).size(FS_SM).width(Length::Fill),
+                        small("Start new conversation", "primary", Msg::Clear),
+                        small("Cancel", "ghost", Msg::AskClear(false)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if self.confirm_delete {
+                col = col.push(
+                    row![
+                        text(format!("Delete chat “{}”? Its conversation is deleted. This can't be undone.", crate::app::shorten(&self.ws_title(w), 60))).size(FS_SM).width(Length::Fill),
+                        small("Delete", "danger", Msg::Delete),
+                        small("Keep", "ghost", Msg::KeepChat),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
             if self.confirm_trust {
                 col = col.push(
                     row![
-                        text("Trust this workspace? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.").size(12.5).color(ORANGE).width(Length::Fill),
+                        text("Trust this chat? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.").size(FS_SM).color(ORANGE).width(Length::Fill),
                         small("Yes, trust it", "danger", Msg::TrustConfirm),
                         small("Cancel", "", Msg::Trust(false)),
                     ]
@@ -1282,7 +1474,7 @@ impl Gui {
                 let mut rules = row![muted("Always allowed here:").size(12)].spacing(6).align_y(Alignment::Center);
                 for r in &w.allow {
                     let label = format!("{} ✕", crate::readonly::describe(std::slice::from_ref(r)));
-                    rules = rules.push(button(text(label).size(12.5)).padding([3, 8]).style(btn("ghost")).on_press(Msg::RemoveRule(r.clone())));
+                    rules = rules.push(button(text(label).size(FS_SM)).padding([3, 8]).style(btn("ghost")).on_press(Msg::RemoveRule(r.clone())));
                 }
                 col = col.push(rules.wrap());
             }
@@ -1329,7 +1521,7 @@ impl Gui {
                 // Each can be jumped to (Your prompts, Search).
                 let el = container(el).id(item_id(i));
                 items = items.push(if hit == Some(i) {
-                    el.padding(6).style(|_| container::Style { border: Border { color: ACCENT, width: 2.0, radius: Radius::new(8) }, ..container::Style::default() })
+                    el.padding(6).style(|_| container::Style { border: Border { color: BLUE, width: 2.0, radius: Radius::new(8) }, ..container::Style::default() })
                 } else {
                     el
                 });
@@ -1338,7 +1530,7 @@ impl Gui {
                 items = items.push(markdown::view(d.items(), &self.theme).map(Msg::Link));
             }
             if log.items.is_empty() && log.draft.is_none() && log.pending.is_empty() {
-                items = items.push(muted(format!("Send a message to start Claude in {}.", w.cwd)));
+                items = items.push(muted(format!("Send a message to start {} in {}.", self.app.agent(w).name(), w.cwd)));
             }
         }
         if w.status == Status::Working {
@@ -1403,11 +1595,11 @@ impl Gui {
                     (false, n) => format!("{} of {n}", self.search_hit + 1),
                 };
                 let bar = row![
-                    text_input("Search this chat", q).id(SEARCH_ID).on_input(Msg::SearchText).on_submit(Msg::SearchNext(true)).size(14).style(input_style).width(Length::Fill),
-                    muted(count).size(12.5),
-                    small("↑", "ghost", Msg::SearchNext(true)),
-                    small("↓", "ghost", Msg::SearchNext(false)),
-                    small("×", "ghost", Msg::SearchClose),
+                    text_input("Search this chat", q).id(SEARCH_ID).on_input(Msg::SearchText).on_submit(Msg::SearchNext(true)).size(FS_MD).style(input_style).width(Length::Fill),
+                    muted(count).size(FS_SM),
+                    icon_btn("↑", "Earlier match (Enter)", Msg::SearchNext(true)),
+                    icon_btn("↓", "Later match", Msg::SearchNext(false)),
+                    icon_btn("×", "Close search (Esc)", Msg::SearchClose),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center);
@@ -1418,6 +1610,9 @@ impl Gui {
         let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::Composer;
         // ↑ in an empty box: the last queued message back, to edit it.
         let recall = self.composer.text().trim().is_empty() && log.is_some_and(|l| !l.pending.is_empty());
+        // An empty box lets the permission shortcuts through (Cmd/Ctrl+Enter
+        // and the rest); with text in it, Enter sends as always.
+        let asking = self.composer.text().trim().is_empty() && w.pending.iter().any(|p| p["terminal"] != true);
         let editor = text_editor(&self.composer)
             .id(COMPOSER_ID)
             .placeholder(if w.status == Status::Working {
@@ -1444,6 +1639,14 @@ impl Gui {
                             return Some(text_editor::Binding::Custom(Msg::SuggPick(usize::MAX)));
                         }
                         keyboard::Key::Named(Named::Escape) => return Some(text_editor::Binding::Custom(Msg::SuggClose)),
+                        _ => {}
+                    }
+                }
+                if focused && asking && kp.modifiers.command() {
+                    use keyboard::key::Named;
+                    match kp.key {
+                        keyboard::Key::Named(Named::Enter) => return Some(text_editor::Binding::Custom(Msg::PermShortcut(true, kp.modifiers.shift()))),
+                        keyboard::Key::Named(Named::Backspace) => return Some(text_editor::Binding::Custom(Msg::PermShortcut(false, false))),
                         _ => {}
                     }
                 }
@@ -1488,7 +1691,7 @@ impl Gui {
             .interaction(iced::mouse::Interaction::ResizingHorizontally);
             column![row![log_view, edge, panel, self.side_tabs(log)], self.running_strip(w), self.budget_bar(w), self.waiting_bar(w), self.switch_bar(w), self.agent_switch_bar(w), self.mcp_bar(w), self.trust_bar(w), composer].into()
         } else {
-            column![log_view, container(muted("Read-only: this crew member was let go.").size(12.5)).padding([10, 16])].into()
+            column![log_view, container(muted("Read-only: this crew member was let go.").size(FS_SM)).padding([10, 16])].into()
         }
     }
 
@@ -1510,7 +1713,7 @@ impl Gui {
         let what = if p.daily() { format!("It starts nothing new until you raise it (for today), let it go on once, or stop it; at midnight the budget is fresh.{held}") } else { format!("It starts nothing new until you raise it, let it go on once, or stop it.{held}") };
         container(
             row![
-                column![text(p.text()).size(13).font(BOLD).color(ORANGE), text(what).size(12.5)].spacing(2).width(Length::Fill),
+                column![text(p.text()).size(13).font(BOLD).color(ORANGE), text(what).size(FS_SM)].spacing(2).width(Length::Fill),
                 button(text(format!("Raise by {}", crate::budget::usd(step))).size(13)).padding([4, 10]).style(btn("primary")).on_press(act(crate::budget::Act::Raise(step))),
                 small("Continue once", "", act(crate::budget::Act::Once)),
                 small("Stop", "ghost", act(crate::budget::Act::Stop)),
@@ -1536,17 +1739,17 @@ impl Gui {
         if !(w.chat_view && w.status == Status::Waiting) || w.pending.iter().any(|p| p["terminal"] == true) {
             return Column::new().into();
         }
-        let what = if w.activity.is_empty() { "Claude is waiting for you".to_string() } else { w.activity.clone() };
+        let what = if w.activity.is_empty() { format!("{} is waiting for you", self.app.agent(w).name()) } else { w.activity.clone() };
         // A permission read off its terminal: answered here too.
         let asking = crate::term::asking(&w.id);
         let mut info = column![text(what).size(13).font(BOLD).color(ORANGE)].spacing(2).width(Length::Fill);
         let mut buttons = row![].spacing(8).align_y(Alignment::Center);
         match &asking {
             Some(t) => {
-                info = info.push(text(t.clone()).size(12.5).font(iced::Font::MONOSPACE));
+                info = info.push(text(t.clone()).size(FS_SM).font(iced::Font::MONOSPACE));
                 buttons = buttons.push(small("Allow", "primary", Msg::AnswerPermission(w.id.clone(), true))).push(small("Deny", "", Msg::AnswerPermission(w.id.clone(), false)));
             }
-            None => info = info.push(text("Answer it in the Claude app on your phone, or in this chat's terminal.").size(12.5)),
+            None => info = info.push(text("Answer it in the Claude app on your phone, or in this chat's terminal.").size(FS_SM)),
         }
         buttons = buttons.push(small("Show terminal", if asking.is_some() { "ghost" } else { "primary" }, Msg::ToggleTermView(w.id.clone())));
         container(row![info, buttons].spacing(8).align_y(Alignment::Center))
@@ -1578,7 +1781,7 @@ impl Gui {
             } else {
                 sign_in |= !name.contains("chrome");
             }
-            col = col.push(column![text(what).size(13).font(BOLD).color(ORANGE), text(how).size(12.5)].spacing(2));
+            col = col.push(column![text(what).size(13).font(BOLD).color(ORANGE), text(how).size(FS_SM)].spacing(2));
         }
         let mut buttons = row![].spacing(8);
         if sign_in {
@@ -1613,9 +1816,9 @@ impl Gui {
         container(
             column![
                 text(format!("{spin} Switching this chat from {from} to {to}")).size(13).font(BOLD).color(ORANGE),
-                text(format!("1. Compacting the conversation on {from}, so {to} starts from a summary   (now)")).size(12.5),
-                muted(format!("2. Moving it to {to}")).size(12.5),
-                muted("3. Carrying on there (your queued messages go next)").size(12.5),
+                text(format!("1. Compacting the conversation on {from}, so {to} starts from a summary   (now)")).size(FS_SM),
+                muted(format!("2. Moving it to {to}")).size(FS_SM),
+                muted("3. Carrying on there (your queued messages go next)").size(FS_SM),
             ]
             .spacing(3),
         )
@@ -1644,7 +1847,7 @@ impl Gui {
 (long output shortened) are carried over. What does not carry over: {from}'s own reasoning, images, and in a very long \
 chat the oldest part, which {to} gets as a short summary. Switching may take a moment."
                 ))
-                .size(12.5),
+                .size(FS_SM),
                 row![
                     button(text(format!("Switch to {to}")).size(13)).padding([4, 12]).style(btn("primary")).on_press(Msg::AgentSwitch(true)),
                     button(text("Cancel").size(13)).padding([4, 12]).style(btn("ghost")).on_press(Msg::AgentSwitch(false)),
@@ -1695,28 +1898,32 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// (Outputs for now; room for more).
     fn side_tabs<'a>(&'a self, log: Option<&'a ChatLog>) -> Element<'a, Msg> {
         let made = log.map_or(0, |l| l.outputs.len());
+        // Each tab: its icon, its name (an icon alone said little), and a
+        // count; "!" where something went wrong.
+        let face = |icon: &'static str, name: &'static str, n: usize, on: bool, bad: bool| {
+            let count = if bad { "!".to_string() } else if n > 0 { n.to_string() } else { String::new() };
+            column![
+                text(icon).size(FS_LG),
+                text(name).size(FS_XS).color(if on { FG } else { MUTED }).wrapping(iced::widget::text::Wrapping::None),
+                text(count).size(FS_XS).font(if bad { BOLD } else { Font::DEFAULT }).color(if bad { ORANGE } else if on { FG } else { MUTED }),
+            ]
+            .spacing(1)
+            .align_x(Alignment::Center)
+        };
         let open = self.outputs_open;
-        let tab = button(
-            column![text("📦").size(16), text(if made > 0 { made.to_string() } else { String::new() }).size(10.5).color(if open { FG } else { MUTED })]
-                .spacing(2)
-                .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 2])
-        .style(btn(if open { "" } else { "ghost" }))
-        .on_press(Msg::ToggleOutputs);
+        let tab = button(face("📦", "Outputs", made, open, false))
+            .width(Length::Fill)
+            .padding([8, 2])
+            .style(btn(if open { "" } else { "ghost" }))
+            .on_press(Msg::ToggleOutputs);
         let tab = iced::widget::tooltip(tab, container(text("Outputs: links and files this chat made").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
         let mine = self.prompts.len();
         let on = self.prompts_open;
-        let prompts = button(
-            column![text("💬").size(16), text(if mine > 0 { mine.to_string() } else { String::new() }).size(10.5).color(if on { FG } else { MUTED })]
-                .spacing(2)
-                .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 2])
-        .style(btn(if on { "" } else { "ghost" }))
-        .on_press(Msg::TogglePrompts);
+        let prompts = button(face("💬", "Prompts", mine, on, false))
+            .width(Length::Fill)
+            .padding([8, 2])
+            .style(btn(if on { "" } else { "ghost" }))
+            .on_press(Msg::TogglePrompts);
         let prompts = iced::widget::tooltip(prompts, container(text("Your prompts in this chat: find one and jump to it").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
         // Routine checks (a schedule, a watch) on this chat: a dot says how
         // they run; quiet runs are listed there, not in the chat.
@@ -1724,18 +1931,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let checks = self.app.schedules.lock().unwrap().iter().filter(|s| s.workspace == id && s.enabled).count() + self.watches.iter().filter(|w| w.workspace == id).count();
         let trouble = self.app.schedules.lock().unwrap().iter().any(|s| s.workspace == id && s.enabled && s.last_error.is_some()) || self.watches.iter().any(|w| w.workspace == id && w.problem.is_some());
         let ron = self.routine_open;
-        let routine = button(
-            column![text("⏱").size(16), text(if checks > 0 { checks.to_string() } else { String::new() }).size(10.5).color(if trouble { ORANGE } else if ron { FG } else { MUTED })]
-                .spacing(2)
-                .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 2])
-        .style(btn(if ron { "" } else { "ghost" }))
-        .on_press(Msg::ToggleRoutine);
-        let routine = iced::widget::tooltip(routine, container(text("Routine checks: schedules and watches, and how their runs went").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Left);
+        let routine = button(face("⏱", "Routine", checks, ron, trouble))
+            .width(Length::Fill)
+            .padding([8, 2])
+            .style(btn(if ron { "" } else { "ghost" }))
+            .on_press(Msg::ToggleRoutine);
+        let routine = iced::widget::tooltip(
+            routine,
+            container(text(if trouble { "Routine checks: one had a problem. Schedules and watches, and how their runs went" } else { "Routine checks: schedules and watches, and how their runs went" }).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Left,
+        );
         container(column![tab, prompts, routine].spacing(4).padding([8, 3]))
-            .width(40)
+            .width(RAIL_W)
             .height(Length::Fill)
             .style(|_| container::Style {
                 background: Some(PANEL.into()),
@@ -1749,20 +1956,20 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// last went, what is next) and their recent runs. Quiet runs ("Nothing
     /// new") are listed here instead of in the chat.
     fn routine_panel<'a>(&'a self, w: &'a Workspace, log: &'a ChatLog) -> Element<'a, Msg> {
-        let head = row![text("ROUTINE CHECKS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::ToggleRoutine)].align_y(Alignment::Center);
+        let head = row![text("ROUTINE CHECKS").size(FS_XS).color(MUTED).width(Length::Fill), icon_btn("✕", "Close (Esc)", Msg::ToggleRoutine)].align_y(Alignment::Center);
         let hm = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).format("%H:%M").to_string();
         let mut list = Column::new().spacing(10);
         let schedules: Vec<crate::sched::Schedule> = self.app.schedules.lock().unwrap().iter().filter(|s| s.workspace == w.id && s.enabled).cloned().collect();
         let watches: Vec<&crate::pagewatch::PageWatch> = self.watches.iter().filter(|x| x.workspace == w.id).collect();
         let entry = |name: String, every: String, when: String, problem: Option<String>| {
-            let (dot, c) = if problem.is_some() { ("●", ORANGE) } else { ("●", GREEN) };
+            let (dot, c) = if problem.is_some() { ("!", ORANGE) } else { ("✓", GREEN) };
             let mut col = column![
-                row![text(dot).size(11).color(c), text(name).size(13).font(BOLD), space().width(Length::Fill), muted(every).size(11.5)].spacing(6).align_y(Alignment::Center),
-                muted(when).size(11.5),
+                row![text(dot).size(FS_XS).color(c), text(name).size(13).font(BOLD), space().width(Length::Fill), muted(every).size(FS_XS)].spacing(6).align_y(Alignment::Center),
+                muted(when).size(FS_XS),
             ]
             .spacing(2);
             if let Some(p) = problem {
-                col = col.push(text(crate::app::shorten(&p, 140)).size(11.5).color(ORANGE));
+                col = col.push(text(crate::app::shorten(&p, 140)).size(FS_XS).color(ORANGE));
             }
             col
         };
@@ -1779,9 +1986,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             list = list.push(entry(crate::app::shorten(&name, 40), format!("every {} min · no AI", x.every), format!("{last}{next}{waiting}"), x.problem.clone()));
         }
         if schedules.is_empty() && watches.is_empty() {
-            list = list.push(muted("No routine checks on this chat.").size(12.5));
+            list = list.push(muted("No routine checks on this chat.").size(FS_SM));
         }
-        list = list.push(rule::horizontal(1)).push(text("RECENT RUNS").size(11.5).color(MUTED));
+        list = list.push(hr()).push(text("RECENT RUNS").size(FS_XS).color(MUTED));
         if log.routines.is_empty() {
             list = list.push(muted("None yet.").size(12));
         }
@@ -1790,7 +1997,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             let found = !r.quiet;
             list = list.push(
                 column![
-                    row![muted(r.at.clone()).size(11), muted(from).size(11), space().width(Length::Fill), if found { text("in the chat").size(11).color(BLUE) } else { muted("quiet").size(11) }].spacing(6),
+                    row![muted(r.at.clone()).size(FS_XS), muted(from).size(FS_XS), space().width(Length::Fill), if found { text("in the chat").size(FS_XS).color(BLUE) } else { muted("quiet").size(FS_XS) }].spacing(6),
                     text(crate::app::shorten(&r.text.split_whitespace().collect::<Vec<_>>().join(" "), 140)).size(12).color(if found { FG } else { MUTED }),
                 ]
                 .spacing(1),
@@ -1811,8 +2018,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     /// Every message you sent in this chat, newest first, filtered by what
     /// is typed; a click scrolls the chat to it, ⧉ copies it.
     fn prompts_panel<'a>(&'a self, _log: &'a ChatLog) -> Element<'a, Msg> {
-        let head = row![text("YOUR PROMPTS").size(11.5).color(MUTED).width(Length::Fill), small("✕", "ghost", Msg::TogglePrompts)].align_y(Alignment::Center);
-        let filter = iced::widget::text_input("Find…", &self.prompts_filter).id(PROMPTS_FILTER_ID).on_input(Msg::PromptsFilter).size(13).padding([5, 8]);
+        let head = row![text("YOUR PROMPTS").size(FS_XS).color(MUTED).width(Length::Fill), icon_btn("✕", "Close (Esc)", Msg::TogglePrompts)].align_y(Alignment::Center);
+        let filter = iced::widget::text_input("Find…", &self.prompts_filter).id(PROMPTS_FILTER_ID).on_input(Msg::PromptsFilter).size(13).padding([5, 8]).style(input_style);
         let words: Vec<String> = self.prompts_filter.to_lowercase().split_whitespace().map(str::to_string).collect();
         let mut list = Column::new().spacing(2);
         let mut n = 0;
@@ -1829,12 +2036,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %d %b %H:%M").to_string() }
                 })
                 .unwrap_or_default();
-            let body = column![muted(when).size(11), text(crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(12.5)].spacing(1);
+            let body = column![muted(when).size(FS_XS), text(crate::app::shorten(&full.split_whitespace().collect::<Vec<_>>().join(" "), 160)).size(FS_SM)].spacing(1);
             let line = button(body).width(Length::Fill).padding([5, 6]).style(btn("ghost")).on_press(Msg::JumpTo(k));
-            list = list.push(row![line, button(muted("⧉").size(12)).padding([4, 6]).style(btn("ghost")).on_press(Msg::CopyText(full.clone()))].align_y(Alignment::Start));
+            list = list.push(row![line, icon_btn("⧉", "Copy this prompt", Msg::CopyText(full.clone()))].align_y(Alignment::Start));
         }
         if n == 0 {
-            list = list.push(muted(if words.is_empty() { "Nothing sent yet." } else { "No prompt has those words." }).size(12.5));
+            list = list.push(muted(if words.is_empty() { "Nothing sent yet." } else { "No prompt has those words." }).size(FS_SM));
         }
         // Out of the way at the bottom: what this chat worked out, kept as a skill.
         let make = button(text("Make a skill from this chat…").size(12))
@@ -1850,7 +2057,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .style(panel(PANEL2, BORDER)),
             iced::widget::tooltip::Position::Top,
         );
-        container(column![head, filter, scrollable(list).height(Length::Fill), rule::horizontal(1), make].spacing(8))
+        container(column![head, filter, scrollable(list).height(Length::Fill), hr(), make].spacing(8))
             .width(self.side_w(false))
             .height(Length::Fill)
             .padding([10, 10])
@@ -1873,10 +2080,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let o = &log.outputs;
         let mut col = column![self.panel_tabs()].spacing(10);
         if o.is_empty() {
-            col = col.push(muted("Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.").size(12.5));
+            col = col.push(muted("Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.").size(FS_SM));
         }
         let link = |l: &'a crate::outputs::Link| {
-            button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(10.5)].spacing(1))
+            button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(FS_XS)].spacing(1))
                 .width(Length::Fill)
                 .padding([3, 6])
                 .style(btn("ghost"))
@@ -1884,13 +2091,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         };
         // The links you gave, then what the chat made or found.
         if !o.asked.is_empty() {
-            let mut group = column![text("FROM YOU").size(11).color(MUTED)].spacing(2);
+            let mut group = column![text("FROM YOU").size(FS_XS).color(MUTED)].spacing(2);
             for l in &o.asked {
                 group = group.push(link(l));
             }
             col = col.push(group);
             if !o.links.is_empty() || !o.files.is_empty() {
-                col = col.push(text("FROM THIS CHAT").size(11).color(MUTED));
+                col = col.push(text("FROM THIS CHAT").size(FS_XS).color(MUTED));
             }
         }
         for kind in [Kind::Pr, Kind::Ticket, Kind::Build, Kind::Artifact, Kind::Web] {
@@ -1898,10 +2105,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if links.is_empty() {
                 continue;
             }
-            let mut group = column![text(kind.title()).font(BOLD).size(12.5)].spacing(2);
+            let mut group = column![text(kind.title()).font(BOLD).size(FS_SM)].spacing(2);
             for l in links {
                 group = group.push(
-                    button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(10.5)].spacing(1))
+                    button(column![text(crate::app::shorten(&l.label, 44)).size(13).color(BLUE), muted(crate::app::shorten(&l.url, 52)).size(FS_XS)].spacing(1))
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(btn("ghost"))
@@ -1911,11 +2118,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             col = col.push(group);
         }
         if !o.files.is_empty() {
-            let mut group = column![text("Files written").font(BOLD).size(12.5)].spacing(2);
+            let mut group = column![text("Files written").font(BOLD).size(FS_SM)].spacing(2);
             for f in &o.files {
                 let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.clone());
                 group = group.push(
-                    button(column![text(crate::app::shorten(&name, 44)).size(13), muted(crate::app::shorten(&self.short_path(f), 52)).size(10.5)].spacing(1))
+                    button(column![text(crate::app::shorten(&name, 44)).size(13), muted(crate::app::shorten(&self.short_path(f), 52)).size(FS_XS)].spacing(1))
                         .width(Length::Fill)
                         .padding([3, 6])
                         .style(btn("ghost"))
@@ -1950,13 +2157,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             let body: Element<Msg> = if crate::uploads::is_image(&p) {
                 iced::widget::image(iced::widget::image::Handle::from_path(&p)).height(64).content_fit(iced::ContentFit::Contain).into()
             } else {
-                text(format!("📎 {}", crate::app::shorten(&name, 30))).size(12.5).into()
+                text(format!("📎 {}", crate::app::shorten(&name, 30))).size(FS_SM).into()
             };
             r = r.push(
                 container(
                     row![
                         button(body).padding(2).style(btn("ghost")).on_press(Msg::OpenUrl(p.display().to_string())),
-                        button(text("✕").size(12)).padding([2, 6]).style(btn("ghost")).on_press(Msg::Unattach(p.clone())),
+                        icon_btn("✕", "Remove this attachment", Msg::Unattach(p.clone())),
                     ]
                     .spacing(2)
                     .align_y(Alignment::Start),
@@ -1978,26 +2185,26 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if running.is_empty() {
             return Column::new().into();
         }
-        let mut col = Column::new().spacing(3).push(muted(format!("RUNNING NOW · {}", running.len())).size(11));
+        let mut col = Column::new().spacing(3).push(muted(format!("RUNNING NOW · {}", running.len())).size(FS_XS));
         for (depth, id) in running.iter().take(8) {
             let Some(s) = log.subs.get(id) else { continue };
             let doing = if s.progress.is_empty() { "working…".to_string() } else { crate::app::shorten(&s.progress, 90) };
             let mut line = row![
                 space().width(Length::Fixed((*depth.min(&4) * 18) as f32)),
                 text(if *depth > 0 { "↳" } else { "⎇" }).size(12).color(BLUE),
-                text(s.kind.clone()).font(BOLD).size(12.5).color(ACCENT),
-                text(crate::app::shorten(&s.desc, 48)).size(12.5),
+                text(s.kind.clone()).font(BOLD).size(FS_SM).color(ACCENT),
+                text(crate::app::shorten(&s.desc, 48)).size(FS_SM),
                 text(doing).size(12).color(BLUE).width(Length::Fill),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
             if s.uses > 0 || s.tokens > 0 {
-                line = line.push(muted(format!("{} tools · {}k", s.uses, s.tokens / 1000)).size(11));
+                line = line.push(muted(format!("{} tools · {}k", s.uses, s.tokens / 1000)).size(FS_XS));
             }
             col = col.push(line);
         }
         if running.len() > 8 {
-            col = col.push(muted(format!("…and {} more", running.len() - 8)).size(11));
+            col = col.push(muted(format!("…and {} more", running.len() - 8)).size(FS_XS));
         }
         container(container(col).max_width(900))
             .center_x(Length::Fill)
@@ -2022,7 +2229,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             let kind = if i == self.sugg_sel { "primary" } else { "ghost" };
             col = col.push(button(text(s.as_str()).font(MONO).size(13)).padding([4, 10]).width(Length::Fill).style(btn(kind)).on_press(Msg::SuggPick(i)));
         }
-        col.push(muted("↑↓ to choose · Tab or Enter to insert · Esc to close").size(11.5)).into()
+        col.push(muted("↑↓ to choose · Tab or Enter to insert · Esc to close").size(FS_XS)).into()
     }
 
     /// A chat item with its right-click menu, or as selectable text.
@@ -2036,7 +2243,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             col = col.push(
                 container(
                     column![
-                        text(format!("Reply to {who}{}:", if r.place.is_empty() { String::new() } else { format!(" in {}", r.place) })).size(12.5).color(MUTED),
+                        text(format!("Reply to {who}{}:", if r.place.is_empty() { String::new() } else { format!(" in {}", r.place) })).size(FS_SM).color(MUTED),
                         text(crate::app::shorten(&r.text, 400)).size(13.5),
                         row![
                             small("Reply", "primary", Msg::ReplySend(r.id.clone())),
@@ -2065,10 +2272,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .height(Length::Shrink)
                     .padding(10)
                     .font(if matches!(it, Item::Tool { .. }) { MONO } else { Font::DEFAULT })
-                    .size(14)
-                    .style(|t, s| text_editor::Style { border: Border { color: ACCENT, width: 1.0, radius: Radius::new(8) }, ..editor_style(t, s) }),
+                    .size(FS_MD)
+                    .style(|t, s| text_editor::Style { border: Border { color: BLUE, width: 1.0, radius: Radius::new(8) }, ..editor_style(t, s) }),
                 row![
-                    muted("Drag to select, then Cmd/Ctrl+C").size(11.5),
+                    muted("Drag to select, then Cmd/Ctrl+C").size(FS_XS),
                     space().width(Length::Fill),
                     small("Copy all", "ghost", Msg::CopyItem(i)),
                     small("Done", "", Msg::EndSelect(i)),
@@ -2117,10 +2324,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             let label = format!("Copy link  {}", crate::app::shorten(&url, 48));
             menu = menu.push(button(text(label).size(13)).padding([4, 10]).style(btn("")).on_press(Msg::Copy(url)));
         }
-        menu = menu.push(small("✕", "ghost", Msg::Menu(i)));
+        menu = menu.push(icon_btn("✕", "Close", Msg::Menu(i)));
         column![
             body,
-            container(menu.wrap()).padding(6).style(panel(PANEL2, ACCENT)),
+            container(menu.wrap()).padding(6).style(panel(PANEL2, INPUT_BORDER)),
         ]
         .spacing(4)
         .into()
@@ -2145,7 +2352,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         .spacing(8)
         .align_y(Alignment::Center);
         if s.uses > 0 || s.tokens > 0 {
-            head = head.push(muted(format!("{} tools · {}k tokens", s.uses, s.tokens / 1000)).size(11.5));
+            head = head.push(muted(format!("{} tools · {}k tokens", s.uses, s.tokens / 1000)).size(FS_XS));
         }
         let mut col = column![button(head).padding([6, 10]).width(Length::Fill).style(btn("ghost")).on_press(Msg::ToggleSub(id.to_string()))].spacing(4);
         if log.sub_open(id) {
@@ -2155,7 +2362,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     Item::Text { raw, .. } => Element::from(text(raw.as_str()).size(13.5)),
                     Item::Thinking(_) => muted("thinking…").size(12).into(),
                     Item::Tool { name, summary, result, .. } => row![
-                        text(name.as_str()).font(BOLD).size(12.5).color(ACCENT),
+                        text(name.as_str()).font(BOLD).size(FS_SM).color(ACCENT),
                         text(crate::app::shorten(summary, 120)).font(MONO).size(12).color(MUTED).width(Length::Fill),
                         text(match result {
                             None => "…",
@@ -2178,7 +2385,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     steps = steps.push(muted(if s.fork { "Claude shows a forked command's steps when it finishes." } else { "No steps yet." }).size(12));
                 }
                 for h in &s.history {
-                    steps = steps.push(muted(format!("· {}", crate::app::shorten(h, 140))).size(12.5));
+                    steps = steps.push(muted(format!("· {}", crate::app::shorten(h, 140))).size(FS_SM));
                 }
             }
             col = col.push(steps);
@@ -2208,14 +2415,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         match it {
             Item::Agent { id } => self.sub_card(log, id),
             // The Concierge's own word: its face beside it, no copy button.
-            Item::Concierge(t) => row![concierge_avatar(22.0), text(t.as_str()).size(14).color(MUTED).font(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })]
+            Item::Concierge(t) => row![concierge_avatar(22.0), text(t.as_str()).size(FS_MD).color(MUTED).font(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })]
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
             Item::User { from, shown, files, queue, at, .. } => {
                 let mut c = column![].spacing(4).align_x(Alignment::End);
                 if let Some(f) = from {
-                    c = c.push(text(format!("from {f}")).size(11).color(PURPLE));
+                    c = c.push(text(format!("from {f}")).size(FS_XS).color(PURPLE));
                 }
                 // Where it is, as a messenger shows it, under the message:
                 // ⏳ waiting in awak, ✓ with Claude, ✓✓ read. Waiting with no
@@ -2241,7 +2448,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                         let body: Element<Msg> = if crate::uploads::is_image(p) {
                             column![
                                 iced::widget::image(iced::widget::image::Handle::from_path(p)).height(120).content_fit(iced::ContentFit::Contain),
-                                muted(crate::app::shorten(&name, 28)).size(11),
+                                muted(crate::app::shorten(&name, 28)).size(FS_XS),
                             ]
                             .spacing(3)
                             .align_x(Alignment::Center)
@@ -2281,20 +2488,20 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                             }
                         })
                         .collect();
-                    let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(14);
+                    let msg = iced::widget::rich_text(spans).on_link_click(Msg::OpenUrl).size(FS_MD);
                     c = c.push(container(msg).padding([8, 12]).max_width(640).style(panel(PANEL2, border)));
                 }
                 // When it was sent, then where it is.
                 let mut foot = row![].spacing(6).align_y(Alignment::Center);
                 if !at.is_empty() {
-                    foot = foot.push(muted(at.as_str()).size(11));
+                    foot = foot.push(muted(at.as_str()).size(FS_XS));
                 }
                 // With Claude: one tick; read: two overlapping, as a messenger
                 // draws them (no single character for that).
                 match queue {
                     Queue::Sent => foot = foot.push(ticks(false, mark_color)),
                     Queue::Taken => foot = foot.push(ticks(true, mark_color)),
-                    _ if !mark.is_empty() => foot = foot.push(text(mark).size(11.5).color(mark_color)),
+                    _ if !mark.is_empty() => foot = foot.push(text(mark).size(FS_XS).color(mark_color)),
                     _ => {}
                 }
                 c = c.push(foot);
@@ -2314,12 +2521,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                         border: Border::default(),
                         placeholder: MUTED,
                         value: FG,
-                        selection: Color { a: 0.35, ..ACCENT },
+                        selection: Color { a: 0.35, ..BLUE },
                     }))
                 .on_release(Msg::RichRelease)
                 .on_move(move |p| Msg::RichHover(i, Some(p)))
                 .on_exit(Msg::RichHover(i, None)), self.hover_link == Some(i)),
-                button(muted("copy").size(11)).padding([0, 4]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
+                button(muted("Copy").size(FS_XS)).padding([4, 8]).style(btn("ghost")).on_press(Msg::Copy(raw.clone())),
                 self.reply_buttons(raw),
             ]
             .spacing(2)
@@ -2328,7 +2535,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let open = log.expanded.contains(&i);
                 let mut c = column![button(text("thinking").size(12).color(MUTED).font(Font { style: iced::font::Style::Italic, ..Font::DEFAULT })).style(btn("ghost")).padding([2, 6]).on_press(Msg::ToggleTool(i))];
                 if open {
-                    c = c.push(text(t).size(12.5).color(MUTED));
+                    c = c.push(text(t).size(FS_SM).color(MUTED));
                 }
                 c.into()
             }
@@ -2338,8 +2545,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     .spacing(8)
                     .align_y(Alignment::Center);
                 match result {
-                    None => head = head.push(text("running…").size(11).color(BLUE)),
-                    Some((_, true)) => head = head.push(text("error").size(11).color(RED)),
+                    None => head = head.push(text("running…").size(FS_XS).color(BLUE)),
+                    Some((_, true)) => head = head.push(text("error").size(FS_XS).color(RED)),
                     _ => {}
                 }
                 let mut c = column![button(head).width(Length::Fill).padding([6, 10]).style(btn("ghost")).on_press(Msg::ToggleTool(i))];
@@ -2364,7 +2571,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     if let Some((out, err)) = result {
                         body = body.push(text(out).font(MONO).size(12).color(if *err { RED } else { MUTED }));
                     }
-                    c = c.push(rule::horizontal(1)).push(body);
+                    c = c.push(hr()).push(body);
                 }
                 container(c).width(Length::Fill).style(panel(PANEL, if matches!(result, Some((_, true))) { color!(0x6b2b2b) } else { BORDER })).into()
             }
@@ -2387,12 +2594,22 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let rid = req["request_id"].as_str().unwrap_or("").to_string();
         let open = w.pending.iter().any(|p| p["request_id"] == rid.as_str());
         let tool = req["tool_name"].as_str().unwrap_or("tool");
+        let agent = self.app.agent(w).name();
         let mut head = row![].spacing(8).align_y(Alignment::Center);
+        let friendly = tool_label(tool);
         head = head.push(match tool {
-            "AskUserQuestion" => text("Claude has a question").font(BOLD),
-            "ExitPlanMode" => text("Claude's plan").font(BOLD),
-            _ => text(format!("Allow {tool}?")).font(BOLD),
+            "AskUserQuestion" => Element::from(text(format!("{agent} has a question")).font(BOLD)),
+            "ExitPlanMode" => text(format!("{agent}'s plan")).font(BOLD).into(),
+            // A connector's tool by a readable name; its id on hover.
+            _ if friendly != tool => tip(text(format!("Allow {friendly}?")).font(BOLD), tool.to_string()),
+            _ => text(format!("Allow {tool}?")).font(BOLD).into(),
         });
+        // Several waiting: which one this is (each can be answered on its own).
+        let waiting = w.pending.len();
+        if open && waiting > 1
+            && let Some(i) = w.pending.iter().position(|p| p["request_id"] == rid.as_str()) {
+                head = head.push(muted(format!("{} of {waiting} waiting", i + 1)).size(FS_XS));
+            }
         if !matches!(tool, "AskUserQuestion" | "ExitPlanMode") {
             head = head.push(muted(req["description"].as_str().unwrap_or("")).size(13));
         }
@@ -2412,8 +2629,17 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 for o in q["options"].as_array().into_iter().flatten() {
                     let label = o["label"].as_str().unwrap_or("");
                     let picked = answer.is_some_and(|a| a.picked.iter().any(|l| l == label));
-                    let shown = if multi { format!("{} {label}", if picked { "☑" } else { "☐" }) } else { label.to_string() };
-                    let mut b = button(text(shown).size(13)).padding([4, 10]).style(btn(if picked { "primary" } else { "" }));
+                    // Picked: a ticked chip with an accent edge, not a second
+                    // "Answer" button.
+                    let shown = if multi { format!("{} {label}", if picked { "☑" } else { "☐" }) } else if picked { format!("✓ {label}") } else { label.to_string() };
+                    let mut b = button(text(shown).size(13)).padding([4, 10]).style(move |t, st| {
+                        let mut s = btn("")(t, st);
+                        if picked {
+                            s.border = Border { color: ACCENT, width: 1.5, radius: Radius::new(7) };
+                            s.text_color = FG;
+                        }
+                        s
+                    });
                     if open {
                         b = b.on_press(Msg::Choose(rid.clone(), qt.to_string(), label.to_string(), multi));
                     }
@@ -2421,7 +2647,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     opts = opts.push(if desc.is_empty() {
                         Element::from(b)
                     } else {
-                        iced::widget::tooltip(b, container(text(desc).size(12.5)).padding(8).max_width(360).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
+                        iced::widget::tooltip(b, container(text(desc).size(FS_SM)).padding(8).max_width(360).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Bottom).into()
                     });
                 }
                 // Pull requests, tickets and links in the question: as in a
@@ -2436,7 +2662,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     })
                     .collect();
                 let mut block = column![
-                    row![iced::widget::rich_text(spans).on_link_click(Msg::LinkOpen).size(14).width(Length::Fill), muted(if multi { "choose any" } else { "" }).size(11.5)].spacing(8).align_y(Alignment::Center),
+                    row![iced::widget::rich_text(spans).on_link_click(Msg::LinkOpen).size(FS_MD).width(Length::Fill), muted(if multi { "choose any" } else { "" }).size(FS_XS)].spacing(8).align_y(Alignment::Center),
                 ]
                 .spacing(6);
                 // The tickets in the question and its options (an option is
@@ -2452,10 +2678,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                         }
                     }
                     if !keys.is_empty() {
-                        let mut chips = row![muted("Tickets").size(11.5)].spacing(4).align_y(Alignment::Center);
+                        let mut chips = row![muted("Tickets").size(FS_XS)].spacing(4).align_y(Alignment::Center);
                         for (n, k) in keys.into_iter().enumerate() {
                             if n > 0 {
-                                chips = chips.push(muted("·").size(11.5));
+                                chips = chips.push(muted("·").size(FS_XS));
                             }
                             let url = format!("{site}/browse/{k}");
                             chips = chips.push(button(text(k).size(12).color(BLUE)).padding([1, 6]).style(btn("ghost")).on_press(Msg::LinkOpen(url)));
@@ -2475,7 +2701,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                             .style(input_style),
                     );
                 } else if let Some(a) = answer.filter(|a| !a.typed.is_empty()) {
-                    block = block.push(muted(format!("Answered: {}", a.text())).size(12.5));
+                    block = block.push(muted(format!("Answered: {}", a.text())).size(FS_SM));
                 }
                 c = c.push(block);
             }
@@ -2486,7 +2712,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 "Bash" | "Write" | "Edit" | "Read" => tool_summary(tool, &req["input"]),
                 _ => serde_json::to_string_pretty(&req["input"]).unwrap_or_default(),
             };
-            c = c.push(text(detail).font(MONO).size(12.5));
+            c = c.push(text(detail).font(MONO).size(FS_SM));
         }
         if open {
             let mut actions = row![].spacing(8);
@@ -2495,14 +2721,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     let qt = q["question"].as_str().unwrap_or("");
                     log.answers.get(&rid).and_then(|m| m.get(qt)).is_some_and(|a| !a.text().is_empty())
                 });
-                let mut b = button(text("Answer").font(BOLD)).padding([6, 14]).style(btn("primary"));
-                if done {
-                    b = b.on_press(Msg::Answer(rid.clone()));
-                }
-                actions = actions.push(b);
+                let b = button(text("Answer").font(BOLD)).padding([6, 14]).style(btn("primary"));
+                actions = actions.push(if done {
+                    tip(b.on_press(Msg::Answer(rid.clone())), format!("Send the answers ({MOD}+Enter)"))
+                } else {
+                    tip(b, "Answer every question first")
+                });
             } else {
                 let label = if tool == "ExitPlanMode" { "Approve plan" } else { "Allow" };
-                actions = actions.push(button(text(label).font(BOLD)).padding([6, 14]).style(btn("primary")).on_press(Msg::Perm(rid.clone(), "allow")));
+                actions = actions.push(tip(
+                    button(text(label).font(BOLD)).padding([6, 14]).style(btn("primary")).on_press(Msg::Perm(rid.clone(), "allow")),
+                    format!("{label} ({MOD}+Enter)"),
+                ));
                 // awak remembers "always" itself (some accounts ignore Claude's
                 // own saved rules); the button says what it will allow.
                 let rules: Vec<String> = req["awak_rules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
@@ -2512,23 +2742,28 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     } else {
                         format!("Always allow {} here", crate::app::shorten(&crate::readonly::describe(&rules), 48))
                     };
-                    actions = actions.push(button(text(label)).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")));
+                    actions = actions.push(tip(
+                        button(text(label)).padding([6, 14]).style(btn("")).on_press(Msg::Perm(rid.clone(), "always")),
+                        format!("Allow, and don't ask again here ({MOD}+Shift+Enter)"),
+                    ));
                 }
             }
-            // Like the web app: optionally tell Claude why, or what to do instead.
+            // Like the web app: optionally tell the agent why, or what to do
+            // instead. On a line of its own, so a narrow chat never squeezes it.
             let why = self.deny_reason.get(&rid).map(String::as_str).unwrap_or("");
             let r2 = rid.clone();
-            actions = actions
-                .push(
-                    text_input("Why, or what to do instead (optional)", why)
-                        .on_input(move |v| Msg::DenyReason(r2.clone(), v))
-                        .on_submit(Msg::Perm(rid.clone(), "deny"))
-                        .size(13)
-                        .width(Length::Fill)
-                        .style(input_style),
-                )
-                .push(button(text("Deny")).padding([6, 14]).style(btn("danger")).on_press(Msg::Perm(rid.clone(), "deny")));
-            c = c.push(actions);
+            let deny = row![
+                text_input(&format!("Tell {agent} why, or what to do instead (optional)"), why)
+                    .on_input(move |v| Msg::DenyReason(r2.clone(), v))
+                    .on_submit(Msg::Perm(rid.clone(), "deny"))
+                    .size(13)
+                    .width(Length::Fill)
+                    .style(input_style),
+                tip(button(text("Deny")).padding([6, 14]).style(btn("danger")).on_press(Msg::Perm(rid.clone(), "deny")), format!("Deny ({MOD}+Backspace)")),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            c = c.push(actions.wrap().vertical_spacing(6)).push(deny);
         }
         container(c).padding([10, 12]).width(Length::Fill).style(panel(PANEL, if open { ORANGE } else { BORDER })).into()
     }
@@ -2536,7 +2771,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     fn term_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
         let body: Element<Msg> = match self.terms.get(&w.id) {
             Some(t) => iced_term::TerminalView::show(&t.term).map(Msg::Term),
-            None => container(column![muted("Claude is not running here.").size(14), small("Start Claude", "primary", Msg::StartTerminal)].spacing(10).align_x(Alignment::Center))
+            None => container(column![muted("Claude is not running here.").size(FS_MD), small("Start Claude", "primary", Msg::StartTerminal)].spacing(10).align_x(Alignment::Center))
                 .center(Length::Fill)
                 .into(),
         };
@@ -2569,19 +2804,19 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         ]
         .spacing(8);
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text(if f.quick { "Quick prompt" } else { "New workspace" }).font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            row![small("‹ Back", "ghost", Msg::Back), text(if f.quick { "Quick prompt" } else { "New chat" }).font(BOLD).size(FS_XL)].spacing(8).align_y(Alignment::Center),
             label("Folder"),
-            text_input("folder", &f.cwd).on_input(Msg::NewCwd).size(14).style(input_style),
+            text_input("folder", &f.cwd).on_input(Msg::NewCwd).size(FS_MD).style(input_style),
             container(scrollable(dirs.wrap()).height(150)).padding(6).style(panel(PANEL, BORDER)),
         ]
         .spacing(10)
         .max_width(720);
-        let model = text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(14).style(input_style);
+        let model = text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(FS_MD).style(input_style);
         if f.quick {
-            col = col.push(muted("Claude answers once in this folder and exits. The result is kept under Quick prompts.").size(13));
+            col = col.push(muted("It answers once in this folder and stops. The answer opens in a chat of its own; to keep that chat, use ⋯ → Keep as a chat.").size(13));
             col = col.push(row![
                 column![label("Model"), model].spacing(4).width(Length::Fill),
-                column![label("Permissions"), pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14)].spacing(4).width(Length::Fill),
+                column![label("Permissions"), picker(modes(), Some(f.mode), Msg::NewMode).text_size(14)].spacing(4).width(Length::Fill),
             ].spacing(12));
             if let Some(p) = self.account_picker(&f.account, true, Msg::NewAccount) {
                 col = col.push(p);
@@ -2589,11 +2824,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             col = col.push(label("Prompt"));
         } else {
             col = col.push(row![
-                column![label("Name"), text_input("folder name", &f.name).on_input(Msg::NewName).size(14).style(input_style)].spacing(4).width(Length::Fill),
+                column![label("Name"), text_input("folder name", &f.name).on_input(Msg::NewName).size(FS_MD).style(input_style)].spacing(4).width(Length::Fill),
                 column![label("Model"), model].spacing(4).width(Length::Fill),
             ].spacing(12));
             col = col.push(label("Interface")).push(kinds);
-            col = col.push(label("Permissions")).push(pick_list(modes(), Some(f.mode), Msg::NewMode).text_size(14));
+            col = col.push(label("Permissions")).push(picker(modes(), Some(f.mode), Msg::NewMode).text_size(14));
             if let Some(p) = self.account_picker(&f.account, true, Msg::NewAccount) {
                 col = col.push(p);
             }
@@ -2606,7 +2841,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let label = match (f.busy, f.quick) {
             (true, true) => "Starting…",
             (true, false) => "Creating…",
-            (false, true) => "Run",
+            (false, true) => "Ask",
             (false, false) => "Create",
         };
         let mut create = button(text(label).font(BOLD)).padding([8, 18]).style(btn("primary"));
@@ -2614,7 +2849,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             create = create.on_press(Msg::Create);
         }
         col = col.push(create);
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     /// Auto replies to mentions in Slack and Teams: the switch, the ones
@@ -2626,7 +2861,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let mut col = column![
             row![
                 small("‹ Back", "ghost", Msg::Back),
-                text("Replies").font(BOLD).size(20),
+                text("Replies").font(BOLD).size(FS_XL),
                 space().width(Length::Fill),
                 button(row![text("●").size(12).color(if on { GREEN } else { MUTED }), text(if on { "Auto reply on" } else { "Auto reply off" }).size(13)].spacing(6).align_y(Alignment::Center))
                     .padding([4, 10])
@@ -2640,7 +2875,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 self.app.settings().review_inbox_minutes.max(5)
             ))
             .size(13),
-            iced::widget::checkbox(self.app.settings().auto_send_answers)
+            check_box(self.app.settings().auto_send_answers)
                 .label("Send answers without asking, in channels too")
                 .on_toggle(Msg::AutoSendAnswers)
                 .text_size(13.5),
@@ -2651,7 +2886,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let now = self.app.settings().auto_job_crew;
                 row![
                     text("Requests for work become jobs for").size(13.5),
-                    pick_list(choices.clone(), choices.iter().find(|c| c.0 == now).cloned(), |c: Choice| Msg::AutoJobCrew(c.0)).text_size(13).padding([3, 8]),
+                    picker(choices.clone(), choices.iter().find(|c| c.0 == now).cloned(), |c: Choice| Msg::AutoJobCrew(c.0)).text_size(13).padding([3, 8]),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -2662,16 +2897,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // Who wrote what it answers, or where a new post goes; then which
         // chat drafted it.
         let head = |r: &crate::replies::Reply| -> Element<'_, Msg> {
-            let h = row![text(r.title()).font(BOLD).size(14), muted(r.where_line()).size(12.5), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.link.clone()))]
+            let h = row![text(r.title()).font(BOLD).size(FS_MD), muted(r.where_line()).size(FS_SM), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.link.clone()))]
                 .spacing(8)
                 .align_y(Alignment::Center);
             match r.by_line() {
-                Some(by) => column![h, muted(by).size(12.5)].spacing(2).into(),
+                Some(by) => column![h, muted(by).size(FS_SM)].spacing(2).into(),
                 None => h.into(),
             }
         };
         let waiting: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Pending | S::Failed)).collect();
-        col = col.push(text(format!("Waiting for you ({})", waiting.len())).font(BOLD).size(16));
+        col = col.push(text(format!("Waiting for you ({})", waiting.len())).font(BOLD).size(FS_LG));
         if waiting.is_empty() {
             col = col.push(muted("Nothing to approve.").size(13));
         }
@@ -2683,7 +2918,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 card = card.push(muted(format!("“{}”", r.message)).size(13));
             }
             if let Some(e) = &r.error {
-                card = card.push(text(format!("Not sent: {e}")).size(12.5).color(RED));
+                card = card.push(text(format!("Not sent: {e}")).size(FS_SM).color(RED));
             }
             if let Some(j) = r.job.as_ref().filter(|j| j.id.is_none()) {
                 // A job request: its title (editable), what it does, who does it.
@@ -2693,8 +2928,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let rid = r.id.clone();
                 card = card
                     .push(text("Job request").size(12).font(BOLD).color(ACCENT))
-                    .push(text_input("job title", &title).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style))
-                    .push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5))
+                    .push(text_input("job title", &title).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(FS_MD).style(input_style))
+                    .push(muted(crate::app::shorten(&j.prompt, 400)).size(FS_SM))
                     .push(muted(format!("{}: {}", if r.acked { "Posted in the thread already" } else { "Then posted in the thread" }, crate::app::shorten(&r.text, 200))).size(12));
                 // Or no job: the user's own answer, posted instead.
                 let alt = self.reply_alts.get(&r.id).cloned().unwrap_or_default();
@@ -2715,8 +2950,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     let tid = r.id.clone();
                     card = card.push(
                         row![
-                            text("Or send to existing work").size(12.5),
-                            pick_list(choices.clone(), choices.iter().find(|c| Some(&c.0) == chosen.as_ref()).cloned(), move |c: Choice| Msg::ReplyTarget(tid.clone(), c.0)).placeholder("a job or chat").text_size(13),
+                            text("Or send to existing work").size(FS_SM),
+                            picker(choices.clone(), choices.iter().find(|c| Some(&c.0) == chosen.as_ref()).cloned(), move |c: Choice| Msg::ReplyTarget(tid.clone(), c.0)).placeholder("a job or chat").text_size(13),
                             small("Send to it", "", Msg::ReplySendTo(r.id.clone())),
                         ]
                         .spacing(8)
@@ -2725,7 +2960,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 }
                 card = card.push(
                     row![
-                        pick_list(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))
+                        picker(crews.clone(), crews.iter().find(|c| Some(&c.0) == picked.as_ref()).cloned(), move |c: Choice| Msg::ReplyCrew(rid.clone(), c.0))
                             .placeholder("crew member")
                             .text_size(13),
                         small("Create job", "primary", Msg::ReplyMakeJob(r.id.clone())),
@@ -2740,12 +2975,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     Some(c) => Element::from(
                         iced::widget::text_editor(c)
                             .on_action(move |a| Msg::ReplyDraft(id.clone(), a))
-                            .size(14)
+                            .size(FS_MD)
                             .padding([6, 10])
                             .height(Length::Fixed(reply_box_height(&draft)))
                             .style(editor_style),
                     ),
-                    None => text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(14).style(input_style).into(),
+                    None => text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(FS_MD).style(input_style).into(),
                 });
                 card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
             }
@@ -2756,7 +2991,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if !gone.is_empty() {
             col = col.push(
                 row![
-                    text(format!("Discarded ({})", gone.len())).font(BOLD).size(16),
+                    text(format!("Discarded ({})", gone.len())).font(BOLD).size(FS_LG),
                     small(if self.show_discarded { "Hide" } else { "Show" }, "ghost", Msg::ToggleDiscarded),
                 ]
                 .spacing(8)
@@ -2770,9 +3005,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     card = card.push(muted(format!("“{}”", r.message)).size(13));
                 }
                 if let Some(j) = &r.job {
-                    card = card.push(text(format!("Job request: {}", j.title)).size(12.5).color(ACCENT)).push(muted(crate::app::shorten(&j.prompt, 400)).size(12.5));
+                    card = card.push(text(format!("Job request: {}", j.title)).size(FS_SM).color(ACCENT)).push(muted(crate::app::shorten(&j.prompt, 400)).size(FS_SM));
                 }
-                card = card.push(text(&r.text).size(14));
+                card = card.push(text(&r.text).size(FS_MD));
                 let when_gone = r.discarded_at.map(|t| format!("discarded {}", when(t))).unwrap_or_else(|| "discarded".into());
                 card = card.push(row![muted(when_gone).size(12), space().width(Length::Fill), small("Restore", "", Msg::ReplyRestore(r.id.clone()))].spacing(8).align_y(Alignment::Center));
                 col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
@@ -2780,9 +3015,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         // Everything agents posted, whatever the task (posts.rs).
         let posts: Vec<&crate::posts::Post> = self.posts.iter().rev().filter(|p| self.posts_filter.is_empty() || p.app == self.posts_filter).collect();
-        col = col.push(rule::horizontal(1)).push(
+        col = col.push(hr()).push(
             row![
-                text(format!("Posted in Slack and Teams ({})", posts.len())).font(BOLD).size(16),
+                text(format!("Posted in Slack and Teams ({})", posts.len())).font(BOLD).size(FS_LG),
                 space().width(Length::Fill),
                 small(if self.posts_filter.is_empty() { "• All" } else { "All" }, "ghost", Msg::PostsFilter(String::new())),
                 small(if self.posts_filter == "slack" { "• Slack" } else { "Slack" }, "ghost", Msg::PostsFilter("slack".into())),
@@ -2802,7 +3037,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             };
             let mut h = row![
                 text(if p.app == "slack" { "Slack" } else { "Teams" }).font(BOLD).size(13.5),
-                muted(crate::app::shorten(&p.place, 70)).size(12.5),
+                muted(crate::app::shorten(&p.place, 70)).size(FS_SM),
                 space().width(Length::Fill),
                 muted(when(p.at)).size(12),
             ]
@@ -2815,14 +3050,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let label = if p.chat.is_empty() { "Chat".to_string() } else { format!("Chat: {}", crate::app::shorten(&p.chat, 24)) };
                 h = h.push(button(text(label).size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::Select(p.workspace.clone())));
             }
-            let mut card = column![h, text(&p.text).size(14), text(label).size(12).color(color)].spacing(6);
+            let mut card = column![h, text(&p.text).size(FS_MD), text(label).size(12).color(color)].spacing(6);
             if let Some(e) = &p.error {
                 card = card.push(text(crate::app::shorten(e, 200)).size(12).color(RED));
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
         }
         let done: Vec<&crate::replies::Reply> = self.replies.iter().rev().filter(|r| matches!(r.state, S::Sent | S::Sending)).collect();
-        col = col.push(rule::horizontal(1)).push(text(format!("Auto replies sent ({})", done.len())).font(BOLD).size(16));
+        col = col.push(hr()).push(text(format!("Auto replies sent ({})", done.len())).font(BOLD).size(FS_LG));
         if done.is_empty() {
             col = col.push(muted("Nothing sent yet.").size(13));
         }
@@ -2839,10 +3074,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if !r.message.is_empty() {
                 card = card.push(muted(format!("“{}”", r.message)).size(13));
             }
-            card = card.push(text(&r.text).size(14)).push(text(label).size(12).color(color));
+            card = card.push(text(&r.text).size(FS_MD)).push(text(label).size(12).color(color));
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, BORDER)));
         }
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn schedules_view(&self) -> Element<'_, Msg> {
@@ -2851,13 +3086,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             t.map(|t| t.with_timezone(&chrono::Local).format("%a %d %b %H:%M").to_string()).unwrap_or("—".into())
         };
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Scheduled prompts").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
-            muted("Send a prompt to a workspace on a schedule (cron, local time).").size(13),
+            row![small("‹ Back", "ghost", Msg::Back), text("Scheduled prompts").font(BOLD).size(FS_XL)].spacing(8).align_y(Alignment::Center),
+            muted(format!("Send a prompt to a chat on a schedule (cron, in this computer's time zone, UTC{}).", chrono::Local::now().format("%:z"))).size(13),
         ]
         .spacing(10)
         .max_width(760);
         if self.schedules.is_empty() {
-            col = col.push(muted("No schedules yet."));
+            col = col.push(muted("No schedules yet. A schedule sends a prompt to a chat at set times; add one below."));
         }
         for s in &self.schedules {
             let mut info = format!("next {} · last {}", when(&s.next_run), when(&s.last_run));
@@ -2867,7 +3102,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             let card = column![
                 row![
                     text(&s.name).font(BOLD),
-                    text(&s.cron).font(MONO).size(13).color(ACCENT),
+                    text(&s.cron).font(MONO).size(13).color(BLUE),
                     muted(format!("→ {}", name_of(&s.workspace))),
                     space().width(Length::Fill),
                     small(if s.enabled { "Pause" } else { "Resume" }, "", Msg::SchedToggle(s.id.clone())),
@@ -2876,7 +3111,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                text(&s.prompt).size(14),
+                text(&s.prompt).size(FS_MD),
                 muted(info).size(12),
             ]
             .spacing(6);
@@ -2884,16 +3119,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         let f = &self.sched;
         let choices: Vec<WsChoice> = self.workspaces.iter().map(|w| WsChoice { id: w.id.clone(), name: w.name.clone() }).collect();
-        col = col.push(rule::horizontal(1)).push(text(if f.id.is_empty() { "New schedule" } else { "Edit schedule" }).font(BOLD).size(16)).push(
+        col = col.push(hr()).push(text(if f.id.is_empty() { "New schedule" } else { "Edit schedule" }).font(BOLD).size(FS_LG)).push(
             row![
-                text_input("name", &f.name).on_input(Msg::SchedName).size(14).style(input_style),
-                text_input("cron, e.g. 0 9 * * 1-5", &f.cron).on_input(Msg::SchedCron).size(14).font(MONO).style(input_style),
-                pick_list(choices, f.ws.clone(), Msg::SchedWs).placeholder("workspace").text_size(14),
+                column![muted("Name").size(13), text_input("e.g. Morning summary", &f.name).on_input(Msg::SchedName).size(FS_MD).style(input_style)].spacing(4).width(Length::FillPortion(2)),
+                column![muted("When (cron)").size(13), text_input("e.g. 0 9 * * 1-5", &f.cron).on_input(Msg::SchedCron).size(FS_MD).font(MONO).style(input_style)].spacing(4).width(Length::FillPortion(2)),
+                column![muted("Chat").size(13), picker(choices, f.ws.clone(), Msg::SchedWs).placeholder("Pick a chat").text_size(14).width(Length::Fill)].spacing(4).width(Length::FillPortion(2)),
             ]
             .spacing(8),
         );
-        col = col.push(text_input("prompt", &f.prompt).on_input(Msg::SchedPrompt).on_submit(Msg::SchedSave).size(14).style(input_style));
-        col = col.push(muted("0 9 * * 1-5 weekdays 09:00 · */30 * * * * every 30 minutes · 0 2 * * * daily 02:00").size(12));
+        col = col.push(column![muted("Prompt").size(13), text_input("What to send", &f.prompt).on_input(Msg::SchedPrompt).on_submit(Msg::SchedSave).size(FS_MD).style(input_style)].spacing(4));
+        col = col.push(muted("0 9 * * 1-5 weekdays 09:00 · */30 * * * * every 30 minutes · 0 2 * * * daily 02:00 (this computer's time)").size(12));
         if let Some(e) = &f.error {
             col = col.push(text(e).color(RED).size(13));
         }
@@ -2902,7 +3137,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             actions = actions.push(small("Cancel", "", Msg::SchedReset));
         }
         col = col.push(actions);
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     /// Settings → General: the web app from this window, for the phone,
@@ -2912,16 +3147,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let s = &self.settings;
         let (serving, error) = crate::web::window_status();
         let status = match (&serving, &error) {
-            (Some(at), _) => text(format!("Serving on {}", at.split(',').map(|a| format!("http://{}", a.trim())).collect::<Vec<_>>().join(", "))).size(12.5).color(GREEN),
-            (None, Some(e)) if s.serve_web => text(format!("Not serving: {e}")).size(12.5).color(RED),
-            _ => muted("Off").size(12.5),
+            (Some(at), _) => text(format!("Serving on {}", at.split(',').map(|a| format!("http://{}", a.trim())).collect::<Vec<_>>().join(", "))).size(FS_SM).color(GREEN),
+            (None, Some(e)) if s.serve_web => text(format!("Not serving: {e}")).size(FS_SM).color(RED),
+            _ => muted("Off").size(FS_SM),
         };
         column![
-            column![text("Web app").font(BOLD).size(16), muted("Use awak from your phone, tablet or another computer while this window runs: the same chats, crew and reviews.").size(12.5)].spacing(2),
-            iced::widget::checkbox(s.serve_web).label("Also serve the web app from this window").on_toggle(|v| Msg::SetField(F::ServeWeb(v))).text_size(14),
+            column![text("Web app").font(BOLD).size(FS_LG), muted("Use awak from your phone, tablet or another computer while this window runs: the same chats, crew and reviews.").size(FS_SM)].spacing(2),
+            check_box(s.serve_web).label("Also serve the web app from this window").on_toggle(|v| Msg::SetField(F::ServeWeb(v))).text_size(14),
             row![
                 muted("Listen on").size(13),
-                text_input("127.0.0.1:3200", &s.serve_bind).on_input(|v| Msg::SetField(F::ServeBind(v))).size(14).width(260).style(input_style),
+                text_input("127.0.0.1:3200", &s.serve_bind).on_input(|v| Msg::SetField(F::ServeBind(v))).size(FS_MD).width(260).style(input_style),
                 small("Copy token", "ghost", Msg::CopyWebToken),
             ]
             .spacing(8)
@@ -2939,8 +3174,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let on = if crate::update::beta_channel(&self.settings) { "beta" } else { "stable" };
         let pick = |c: &'static str| Msg::SetField(F::UpdateChannel(c));
         column![
-            column![text("Updates").font(BOLD).size(16), muted(format!("This is awak v{}. awak checks for a new version every hour; the button under the sidebar installs it.", crate::update::LABEL)).size(12.5)].spacing(2),
-            text("Release channel").size(14),
+            column![text("Updates").font(BOLD).size(FS_LG), muted(format!("This is awak v{}. awak checks for a new version every hour; the button under the sidebar installs it.", crate::update::LABEL)).size(FS_SM)].spacing(2),
+            text("Release channel").size(FS_MD),
             radio("Stable", "stable", Some(on), pick).size(16).text_size(14),
             radio("Beta: early versions, may have bugs", "beta", Some(on), pick).size(16).text_size(14),
             muted("Back to Stable: you stay on your version until a newer stable one is out (never an older one).").size(12),
@@ -2954,14 +3189,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let s = &self.settings;
         let label = |t: &'static str| muted(t).size(13);
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(20)].spacing(8).align_y(Alignment::Center),
+            row![small("‹ Back", "ghost", Msg::Back), text("Settings").font(BOLD).size(FS_XL)].spacing(8).align_y(Alignment::Center),
             muted("Work is done as crew jobs: hire someone, then give them jobs on their board or the team board.").size(13),
         ]
         .spacing(12)
         .max_width(720);
         // The sidebar's sections, top to bottom.
         let order = s.sidebar_order();
-        let mut sidebar = column![text("Sidebar").font(BOLD).size(16), muted("The order of the sidebar's sections, top to bottom.").size(12.5)].spacing(6);
+        let mut sidebar = column![text("Sidebar").font(BOLD).size(FS_LG), muted("The order of the sidebar's sections, top to bottom.").size(FS_SM)].spacing(6);
         for (i, key) in order.iter().enumerate() {
             let name = crate::app::SIDEBAR_SECTIONS.iter().find(|(k, _)| k == key).map(|(_, n)| *n).unwrap_or(key);
             let mut up = button(text("↑").size(13)).padding([2, 10]).style(btn("ghost"));
@@ -2972,29 +3207,29 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if i + 1 < order.len() {
                 down = down.on_press(Msg::SidebarMove(i, false));
             }
-            sidebar = sidebar.push(row![text(name).size(14), space().width(Length::Fill), up, down].spacing(4).align_y(Alignment::Center));
+            sidebar = sidebar.push(row![text(name).size(FS_MD), space().width(Length::Fill), up, down].spacing(4).align_y(Alignment::Center));
         }
         let crew = column![
-            column![text("Crew").font(BOLD).size(16), muted("Applies to every crew member").size(12.5)].spacing(2),
+            column![text("Crew").font(BOLD).size(FS_LG), muted("Applies to every crew member").size(FS_SM)].spacing(2),
             column![
                 row![
-                    label("Jobs each crew member runs at once (sub-agents)"),
+                    label("Jobs each crew member runs at once"),
                     space().width(Length::Fill),
-                    text(s.crew_max_subagents.to_string()).font(BOLD).size(14),
+                    text(s.crew_max_subagents.to_string()).font(BOLD).size(FS_MD),
                 ],
                 iced::widget::slider(1..=10u8, s.crew_max_subagents, |v| Msg::SetField(F::CrewLimit(v))).step(1u8),
             ]
             .spacing(6),
             column![
-                iced::widget::checkbox(s.job_worktrees).label("A worktree per job").on_toggle(|v| Msg::SetField(F::JobWorktrees(v))).text_size(14),
+                check_box(s.job_worktrees).label("A worktree per job").on_toggle(|v| Msg::SetField(F::JobWorktrees(v))).text_size(14),
                 muted("Each job in a git repository runs on its own branch, in its own git worktree, so jobs working at once never step on each other or on your checkout. A crew member (their page) or a job can say otherwise.").size(12),
             ]
             .spacing(4),
             column![
                 row![
-                    label("Back and forward remember (places; 0: no buttons)"),
+                    label("Back/Forward history length (0 hides the buttons)"),
                     space().width(Length::Fill),
-                    text(s.nav_history.to_string()).font(BOLD).size(14),
+                    text(s.nav_history.to_string()).font(BOLD).size(FS_MD),
                 ],
                 iced::widget::slider(0..=20u8, s.nav_history, |v| Msg::SetField(F::NavHistory(v))).step(1u8),
             ]
@@ -3004,8 +3239,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // One tab at a time: the page was too long to read.
         let tab = |key: &'static str, name: &'static str| {
             let active = self.settings_tab == key;
-            button(text(name).size(13.5).font(if active { BOLD } else { iced::Font::DEFAULT }))
-                .padding([6, 12])
+            // Narrow enough for all seven on one line beside the toasts' room.
+            button(text(name).size(13).font(if active { BOLD } else { iced::Font::DEFAULT }))
+                .padding([6, 8])
                 .style(btn(if active { "" } else { "ghost" }))
                 .on_press(Msg::SettingsTab(key))
         };
@@ -3022,30 +3258,30 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .spacing(2)
             .wrap(),
         );
-        col = col.push(rule::horizontal(1));
+        col = col.push(hr());
         col = match self.settings_tab {
             "accounts" => col.push(self.accounts_section()),
             "speed" | "chat" | "jira" | "backup" => col.push(self.speed_section(self.settings_tab)),
             "plugins" => col.push(self.plugins_settings()),
             _ => col
                 .push(sidebar)
-                .push(rule::horizontal(1))
+                .push(hr())
                 .push(crew)
-                .push(rule::horizontal(1))
+                .push(hr())
                 .push(
                     column![
-                        text("Pull requests, issues and tickets").font(BOLD).size(16),
-                        iced::widget::checkbox(s.items_in_browser)
+                        text("Pull requests, issues and tickets").font(BOLD).size(FS_LG),
+                        check_box(s.items_in_browser)
                             .label("Open pull requests, issues and tickets in the browser (off: in awak, beside the chat)")
                             .on_toggle(|v| Msg::SetField(F::ItemsInBrowser(v)))
                             .text_size(14),
-                        muted("Right-clicking a message offers both.").size(12.5),
+                        muted("Right-clicking a message offers both.").size(FS_SM),
                     ]
                     .spacing(6),
                 )
-                .push(rule::horizontal(1))
+                .push(hr())
                 .push(self.web_section())
-                .push(rule::horizontal(1))
+                .push(hr())
                 .push(self.updates_section()),
         };
         if let Some(e) = &self.settings_error {
@@ -3057,7 +3293,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             save = save.on_press(Msg::SaveSettings);
         }
         col = col.push(row![save, small("Reset to defaults", "ghost", Msg::ResetSettings)].spacing(10).align_y(Alignment::Center));
-        let page = scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill);
+        let page = scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill);
         // Leaving with changes not saved: asked here, above the page.
         if self.leaving.is_none() {
             return page.into();
@@ -3087,15 +3323,15 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         let choices = self.account_choices(inherit);
         let selected = choices.iter().find(|c| c.0 == current).cloned().or_else(|| choices.first().cloned());
-        Some(column![muted("Claude account").size(13), pick_list(choices, selected, on).text_size(14)].spacing(4).into())
+        Some(column![muted("Account").size(13), picker(choices, selected, on).text_size(14)].spacing(4).into())
     }
 
     fn account_state(&self, id: &str) -> Element<'_, Msg> {
         match self.account_status.get(id) {
             None => space().width(0).into(),
-            Some(None) => muted("checking…").size(12.5).into(),
-            Some(Some(s)) if s.logged_in => text(s.email.clone().unwrap_or_else(|| "signed in".into())).size(12.5).color(GREEN).into(),
-            Some(Some(_)) => text("not signed in").size(12.5).color(ORANGE).into(),
+            Some(None) => muted("checking…").size(FS_SM).into(),
+            Some(Some(s)) if s.logged_in => text(s.email.clone().unwrap_or_else(|| "signed in".into())).size(FS_SM).color(GREEN).into(),
+            Some(Some(_)) => text("not signed in").size(FS_SM).color(ORANGE).into(),
         }
     }
 
@@ -3143,6 +3379,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         const USE: f32 = 90.0;
         const CAP: f32 = 76.0;
         const ACT: f32 = 110.0;
+        const CONF: f32 = 160.0;
         // Used now: 5 hours · week, red at its cap.
         let usage = |id: &str| -> Element<'_, Msg> {
             let u = self.usages.get(id);
@@ -3159,13 +3396,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         };
         let mut col = column![
             column![
-                text("Claude accounts").font(BOLD).size(16),
-                muted("Each signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side.").size(12.5),
+                text("Claude accounts").font(BOLD).size(FS_LG),
+                muted("Each signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side.").size(FS_SM),
             ]
             .spacing(2),
             row![
                 muted("Account").size(12).width(NAME),
-                muted("Config folder").size(12).width(Length::Fill),
+                muted("Config folder").size(12).width(CONF),
                 muted("Use 5 h · week").size(12).width(USE),
                 muted("5-hour cap").size(12).width(CAP),
                 muted("Week cap").size(12).width(CAP),
@@ -3183,8 +3420,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         col = col.push(
             column![
                 row![
-                    text("Default").font(BOLD).size(14).width(NAME),
-                    muted("~/.claude").size(13).width(Length::Fill),
+                    text("Default").font(BOLD).size(FS_MD).width(NAME),
+                    muted("~/.claude").size(13).width(CONF),
                     usage("default"),
                     cap("default"),
                     actions,
@@ -3204,19 +3441,19 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if known {
                 actions = actions.push(small(if signed_in(&a.id) { "Open" } else { "Sign in" }, "", Msg::AccountSignIn(a.id.clone())));
             }
-            actions = actions.push(small("✕", "ghost", Msg::AccountRemove(i)));
+            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
             col = col.push(
                 column![
                     row![
-                        text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(NAME).style(input_style),
-                        text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
+                        text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
+                        text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(CONF).style(input_style),
                         if known { usage(&a.id) } else { space().width(USE).into() },
                         if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
                         actions,
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                    container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+                    container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
                     container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
                 ]
                 .spacing(2),
@@ -3226,8 +3463,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // Codex accounts: each its own CODEX_HOME; its plan's windows, whatever their length.
         col = col.push(
             column![
-                text("Codex accounts").font(BOLD).size(16),
-                muted("A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder (CODEX_HOME).").size(12.5),
+                text("Codex accounts").font(BOLD).size(FS_LG),
+                muted("A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder (CODEX_HOME).").size(FS_SM),
             ]
             .spacing(2),
         );
@@ -3251,10 +3488,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if known {
                 actions = actions.push(if signed_in(&a.id) { small("Check", "", Msg::AccountCheck(a.id.clone())) } else { small("Sign in", "primary", Msg::AccountSignIn(a.id.clone())) });
             }
-            actions = actions.push(small("✕", "ghost", Msg::AccountRemove(i)));
+            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
             let mut item = column![
                 row![
-                    text_input("Name, e.g. Codex", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(14).width(NAME).style(input_style),
+                    text_input("Name, e.g. Codex", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
                     text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
                     if known { codex_usage(&a.id) } else { space().width(USE).into() },
                     if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
@@ -3262,7 +3499,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                container(if known { self.account_state(&a.id) } else { muted("save first").size(12.5).into() }).padding(who),
+                container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
                 container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
             ]
             .spacing(2);
@@ -3289,7 +3526,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let choices = self.account_choices(false);
         let pick = |cur: &str, f: fn(String) -> SettingsField| {
             let sel = choices.iter().find(|c| c.0 == cur).cloned();
-            pick_list(choices.clone(), sel, move |c: Choice| Msg::SetField(f(c.0))).text_size(13.5).width(Length::Fill)
+            picker(choices.clone(), sel, move |c: Choice| Msg::SetField(f(c.0))).text_size(13.5).width(Length::Fill)
         };
         col.push(
             row![
@@ -3298,7 +3535,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     let mut rc = self.account_choices(true);
                     rc[0].1 = "Same as new work".into();
                     let sel = rc.iter().find(|c| c.0 == s.review_account).cloned();
-                    pick_list(rc, sel, |c: Choice| Msg::SetField(SettingsField::ReviewAccount(c.0))).text_size(13.5).width(Length::Fill)
+                    picker(rc, sel, |c: Choice| Msg::SetField(SettingsField::ReviewAccount(c.0))).text_size(13.5).width(Length::Fill)
                 }]
                 .spacing(4)
                 .width(Length::Fill),
@@ -3309,8 +3546,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         .push(
             column![
                 muted("Review model").size(13),
-                text_input("same as new work, e.g. opus or sonnet", &s.review_model).on_input(|v| Msg::SetField(SettingsField::ReviewModel(v))).size(14).style(input_style),
+                text_input("same as new work, e.g. opus or sonnet", &s.review_model).on_input(|v| Msg::SetField(SettingsField::ReviewModel(v))).size(FS_MD).style(input_style),
                 muted("The model new review chats use. Empty: the Model for new work, else Claude Code's default for the review's account.").size(12),
+                muted("Review effort").size(13),
+                effort_picker("Same as other chats", &s.review_effort, |c: Choice| Msg::SetField(SettingsField::ReviewEffort(c.0))).text_size(13.5),
             ]
             .spacing(4),
         )
@@ -3351,22 +3590,44 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         // Each setting on its own: a short label, its control, a note under
         // it; no sentences that run into an input.
-        let check = |on: bool, label: &'static str, f: fn(bool) -> SettingsField| iced::widget::checkbox(on).label(label).on_toggle(move |v| Msg::SetField(f(v))).text_size(14);
+        let check = |on: bool, label: &'static str, f: fn(bool) -> SettingsField| check_box(on).label(label).on_toggle(move |v| Msg::SetField(f(v))).text_size(14);
         let note = |t: &'static str| container(muted(t).size(12)).padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 });
-        let num = |v: u32, f: fn(String) -> SettingsField| iced::widget::text_input("", &v.to_string()).on_input(move |x| Msg::SetField(f(x))).size(13.5).padding([3, 6]).width(56);
-        let head = |t: &'static str, sub: &'static str| column![text(t).font(BOLD).size(16), muted(sub).size(12.5)].spacing(2);
+        let num = |v: u32, f: fn(String) -> SettingsField| iced::widget::text_input("", &v.to_string()).on_input(move |x| Msg::SetField(f(x))).size(13.5).padding([3, 6]).width(56).style(input_style);
+        let head = |t: &'static str, sub: &'static str| column![text(t).font(BOLD).size(FS_LG), muted(sub).size(FS_SM)].spacing(2);
         let speed = column![
-            head("Speed and tokens", "Applies to Claude processes started from now on"),
+            head("Speed and tokens", "Applies to chats started from now on"),
             row![
                 column![
-                    muted("Model for crew sub-agents (jobs)").size(13),
-                    text_input("the crew member's model", &s.crew_worker_model).on_input(|v| Msg::SetField(SettingsField::WorkerModel(v))).size(14).style(input_style),
+                    muted("Model for new work").size(13),
+                    text_input("e.g. claude-opus-5-6", &s.model).on_input(|v| Msg::SetField(SettingsField::Model(v))).size(FS_MD).style(input_style),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
                 column![
-                    muted("Stop idle Claude processes").size(13),
-                    pick_list(idles, Some(Idle(s.idle_stop_minutes)), |i: Idle| Msg::SetField(SettingsField::IdleStop(i.0))).text_size(14),
+                    muted("Effort").size(13),
+                    effort_picker("Claude Code's default", &s.effort, |c: Choice| Msg::SetField(SettingsField::Effort(c.0))).text_size(14).width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    muted("Effort for crew jobs").size(13),
+                    effort_picker("Same as other chats", &s.crew_worker_effort, |c: Choice| Msg::SetField(SettingsField::WorkerEffort(c.0))).text_size(14).width(Length::Fill),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            ]
+            .spacing(12),
+            muted("Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. Claude only.").size(12),
+            row![
+                column![
+                    muted("Model for crew jobs").size(13),
+                    text_input("the crew member's model", &s.crew_worker_model).on_input(|v| Msg::SetField(SettingsField::WorkerModel(v))).size(FS_MD).style(input_style),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                column![
+                    muted("End idle sessions").size(13),
+                    picker(idles, Some(Idle(s.idle_stop_minutes)), |i: Idle| Msg::SetField(SettingsField::IdleStop(i.0))).text_size(14),
                 ]
                 .spacing(4)
                 .width(Length::Fill),
@@ -3374,7 +3635,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .spacing(12),
             column![
                 muted("Compact a chat when its context is over").size(13),
-                pick_list(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
+                picker(compacts, Some(Compact(s.compact_at_tokens)), |c: Compact| Msg::SetField(SettingsField::CompactAt(c.0))).text_size(14),
             ]
             .spacing(4),
             {
@@ -3388,8 +3649,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 column![
                     muted("Budget for all of awak in a day").size(13),
                     row![
-                        text_input("none", &typed).on_input(|v| Msg::SetField(SettingsField::DayBudget(v))).size(14).width(140).style(input_style),
-                        muted(said).size(12.5),
+                        text_input("none", &typed).on_input(|v| Msg::SetField(SettingsField::DayBudget(v))).size(FS_MD).width(140).style(input_style),
+                        muted(said).size(FS_SM),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -3434,7 +3695,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     (ORANGE, "Extension not connected")
                 };
                 row![
-                    text(format!("● {said}")).size(12.5).color(dot),
+                    text(format!("● {said}")).size(FS_SM).color(dot),
                     small("Reconnect Teams", "", Msg::ReconnectTeams),
                     small("Get the extension…", "primary", Msg::GetExtension),
                     small("Copy token", "ghost", Msg::CopyExtToken),
@@ -3445,7 +3706,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             row![
                 muted("Extension folder").size(13),
-                iced::widget::text_input(&crate::ext::dir(&self.app).map(|d| d.display().to_string()).unwrap_or_default(), s.teams_extension_dir.as_deref().unwrap_or("")).on_input(|v| Msg::SetField(SettingsField::TeamsExtensionDir(v))).size(14).padding([4, 8]).width(Length::Fill),
+                iced::widget::text_input(&crate::ext::dir(&self.app).map(|d| d.display().to_string()).unwrap_or_default(), s.teams_extension_dir.as_deref().unwrap_or("")).on_input(|v| Msg::SetField(SettingsField::TeamsExtensionDir(v))).size(FS_MD).padding([4, 8]).width(Length::Fill).style(input_style),
                 small("Choose…", "", Msg::ChooseExtensionDir),
                 small("Sync now", "", Msg::SyncExtension),
             ]
@@ -3492,13 +3753,13 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             head("Reading tickets", "Ticket keys and Jira links in a chat open beside it, read with your own Jira credentials"),
             row![
                 muted("Site").size(13),
-                iced::widget::text_input("JIRA_URL, else e.g. https://acme.atlassian.net", &s.jira_site).on_input(|v| Msg::SetField(SettingsField::JiraSite(v))).size(14).padding([4, 8]).width(Length::Fill),
+                iced::widget::text_input("JIRA_URL, else e.g. https://acme.atlassian.net", &s.jira_site).on_input(|v| Msg::SetField(SettingsField::JiraSite(v))).size(FS_MD).padding([4, 8]).width(Length::Fill).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             row![
                 muted("Email").size(13),
-                iced::widget::text_input("your Jira login email (Cloud)", &s.jira_user).on_input(|v| Msg::SetField(SettingsField::JiraUser(v))).size(14).padding([4, 8]).width(Length::Fill),
+                iced::widget::text_input("your Jira login email (Cloud)", &s.jira_user).on_input(|v| Msg::SetField(SettingsField::JiraUser(v))).size(FS_MD).padding([4, 8]).width(Length::Fill).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -3519,11 +3780,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 "JIRA_USER (your login email) makes it Jira Cloud (API token); without it, JIRA_TOKEN is a Server/Data Center personal access token. Export them in ~/.zshrc or ~/.bashrc; awak reads them from your login shell too."
             }),
             row![
-                small("Test", "", Msg::JiraTest),
+                small("Test connection", "", Msg::JiraTest),
                 match &self.jira_test {
-                    None => muted("").size(12.5),
-                    Some(Ok(m)) => text(m.clone()).size(12.5).color(GREEN),
-                    Some(Err(e)) => text(e.clone()).size(12.5).color(RED),
+                    None => muted("").size(FS_SM),
+                    Some(Ok(m)) => text(m.clone()).size(FS_SM).color(GREEN),
+                    Some(Err(e)) => text(e.clone()).size(FS_SM).color(RED),
                 },
             ]
             .spacing(10)
@@ -3532,11 +3793,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         .spacing(8);
         let jira = column![
             jira_read,
-            rule::horizontal(1),
+            hr(),
             head("Jira", "Tickets for crew jobs and the daily review log"),
             row![
                 muted("Project key").size(13),
-                iced::widget::text_input("e.g. PROJ", &s.jira_project).on_input(|v| Msg::SetField(SettingsField::JiraProject(v))).size(14).padding([4, 8]).width(140),
+                iced::widget::text_input("e.g. PROJ", &s.jira_project).on_input(|v| Msg::SetField(SettingsField::JiraProject(v))).size(FS_MD).padding([4, 8]).width(140).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -3545,14 +3806,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             check(s.review_log, "Daily work log", SettingsField::ReviewLog),
             row![
                 muted("The day's work (pull requests, crew jobs, code reviews, replies) goes in a ticket, marked Done, on weekdays at").size(13),
-                iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70),
+                iced::widget::text_input("17:30", &s.review_log_time).on_input(|v| Msg::SetField(SettingsField::ReviewLogTime(v))).size(13.5).padding([3, 6]).width(70).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .padding(Padding { top: 0.0, right: 0.0, bottom: 4.0, left: 26.0 }),
             row![
                 muted("Labels").size(13),
-                iced::widget::text_input("awak-work-log", &s.review_log_labels).on_input(|v| Msg::SetField(SettingsField::ReviewLogLabels(v))).size(13.5).padding([3, 6]).width(Length::Fill),
+                iced::widget::text_input("awak-work-log", &s.review_log_labels).on_input(|v| Msg::SetField(SettingsField::ReviewLogLabels(v))).size(13.5).padding([3, 6]).width(Length::Fill).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -3564,7 +3825,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             head("Backup", "To move to another computer: chats, crew memory, settings, and the Claude accounts' sessions and memory (not their sign-in)"),
             row![
                 muted("Automatic backups to").size(13),
-                iced::widget::text_input("a folder, e.g. iCloud Drive's", &s.backup_folder).on_input(|v| Msg::SetField(SettingsField::BackupFolder(v))).size(14).padding([4, 8]).width(Length::Fill),
+                iced::widget::text_input("a folder, e.g. iCloud Drive's", &s.backup_folder).on_input(|v| Msg::SetField(SettingsField::BackupFolder(v))).size(FS_MD).padding([4, 8]).width(Length::Fill).style(input_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -3572,19 +3833,38 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             note("A synced folder (iCloud Drive, Dropbox) brings them to the other computer by itself."),
             row![
                 small(if self.backing_up { "Backing up…" } else { "Back up now" }, "", Msg::BackupNow),
-                muted("to that folder, else Downloads").size(12.5),
+                muted("to that folder, else Downloads").size(FS_SM),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             row![
-                iced::widget::text_input("A backup file (.tar.gz) to restore", &self.restore_path).on_input(Msg::RestorePath).size(14).padding([4, 8]).width(Length::Fill),
-                small("Restore and restart", "", Msg::RestoreNow),
+                iced::widget::text_input("A backup file (.tar.gz) to restore", &self.restore_path).on_input(Msg::RestorePath).size(FS_MD).padding([4, 8]).width(Length::Fill).style(input_style),
+                small("Restore…", "", Msg::AskRestore(true)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
             note("Restoring replaces this computer's awak data (it is kept aside, next to it) and restarts awak."),
         ]
         .spacing(8);
+        let backup = if self.restore_confirm {
+            backup.push(
+                container(
+                    column![
+                        text(format!(
+                            "Restore {}? awak restarts and replaces its chats, crew and settings with the backup's. What's here now is kept aside, next to it.",
+                            self.restore_path.trim()
+                        ))
+                        .size(13),
+                        row![small("Restore and restart", "danger", Msg::RestoreNow), small("Cancel", "ghost", Msg::AskRestore(false))].spacing(8),
+                    ]
+                    .spacing(8),
+                )
+                .padding([10, 12])
+                .style(panel(PANEL2, color!(0x6b2b2b))),
+            )
+        } else {
+            backup
+        };
         // One of them, for its Settings tab.
         match which {
             "chat" => chat_apps.into(),
@@ -3602,7 +3882,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             if n >= 100.0 { format!("${n:.0}") } else { format!("${n:.2}") }
         };
         let tile = |label: &'static str, big: String, sub: String, accent: bool| {
-            container(column![muted(label).size(12), text(big).font(BOLD).size(26).color(if accent { ORANGE } else { FG }), muted(sub).size(12.5)].spacing(2))
+            container(column![muted(label).size(12), text(big).font(BOLD).size(26).color(if accent { ORANGE } else { FG }), muted(sub).size(FS_SM)].spacing(2))
                 .padding(14)
                 .width(Length::Fill)
                 .style(panel(PANEL, BORDER))
@@ -3669,7 +3949,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .align_y(Alignment::Center)
         };
         let mut col = column![
-            row![small("‹ Back", "ghost", Msg::Back), text("Usage").font(BOLD).size(20), space().width(Length::Fill), small("Refresh", "ghost", Msg::UsageRefresh)].spacing(8).align_y(Alignment::Center),
+            row![small("‹ Back", "ghost", Msg::Back), text("Usage").font(BOLD).size(FS_XL), space().width(Length::Fill), small("Refresh", "ghost", Msg::UsageRefresh)].spacing(8).align_y(Alignment::Center),
             muted("awak runs Claude on your plan. The dollars show what the same tokens would cost through the API, to compare.").size(13),
             dates,
         ]
@@ -3715,17 +3995,17 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .spacing(4)
             };
             let less = 100.0 * (1.0 - mine / cli);
-            col = col.push(rule::horizontal(1)).push(text(format!("Compared with the bare Claude CLI{}", since)).font(BOLD).size(16)).push(
+            col = col.push(hr()).push(text(format!("Compared with the bare Claude CLI{}", since)).font(BOLD).size(FS_LG)).push(
                 column![
                     bar("Bare Claude CLI (estimated)", cli, MUTED),
                     bar("awak", mine, ORANGE),
-                    muted(format!("{less:.0}% less for the same work, at API prices: what awak used, plus a Claude turn for every check it did without AI.")).size(12.5),
+                    muted(format!("{less:.0}% less for the same work, at API prices: what awak used, plus a Claude turn for every check it did without AI.")).size(FS_SM),
                 ]
                 .spacing(10),
             );
         }
-        col = col.push(rule::horizontal(1)).push(text("Saved by awak").font(BOLD).size(16)).push(
-            muted("Each check awak did itself, without AI, instead of waking Claude. A bare Claude CLI session would spend a turn on each, reading the whole chat again. Counted at the chat's size, read from the cache, plus a short answer: an estimate on the low side.").size(12.5),
+        col = col.push(hr()).push(text("Saved by awak").font(BOLD).size(FS_LG)).push(
+            muted("Each check awak did itself, without AI, instead of waking Claude. A bare Claude CLI session would spend a turn on each, reading the whole chat again. Counted at the chat's size, read from the cache, plus a short answer: an estimate on the low side.").size(FS_SM),
         );
         let kinds = saved["kinds"].as_array().cloned().unwrap_or_default();
         if kinds.is_empty() {
@@ -3738,7 +4018,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // comparison above.
         let estimates = saved["estimates"].as_array().cloned().unwrap_or_default();
         if estimates.iter().any(|e| e["usd"].as_f64().unwrap_or(0.0) > 0.0) {
-            col = col.push(text("Other savings (estimates)").font(BOLD).size(14)).push(
+            col = col.push(text("Other savings (estimates)").font(BOLD).size(FS_MD)).push(
                 muted("Search tool: files the hits came from, read whole (each up to what Claude's Read takes at once), minus what the search returned. Compaction: tokens it removed, read again on every later turn. Cheaper model: jobs priced on their crew member's model. Not in the comparison above.").size(12),
             );
             for e in &estimates {
@@ -3747,8 +4027,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 col = col.push(line(e["label"].as_str().unwrap_or("").into(), extra, tokens, usd(&e["usd"])));
             }
         }
-        col = col.push(rule::horizontal(1)).push(text("Used").font(BOLD).size(16)).push(
-            muted(format!("{} in · {} out · {} read from cache", k(&used["tokens_in"]), k(&used["tokens_out"]), k(&used["tokens_cached"]))).size(12.5),
+        col = col.push(hr()).push(text("Used").font(BOLD).size(FS_LG)).push(
+            muted(format!("{} in · {} out · {} read from cache", k(&used["tokens_in"]), k(&used["tokens_out"]), k(&used["tokens_cached"]))).size(FS_SM),
         );
         for c in r["crew"].as_array().into_iter().flatten() {
             let name = format!("{}{}", c["name"].as_str().unwrap_or(""), if c["active"] == true { "" } else { " (let go)" });
@@ -3757,12 +4037,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // Each Claude account: what it ran, and its plan windows now.
         if let Some(accts) = r["accounts"].as_array().filter(|a| !a.is_empty()) {
             let since = r["accounts_since"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&chrono::Local).format("%-d %b").to_string());
-            col = col.push(rule::horizontal(1)).push(text("Accounts").font(BOLD).size(16)).push(
+            col = col.push(hr()).push(text("Accounts").font(BOLD).size(FS_LG)).push(
                 muted(match &since {
                     Some(d) => format!("Tokens and their API price per account since {d}, counted on the account that ran each turn; then its 5-hour and weekly windows now."),
                     None => "Counted per account from the next turn on; then each account's 5-hour and weekly windows now.".into(),
                 })
-                .size(12.5),
+                .size(FS_SM),
             );
             for a in accts {
                 let pct = |x: &serde_json::Value| format!("{:.0}%", x.as_f64().unwrap_or(0.0) * 100.0);
@@ -3778,8 +4058,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         // The project map: input per turn in each repository, before and since.
         if let Some(maps) = r["maps"].as_array().filter(|m| !m.is_empty()) {
-            col = col.push(rule::horizontal(1)).push(text("Project map").font(BOLD).size(16)).push(
-                muted("Input tokens of an average turn (new and read from cache) in each repository's chats, before awak first mapped it and since. All time.").size(12.5),
+            col = col.push(hr()).push(text("Project map").font(BOLD).size(FS_LG)).push(
+                muted("Input tokens of an average turn (new and read from cache) in each repository's chats, before awak first mapped it and since. All time.").size(FS_SM),
             );
             for m in maps {
                 let built = m["built"].as_str().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).map(|d| d.format("%-d %b").to_string()).unwrap_or_default();
@@ -3789,14 +4069,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             }
         }
         if let Some(jobs) = r["jobs"].as_array().filter(|j| !j.is_empty()) {
-            col = col.push(rule::horizontal(1)).push(text("Recent jobs").font(BOLD).size(16)).push(
-                muted(if ranged { "The costliest first: jobs last updated in these days, with all they used." } else { "The costliest first." }).size(12.5),
+            col = col.push(hr()).push(text("Recent jobs").font(BOLD).size(FS_LG)).push(
+                muted(if ranged { "The costliest first: jobs last updated in these days, with all they used." } else { "The costliest first." }).size(FS_SM),
             );
             for j in jobs {
                 col = col.push(line(j["title"].as_str().unwrap_or("").into(), j["crew"].as_str().unwrap_or("").into(), k(&j["tokens"]), usd(&j["usd"])));
             }
         }
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     /// The Usage page's forecast and budgets: each account's windows at the
@@ -3805,8 +4085,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     fn usage_outlook(&self, r: &serde_json::Value) -> Element<'_, Msg> {
         let money = |v: &serde_json::Value| crate::budget::usd(v.as_f64().unwrap_or(0.0));
         let mut col = column![
-            text("Forecast and budgets").font(BOLD).size(16),
-            muted("Each plan window at the pace of recent use (the last hour for short windows; the last day and the window so far for a week or longer).").size(12.5),
+            text("Forecast and budgets").font(BOLD).size(FS_LG),
+            muted("Each plan window at the pace of recent use (the last hour for short windows; the last day and the window so far for a week or longer).").size(FS_SM),
         ]
         .spacing(8);
         for a in r["forecasts"]["accounts"].as_array().into_iter().flatten() {
@@ -3827,7 +4107,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let b = &r["budgets"];
         match r["forecasts"]["day"].as_object() {
             Some(d) => col = col.push(row![text("Day budget").size(13.5).width(180), text(d.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()).size(13.5)].spacing(12)),
-            None => col = col.push(muted("No day budget (Settings → Speed and tokens).").size(12.5)),
+            None => col = col.push(muted("No day budget (Settings → Speed and tokens).").size(FS_SM)),
         }
         for c in b["crew"].as_array().into_iter().flatten() {
             let mut parts = vec![];
@@ -3852,18 +4132,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         for p in b["paused"].as_array().into_iter().flatten() {
             col = col.push(text(format!("{}: {}", p["name"].as_str().unwrap_or(""), p["text"].as_str().unwrap_or(""))).size(13).color(ORANGE));
         }
-        column![rule::horizontal(1), col].spacing(12).into()
+        column![hr(), col].spacing(12).into()
     }
 
     /// Skills: drafts waiting to be saved, then every skill (all projects,
     /// then each project's), each with its text, Use and Delete.
     /// Knowledge's two tabs: what agents search, and their skills.
     pub(super) fn knowledge_tabs(&self) -> Element<'_, Msg> {
-        let tab = |t: String, on: bool, m: Msg| button(text(t).size(14)).padding([4, 12]).style(btn(if on { "" } else { "ghost" })).on_press(m);
+        let tab = |t: String, on: bool, m: Msg| button(text(t).size(FS_MD)).padding([4, 12]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let skills = if self.skill_drafts.is_empty() { "Skills".to_string() } else { format!("Skills · {}", self.skill_drafts.len()) };
         row![
             small("‹ Back", "ghost", Msg::Back),
-            text("Knowledge").font(BOLD).size(20),
+            text("Knowledge").font(BOLD).size(FS_XL),
             space().width(12),
             tab("Search".into(), self.page == Page::Knowledge, Msg::ShowKnowledge),
             tab(skills, self.page == Page::Skills, Msg::ShowSkills),
@@ -3881,7 +4161,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
     fn skills_view(&self) -> Element<'_, Msg> {
         let mut col = column![
             self.knowledge_tabs(),
-            muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its 💬 Your prompts panel, then Make a skill from this chat. Saved for all projects, it goes to every account, so a chat keeps it when it moves to another account.").size(13),
+            muted("Claude Code skills: procedures Claude picks up when a task matches their description, or that you start with /name. Make one from a chat: open its Prompts panel (💬 on the chat's right edge), then Make a skill from this chat. Saved for all projects, it goes to every account, so a chat keeps it when it moves to another account.").size(13),
         ]
         .spacing(12)
         .max_width(820);
@@ -3892,7 +4172,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .style(panel(PANEL2, BORDER))
         };
         if !self.skill_drafts.is_empty() {
-            col = col.push(rule::horizontal(1)).push(text("Drafts to save").font(BOLD).size(16));
+            col = col.push(hr()).push(text("Drafts to save").font(BOLD).size(FS_LG));
         }
         for d in self.skill_drafts.iter().rev() {
             let open = self.skill_open.contains(&d.id);
@@ -3903,7 +4183,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 crate::skills::Place::Project(p) => *p == d.cwd,
             });
             let mut card = column![
-                row![text(&d.name).font(MONO).size(14).color(BLUE), space().width(Length::Fill), muted(format!("from {} · {}", d.chat, d.at.with_timezone(&chrono::Local).format("%a %d %b %H:%M"))).size(11.5)]
+                row![text(&d.name).font(MONO).size(FS_MD).color(BLUE), space().width(Length::Fill), muted(format!("from {} · {}", d.chat, d.at.with_timezone(&chrono::Local).format("%a %d %b %H:%M"))).size(FS_XS)]
                     .align_y(Alignment::Center),
                 text(&d.description).size(13),
             ]
@@ -3936,7 +4216,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     crate::skills::Place::Project(p) => self.short_path(p),
                     _ => group.clone(),
                 };
-                col = col.push(rule::horizontal(1)).push(text(head).font(BOLD).size(16));
+                col = col.push(hr()).push(text(head).font(BOLD).size(FS_LG));
                 if matches!(s.place, crate::skills::Place::Plugin(_)) {
                     col = col.push(muted("Managed with /plugin in Claude Code: read here, not changed.").size(12));
                 }
@@ -3957,7 +4237,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 button({
                     let mut c = column![text(&s.name).font(MONO).size(13.5).color(BLUE), muted(crate::app::shorten(&s.description, 220)).size(12)].spacing(2);
                     if !about.is_empty() {
-                        c = c.push(text(about.join(" · ")).size(11.5).color(ACCENT));
+                        c = c.push(text(about.join(" · ")).size(FS_XS).color(ACCENT));
                     }
                     c
                 })
@@ -3982,7 +4262,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 col = col.push(
                     column![
                         body(&text_),
-                        row![muted(self.short_path(&key)).font(MONO).size(11), space().width(Length::Fill), small("Open file", "ghost", Msg::OpenUrl(key.clone()))]
+                        row![muted(self.short_path(&key)).font(MONO).size(FS_XS), space().width(Length::Fill), small("Open file", "ghost", Msg::OpenUrl(key.clone()))]
                             .align_y(Alignment::Center),
                     ]
                     .spacing(4),
@@ -3992,7 +4272,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if self.skills.is_empty() && self.skill_drafts.is_empty() {
             col = col.push(muted("No skills yet.").size(13));
         }
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn knowledge_view(&self) -> Element<'_, Msg> {
@@ -4012,12 +4292,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let greps: u32 = self.workspaces.iter().map(|w| w.grep_calls).sum();
         let mut top: Vec<&Workspace> = self.workspaces.iter().filter(|w| w.search_calls + w.grep_calls > 0).collect();
         top.sort_by_key(|w| std::cmp::Reverse(w.search_calls + w.grep_calls));
-        let mut usage = column![text("How agents search").font(BOLD).size(16), muted(format!("search tool {searches}× · grep-style {greps}× (grep, rg, find, Grep, Glob), all agents")).size(13)].spacing(4);
+        let mut usage = column![text("How agents search").font(BOLD).size(FS_LG), muted(format!("search tool {searches}× · grep-style {greps}× (grep, rg, find, Grep, Glob), all agents")).size(13)].spacing(4);
         for w in top.into_iter().take(6) {
             usage = usage.push(muted(format!("{}: search {}× · grep {}×", w.name, w.search_calls, w.grep_calls)).size(12));
         }
-        col = col.push(rule::horizontal(1)).push(usage);
-        col = col.push(rule::horizontal(1)).push(text("Knowledge folders").font(BOLD).size(16));
+        col = col.push(hr()).push(usage);
+        col = col.push(hr()).push(text("Knowledge folders").font(BOLD).size(FS_LG));
         for (i, f) in folders.iter().enumerate() {
             col = col.push(
                 row![text(self.short_path(&ops_expand(f))).font(MONO).size(13), space().width(Length::Fill), small("Remove", "ghost", Msg::KnowledgeRemove(i))]
@@ -4029,15 +4309,15 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         col = col.push(
             row![
-                text_input("~/projects/docs", &k.add).on_input(Msg::KnowledgeAdd).on_submit(Msg::KnowledgeAddSave).size(14).style(input_style),
+                text_input("~/projects/docs", &k.add).on_input(Msg::KnowledgeAdd).on_submit(Msg::KnowledgeAddSave).size(FS_MD).style(input_style),
                 small("Add folder", "", Msg::KnowledgeAddSave),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         );
-        col = col.push(rule::horizontal(1)).push(row![text("Indexes").font(BOLD).size(16), space().width(Length::Fill), small("Refresh", "ghost", Msg::KnowledgeRefresh)].align_y(Alignment::Center));
+        col = col.push(hr()).push(row![text("Indexes").font(BOLD).size(FS_LG), space().width(Length::Fill), small("Refresh", "ghost", Msg::KnowledgeRefresh)].align_y(Alignment::Center));
         match &k.indexes {
-            None => col = col.push(muted("Indexing…").size(13)),
+            None => col = col.push(muted("Loading…").size(13)),
             Some(ix) if ix.is_empty() => col = col.push(muted("Nothing indexed yet. Folders are indexed the first time something searches them.").size(13)),
             Some(ix) => {
                 for x in ix {
@@ -4055,10 +4335,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         let mut scopes = vec![Choice(String::new(), "Knowledge folders".into())];
         scopes.extend(self.workspaces.iter().filter(|w| !w.oneshot && w.job.is_none()).map(|w| Choice(w.id.clone(), format!("{} + knowledge", w.name))));
         let scope = scopes.iter().find(|c| Some(&c.0) == k.scope.as_ref()).cloned().or_else(|| scopes.first().cloned());
-        col = col.push(rule::horizontal(1)).push(text("Try a search").font(BOLD).size(16)).push(
+        col = col.push(hr()).push(text("Try a search").font(BOLD).size(FS_LG)).push(
             row![
-                text_input("invoice tax rounding", &k.query).on_input(Msg::KnowledgeQuery).on_submit(Msg::KnowledgeSearch).size(14).style(input_style),
-                pick_list(scopes, scope, Msg::KnowledgeScope).text_size(14),
+                text_input("invoice tax rounding", &k.query).on_input(Msg::KnowledgeQuery).on_submit(Msg::KnowledgeSearch).size(FS_MD).style(input_style),
+                picker(scopes, scope, Msg::KnowledgeScope).text_size(14),
                 small(if k.searching { "Searching…" } else { "Search" }, "primary", Msg::KnowledgeSearch),
             ]
             .spacing(8)
@@ -4074,7 +4354,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             for h in hits {
                 col = col.push(
                     container(column![
-                        row![text(format!("{}:{}-{}", self.short_path(&h.path), h.start, h.end)).font(MONO).size(12.5).color(BLUE), space().width(Length::Fill), muted(format!("score {:.1}", h.score)).size(12)],
+                        row![text(format!("{}:{}-{}", self.short_path(&h.path), h.start, h.end)).font(MONO).size(FS_SM).color(BLUE), space().width(Length::Fill), muted(format!("score {:.1}", h.score)).size(12)],
                         // Not shortened with trim: the line numbers are right-aligned.
                         text(if h.text.chars().count() > 900 { format!("{}…", h.text.chars().take(900).collect::<String>()) } else { h.text.clone() }).font(MONO).size(12),
                     ].spacing(6))
@@ -4084,15 +4364,18 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 );
             }
         }
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn toasts_view(&self) -> Element<'_, Msg> {
         let mut col = column![].spacing(8).width(TOASTS_W);
         for (k, t) in self.toasts.iter().enumerate() {
             let head = row![
-                text(&t.title).font(BOLD).size(14).width(Length::Fill),
-                button(muted("×").size(13)).padding([0, 6]).style(btn("ghost")).on_press(Msg::DismissToast(k)),
+                text(&t.title).font(BOLD).size(FS_MD).width(Length::Fill),
+                tip(
+                    button(container(muted("×").size(FS_LG)).center(Length::Fill)).width(28).height(28).padding(0).style(btn("ghost")).on_press(Msg::DismissToast(k)),
+                    "Dismiss (Esc)",
+                ),
             ]
             .align_y(Alignment::Start);
             let card = container(column![head, muted(&t.body).size(13)].spacing(2))
@@ -4100,7 +4383,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .width(Length::Fill)
                 .style(|_| container::Style {
                     background: Some(PANEL2.into()),
-                    border: Border { color: ACCENT, width: 1.0, radius: Radius::new(8) },
+                    border: Border { color: INPUT_BORDER, width: 1.0, radius: Radius::new(8) },
                     text_color: Some(FG),
                     shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
                     ..container::Style::default()
@@ -4115,7 +4398,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         // Top right, under the chat's header (its menus stay reachable), so
         // they never cover what is being typed.
-        container(col).align_right(Length::Fill).align_top(Length::Fill).padding(Padding { top: 72.0, right: 14.0, bottom: 14.0, left: 14.0 }).into()
+        // Clear of a chat's icon rail at the right edge.
+        let rail = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == super::CrewTab::Chat);
+        let right = if rail { RAIL_W + 14.0 } else { 14.0 };
+        container(col).align_right(Length::Fill).align_top(Length::Fill).padding(Padding { top: 72.0, right, bottom: 14.0, left: 14.0 }).into()
     }
 }
 
@@ -4134,6 +4420,9 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
     });
     Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
 }
+
+/// The tabs on a chat's right edge (Outputs, Prompts, Routine).
+pub(super) const RAIL_W: f32 = 64.0;
 
 /// The toasts' width (top right).
 const TOASTS_W: f32 = 340.0;
@@ -4169,7 +4458,7 @@ impl Gui {
         if w.context_tokens > 0 {
             line = format!("{} in context · {line}", ktok(w.context_tokens));
         }
-        muted(line).size(11.5).into()
+        muted(line).size(FS_XS).into()
     }
 }
 
@@ -4178,4 +4467,19 @@ pub(super) fn tokens_line(tin: u64, tout: u64, tcached: u64, usd: f64) -> String
     let line = if tcached > 0 { format!("{main} (+{} cached)", ktok(tcached)) } else { main };
     // What the same tokens would cost through the API, to compare.
     if usd > 0.0 { format!("{line} · ≈ ${usd:.2} at API prices") } else { line }
+}
+
+#[cfg(test)]
+mod tool_label_tests {
+    use super::tool_label;
+
+    /// A connector's tool by a readable name; Claude's own as they are.
+    #[test]
+    fn friendly_tool_names() {
+        assert_eq!(tool_label("mcp__claude_ai_Slack__send_message"), "Slack: send message");
+        assert_eq!(tool_label("mcp__jira-cloud__get_issue"), "Jira cloud: get issue");
+        assert_eq!(tool_label("mcp__awak__ask"), "Awak: ask");
+        assert_eq!(tool_label("Bash"), "Bash");
+        assert_eq!(tool_label("mcp__broken"), "mcp__broken");
+    }
 }

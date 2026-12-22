@@ -58,7 +58,7 @@
 
 <style>
   .repeat {
-    border-color: var(--purple, #b99cff);
+    border-color: var(--purple);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -67,7 +67,7 @@
     margin: 0;
   }
   .tag {
-    color: var(--purple, #b99cff);
+    color: var(--purple);
   }
   .cost {
     white-space: normal;

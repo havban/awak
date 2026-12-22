@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, s, viewWs, type Schedule } from './store.svelte'
+  import { api, confirmAsk, run, s, viewWs, type Schedule } from './store.svelte'
   import TopBar from './TopBar.svelte'
 
   const blank = () => ({ id: null as string | null, name: '', cron: '0 9 * * 1-5', workspace: viewWs(s.view) ?? s.workspaces.find((w) => !w.oneshot && !w.job)?.id ?? '', prompt: '', enabled: true })
@@ -25,11 +25,12 @@
   }
 
   async function toggle(x: Schedule) {
-    await api('POST', '/api/schedules', { ...x, enabled: !x.enabled })
+    await run(api('POST', '/api/schedules', { ...x, enabled: !x.enabled }), x.enabled ? "Couldn't pause the schedule" : "Couldn't resume the schedule")
   }
 
   async function remove(x: Schedule) {
-    if (confirm(`Delete schedule ${x.name}?`)) await api('DELETE', `/api/schedules/${x.id}`)
+    const ok = await confirmAsk({ title: `Delete schedule “${x.name}”?`, body: 'It stops sending its prompt.', confirm: 'Delete', cancel: 'Keep', danger: true })
+    if (ok) await run(api('DELETE', `/api/schedules/${x.id}`), "Couldn't delete the schedule")
   }
 </script>
 
@@ -52,16 +53,16 @@
       <div class="times">next {when(x.next_run)} · last {when(x.last_run)}{x.last_error ? ' · ' + x.last_error : ''}</div>
     </div>
   {:else}
-    <p class="muted">No schedules yet.</p>
+    <p class="muted">No schedules yet. A schedule sends a prompt to a chat at set times; add one below.</p>
   {/each}
 
   <form onsubmit={save}>
     <h3>{form.id ? 'Edit schedule' : 'New schedule'}</h3>
     <div class="grid">
       <label>Name <input bind:value={form.name} required placeholder="morning check" /></label>
-      <label>Cron (server time) <input bind:value={form.cron} required /></label>
+      <label>Cron (server time) <input bind:value={form.cron} required aria-describedby="cron-hint" /><span class="hint" id="cron-hint">e.g. 0 9 * * 1-5 = 9:00 on weekdays</span></label>
     </div>
-    <label>Workspace
+    <label>Chat
       <select bind:value={form.workspace} required>
         {#each s.workspaces.filter((w) => !w.oneshot && !w.job) as w}<option value={w.id}>{w.name}</option>{/each}
       </select>
@@ -78,7 +79,6 @@
 </div>
 
 <style>
-  h2,
   h3 {
     margin: 0;
   }
@@ -103,7 +103,7 @@
   }
   .times,
   .muted {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   form {
@@ -120,9 +120,12 @@
     font-size: 13px;
     color: var(--muted);
   }
+  .hint {
+    font-size: var(--fs-xs);
+  }
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
     gap: 12px;
   }
   .err {

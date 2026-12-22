@@ -3,14 +3,14 @@
 
 use iced::border::Radius;
 use iced::widget::{
-    Column, Row, button, column, container, pick_list, radio, row, rule, scrollable, slider, space, text, text_editor,
+    Column, Row, button, column, container, radio, row, scrollable, slider, space, text, text_editor,
     text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Task};
 
 use super::view::{
-    BLUE, BOLD, BORDER, FG, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, editor_style, input_style, muted,
-    panel, small,
+    BLUE, BOLD, BORDER, FG, FS_XS, GREEN, MONO, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, editor_style, input_style, muted,
+    check_box, hr, panel, picker, small,
 };
 use super::{Choice, CrewTab, Gui, HandoverChoice, Msg, Page, PresetChoice, mode_of, modes};
 use crate::app::{Status, shorten};
@@ -95,12 +95,23 @@ impl Gui {
             let line = match steps.get(i) {
                 Some(s) => {
                     let last = i + 1 == n;
-                    text(format!("{} {}", if last { "›" } else { "·" }, shorten(&s.replace('\n', " "), 80)))
-                        .color(if last { FG } else { MUTED })
+                    // As much as a card's width shows (monospace, about 7px a
+                    // character): cut with "…", whole on hover.
+                    let one = s.replace('\n', " ");
+                    let shown = shorten(&one, 34);
+                    let t = text(format!("{} {}", if last { "›" } else { "·" }, shown)).color(if last { FG } else { MUTED });
+                    if shown != one {
+                        col = col.push(super::view::tip(
+                            container(t.size(FS_XS).font(MONO).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+                            shorten(&one, 400),
+                        ));
+                        continue;
+                    }
+                    t
                 }
                 None => text(" "),
             };
-            col = col.push(container(line.size(11.5).font(MONO).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true));
+            col = col.push(container(line.size(FS_XS).font(MONO).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true));
         }
         col
     }
@@ -132,10 +143,10 @@ impl Gui {
         let (doing, backlog) = (n(Col::Doing), n(Col::Backlog));
         let mut parts = vec![];
         if doing > 0 {
-            parts.push(format!("{doing} working"));
+            parts.push(format!("{doing} doing"));
         }
         if backlog > 0 {
-            parts.push(format!("{backlog} queued"));
+            parts.push(format!("{backlog} in backlog"));
         }
         if parts.is_empty() {
             ("available".into(), GREEN)
@@ -354,6 +365,7 @@ impl Gui {
                 self.job_title = s;
                 self.refresh_sugg(super::SuggFor::JobTitle);
             }
+            Msg::JobEffort(c) => self.job_effort = c.0,
             Msg::JobAccount(c) => self.job_account = Some(c.0).filter(|a| !a.is_empty()),
             Msg::CrewAccount(a) => {
                 if let Some(c) = self.crew().cloned()
@@ -467,13 +479,14 @@ impl Gui {
                     Ok(b) => b,
                     Err(e) => return Task::done(Msg::Toast(e)),
                 };
-                match crew::add_job_with(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), crew::JobExtra { account: self.job_account.clone(), jira: Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), budget, worktree: self.job_worktree, ..Default::default() }) {
+                match crew::add_job_with(&self.app, &c.id, &self.job_title, &self.job_prompt.text(), crew::JobExtra { account: self.job_account.clone(), jira: Some(if self.job_jira { self.job_jira_project.clone() } else { String::new() }), budget, worktree: self.job_worktree, effort: Some(self.job_effort.clone()), ..Default::default() }) {
                     Ok(j) => {
                         self.job_budget.clear();
                         if self.job_pin {
                             let _ = crew::set_pinned(&self.app, &j.id, true);
                         }
                         self.job_worktree = None;
+                        self.job_effort.clear();
                         self.job_title.clear();
                         self.job_prompt = text_editor::Content::new();
                         self.job_dialog = false;
@@ -492,7 +505,11 @@ impl Gui {
                     Msg::Done,
                 );
             }
-            Msg::DeleteJob(id) => crew::delete_job(&self.app, &id),
+            Msg::DeleteJob(id) => {
+                self.stop_confirm = None;
+                crew::delete_job(&self.app, &id);
+            }
+            Msg::AskStopJob(id) => self.stop_confirm = id,
             Msg::OpenJob(ws) => return self.select(ws),
             Msg::AskReport => {
                 let Some(c) = self.crew().cloned() else { return Task::none() };
@@ -561,7 +578,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 column![
                     row![text(*name).size(14), space().width(Length::Fill), muted(format!("{v}/10")).size(12.5)],
                     slider(0..=10u8, v, move |x| Msg::HireTrait(i, x)).step(1u8),
-                    row![muted(*low).size(11.5), space().width(Length::Fill), muted(*high).size(11.5)],
+                    row![muted(*low).size(FS_XS), space().width(Length::Fill), muted(*high).size(FS_XS)],
                 ]
                 .spacing(3),
             );
@@ -586,7 +603,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             row![small("‹ Back", "ghost", Msg::Back), text("Hire a crew member").font(BOLD).size(20)]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            muted("A crew member is someone you talk to and hand work to. They put each job on their board and run it in a sub-agent, so they stay available.").size(13),
+            muted("A crew member is someone you talk to and hand work to. They put each job on their board and run it in the background, so they stay available.").size(13),
             label("What do you need them for? (optional)"),
             text_editor(&f.brief)
                 .placeholder("e.g. Someone careful who reviews our payment code for security issues before we merge.")
@@ -600,14 +617,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            rule::horizontal(1),
+            hr(),
             row![
                 column![avatar(&f.name, f.gender, f.look, 72.0), small("New look", "ghost", Msg::HireLook)].spacing(4).align_x(Alignment::Center),
                 column![
                     label("Name"),
                     row![
                         text_input("name", &f.name).on_input(Msg::HireName).size(15).style(input_style),
-                        small("Random", "", Msg::HireRandomName),
+                        small("Another name", "", Msg::HireRandomName),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -619,7 +636,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             .align_y(Alignment::End),
             column![label("Gender"), genders].spacing(6),
             row![
-                column![label("Personality"), pick_list(presets, Some(PresetChoice(f.preset.clone())), Msg::HirePreset).text_size(14)].spacing(4),
+                column![label("Personality"), picker(presets, Some(PresetChoice(f.preset.clone())), Msg::HirePreset).text_size(14)].spacing(4),
                 container(muted(blurb).size(13)).padding([0, 8]).width(Length::Fill),
             ]
             .spacing(12)
@@ -628,13 +645,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 muted("How they talk to you. Everyone works to the same standard: thorough, verified, the best solution they can find.").size(12.5),
                 sliders,
             ].spacing(12)).padding(14).style(panel(PANEL, BORDER)),
-            rule::horizontal(1),
-            label("Works in folder"),
+            hr(),
+            label("Folder"),
             text_input("folder", &self.new.cwd).on_input(Msg::NewCwd).size(14).style(input_style),
             container(scrollable(dirs.wrap()).height(110)).padding(6).style(panel(PANEL, BORDER)),
             row![
                 column![label("Model"), text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::HireModel).size(14).style(input_style)].spacing(4).width(Length::Fill),
-                column![label("Permissions"), pick_list(modes(), Some(mode), Msg::HireMode).text_size(14)].spacing(4).width(Length::Fill),
+                column![label("Permissions"), picker(modes(), Some(mode), Msg::HireMode).text_size(14)].spacing(4).width(Length::Fill),
             ]
             .spacing(12),
         ]
@@ -652,7 +669,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             hire = hire.on_press(Msg::Hire);
         }
         col = col.push(hire);
-        scrollable(container(col).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     // ---------- crew page ----------
@@ -660,16 +677,21 @@ Include the results of finished jobs. Use `awak job list` for your board."
     pub fn crew_view(&self) -> Element<'_, Msg> {
         let Some(c) = self.crew() else { return self.empty_view() };
         let (status, scolor) = self.crew_status(c);
-        let mut header = row![
+        // Two rows: who they are (never squeezed), then what can be changed.
+        let header = row![
             if c.active() {
                 Element::from(column![crew_avatar(c, 56.0), small("New look", "ghost", Msg::NewLook(c.id.clone()))].spacing(2).align_x(Alignment::Center))
             } else {
                 crew_avatar(c, 56.0)
             },
             column![
-                row![text(&c.name).font(BOLD).size(17), muted(c.gender.pronouns()).size(12), text(status).size(12.5).color(scolor)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                row![
+                    text(&c.name).font(BOLD).size(17).wrapping(iced::widget::text::Wrapping::None),
+                    muted(c.gender.pronouns()).size(12).wrapping(iced::widget::text::Wrapping::None),
+                    text(status).size(12.5).color(scolor).wrapping(iced::widget::text::Wrapping::None)
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
                 muted(format!("{} · {}", c.preset, self.short_path(&c.cwd))).size(12.5),
             ]
             .spacing(2)
@@ -677,6 +699,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         ]
         .spacing(12)
         .align_y(Alignment::Center);
+        let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
         if c.active() && !self.confirm_fire && self.app.accounts().len() > 1 {
             // Their account: Auto starts each job on the one with the most
             // room left, so running out of plan on one does not stop them.
@@ -684,8 +707,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
             choices[0].1 = format!("Settings ({})", self.account_name(Some(self.app.settings().account.as_str())));
             let current = c.account.clone().unwrap_or_default();
             let sel = choices.iter().find(|x| x.0 == current).cloned();
-            header = header.push(iced::widget::tooltip(
-                pick_list(choices, sel, Msg::CrewAccount).text_size(13).padding([4, 8]),
+            actions = actions.push(iced::widget::tooltip(
+                picker(choices, sel, Msg::CrewAccount).placeholder("Account").text_size(13).padding([4, 8]).width(220),
                 container(text("The account new jobs start on (a job can pick another). Auto: the one with the most room left.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             ));
@@ -704,20 +727,24 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 Some(false) => "off",
             };
             let sel = choices.iter().find(|x| x.0 == current).cloned();
-            header = header.push(iced::widget::tooltip(
-                pick_list(choices, sel, Msg::CrewWorktree).text_size(13).padding([4, 8]),
+            actions = actions.push(iced::widget::tooltip(
+                picker(choices, sel, Msg::CrewWorktree).placeholder("Worktrees").text_size(13).padding([4, 8]).width(220),
                 container(text(format!("In a git repository, each of {}'s jobs runs on its own branch in its own git worktree, so jobs at once never step on each other.", c.name)).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             ));
         }
         if c.active() && !self.confirm_fire {
-            header = header
+            actions = actions
                 .push(small("Character…", "ghost", Msg::CharEdit(self.char_edit.is_none())))
                 .push(small("Folder…", "ghost", Msg::CrewFolderEdit))
                 .push(small("Budget…", "ghost", Msg::CrewBudgetEdit))
-                .push(small("Let go…", "ghost", Msg::AskFire));
+                .push(space().width(12))
+                .push(small("Let go…", "danger", Msg::AskFire));
         }
         let mut top = column![header].spacing(10);
+        if c.active() && !self.confirm_fire {
+            top = top.push(actions.wrap());
+        }
         if let Some(dir) = &self.crew_folder {
             top = top.push(
                 column![
@@ -807,7 +834,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if self.confirm_fire && c.active() {
             top = top.push(self.let_go_panel(c));
         }
-        if let Some(w) = self.working_now(c) {
+        // On the Chat tab, one line per running job, so the chat keeps its room.
+        if let Some(w) = self.working_now(c, self.crew_tab == CrewTab::Chat) {
             top = top.push(w);
         }
         let tab = |t: CrewTab, label: String| {
@@ -861,7 +889,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         } else {
             col = col.push(
                 muted(format!(
-                    "Unfinished: {} queued, {} running. Running sub-agents are stopped either way.",
+                    "Unfinished: {} in backlog, {} doing. Running jobs are stopped either way.",
                     n(Col::Backlog),
                     n(Col::Doing)
                 ))
@@ -869,7 +897,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             );
             let choices = self.handover_choices(&c.id);
             let sel = choices.iter().find(|x| x.0 == self.handover).cloned();
-            col = col.push(pick_list(choices, sel, Msg::Handover).text_size(14));
+            col = col.push(picker(choices, sel, Msg::Handover).text_size(14));
             col = col.push(
                 muted(if self.handover.is_some() {
                     "Queued and running jobs restart with the new owner."
@@ -891,12 +919,32 @@ Include the results of finished jobs. Use `awak job list` for your board."
 
     /// Each running sub-agent: its job, what it is doing, the latest bit of
     /// its session, and a way in.
-    fn working_now<'a>(&'a self, c: &'a Crew) -> Option<Element<'a, Msg>> {
+    fn working_now<'a>(&'a self, c: &'a Crew, compact: bool) -> Option<Element<'a, Msg>> {
         let running = self.running(&c.id);
         if running.is_empty() {
             return None;
         }
         let total = running.len();
+        let head = muted(format!("WORKING NOW · {total}/{} jobs", self.app.settings().crew_max_subagents)).size(FS_XS);
+        if compact {
+            let mut lines = column![head].spacing(4);
+            for j in running {
+                let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w));
+                let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
+                let mut line = row![
+                    text(shorten(&j.title, 60)).font(BOLD).size(13).wrapping(iced::widget::text::Wrapping::None),
+                    container(text(shorten(&s, 120)).size(12).color(color).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                if let Some(w) = w {
+                    let waiting = w.status == Status::Waiting;
+                    line = line.push(small(if waiting { "Answer" } else { "Open chat" }, if waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone())));
+                }
+                lines = lines.push(line);
+            }
+            return Some(lines.into());
+        }
         let mut cards = Row::new().spacing(8);
         for j in running {
             let w = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w));
@@ -911,7 +959,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             ]
             .spacing(4);
             if let Some(w) = w {
-                let label = if w.status == Status::Waiting { "Answer" } else { "Open session" };
+                let label = if w.status == Status::Waiting { "Answer" } else { "Open chat" };
                 let mut buttons = row![small(label, if w.status == Status::Waiting { "primary" } else { "" }, Msg::OpenJob(w.id.clone()))].spacing(6);
                 buttons = match (&w.kind, &w.remote_url) {
                     (crate::app::Kind::Chat, _) => buttons.push(small("📱 Continue on phone", "ghost", Msg::JobToPhone(w.id.clone()))),
@@ -927,7 +975,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         }
         Some(
             column![
-                muted(format!("WORKING NOW · {total}/{} sub-agents", self.app.settings().crew_max_subagents)).size(11),
+                head,
                 scrollable(cards)
                     .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))),
             ]
@@ -948,7 +996,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                     let q = p["input"]["questions"][0]["question"].as_str().unwrap_or("");
                     (format!("has a question: {}", shorten(q, 120)), ORANGE)
                 }
-                Some(p) => (format!("needs your permission: {}", p["tool_name"].as_str().unwrap_or("a tool")), ORANGE),
+                Some(p) => (format!("needs your permission: {}", super::view::tool_label(p["tool_name"].as_str().unwrap_or("a tool"))), ORANGE),
                 None => ("needs you".into(), ORANGE),
             },
             Status::Working => (if w.activity.is_empty() { "working…".into() } else { w.activity.clone() }, BLUE),
@@ -1006,13 +1054,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
             c = c.push(text(s).size(12).color(color));
         }
         if let Some(w) = j.worker.as_ref().and_then(|w| self.workspaces.iter().find(|x| &x.id == w)).filter(|w| w.tokens_in + w.tokens_out > 0) {
-            c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(11.5));
+            c = c.push(muted(super::view::tokens_line(w.tokens_in, w.tokens_out, w.tokens_cached, w.api_usd)).size(FS_XS));
         }
         if let Some(limit) = crate::budget::job_budget(&self.app, j) {
             let used = crate::budget::job_used(&self.app, &j.id);
             // A finished job that used nothing of it: nothing to say.
             if j.column != Col::Done || used > 0.0 {
-                c = c.push(text(format!("Budget: {} of {}", crate::budget::usd(used), crate::budget::usd(limit))).size(11.5).color(if used >= limit { ORANGE } else { MUTED }));
+                c = c.push(text(format!("Budget: {} of {}", crate::budget::usd(used), crate::budget::usd(limit))).size(FS_XS).color(if used >= limit { ORANGE } else { MUTED }));
             }
         }
         // Paused at a budget: what it reached, and the way on.
@@ -1030,10 +1078,10 @@ Include the results of finished jobs. Use `awak job list` for your board."
             );
         }
         for n in j.notes.iter().filter(|n| !n.starts_with("Paused: ")) {
-            c = c.push(muted(n).size(11.5));
+            c = c.push(muted(n).size(FS_XS));
         }
         if !j.feedback.is_empty() {
-            c = c.push(muted(format!("sent back {}×", j.feedback.len())).size(11.5));
+            c = c.push(muted(format!("sent back {}×", j.feedback.len())).size(FS_XS));
         }
         let waiting = j.worker.as_ref().is_some_and(|w| self.workspaces.iter().any(|x| &x.id == w && x.status == Status::Waiting));
         // On the phone already: its Remote Control session's link.
@@ -1063,7 +1111,25 @@ Include the results of finished jobs. Use `awak job list` for your board."
                     r = r.push(small("📱 Continue on phone", "ghost", Msg::JobToPhone(w)));
                 }
                 // Up to four buttons: they wrap rather than squeeze out Stop.
-                r.push(pin).push(small("Stop", "ghost", Msg::DeleteJob(j.id.clone()))).wrap().vertical_spacing(4).into()
+                let r = r.push(pin).push(small("Stop and remove…", "danger", Msg::AskStopJob(Some(j.id.clone())))).wrap().vertical_spacing(4);
+                if self.stop_confirm.as_deref() == Some(j.id.as_str()) {
+                    // Its chat goes with it (crew::delete_job); a worktree
+                    // with work not saved elsewhere is kept, the job in Done.
+                    let tree = if j.tree.as_ref().is_some_and(|t| !t.removed) { " Its worktree is removed too, unless it holds unsaved work." } else { "" };
+                    column![
+                        r,
+                        text(format!("Stop and remove “{}”? Its chat is deleted too.{tree} This can't be undone.", shorten(&j.title, 60))).size(12.5).color(RED),
+                        row![
+                            small("Stop and remove", "danger", Msg::DeleteJob(j.id.clone())),
+                            small("Keep running", "ghost", Msg::AskStopJob(None)),
+                        ]
+                        .spacing(6),
+                    ]
+                    .spacing(6)
+                    .into()
+                } else {
+                    r.into()
+                }
             }
             // Finished: the result, and a way to send it back with feedback.
             (Col::Review | Col::Done, true) => {
@@ -1103,19 +1169,22 @@ Include the results of finished jobs. Use `awak job list` for your board."
         // The branch on a line of its own (a long name is cut), its state under it.
         let mut line = row![].spacing(8).align_y(Alignment::Center);
         if t.removed {
-            line = line.push(muted("worktree removed").size(11.5));
+            line = line.push(muted("worktree removed").size(FS_XS));
         } else {
             if t.dirty > 0 {
-                line = line.push(text(format!("● {} changed", t.dirty)).size(11.5).color(ORANGE));
+                line = line.push(text(format!("● {} changed", t.dirty)).size(FS_XS).color(ORANGE));
             }
             if t.ahead > 0 {
-                line = line.push(muted(format!("↑{} ahead", t.ahead)).size(11.5));
+                line = line.push(muted(format!("↑{} ahead", t.ahead)).size(FS_XS));
             }
             if t.unpushed > 0 {
-                line = line.push(muted("not pushed").size(11.5));
+                line = line.push(muted("not pushed").size(FS_XS));
             }
         }
-        let branch = container(text(format!("⎇ {}", t.branch)).font(MONO).size(11.5).color(PURPLE).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true);
+        let branch = super::view::tip(
+            container(text(format!("⎇ {}", shorten(&t.branch, 38))).font(MONO).size(FS_XS).color(PURPLE).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true),
+            format!("Branch {}", t.branch),
+        );
         let line = column![branch, line].spacing(3);
         let finished = matches!(j.column, Col::Done | Col::Review);
         if t.removed || !finished {
@@ -1124,7 +1193,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let mut col = column![line].spacing(6);
         if let Some(k) = &t.kept {
             col = col.push(
-                container(column![text(format!("Worktree kept: {k}")).size(12).color(ORANGE), muted(self.short_path(&t.path)).size(11.5)].spacing(2))
+                container(column![text(format!("Worktree kept: {k}")).size(12).color(ORANGE), muted(self.short_path(&t.path)).size(FS_XS)].spacing(2))
                     .padding([6, 10])
                     .width(Length::Fill)
                     .style(panel(PANEL, ORANGE)),
@@ -1137,7 +1206,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             None => Element::from(row![small("Remove worktree…", "ghost", Msg::RemoveTree(j.id.clone(), 1))]),
             Some(1) => column![
                 text(format!("Remove its worktree? The branch {} stays{}.", t.branch, if t.unpushed > 0 { ", with its unpushed commits" } else { "" })).size(12),
-                row![small("Remove", "primary", Msg::RemoveTree(j.id.clone(), 2)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
+                row![small("Remove worktree", "danger", Msg::RemoveTree(j.id.clone(), 2)), small("Cancel", "ghost", Msg::RemoveTreeCancel)].spacing(6),
             ]
             .spacing(4)
             .into(),
@@ -1155,12 +1224,12 @@ Include the results of finished jobs. Use `awak job list` for your board."
     /// The new job's options: its account (with more than one) and
     /// whether it starts pinned to the sidebar.
     fn job_account_picker<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
-        let pin = iced::widget::checkbox(self.job_pin).label("📌 Pin to sidebar").on_toggle(Msg::JobPin).text_size(13);
-        let jira = iced::widget::checkbox(self.job_jira).label("🎫 Jira ticket").on_toggle(Msg::JobJira).text_size(13);
+        let pin = check_box(self.job_pin).label("📌 Pin to sidebar").on_toggle(Msg::JobPin).text_size(13);
+        let jira = check_box(self.job_jira).label("🎫 Jira ticket").on_toggle(Msg::JobJira).text_size(13);
         let jira: Element<'a, Msg> = if self.job_jira {
             let mut r = row![
                 jira,
-                iced::widget::text_input("Project key", &self.job_jira_project).on_input(Msg::JobJiraProject).size(13).padding([3, 6]).width(110),
+                iced::widget::text_input("Project key", &self.job_jira_project).on_input(Msg::JobJiraProject).size(13).padding([3, 6]).width(110).style(input_style),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -1174,7 +1243,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         };
         let own = self.job_worktree.unwrap_or_else(|| c.worktree.unwrap_or_else(|| self.app.settings().job_worktrees));
         let tree = iced::widget::tooltip(
-            iced::widget::checkbox(own).label("⎇ Own worktree").on_toggle(Msg::JobWorktree).text_size(13),
+            check_box(own).label("⎇ Own worktree").on_toggle(Msg::JobWorktree).text_size(13),
             container(text("Its own branch and git worktree (in a git repository), so it never steps on other jobs or your checkout").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
             iced::widget::tooltip::Position::Bottom,
         );
@@ -1184,11 +1253,13 @@ Include the results of finished jobs. Use `awak job list` for your board."
             None => "$ or tokens".into(),
         };
         let budget = iced::widget::tooltip(
-            row![muted("Budget").size(12.5), text_input(&hint, &self.job_budget).on_input(Msg::JobBudget).size(13).padding([3, 6]).width(120)].spacing(6).align_y(Alignment::Center),
+            row![muted("Budget").size(12.5), text_input(&hint, &self.job_budget).on_input(Msg::JobBudget).size(13).padding([3, 6]).width(120).style(input_style)].spacing(6).align_y(Alignment::Center),
             container(text("At API prices: $5, or tokens: 2M, 500k. Reached, the job pauses instead of going over.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
             iced::widget::tooltip::Position::Top,
         );
-        let pin = row![pin, space().width(12), jira, space().width(12), budget, space().width(12), tree].align_y(Alignment::Center).wrap().vertical_spacing(6);
+        // How hard Claude thinks on it.
+        let effort = row![muted("Effort").size(12.5), super::view::effort_picker("Default", &self.job_effort, Msg::JobEffort).text_size(13).padding([4, 8])].spacing(6).align_y(Alignment::Center);
+        let pin = row![pin, space().width(12), jira, space().width(12), effort, space().width(12), budget, space().width(12), tree].align_y(Alignment::Center).wrap().vertical_spacing(6);
         if self.app.accounts().len() < 2 {
             return pin.into();
         }
@@ -1196,7 +1267,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         choices[0].1 = format!("{}'s account ({})", c.name, self.account_name(c.account.as_deref()));
         let current = self.job_account.clone().unwrap_or_default();
         let selected = choices.iter().find(|x| x.0 == current).cloned();
-        row![muted("Runs on").size(12.5), pick_list(choices, selected, Msg::JobAccount).text_size(13).padding([4, 8]), space().width(12), pin]
+        row![muted("Runs on").size(12.5), picker(choices, selected, Msg::JobAccount).text_size(13).padding([4, 8]), space().width(12), pin]
             .spacing(8)
             .align_y(Alignment::Center)
             .into()
@@ -1236,8 +1307,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
             }
             changes = changes
                 .push(row![small("Apply", "primary", Msg::CharApply), small("Discard", "ghost", Msg::CharEdit(true))].spacing(6))
-                .push(muted(format!("{}'s chat picks it up when Claude next starts (now, if idle). New jobs use it; running ones keep theirs.", c.name)).size(11.5));
-            col = col.push(container(changes).padding([8, 12]).style(panel(PANEL2, ORANGE)));
+                .push(muted(format!("{}'s chat picks it up when their session next starts (now, if idle). New jobs use it; running ones keep theirs.", c.name)).size(FS_XS));
+            col = col.push(container(changes).padding([8, 12]).style(panel(PANEL2, BLUE)));
         }
         col.into()
     }
@@ -1282,7 +1353,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let suggesting = !self.sugg.is_empty() && self.sugg_for == super::SuggFor::JobPrompt;
         let editor = text_editor(&self.job_prompt)
             .id(super::view::JOB_PROMPT_ID)
-            .placeholder(format!("Instructions for the sub-agent (optional; the title is used if empty). Paste or drop files to attach them. Or just tell {} in Chat.", c.name))
+            .placeholder(format!("Instructions for the job (optional; the title is used if empty). Paste or drop files to attach them. Or just tell {} in Chat.", c.name))
             .on_action(Msg::JobPrompt)
             .key_binding(move |kp| {
                 use iced::keyboard::{Key, key::Named};
@@ -1348,6 +1419,17 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 _ => format!("{} ({})", col.label(), list.len()),
             };
             let mut items = Column::new().spacing(8);
+            if list.is_empty() {
+                let empty = match col {
+                    Col::Backlog if editable => "Nothing in the backlog. Add a job above.",
+                    Col::Backlog => "Nothing in the backlog.",
+                    Col::Doing => "Nothing doing.",
+                    _ => "",
+                };
+                if !empty.is_empty() {
+                    items = items.push(muted(empty).size(13));
+                }
+            }
             for j in list {
                 let can_edit = editable && self.crews.iter().any(|c| c.id == j.crew && c.active());
                 items = items.push(self.job_card(j, show_crew, can_edit));
@@ -1360,7 +1442,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
                                 row![
                                     text(title).font(BOLD).size(13.5).color(MUTED),
                                     space().width(Length::Fill),
-                                    pick_list(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(12).padding([2, 6]),
+                                    picker(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(12).padding([2, 6]),
                                 ]
                                 .align_y(Alignment::Center),
                                 text_input("Search done jobs (any date)…", &self.done_query).on_input(Msg::DoneQuery).size(12.5).padding([4, 8]).style(input_style),
@@ -1369,7 +1451,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
                         } else {
                             text(title).font(BOLD).size(13.5).color(MUTED).into()
                         },
-                        scrollable(items).height(Length::Fill)
+                        // Room for the scroll bar beside the cards, not over them.
+                        scrollable(items).spacing(6).height(Length::Fill)
                     ]
                     .spacing(8),
                 )
@@ -1420,14 +1503,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
         };
         let pick = |col: Col| -> Vec<&'a Job> { jobs.iter().copied().filter(|j| j.column == col).collect() };
         let mut stats = row![
-            stat("working", n(Col::Doing), BLUE),
-            stat("queued", n(Col::Backlog), MUTED),
+            stat("doing", n(Col::Doing), BLUE),
+            stat("in backlog", n(Col::Backlog), MUTED),
             stat("done", n(Col::Done), GREEN),
             space().width(Length::Fill),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        stats = stats.push(pick_list(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(13).padding([4, 8]));
+        stats = stats.push(picker(super::DoneRange::ALL, Some(self.done_range), Msg::DoneRange).text_size(13).padding([4, 8]));
         if c.active() {
             stats = stats.push(small("Ask for a written report", "", Msg::AskReport));
         }
@@ -1460,7 +1543,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         }
         .spacing(18)
         .max_width(900);
-        scrollable(container(body).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(body.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     fn memory_view<'a>(&'a self, c: &'a Crew) -> Element<'a, Msg> {
@@ -1488,14 +1571,14 @@ Include the results of finished jobs. Use `awak job list` for your board."
             row![
                 small("Reload", "", Msg::ShowMemory(shown.to_string())),
                 small("Open in editor", "ghost", Msg::Link(path.display().to_string())),
-                muted(path.display().to_string()).size(11.5),
+                muted(path.display().to_string()).size(FS_XS),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         ]
         .spacing(10)
         .max_width(900);
-        scrollable(container(body).padding(20).center_x(Length::Fill)).height(Length::Fill).into()
+        scrollable(container(body.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
     // ---------- team board ----------
@@ -1537,7 +1620,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let active = self.page == Page::Crew && self.crew_sel.as_ref() == Some(&c.id);
         let (status, scolor) = self.crew_status(c);
         let ring = c.active() && scolor == ORANGE;
-        let mut top = row![crew_avatar(c, 30.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(11)]
+        let mut top = row![crew_avatar(c, 30.0), text(&c.name).font(BOLD).size(14.5), muted(&c.preset).size(FS_XS)]
             .spacing(8)
             .align_y(Alignment::Center);
         top = top.push(space().width(Length::Fill));
@@ -1563,8 +1646,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
         for j in self.running(&c.id) {
             let Some(w) = j.worker.clone() else { continue };
             let (s, color) = self.job_status(j).unwrap_or(("starting…".into(), MUTED));
-            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&s, 38)).size(11.5).color(color)].spacing(1);
-            let b = button(row![if j.pinned { text("📌").size(11) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&s, 38)).size(FS_XS).color(color)].spacing(1);
+            let b = button(row![if j.pinned { text("📌").size(FS_XS) } else { text("↳").size(12).color(MUTED) }, line].spacing(6))
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 30.0 })
                 .style(btn(if self.job_open(j) { "" } else { "ghost" }))
@@ -1578,7 +1661,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         let (queued, finished): (Vec<&Job>, Vec<&Job>) = pinned.partition(|j| j.column == Col::Backlog);
         for j in queued.into_iter().chain(finished) {
             let (state, color, open) = match (j.column, j.worker.clone()) {
-                (Col::Backlog, _) => ("queued".to_string(), MUTED, Msg::OpenCrewBoard(c.id.clone())),
+                (Col::Backlog, _) => ("in backlog".to_string(), MUTED, Msg::OpenCrewBoard(c.id.clone())),
                 // Finished, but Claude could not go on (the usage limit, an error).
                 (_, Some(w)) if self.job_status(j).is_some_and(|(_, c)| c == RED) => (self.job_status(j).unwrap().0, RED, Msg::OpenJob(w)),
                 (Col::Review, Some(w)) => ("to review".into(), GREEN, Msg::OpenJob(w)),
@@ -1587,8 +1670,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
                 (_, None) => ("done".into(), GREEN, Msg::OpenCrewBoard(c.id.clone())),
             };
             let (state, color) = if j.failed && state == "done" { ("did not finish".to_string(), RED) } else { (state, color) };
-            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&state, 38)).size(11.5).color(color)].spacing(1);
-            let b = button(row![if j.pinned { text("📌").size(11) } else { text("⚠").size(12).color(RED) }, line].spacing(6))
+            let line = column![text(shorten(&j.title, 34)).size(12.5), text(shorten(&state, 38)).size(FS_XS).color(color)].spacing(1);
+            let b = button(row![if j.pinned { text("📌").size(FS_XS) } else { text("⚠").size(12).color(RED) }, line].spacing(6))
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 28.0 })
                 .style(btn(if self.job_open(j) { "" } else { "ghost" }))
@@ -1653,7 +1736,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
         if !archived.is_empty() {
             let arrow = if self.show_archived { "▾" } else { "▸" };
             list = list.push(
-                button(muted(format!("{arrow} Let go ({})", archived.len())).size(11.5))
+                button(muted(format!("{arrow} Let go ({})", archived.len())).size(FS_XS))
                     .padding([2, 10])
                     .style(btn("ghost"))
                     .on_press(Msg::ToggleArchived),

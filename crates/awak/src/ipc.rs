@@ -113,6 +113,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 prompt: s(req, "prompt").map(str::to_string),
                 from: s(req, "from").and_then(|f| app.resolve(f)).map(|w| w.name),
                 oneshot: false,
+                effort: s(req, "effort").map(str::to_string),
                 account: s(req, "account").map(str::to_string),
             };
             Ok(serde_json::to_value(ops::create(app, b).await?)?)
@@ -258,7 +259,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
         "job_add" => {
             let crew = crew_of(app, req)?;
             let budget = crate::budget::parse(s(req, "budget").unwrap_or(""), crate::budget::rate(app)).map_err(|e| anyhow::anyhow!(e))?;
-            let mut j = crate::crew::add_job_with(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), crate::crew::JobExtra { account: s(req, "account").map(str::to_string), jira: s(req, "jira").map(str::to_string), budget, worktree: req["worktree"].as_bool(), ..Default::default() })?;
+            let mut j = crate::crew::add_job_with(app, &crew.id, need("title")?, s(req, "prompt").unwrap_or(""), crate::crew::JobExtra { account: s(req, "account").map(str::to_string), jira: s(req, "jira").map(str::to_string), budget, worktree: req["worktree"].as_bool(), effort: s(req, "effort").map(str::to_string), ..Default::default() })?;
             if req["pin"] == true {
                 crate::crew::set_pinned(app, &j.id, true)?;
                 j.pinned = true;

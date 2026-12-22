@@ -44,7 +44,7 @@
 
   async function suggest() {
     suggesting = true
-    const r = await run(api('POST', '/api/crew/suggest', { brief }))
+    const r = await run(api('POST', '/api/crew/suggest', { brief }), "Couldn't suggest a personality")
     suggesting = false
     if (!r) return
     preset = r.preset
@@ -59,6 +59,7 @@
     busy = true
     const c = await run(
       api('POST', '/api/crew', { brief, name, gender, preset, traits, cwd, model: model || null, permission_mode: mode, account: account || null, look }),
+      "Couldn't hire",
     )
     busy = false
     if (c) go({ k: 'crew', id: c.id, tab: 'chat' }, 'replace')
@@ -72,7 +73,7 @@
       <textarea bind:value={brief} rows="3" placeholder="Someone careful who reviews our payment code; patient with juniors"></textarea>
     </label>
     <div>
-      <button type="button" disabled={!brief.trim() || suggesting} onclick={suggest}>{suggesting ? 'Thinking…' : 'Pick personality'}</button>
+      <button type="button" disabled={!brief.trim() || suggesting} onclick={suggest}>{suggesting ? 'Thinking…' : 'Suggest a personality'}</button>
       {#if why}<span class="muted why">{why}</span>{/if}
     </div>
 
@@ -98,7 +99,7 @@
       <p class="muted small">Only how they talk to you. Every crew member works to the same standard.</p>
       <div class="presets">
         {#each s.presets as p}
-          <button type="button" class="preset" class:on={preset === p.name} onclick={() => usePreset(p.name)}>
+          <button type="button" class="preset" class:on={preset === p.name} aria-pressed={preset === p.name} onclick={() => usePreset(p.name)}>
             <b>{p.name}</b><span>{p.blurb}</span>
           </button>
         {/each}
@@ -108,7 +109,7 @@
           {@const k = keys[i]}
           <div class="slider">
             <div class="row"><b>{t.name}</b><span class="grow"></span><span class="muted small">{traits[k]}</span></div>
-            <input type="range" min="0" max="10" value={traits[k]} oninput={(e) => slide(k, Number((e.target as HTMLInputElement).value))} />
+            <input type="range" min="0" max="10" value={traits[k]} aria-label={`${t.name}: from ${t.low} (0) to ${t.high} (10)`} aria-valuetext={`${traits[k]} of 10, ${traits[k] <= 3 ? t.low : traits[k] >= 7 ? t.high : 'in between'}`} oninput={(e) => slide(k, Number((e.target as HTMLInputElement).value))} />
             <div class="ends muted small"><span>{t.low}</span><span>{t.high}</span></div>
           </div>
         {/each}
@@ -123,7 +124,7 @@
       </label>
     </div>
     <AccountSelect bind:value={account} inherit />
-    <datalist id="hmodels"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
+    <datalist id="hmodels"><option value="opus"></option><option value="claude-opus-5-6"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
     <div><button class="primary" disabled={busy || !cwd.trim()}>Hire</button></div>
   </form>
 </div>
@@ -144,7 +145,7 @@
     font-size: 13px;
   }
   .small {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     margin: 2px 0 10px;
   }
   .presets {
@@ -159,7 +160,7 @@
     gap: 2px;
   }
   .preset span {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   .preset.on {

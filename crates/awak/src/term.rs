@@ -108,6 +108,9 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if let Some(m) = &w.model {
         args.extend(["--model".into(), m.clone()]);
     }
+    if let Some(e) = crate::ops::effort_of(app, w) {
+        args.extend(["--effort".into(), e]);
+    }
     if let Some(s) = &w.session_id {
         args.extend(["--resume".into(), s.clone()]);
     }

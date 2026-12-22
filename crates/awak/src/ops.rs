@@ -61,6 +61,9 @@ pub struct NewWs {
     pub cwd: String,
     pub kind: Option<Kind>,
     pub model: Option<String>,
+    /// Its own effort (EFFORTS); None: the setting.
+    #[serde(default)]
+    pub effort: Option<String>,
     pub permission_mode: Option<String>,
     pub prompt: Option<String>,
     /// Name of the agent that asked for this workspace.
@@ -143,6 +146,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         cwd,
         kind,
         model: b.model.filter(|m| !m.trim().is_empty()),
+        effort: effort(b.effort.as_deref())?,
         permission_mode: mode,
         session_id: None,
         status: Status::Stopped,
@@ -316,7 +320,7 @@ pub async fn send(
     timeout: Option<u64>,
 ) -> anyhow::Result<(Workspace, Option<String>)> {
     if text.trim().is_empty() {
-        bail!("empty message");
+        bail!("Type a message first.");
     }
     let from = from.map(|f| app.resolve(f).map(|w| w.name).unwrap_or_else(|| f.to_string()));
     let mut rx = app.tx.subscribe();
@@ -375,6 +379,39 @@ pub fn rename(app: &Shared, id: &str, name: &str) {
     }
 }
 
+/// Claude's effort levels, as `claude --effort` takes them.
+pub const EFFORTS: [(&str, &str); 5] = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")];
+
+/// An effort as asked for: none when empty, an error when not a level.
+pub fn effort(e: Option<&str>) -> anyhow::Result<Option<String>> {
+    match e.map(str::trim).filter(|e| !e.is_empty()) {
+        None => Ok(None),
+        Some(e) if EFFORTS.iter().any(|(x, _)| *x == e) => Ok(Some(e.to_string())),
+        Some(e) => bail!("unknown effort {e}: use low, medium, high, xhigh or max"),
+    }
+}
+
+/// The effort a chat's Claude starts with: its own, else the setting for
+/// jobs or reviews, else the one for all; None: Claude Code's default.
+pub fn effort_of(app: &Shared, w: &Workspace) -> Option<String> {
+    let s = app.settings();
+    let kind = if w.job.is_some() {
+        s.crew_worker_effort
+    } else if w.review {
+        s.review_effort
+    } else {
+        String::new()
+    };
+    [w.effort.clone().unwrap_or_default(), kind, s.effort].into_iter().find(|e| !e.is_empty())
+}
+
+/// A chat's own effort (empty: the setting); from its Claude's next start.
+pub fn set_effort(app: &Shared, id: &str, e: &str) -> anyhow::Result<()> {
+    let e = effort(Some(e))?;
+    app.update(id, |w| w.effort = e);
+    Ok(())
+}
+
 pub fn set_model(app: &Shared, id: &str, model: &str) {
     let m = model.trim().to_string();
     app.update(id, |w| w.model = Some(m).filter(|m| !m.is_empty()));
@@ -386,7 +423,7 @@ pub fn set_model(app: &Shared, id: &str, model: &str) {
 /// starts a new conversation. A running Claude is stopped (it resumes with
 /// the next message), unless it is busy.
 pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
-    let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     // On Remote Control (a chat shown over a terminal): that ends, and the
     // chat moves as a chat. The phone starts again with 📱 Phone.
     if w.kind == Kind::Terminal && w.chat_view {
@@ -399,7 +436,7 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         }
         to_chat(app, id)?;
         app.record(id, json!({"type": "awak_note", "text": "Remote Control stopped to change the account: use 📱 Phone to continue on the phone again."}));
-        w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+        w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     }
     if w.kind != Kind::Chat {
         bail!("only chats can change account; a terminal keeps the one it started with");
@@ -450,7 +487,7 @@ const COMPACT_BEFORE_MOVE: u64 = 20_000;
 /// (Codex keeps no conversation awak can copy), the chat goes on in a fresh
 /// conversation, told this chat's recent messages.
 pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let to = to.to_string();
     if app.procs.lock().unwrap().contains_key(id) {
         chat::stop(app, id);
@@ -633,7 +670,7 @@ pub fn fetch_session(app: &Shared, to: &str, sid: &str, cwd: &str) -> Option<Str
 /// chat mode. At work: its current step is cut short and Claude is told to
 /// go on.
 pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     if w.kind != Kind::Terminal {
         bail!("{} is a chat already", w.name);
     }
@@ -654,7 +691,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
             x.status = Status::Stopped;
             x.activity.clear();
         })
-        .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+        .ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let filled = if filled > 0 { format!(" Filled in {filled} replies and steps from the Remote Control session.") } else { String::new() };
     let left = left
         .map(|n| format!(" Its session \"{n}\" stays in the Claude app: Phone uses it again next time. Archive it there if you are done with Remote Control."))
@@ -670,7 +707,7 @@ pub fn to_chat(app: &Shared, id: &str) -> anyhow::Result<()> {
 /// on from the Claude app on a phone: the same conversation (resumed), in an
 /// interactive Claude, which Remote Control needs.
 pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     if app.agent(&w) != Agent::Claude {
         bail!("Remote Control is Claude's: switch this chat's agent to Claude to continue on the phone");
     }
@@ -700,7 +737,7 @@ pub async fn to_phone(app: &Shared, id: &str) -> anyhow::Result<()> {
         w.remote_control = true;
         w.chat_view = true;
     })
-    .ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    .ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let a = app.clone();
     let w2 = w.clone();
     // Claude may ask first (a conversation from another account): answered
@@ -937,7 +974,7 @@ fn answered_in(transcript: &str, id: &str) -> bool {
 
 /// Status reports from Claude Code hooks in terminal workspaces.
 pub fn hook(app: &Shared, ws: &str, event: &str, p: &Value) -> anyhow::Result<()> {
-    let w = app.get(ws).ok_or_else(|| anyhow!("no such workspace"))?;
+    let w = app.get(ws).ok_or_else(|| anyhow!("That chat no longer exists."))?;
     if let Some(sid) = p["session_id"].as_str()
         && w.session_id.as_deref() != Some(sid) {
             let sid = sid.to_string();
@@ -1292,7 +1329,7 @@ is checked without AI and wakes you only on a change; use one of those instead u
 pub fn watch_page(app: &Shared, key: &str, url: &str, every: u32, what: &str) -> anyhow::Result<String> {
     let w = app.resolve(key).ok_or_else(|| anyhow!("no workspace named {key}"))?;
     if !app.settings().background_browser {
-        bail!("watching a page needs the background browser (Settings → Background browser); use `awak watch --every <minutes> \"<what to check>\"` instead");
+        bail!("watching a page needs Teams read through the Chrome extension (Settings → Slack and Teams → Read Teams with the Chrome extension); use `awak watch --every <minutes> \"<what to check>\"` instead");
     }
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("a page is a web link (https://…)");
@@ -1642,6 +1679,9 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
     for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
         *f = f.trim().to_string();
     }
+    for f in [&mut s.effort, &mut s.crew_worker_effort, &mut s.review_effort] {
+        *f = effort(Some(f))?.unwrap_or_default();
+    }
     if s.update_channel != "beta" {
         s.update_channel = "stable".into();
     }
@@ -1734,7 +1774,7 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
 /// interface: opens it for the chat's account in its folder, in a terminal
 /// workspace, and types `/mcp`, where the server's Authenticate is.
 pub async fn connect_mcp(app: &Shared, id: &str) -> anyhow::Result<Workspace> {
-    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("no such workspace"))?;
+    let w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     let account = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
     let name = format!("connect-{account}");
     if let Some(t) = app.resolve(&name).filter(|t| t.kind == Kind::Terminal) {
@@ -1758,7 +1798,7 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
         bail!("no such account");
     }
     if app.agent_of(Some(id)) == Agent::Codex {
-        bail!("a Codex account signs in with a code (codex::login_start)");
+        bail!("Codex accounts sign in with a code: press Sign in.");
     }
     let name = format!("login-{id}");
     if let Some(w) = app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {
@@ -2277,6 +2317,34 @@ esac
         assert_eq!(lines_of(&dir.join("answers.log")).len(), 2, "copied once");
         assert_eq!(app.get(id).unwrap().session_id.as_deref(), Some("copy-1"));
         term::stop(&app, id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat's own effort wins, then the setting for its kind, then the one
+    /// for all; none set: Claude Code's default (no flag).
+    #[test]
+    fn effort_by_chat_kind_and_setting() {
+        let dir = crate::test_dir().join(format!("awak-effort-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let now = chrono::Utc::now();
+        let ws = |id: &str| -> Workspace {
+            serde_json::from_value(json!({"id": id, "name": id, "cwd": "/tmp", "kind": "chat", "permission_mode": "default", "status": "stopped", "created_at": now, "updated_at": now})).unwrap()
+        };
+        let (chat, mut job, mut review) = (ws("c"), ws("j"), ws("r"));
+        job.job = Some("j1".into());
+        review.review = true;
+        assert_eq!(effort_of(&app, &chat), None);
+        app.save_settings(crate::app::Settings { effort: "high".into(), review_effort: "medium".into(), ..Default::default() });
+        assert_eq!([&chat, &job, &review].map(|w| effort_of(&app, w).unwrap()), ["high", "high", "medium"]);
+        review.effort = Some("max".into());
+        assert_eq!(effort_of(&app, &review).as_deref(), Some("max"));
+        app.insert(chat);
+        assert!(set_effort(&app, "c", "extreme").is_err());
+        set_effort(&app, "c", "low").unwrap();
+        assert_eq!(app.get("c").unwrap().effort.as_deref(), Some("low"));
+        set_effort(&app, "c", "").unwrap();
+        assert_eq!(app.get("c").unwrap().effort, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

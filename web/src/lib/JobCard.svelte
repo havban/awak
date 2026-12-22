@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, api, crewById, usd, elapsed, go, loadEvents, recentSteps, run, s, shortPath, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
+  import { ago, api, confirmAsk, crewById, usd, elapsed, go, loadEvents, recentSteps, run, s, shortPath, statusLabel, tokensLine, wsById, type Job } from './store.svelte'
   import { md } from './format'
   import Avatar from './Avatar.svelte'
   import Perm from './Perm.svelte'
@@ -33,7 +33,7 @@
   async function sendBack() {
     if (!feedback.trim()) return
     busy = true
-    const ok = await run(api('POST', `/api/jobs/${job.id}/send-back`, { feedback }))
+    const ok = await run(api('POST', `/api/jobs/${job.id}/send-back`, { feedback }), "Couldn't send it back")
     busy = false
     if (ok !== undefined) {
       feedback = ''
@@ -46,10 +46,10 @@
   async function removeTree() {
     const t = job.tree
     if (!t) return
-    if (!confirm(`Remove the worktree of “${job.title}”? The branch ${t.branch} stays${t.unpushed ? ', with its unpushed commits' : ''}.`)) return
+    if (!(await confirmAsk({ title: `Remove the worktree of “${job.title}”?`, body: `The branch ${t.branch} stays${t.unpushed ? ', with its unpushed commits' : ''}.`, confirm: 'Remove worktree', cancel: 'Keep' }))) return
     const lose = t.dirty === 1 ? 'It has 1 uncommitted change: removing the worktree discards it for good.' : `It has ${t.dirty} uncommitted changes: removing the worktree discards them for good.`
-    if (t.dirty && !confirm(`${lose} Discard and remove?`)) return
-    await run(api('POST', `/api/jobs/${job.id}/worktree/remove`, { force: t.dirty > 0 }))
+    if (t.dirty && !(await confirmAsk({ title: 'Discard uncommitted changes?', body: lose, confirm: 'Discard and remove', cancel: 'Keep', danger: true }))) return
+    await run(api('POST', `/api/jobs/${job.id}/worktree/remove`, { force: t.dirty > 0 }), "Couldn't remove the worktree")
   }
 
   // Its budget (its own, or its crew member's per job) and what its chats used.
@@ -60,11 +60,15 @@
     const p = Math.pow(10, Math.floor(Math.log10(x)) - 1)
     return Math.round(x / p) * p
   }
-  const budgetAct = (act: string) => run(api('POST', `/api/jobs/${job.id}/budget`, { act }))
+  const budgetAct = (act: string) => run(api('POST', `/api/jobs/${job.id}/budget`, { act }), "Couldn't change the budget")
 
   async function remove() {
-    const q = running ? `Stop the job “${job.title}”? Its sub-agent is stopped and the job is removed.` : `Remove the job “${job.title}”?`
-    if (confirm(q)) await run(api('DELETE', `/api/jobs/${job.id}`))
+    // crew.rs delete_job: the job stops and goes, with its chat; a worktree
+    // with work not saved is kept, and the job then stays in Done.
+    const ok = running
+      ? await confirmAsk({ title: `Stop and remove “${job.title}”?`, body: "The job stops, and it and its chat are deleted. This can't be undone. If its worktree has changes not committed or pushed, the worktree is kept and the job stays in Done.", confirm: 'Stop and remove', cancel: 'Keep running', danger: true })
+      : await confirmAsk({ title: `Remove “${job.title}” from the backlog?`, body: "It hasn't started; it is deleted.", confirm: 'Remove', cancel: 'Keep', danger: true })
+    if (ok) await run(api('DELETE', `/api/jobs/${job.id}`), running ? "Couldn't stop the job" : "Couldn't remove the job")
   }
 </script>
 
@@ -74,7 +78,8 @@
   {#if running && worker}<div class="bar" class:paused={worker.status === 'waiting'}></div>{/if}
   <div class="top">
     <div class="title">
-      <span class="t">{job.title}</span>
+      {#if worker}<span class="t">{job.title}</span>
+      {:else}<button class="t tbtn" aria-expanded={open} title={open ? 'Hide the details' : 'Show the details'} onclick={() => (open = !open)}>{job.title}</button>{/if}
       <span class="meta">
         {#if showCrew}<span class="who"><Avatar crew={crewById(job.crew)} size={18} />{showCrew}</span>{/if}
         {#if job.failed}<span class="chip bad">failed</span>{/if}
@@ -91,7 +96,7 @@
     </div>
     {#if worker}
       <button class="side" class:primary={worker.status === 'waiting'} onclick={() => go({ k: 'ws', id: worker.id })}
-        aria-label={worker.status === 'waiting' ? 'Answer in the sub-agent' : 'Open the sub-agent'}>
+        aria-label={worker.status === 'waiting' ? `Answer in the chat of ${job.title}` : `Open the chat of ${job.title}`}>
         {worker.status === 'waiting' ? 'Answer' : 'Open'} ›
       </button>
     {/if}
@@ -158,7 +163,7 @@
   <div class="actions">
     {#if finished && !archived}
       {#if sendingBack}
-        <textarea bind:value={feedback} rows="3" placeholder="What should change?"></textarea>
+        <textarea bind:value={feedback} rows="3" placeholder="What should change?" aria-label="What should change?"></textarea>
         <div class="row">
           <button class="small primary" disabled={busy || !feedback.trim()} onclick={sendBack}>Send back</button>
           <button class="small" onclick={() => (sendingBack = false)}>Cancel</button>
@@ -168,24 +173,24 @@
       {/if}
     {/if}
     {#if !archived}
-      <button class="small ghost" onclick={() => { const t = prompt('New job title', job.title); if (t?.trim()) run(api('POST', `/api/jobs/${job.id}/rename`, { title: t })) }}>Rename</button>
+      <button class="small ghost" onclick={() => { const t = prompt('New job title', job.title); if (t?.trim()) run(api('POST', `/api/jobs/${job.id}/rename`, { title: t }), "Couldn't rename") }}>Rename</button>
     {/if}
     {#if worker?.remote_url}
-      <a class="small rc" href={worker.remote_url} target="_blank" rel="noopener" title="This job's session in the Claude app / claude.ai/code">📱 Remote Control</a>
+      <a class="small rc" href={worker.remote_url} target="_blank" rel="noopener" title="This job's chat in the Claude app / claude.ai/code">📱 Open on phone</a>
     {/if}
     {#if (finished || running) && worker?.kind === 'chat' && !archived}
-      <button class="small ghost" title="Go on with this job's conversation in the Claude app (Remote Control)" onclick={() => run(api('POST', `/api/workspaces/${worker.id}/do/phone`))}>📱 Continue on phone</button>
+      <button class="small ghost" title="Go on with this job's conversation in the Claude app (Remote Control)" onclick={() => run(api('POST', `/api/workspaces/${worker.id}/do/phone`), "Couldn't start Remote Control")}>📱 Continue on phone</button>
     {/if}
     {#if !archived}
       <!-- Pinned jobs stay in the sidebar, queued, running or finished. -->
-      <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }))}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
+      <button class="small ghost" onclick={() => run(api('POST', `/api/jobs/${job.id}/pin`, { pinned: !job.pinned }), "Couldn't pin the job")}>{job.pinned ? 'Unpin from sidebar' : '📌 Pin to sidebar'}</button>
     {/if}
     {#if finished && !archived && tree && !tree.removed}
       <button class="small ghost" onclick={removeTree}>Remove worktree…</button>
     {/if}
     <!-- Finished jobs stay: no Remove. Queued ones can be removed, running ones stopped. -->
     {#if !finished && !archived}
-      <button class="small ghost danger" onclick={remove}>{running ? 'Stop' : 'Remove'}</button>
+      <button class="small danger" onclick={remove}>{running ? 'Stop and remove…' : 'Remove…'}</button>
     {/if}
   </div>
 </div>
@@ -195,7 +200,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--orange);
   }
   .tok.over {
@@ -216,10 +221,10 @@
     cursor: pointer;
   }
   .job.running {
-    border-color: #3a5a8c;
+    border-color: var(--info-border);
   }
   .job.failed {
-    border-color: #6b2b2b;
+    border-color: var(--danger-border);
   }
   /* A moving bar along the top while the sub-agent works. */
   .bar {
@@ -277,12 +282,26 @@
     font-weight: 600;
     overflow-wrap: anywhere;
   }
+  .tbtn {
+    display: block;
+    background: none;
+    border: 0;
+    padding: 0;
+    min-height: 0;
+    text-align: left;
+    font: inherit;
+    font-weight: 600;
+  }
+  .tbtn:hover {
+    background: none;
+    text-decoration: underline;
+  }
   .meta {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
     align-items: center;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .live {
     color: var(--blue);
@@ -295,10 +314,10 @@
   }
   .bad {
     color: var(--red);
-    border-color: #6b2b2b;
+    border-color: var(--danger-border);
   }
   .now {
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--blue);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -315,7 +334,7 @@
     flex-direction: column;
     gap: 2px;
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   /* One line per step, so the newest is easy to spot. */
@@ -360,14 +379,14 @@
     white-space: pre-wrap;
   }
   .note {
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .tree {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     min-width: 0;
   }
   .branch {
@@ -384,7 +403,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--orange);
     border: 1px solid var(--orange);
     border-radius: 6px;
@@ -392,7 +411,7 @@
     overflow-wrap: anywhere;
   }
   .tok {
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   .actions {
@@ -407,7 +426,7 @@
     width: 100%;
   }
   .rc {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     text-decoration: none;
     padding: 3px 8px;
     border: 1px solid var(--border);

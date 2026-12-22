@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, go, run, s, shortPath, toast, type PlaybookDraft } from './store.svelte'
+  import { api, confirmAsk, go, run, s, shortPath, toast, type PlaybookDraft } from './store.svelte'
   import TopBar from './TopBar.svelte'
   import KnowledgeTabs from './KnowledgeTabs.svelte'
   import RepeatCards from './RepeatCards.svelte'
@@ -88,14 +88,27 @@
     }
   }
   async function remove(name: string) {
-    await run(api('POST', '/api/playbooks/delete', { name }))
+    if (!(await confirmAsk({ title: `Delete playbook “${name}”?`, body: "Its steps and scripts are deleted. This can't be undone.", confirm: 'Delete', cancel: 'Keep', danger: true }))) return
+    if ((await run(api('POST', '/api/playbooks/delete', { name }), "Couldn't delete the playbook")) === undefined) return
     mode = 'list'
     refresh()
   }
 
   async function openDialog(name: string) {
-    const r = await run(api<Omit<Dialog, 'crew' | 'add' | 'error'>>('POST', '/api/playbooks/dialog', { name }))
+    opener = document.activeElement as HTMLElement | null
+    const r = await run(api<Omit<Dialog, 'crew' | 'add' | 'error'>>('POST', '/api/playbooks/dialog', { name }), "Couldn't open the playbook")
     if (r) dialog = { ...r, crew: '', add: '', error: '' }
+  }
+  /** The Run dialog is a native modal: Esc closes it, focus comes back to Run…. */
+  let opener: HTMLElement | null = null
+  function modal(el: HTMLDialogElement) {
+    el.showModal()
+    return {
+      destroy() {
+        opener?.focus?.()
+        opener = null
+      },
+    }
   }
   function addRepo() {
     if (!dialog || !dialog.add.trim()) return
@@ -203,7 +216,7 @@
         {/each}
       {/if}
       <div class="row"><h3 class="grow">Playbooks</h3><button class="small" onclick={create}>New playbook</button></div>
-      {#if list === null}<p class="muted">Looking…</p>{:else if !list.length && !bad.length}<p class="muted">No playbooks yet.</p>{/if}
+      {#if list === null}<p class="muted">Loading…</p>{:else if !list.length && !bad.length}<p class="muted">No playbooks yet. Press New playbook, or let awak learn one from repeated jobs.</p>{/if}
       {#each list ?? [] as p (p.name)}
         <section class="card pb">
           <div class="grow">
@@ -221,9 +234,9 @@
     {:else if mode === 'edit'}
       <div class="row"><button class="small ghost" onclick={() => (mode = 'list')}>‹ Playbooks</button><h3 class="grow">{editing ? `Edit ${editing}` : 'New playbook'}</h3></div>
       <p class="muted small">Front matter: name, description, <code>param.&lt;name&gt;: &lt;what&gt; | &lt;default&gt;</code>, and optionally model, concurrency, pilot. Then the text the agent gets first, and a <code>## </code> section per step. At a step's top: <code>@run: &lt;command&gt;</code> (awak runs it; a step with only a command needs no agent), <code>@gate</code> (waits for your OK), <code>@model: &lt;model&gt;</code>. <code>{'{repo}'}</code>, <code>{'{repo_name}'}</code> and <code>{'{scripts}'}</code> are filled in.</p>
-      <textarea class="editor" bind:value={text} oninput={check} spellcheck="false"></textarea>
+      <textarea class="editor" bind:value={text} oninput={check} spellcheck="false" aria-label="playbook.md"></textarea>
       {#if problem}<pre class="err-text">{problem}</pre>{:else}<p class="small ok-text">Reads well.</p>{/if}
-      <div class="row"><button class="small primary" onclick={save}>Save</button><button class="small ghost" onclick={() => (mode = 'list')}>Cancel</button><span class="grow"></span>{#if editing}<button class="small danger" onclick={() => remove(editing!)}>Delete</button>{/if}</div>
+      <div class="row"><button class="small primary" onclick={save}>Save</button><button class="small ghost" onclick={() => (mode = 'list')}>Cancel</button><span class="grow"></span>{#if editing}<button class="small danger" onclick={() => remove(editing!)}>Delete…</button>{/if}</div>
     {:else if mode === 'review' && draft}
       <div class="row"><button class="small ghost" onclick={() => (mode = 'list')}>‹ Playbooks</button><h3 class="grow">Review {draft.name}</h3></div>
       <p class="muted small">Drafted by {draft.chat} from the finished runs. Edit what needs it, then save it as a playbook.</p>
@@ -280,19 +293,20 @@
 </div>
 
 {#if dialog}
-  <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (dialog = null)}>
-    <div class="dialog card" role="dialog" aria-label="Run a playbook">
-      <h3>Run {dialog.playbook.name}</h3>
+  <dialog class="dialog card" aria-labelledby="pbrun-title" use:modal
+    oncancel={(e) => { e.preventDefault(); dialog = null }}
+    onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); if (e.target === e.currentTarget && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog = null }}>
+      <h3 id="pbrun-title">Run {dialog.playbook.name}</h3>
       <p class="muted small">{dialog.playbook.description}</p>
       {#each dialog.playbook.params as p (p.name)}
-        <label class="param"><code>{`{${p.name}}`}</code><input bind:value={dialog.params[p.name]} placeholder={p.description} /></label>
+        <label class="param"><code>{`{${p.name}}`}</code><input bind:value={dialog.params[p.name]} placeholder={p.description} aria-label={`${p.name}: ${p.description}`} /></label>
       {/each}
       <h4>Repositories · {ticked} ticked</h4>
       <div class="repos">
         {#each dialog.repos as r (r.path)}<label class="check"><input type="checkbox" bind:checked={r.on} /> {shortPath(r.path)}</label>{/each}
         {#if !dialog.repos.length}<p class="muted small">No folders known yet: add one below.</p>{/if}
       </div>
-      <div class="row"><input class="grow" bind:value={dialog.add} placeholder="~/projects/another-repo" onkeydown={(e) => e.key === 'Enter' && addRepo()} /><button class="small" onclick={addRepo}>Add</button></div>
+      <div class="row"><input class="grow" bind:value={dialog.add} placeholder="~/projects/another-repo" aria-label="Add a repository folder" onkeydown={(e) => e.key === 'Enter' && addRepo()} /><button class="small" onclick={addRepo}>Add</button></div>
       <div class="opts">
         <label>Crew member<select bind:value={dialog.crew}><option value="">The least busy, per job</option>{#each s.crews.filter((c: any) => !c.archived_at) as c (c.id)}<option value={c.id}>{c.name}</option>{/each}</select></label>
         <label class="grow">Model (empty: the crew worker model)<input bind:value={dialog.model} /></label>
@@ -302,8 +316,7 @@
       {#if dialog.playbook.learned}<p class="small ok-text">By hand it cost ${dialog.playbook.learned.usd.toFixed(2)} per repository; the run view compares.</p>{/if}
       {#if dialog.error}<p class="small err-text">{dialog.error}</p>{/if}
       <div class="row"><button class="small primary" onclick={start}>Run on {ticked} {ticked === 1 ? 'repository' : 'repositories'}</button><span class="grow"></span><button class="small ghost" onclick={() => (dialog = null)}>Cancel</button></div>
-    </div>
-  </div>
+  </dialog>
 {/if}
 
 <style>
@@ -323,13 +336,13 @@
   }
   .from,
   .ok-text {
-    color: var(--green, #6fcf8e);
+    color: var(--green);
   }
   .from {
     color: var(--accent);
   }
   .err-text {
-    color: var(--red, #f07272);
+    color: var(--red);
   }
   .warn-text {
     color: var(--orange);
@@ -341,7 +354,7 @@
     gap: 6px;
   }
   .rec {
-    border-color: var(--green, #6fcf8e);
+    border-color: var(--green);
   }
   .pb {
     display: flex;
@@ -362,7 +375,7 @@
     width: 100%;
     box-sizing: border-box;
     min-height: 380px;
-    font-family: var(--mono, monospace);
+    font-family: var(--mono);
     font-size: 13px;
   }
   pre {
@@ -370,7 +383,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 10px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     word-break: break-word;
     margin: 0;
@@ -393,7 +406,7 @@
   .mk-done,
   .mk-scripted,
   .st-done {
-    color: var(--green, #6fcf8e);
+    color: var(--green);
   }
   .mk-running,
   .st-running {
@@ -401,7 +414,7 @@
   }
   .mk-failed,
   .st-failed {
-    color: var(--red, #f07272);
+    color: var(--red);
   }
   .st-gate {
     color: var(--orange);
@@ -410,18 +423,13 @@
     display: flex;
     gap: 4px;
   }
-  .backdrop {
-    position: fixed;
-    inset: 0;
+  .dialog::backdrop {
     background: rgba(0, 0, 0, 0.55);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 50;
-    padding: 12px;
   }
   .dialog {
-    width: min(640px, 100%);
+    color: inherit;
+    padding: 12px 14px;
+    width: min(640px, calc(100vw - 24px));
     max-height: 92vh;
     overflow: auto;
     display: flex;
@@ -461,7 +469,7 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-    font-size: 12px;
+    font-size: var(--fs-xs);
   }
   .opts input[type='number'] {
     width: 70px;

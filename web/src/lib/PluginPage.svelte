@@ -135,7 +135,4 @@
   .err {
     color: var(--red);
   }
-  a.button {
-    text-decoration: none;
-  }
 </style>
