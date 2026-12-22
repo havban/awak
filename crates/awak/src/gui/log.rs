@@ -379,6 +379,12 @@ impl ChatLog {
         for s in self.subs.values_mut().filter(|s| s.status == "running") {
             s.status = "stopped".into();
         }
+        // Its open tool calls too: their results never come.
+        for it in self.items.iter_mut().chain(self.subs.values_mut().flat_map(|s| s.items.iter_mut())) {
+            if let Item::Tool { result: r @ None, .. } = it {
+                *r = Some(("Stopped before it finished.".into(), false));
+            }
+        }
     }
 
     /// Whether a sub-agent's card is open: running ones open, finished ones
@@ -736,7 +742,13 @@ impl ChatLog {
                 self.items.push(Item::Sys { text: clip(ev["text"].as_str().unwrap_or("")), err: true });
             }
             "awak_clear" => self.items.push(Item::Sys { text: "— new conversation —".into(), err: false }),
-            "awak_note" => self.items.push(Item::Sys { text: ev["text"].as_str().unwrap_or("").to_string(), err: false }),
+            "awak_note" => {
+                // awak quit under it (chat::note_cut_off).
+                if ev["ended"] == true {
+                    self.stop_running();
+                }
+                self.items.push(Item::Sys { text: ev["text"].as_str().unwrap_or("").to_string(), err: false });
+            }
             _ => {}
         }
     }

@@ -119,7 +119,7 @@ pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     // interactive Claude, which a terminal workspace is.
     let remote = w.remote_control || app.settings().remote_control;
     // Its name in the Claude app, the same one awak keeps.
-    let name = remote.then(|| crate::ops::remote_name(app, w));
+    let name = remote.then(|| crate::ops::remote_kept(w).unwrap_or_else(|| crate::ops::remote_name(app, w)));
     if let Some(n) = &name {
         args.extend(["--remote-control".into(), n.clone()]);
     }
