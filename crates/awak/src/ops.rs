@@ -793,6 +793,16 @@ pub fn remote_name(app: &Shared, w: &crate::app::Workspace) -> String {
     format!("awak · {} · {}", crate::crew::title_of(app, w), chrono::Local::now().format("%-d %b %H:%M"))
 }
 
+/// The name of the session a start on the same conversation comes back to
+/// (Claude reattaches to it): kept, so awak and the Claude app agree.
+pub fn remote_kept(w: &crate::app::Workspace) -> Option<String> {
+    w.session_id.as_ref()?;
+    match (&w.remote_name, &w.remote_url) {
+        (Some(n), Some(_)) => Some(n.clone()),
+        _ => w.remote_old.iter().rev().map(|s| listed(s)).find(|(_, u)| u.is_some()).map(|(n, _)| n),
+    }
+}
+
 /// The chat's current Remote Control session, if any, goes on the list of
 /// earlier ones (named to the user when the next is up).
 pub fn retire_remote(w: &mut crate::app::Workspace) {
@@ -2235,6 +2245,7 @@ esac
             retire_remote(w);
             w.remote_name = Some("awak · inbox · 17 Dec 17:37".into());
         });
+        assert_eq!(remote_kept(&app.get(id).unwrap()).as_deref(), Some("awak · inbox · 17 Dec 11:50"), "what the next start calls it");
         remote_started(&app, id, "https://claude.ai/code/session_B".into());
         let w = app.get(id).unwrap();
         assert_eq!(w.remote_name.as_deref(), Some("awak · inbox · 17 Dec 11:50"), "the name it has in the app");

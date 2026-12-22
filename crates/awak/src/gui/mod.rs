@@ -4529,6 +4529,15 @@ mod tests {
         let log = ChatLog::from_events(&evs);
         assert!(log.running().is_empty());
         assert_eq!(log.subs["task:b1"].status, "stopped");
+        // awak quit under it: the cut-off note ends it, open tool calls too.
+        *evs.last_mut().unwrap() = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t9", "name": "Bash", "input": {"command": "sleep 251"}}]}});
+        let open = |l: &ChatLog| l.items.iter().any(|i| matches!(i, log::Item::Tool { result: None, .. }));
+        assert!(open(&ChatLog::from_events(&evs)));
+        evs.push(json!({"type": "awak_note", "text": "an ordinary note"}));
+        assert!(open(&ChatLog::from_events(&evs)));
+        evs.push(json!({"type": "awak_note", "text": "awak quit", "ended": true}));
+        let log = ChatLog::from_events(&evs);
+        assert!(log.running().is_empty() && !open(&log));
     }
 
     /// A forked command (a skill like /code-review), as real Claude sends it:

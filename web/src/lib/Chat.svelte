@@ -583,6 +583,8 @@
           out.push({ k: 'sys', text: `${ev.agent ?? 'Claude'} started${ev.model ? ' · ' + ev.model : ''}` })
           break
         case 'awak_note':
+          // awak quit under it (chat::note_cut_off): nothing of it runs on.
+          if (ev.ended) for (const a of [...agents.values(), ...byTask.values()]) if (a.status === 'running') a.status = 'stopped'
           out.push({ k: 'sys', text: ev.text ?? '' })
           break
         case 'awak_stderr':

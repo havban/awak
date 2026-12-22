@@ -1008,7 +1008,7 @@ fn change_pids(data: &std::path::Path, f: impl FnOnce(&mut serde_json::Map<Strin
     let path = pids_path(data);
     let mut map = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()).unwrap_or_default();
     f(&mut map);
-    let _ = std::fs::write(&path, Value::Object(map).to_string());
+    let _ = if map.is_empty() { std::fs::remove_file(&path) } else { std::fs::write(&path, Value::Object(map).to_string()) };
 }
 
 /// A process as `ps` sees it: its start time and command line, so a pid
@@ -1056,6 +1056,25 @@ fn group_alive(pid: u32) -> bool {
     i32::try_from(pid).is_ok_and(|p| p > 1 && unsafe { libc::kill(-p, 0) } == 0)
 }
 
+/// What a process started, and what those started, as noted now: Claude's
+/// shells lead groups of their own, so signals to its group miss them.
+fn started_by(roots: &[u32]) -> Vec<(u32, String)> {
+    let out = std::process::Command::new("ps").args(["-ax", "-o", "pid=,ppid="]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let all: Vec<(u32, u32)> = out.lines().filter_map(|l| l.trim().split_once(char::is_whitespace)).filter_map(|(p, pp)| Some((p.parse().ok()?, pp.trim().parse().ok()?))).collect();
+    let mut found: Vec<u32> = roots.to_vec();
+    let mut i = 0;
+    while i < found.len() {
+        let of = found[i];
+        for (p, _) in all.iter().filter(|(p, pp)| *pp == of && *p > 1) {
+            if !found.contains(p) {
+                found.push(*p);
+            }
+        }
+        i += 1;
+    }
+    found.split_off(roots.len()).into_iter().map(|p| (p, fingerprint(p))).filter(|(_, m)| !m.is_empty()).collect()
+}
+
 /// At start, before anything resumes: chat agents an earlier awak left
 /// running (it crashed, was killed, or quit without end_all) are ended,
 /// with what they started: TERM, then KILL for what is left after a
@@ -1063,18 +1082,26 @@ fn group_alive(pid: u32) -> bool {
 /// something else is left alone). Their number.
 pub fn sweep(app: &Shared) -> usize {
     let left = left_running(&app.data);
+    // Noted while their parents still run: afterwards nothing links them.
+    let kids = if left.is_empty() { vec![] } else { started_by(&left.iter().map(|(_, pid, _)| *pid).collect::<Vec<_>>()) };
+    let kid_left = || kids.iter().any(|(pid, mark)| fingerprint(*pid) == *mark);
     for (id, pid, _) in &left {
         tracing::info!("ending {id}'s agent (pid {pid}) left running by an earlier awak");
         signal_group(*pid, libc::SIGTERM);
     }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < until && left.iter().any(|(_, pid, _)| group_alive(*pid)) {
+    while std::time::Instant::now() < until && (left.iter().any(|(_, pid, _)| group_alive(*pid)) || kid_left()) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     for (_, pid, mark) in &left {
         // Still the noted process, or its group (which keeps its id).
         if fingerprint(*pid) == *mark || group_alive(*pid) {
             signal_group(*pid, libc::SIGKILL);
+        }
+    }
+    for (pid, mark) in &kids {
+        if fingerprint(*pid) == *mark && let Ok(pid) = i32::try_from(*pid) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
     let _ = std::fs::remove_file(pids_path(&app.data));
@@ -1106,7 +1133,7 @@ extern "C" fn at_exit() {
 pub fn note_cut_off(app: &Shared) {
     let ids: Vec<String> = app.cut_off.lock().unwrap().iter().cloned().collect();
     for id in ids {
-        app.record(&id, json!({"type": "awak_note", "text": "awak quit while Claude was at work here: its turn was cut off, and anything it ran in the background (sub-agents, shells) stopped with it."}));
+        app.record(&id, json!({"type": "awak_note", "ended": true, "text": "awak quit while Claude was at work here: its turn was cut off, and anything it ran in the background (sub-agents, shells) stopped with it."}));
     }
 }
 
@@ -2760,9 +2787,10 @@ mod tests {
         let dir = crate::test_dir().join(format!("awak-sweep-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // Starts a child that outlives a TERM to Claude alone, notes its pid.
+        // Ignores TERM, and starts a child in a group of its own (as Claude's
+        // shells are): only a KILL of each ends them.
         let fake = dir.join("fake-claude");
-        std::fs::write(&fake, format!("#!/bin/sh\nsleep 300 &\necho $! > '{}'\nwhile IFS= read -r line; do :; done\nwait\n", dir.join("child").display())).unwrap();
+        std::fs::write(&fake, format!("#!/bin/bash\ntrap '' TERM\nset -m\nsleep 300 &\necho $! > '{}'\nset +m\nwhile IFS= read -r line; do :; done\nwait\n", dir.join("child").display())).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let data = dir.join("data");
