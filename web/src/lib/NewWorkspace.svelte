@@ -50,7 +50,7 @@
   }
 </script>
 
-<TopBar title="New workspace" />
+<TopBar title="New chat" />
 <div class="page">
 <form class="page-body" onsubmit={create}>
 
@@ -64,19 +64,19 @@
         <button type="button" onclick={() => browseTo(browse!.path + '/' + d)}>{d}</button>
       {/each}
     </div>
-    <p class="hint">{shortPath(browse.path)} {browse.git ? '· git repository' : ''}</p>
+    <p class="hint">{shortPath(browse.path) === '~' ? 'Home: ~' : `Folder: ${shortPath(browse.path)}`}{browse.git ? ' · git repository' : ''}</p>
   {/if}
 
   <div class="grid">
     <label>Name <input bind:value={name} placeholder="folder name" /></label>
     <label>Model <input bind:value={model} placeholder="default" list="models" /></label>
-    <datalist id="models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
+    <datalist id="models"><option value="opus"></option><option value="claude-opus-5-6"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
   </div>
 
   <fieldset>
     <legend>Interface</legend>
     <label class="radio"><input type="radio" bind:group={kind} value="chat" /> <b>Chat</b> — rendered messages, permission buttons, works well on a phone</label>
-    {#if s.terminal}<label class="radio"><input type="radio" bind:group={kind} value="terminal" /> <b>Terminal</b> — Claude Code's own interface, keeps running when you close the page</label>{/if}
+    {#if s.terminal}<label class="radio"><input type="radio" bind:group={kind} value="terminal" /> <b>Terminal</b> — the agent's own interface, keeps running when you close the page</label>{/if}
   </fieldset>
 
   <label>Permissions
@@ -112,7 +112,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
     gap: 12px;
   }
   .browser {
@@ -123,12 +123,12 @@
     overflow-y: auto;
   }
   .browser button {
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     padding: 4px 8px;
   }
   .hint {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-xs);
     color: var(--muted);
   }
   fieldset {

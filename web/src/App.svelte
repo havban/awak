@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, connect, crewById, go, loadState, openWs, pathView, s, viewExists, wsById, type View } from './lib/store.svelte'
+  import { tick, untrack } from 'svelte'
+  import { agentName, announce, api, connect, crewById, go, live, loadState, openWs, pathView, s, viewExists, wsById, wsTitle, type View } from './lib/store.svelte'
+  import ConfirmDialog from './lib/ConfirmDialog.svelte'
   import Sidebar from './lib/Sidebar.svelte'
   import Chat from './lib/Chat.svelte'
   import Terminal from './lib/Terminal.svelte'
@@ -57,11 +59,43 @@
       await api('POST', '/api/login', { token: tokenInput.trim() })
       await start()
     } catch (err: any) {
-      loginError = err.status === 401 ? 'That token was not accepted.' : err.message
+      loginError = err.status === 401 ? 'That token was not accepted. Run `awak token` on the server and paste the whole token.' : err.message
     } finally {
       busy = false
     }
   }
+
+  // Narrow screens: the list is a drawer. Closed, it is inert (out of the
+  // tab order); opened, focus moves into it, and back to ☰ when it closes.
+  const narrow = window.matchMedia('(max-width: 900px)')
+  let isNarrow = $state(narrow.matches)
+  narrow.addEventListener('change', () => (isNarrow = narrow.matches))
+  let opener: HTMLElement | null = null
+  let viewAtOpen: View | null = null
+  let wasNav = s.nav
+  $effect(() => {
+    const open = s.nav
+    if (!isNarrow || open === wasNav) {
+      wasNav = open
+      return
+    }
+    wasNav = open
+    if (open) viewAtOpen = untrack(() => s.view)
+    tick().then(() => {
+      if (open) {
+        // Opened by ☰ (not the app's start): focus goes into the list.
+        opener = (document.activeElement as HTMLElement | null)?.closest('.navopen') ?? null
+        if (opener) document.querySelector<HTMLElement>('aside')?.focus()
+      } else if (opener?.isConnected && untrack(() => s.view) === viewAtOpen) {
+        opener.focus()
+        opener = null
+      } else if (document.activeElement?.closest('aside')) {
+        // Closed from inside: a pick goes to the new view's content; ✕ or Esc back to ☰.
+        if (untrack(() => s.view) !== viewAtOpen) document.getElementById('main')?.focus()
+        else document.querySelector<HTMLElement>('main .navopen')?.focus()
+      }
+    })
+  })
 
   onMount(() => {
     start()
@@ -74,9 +108,54 @@
   const v = $derived(s.view)
   const ws = $derived(v.k === 'ws' ? wsById(v.id) : null)
   const attention = $derived(s.workspaces.filter((w) => w.unread > 0 || w.status === 'waiting').length)
+  /** The tab's title names the view: "Settings · awak", "Rina · Board · awak". */
+  const VIEW_TITLES: Record<string, string> = {
+    new: 'New chat',
+    quick: 'Quick prompt',
+    schedules: 'Schedules',
+    settings: 'Settings',
+    knowledge: 'Knowledge',
+    skills: 'Skills',
+    playbooks: 'Playbooks',
+    usage: 'Usage',
+    replies: 'Replies',
+    hire: 'Hire',
+    board: 'Team board',
+  }
+  const CREW_TABS: Record<string, string> = { chat: 'Chat', board: 'Board', report: 'Report', memory: 'Memory', about: 'About' }
+  const viewTitle = $derived.by(() => {
+    if (v.k === 'ws') return ws ? wsTitle(ws) : ''
+    if (v.k === 'crew') {
+      const c = crewById(v.id)
+      return c ? `${c.name} · ${CREW_TABS[v.tab] ?? v.tab}` : ''
+    }
+    if (v.k === 'plugin') return v.plugin
+    return VIEW_TITLES[v.k] ?? ''
+  })
   $effect(() => {
-    document.title = attention ? `(${attention}) awak` : 'awak'
+    const t = viewTitle ? `${viewTitle} · awak` : 'awak'
+    document.title = attention ? `(${attention}) ${t}` : t
     ;(navigator as any).setAppBadge?.(attention).catch?.(() => {})
+  })
+
+  // A new permission request or question: said to screen readers (once each).
+  const heard = new Set<string>()
+  let firstLook = true
+  $effect(() => {
+    const fresh: string[] = []
+    for (const w of s.workspaces)
+      for (const r of w.pending ?? []) {
+        if (heard.has(r.request_id)) continue
+        heard.add(r.request_id)
+        const who = untrack(() => agentName(w.account))
+        fresh.push(`${who} in ${wsTitle(w)} ${r.tool_name === 'AskUserQuestion' ? 'has a question' : r.tool_name === 'ExitPlanMode' ? 'has a plan for you' : 'asks for permission'}.`)
+      }
+    // Not the ones already waiting when the app opens: only new ones.
+    if (firstLook) {
+      if (s.workspaces.length) firstLook = false
+      return
+    }
+    if (fresh.length) announce(fresh.join(' '))
   })
 
   /** The sidebar's order: crew members (their chats), then workspaces. */
@@ -88,7 +167,7 @@
 
   function onKey(e: KeyboardEvent) {
     // Hardware keyboards (iPad, desktop browsers), as in the desktop app.
-    if (e.key === 'Escape' && s.nav && !s.view.k.startsWith('home')) {
+    if (e.key === 'Escape' && s.nav && narrow.matches && !document.querySelector('dialog[open]')) {
       s.nav = false
       return
     }
@@ -127,16 +206,17 @@
 {:else if !s.authed}
   <form class="login" onsubmit={login}>
     <h1><img src="/icon.svg" alt="" /> awak</h1>
-    <p class="muted">Paste the access token. On the machine that runs awak, <code>awak token</code> prints it.</p>
-    <input type="password" bind:value={tokenInput} placeholder="token" autocomplete="current-password" autocapitalize="off" />
+    <p class="muted" id="token-help">Paste the access token. On the machine that runs awak, <code>awak token</code> prints it.</p>
+    <input type="password" bind:value={tokenInput} placeholder="token" aria-label="Access token" aria-describedby="token-help" autocomplete="current-password" autocapitalize="off" />
     <button class="primary" disabled={busy || !tokenInput.trim()}>Sign in</button>
     {#if loginError}<p class="err">{loginError}</p>{/if}
   </form>
 {:else}
+  <a class="skip" href="#main" onclick={(e) => { e.preventDefault(); document.getElementById('main')?.focus() }}>Skip to content</a>
   <div class="shell" class:nav={s.nav}>
-    <Sidebar />
-    <button class="scrim" aria-label="Close the list" onclick={() => (s.nav = false)}></button>
-    <main class:toasting={s.toasts.length > 0 && v.k !== 'ws'}>
+    <Sidebar hidden={isNarrow && !s.nav} />
+    <button class="scrim" aria-label="Close the list" tabindex="-1" onclick={() => (s.nav = false)}></button>
+    <main id="main" tabindex="-1" class:toasting={s.toasts.length > 0 && v.k !== 'ws'}>
       {#if v.k === 'new'}
         <NewWorkspace />
       {:else if v.k === 'quick'}
@@ -174,7 +254,7 @@
           <img src="/icon.svg" alt="" width="56" />
           <p>Pick a crew member and give them a job, or hire someone.</p>
           <div class="row center">
-            <button class="primary" onclick={() => go({ k: 'hire' })}>Hire crew</button>
+            <button class="primary" onclick={() => go({ k: 'hire' })}>Hire a crew member</button>
           </div>
         </div>
       {/if}
@@ -183,6 +263,8 @@
 {/if}
 
 <Toasts />
+<ConfirmDialog />
+<div class="sr-only" role="status" aria-live="polite">{live.msg}</div>
 
 <style>
   .shell {
@@ -192,6 +274,7 @@
     position: relative;
   }
   main {
+    outline: none;
     min-width: 0;
     min-height: 0;
     display: flex;

@@ -111,27 +111,27 @@
   .head { display: flex; flex-direction: column; gap: 4px; }
   .line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { font-weight: 700; font-size: 15px; }
-  .pill { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: 11.5px; color: var(--muted); }
-  .pill.lab { color: var(--blue, #7fb5ff); margin-right: 4px; }
-  .cat.done { color: var(--green, #6fcf8e); }
-  .cat.indeterminate { color: var(--blue, #7fb5ff); }
+  .pill { border: 1px solid var(--border); border-radius: 9px; padding: 0 7px; font-size: var(--fs-xs); color: var(--muted); }
+  .pill.lab { color: var(--blue); margin-right: 4px; }
+  .cat.done { color: var(--green); }
+  .cat.indeterminate { color: var(--blue); }
   .cat.new { color: var(--muted); }
   .facts { display: grid; grid-template-columns: 82px 1fr; gap: 3px 6px; margin: 0; }
   .facts dt { color: var(--muted); }
   .facts dd { margin: 0; }
   .group { display: flex; flex-direction: column; gap: 1px; }
   .rl { margin-top: 2px; }
-  .rel { display: flex; gap: 8px; align-items: center; padding: 3px 6px; border-radius: 4px; color: inherit; text-decoration: none; font-size: 12.5px; }
-  .rel:hover { background: var(--panel2, #252933); }
-  .rel .k { color: var(--blue, #7fb5ff); }
-  .rel .cat, .rel .pr { font-size: 11.5px; }
-  .pr.merged { color: #b99cff; }
-  .pr.declined { color: var(--red, #f07272); }
-  .pr.open { color: var(--green, #6fcf8e); }
+  .rel { display: flex; gap: 8px; align-items: center; padding: 3px 6px; border-radius: var(--r-sm); color: inherit; text-decoration: none; font-size: var(--fs-sm); }
+  .rel:hover { background: var(--panel2); }
+  .rel .k { color: var(--blue); }
+  .rel .cat, .rel .pr { font-size: var(--fs-xs); }
+  .pr.merged { color: var(--purple); }
+  .pr.declined { color: var(--red); }
+  .pr.open { color: var(--green); }
   .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   hr { border: 0; border-top: 1px solid var(--border); width: 100%; margin: 2px 0; }
-  .comment { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--panel2, #252933); }
+  .comment { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: var(--panel2); }
   .md { overflow-wrap: anywhere; font-size: 13.5px; }
-  .warn { color: var(--orange, #f0a04b); }
-  .err { color: var(--red, #f07272); }
+  .warn { color: var(--orange); }
+  .err { color: var(--red); }
 </style>

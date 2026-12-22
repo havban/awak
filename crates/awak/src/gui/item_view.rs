@@ -4,10 +4,10 @@
 //! (newest last), each linked ticket or pull request one click away.
 
 use iced::border::Radius;
-use iced::widget::{Column, button, column, container, row, rule, scrollable, space, text};
+use iced::widget::{Column, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Border, Color, Element, Length};
 
-use super::view::{BLUE, BOLD, BORDER, GREEN, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, muted, panel, small};
+use super::view::{FS_XS, BLUE, BOLD, BORDER, GREEN, MUTED, ORANGE, PANEL, PANEL2, PURPLE, RED, btn, hr, muted, panel, small};
 use super::{Gui, Msg};
 use crate::items::{Comment, Item, when};
 use crate::jira::{Fail, Rel};
@@ -26,7 +26,7 @@ fn category_color(c: &str) -> Color {
 
 /// A small rounded label.
 fn pill<'a>(t: String, fg: Color, bg: Color) -> Element<'a, Msg> {
-    container(text(t).size(11.5).color(fg)).padding([1, 7]).style(move |_| container::Style {
+    container(text(t).size(FS_XS).color(fg)).padding([1, 7]).style(move |_| container::Style {
         background: Some(bg.into()),
         border: Border { color: fg.scale_alpha(0.5), width: 1.0, radius: Radius::new(9) },
         ..container::Style::default()
@@ -117,7 +117,7 @@ impl Gui {
         }
         for c in &list[skip..] {
             col = col.push(
-                container(column![row![text(c.author.clone()).font(BOLD).size(12.5), muted(when(&c.created)).size(11.5)].spacing(8), self.md(&c.body)].spacing(4))
+                container(column![row![text(c.author.clone()).font(BOLD).size(12.5), muted(when(&c.created)).size(FS_XS)].spacing(8), self.md(&c.body)].spacing(4))
                     .padding([8, 10])
                     .width(Length::Fill)
                     .style(panel(PANEL2, BORDER)),
@@ -133,7 +133,7 @@ impl Gui {
             row![
                 text(r.key.clone()).size(12.5).color(BLUE),
                 text(crate::app::shorten(&r.summary, 60)).size(12.5).width(Length::Fill),
-                text(r.status.clone()).size(11.5).color(category_color(&r.category)),
+                text(r.status.clone()).size(FS_XS).color(category_color(&r.category)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -157,7 +157,7 @@ impl Gui {
                 if setup {
                     col = col.push(
                         column![
-                            muted("awak reads tickets with your own Jira API token, kept on this computer only.").size(12.5),
+                            muted("awak reads tickets with your Jira token from the environment (JIRA_TOKEN), and your login and site from JIRA_USER and JIRA_URL or Settings → Jira. It never stores the token.").size(12.5),
                             row![small("Jira settings", "primary", Msg::JiraSettings), small("Open in browser ↗", "", Msg::OpenUrl(url.to_string()))].spacing(8),
                         ]
                         .spacing(8),
@@ -210,7 +210,7 @@ impl Gui {
                     let mut last = "";
                     for r in &t.links {
                         if r.relation != last {
-                            c = c.push(text(r.relation.clone()).size(11.5).color(MUTED));
+                            c = c.push(text(r.relation.clone()).size(FS_XS).color(MUTED));
                             last = &r.relation;
                         }
                         c = c.push(self.rel(&t.site, r));
@@ -227,7 +227,7 @@ impl Gui {
                         };
                         let short = Item::parse(&p.url, &[]).map(|i| i.short()).unwrap_or_else(|| p.url.clone());
                         c = c.push(
-                            button(row![text(short).size(12.5).color(BLUE), text(crate::app::shorten(&p.name, 56)).size(12.5).width(Length::Fill), text(p.status.to_lowercase()).size(11.5).color(color)].spacing(8))
+                            button(row![text(short).size(12.5).color(BLUE), text(crate::app::shorten(&p.name, 56)).size(12.5).width(Length::Fill), text(p.status.to_lowercase()).size(FS_XS).color(color)].spacing(8))
                                 .width(Length::Fill)
                                 .padding([3, 6])
                                 .style(btn("ghost"))
@@ -236,9 +236,9 @@ impl Gui {
                     }
                     col = col.push(c);
                 }
-                col = col.push(rule::horizontal(1));
+                col = col.push(hr());
                 col = col.push(if t.description.trim().is_empty() { muted("No description.").size(12.5).into() } else { self.md(&t.description) });
-                col = col.push(rule::horizontal(1));
+                col = col.push(hr());
                 col = col.push(self.comments(url, &t.comments, t.comments_total));
             }
         }
@@ -287,9 +287,9 @@ impl Gui {
                     }
                     col = col.push(c);
                 }
-                col = col.push(rule::horizontal(1));
+                col = col.push(hr());
                 col = col.push(if i.body.trim().is_empty() { muted("No description.").size(12.5).into() } else { self.md(&i.body) });
-                col = col.push(rule::horizontal(1));
+                col = col.push(hr());
                 col = col.push(self.comments(url, &i.comments, i.comments_total));
             }
         }
