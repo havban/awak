@@ -4985,8 +4985,8 @@ mod tests {
         assert!(gui.perm_key(true, false).is_none(), "not on another page");
     }
 
-    /// A toast on a page never moves it: in a wide window it sits beside the
-    /// page; in a narrow one the page keeps room for it all along.
+    /// A toast on a page never moves it, and the page keeps no room for one:
+    /// it is centred in the window beside the sidebar.
     #[test]
     fn a_toast_does_not_move_a_wide_page() {
         let app = sample_app(&crate::test_dir().join(format!("awak-toast-page-{}", std::process::id())));
@@ -5002,6 +5002,10 @@ mod tests {
             let before = x(&gui, w);
             let _ = gui.notify(None, "awak".into(), "Settings saved".into(), false);
             assert_eq!(x(&gui, w), before, "a {w} px window");
+            // Settings' column: 720 px, in the middle.
+            let left = before.expect("in view");
+            let col = 300.0 + (w - 300.0 - 720.0) / 2.0;
+            assert!((left - col).abs() < 12.0, "a {w} px window: at {left}, the column at {col}");
         }
     }
 

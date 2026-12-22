@@ -751,7 +751,16 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\necho 'Google Chrome 156.0.8078.47 '\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let ua = user_agent(&fake).unwrap();
+        // Another test starting a process at the same moment can hold the
+        // new file open, and Linux then refuses to run it: once more.
+        let ua = (0..50)
+            .find_map(|_| {
+                user_agent(&fake).or_else(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                })
+            })
+            .unwrap();
         assert!(ua.contains("Chrome/156.0.8078.47 Safari/537.36") && !ua.contains("Headless"), "{ua}");
         let _ = std::fs::remove_dir_all(&dir);
     }

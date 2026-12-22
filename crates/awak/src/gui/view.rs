@@ -47,6 +47,11 @@ pub(super) const FS_MD: f32 = 14.0;
 pub(super) const FS_LG: f32 = 16.0;
 pub(super) const FS_XL: f32 = 20.0;
 
+/// macOS's own interface font has no bold the text library finds: it fell
+/// back to Menlo, a typewriter face. Helvetica Neue comes with macOS.
+#[cfg(target_os = "macos")]
+pub(super) const BOLD: Font = Font { weight: Weight::Bold, family: iced::font::Family::Name("Helvetica Neue"), ..Font::DEFAULT };
+#[cfg(not(target_os = "macos"))]
 pub(super) const BOLD: Font = Font { weight: Weight::Bold, ..Font::DEFAULT };
 pub(super) const MONO: Font = Font::MONOSPACE;
 
@@ -397,15 +402,6 @@ impl Gui {
                 None => self.empty_view(),
             },
         };
-        // Toasts on a page (not a chat, where they sit under its header) never
-        // cover its buttons. A centered page keeps room for them whether or
-        // not one shows (so it never jumps left as one appears), unless the
-        // window is wide enough for them beside it; a page as wide as the
-        // window makes room only while they show.
-        let centered = !matches!(self.page, Page::Crew | Page::Team | Page::Plugin);
-        let beside = (self.win_w - 300.0 - PAGE_W) / 2.0 >= TOASTS_W + 28.0;
-        let room = self.page != Page::Workspace && if centered { !beside } else { !self.toasts.is_empty() };
-        let main: Element<Msg> = if room { row![main, space().width(TOASTS_W + 14.0)].into() } else { main };
         let body = row![
             // Where the pointer is, for a job's menu (the sidebar starts at
             // the window's corner, so its points are the window's).
@@ -4396,12 +4392,14 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 None => Msg::DismissToast(k),
             }));
         }
-        // Top right, under the chat's header (its menus stay reachable), so
-        // they never cover what is being typed.
-        // Clear of a chat's icon rail at the right edge.
+        // In a chat: top right, under its header (its menus stay reachable)
+        // and clear of its icon rail, so they never cover what is typed. On
+        // a page: over its bottom right corner, away from the buttons at its
+        // top; the page keeps no room for them, so it never moves.
         let rail = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == super::CrewTab::Chat);
         let right = if rail { RAIL_W + 14.0 } else { 14.0 };
-        container(col).align_right(Length::Fill).align_top(Length::Fill).padding(Padding { top: 72.0, right, bottom: 14.0, left: 14.0 }).into()
+        let over = container(col).align_right(Length::Fill).padding(Padding { top: 72.0, right, bottom: 14.0, left: 14.0 });
+        if rail { over.align_top(Length::Fill) } else { over.align_bottom(Length::Fill) }.into()
     }
 }
 
@@ -4424,10 +4422,8 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
 /// The tabs on a chat's right edge (Outputs, Prompts, Routine).
 pub(super) const RAIL_W: f32 = 64.0;
 
-/// The toasts' width (top right).
+/// The toasts' width.
 const TOASTS_W: f32 = 340.0;
-/// The widest page as drawn (its column and padding).
-const PAGE_W: f32 = 860.0;
 
 /// A reply's text box: as tall as its lines (long ones wrapped, about 95
 /// characters to a line of the card), at least 3 and at most 12; then it
