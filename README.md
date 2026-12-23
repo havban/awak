@@ -296,6 +296,16 @@ which reads and updates the map file itself (`--folder` picks the
 repository; default: the current folder), and `awak playbook list`, `show`,
 `export` and `import`, which work on the playbook files.
 
+**From agents outside awak.** The [awak skill](skills/awak/SKILL.md) teaches
+any Claude Code session (or another agent that reads skills) to use these
+commands: "give this to Rina", "have awak review this PR", "what is my crew
+doing". Copy it to your skills folder:
+
+```
+mkdir -p ~/.claude/skills/awak
+curl -fsSL https://raw.githubusercontent.com/havban/awak/main/skills/awak/SKILL.md -o ~/.claude/skills/awak/SKILL.md
+```
+
 Agents also get awak's MCP server (`awak mcp`, added to every chat): `search`
 (keywords over the folder and knowledge folders), `find_symbol`, `outline`,
 `who_uses` and `project_map` (the project map), plus the Teams tools and
