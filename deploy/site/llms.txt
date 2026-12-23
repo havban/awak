@@ -31,7 +31,7 @@
 
 ## Other features
 
-- Crew of agents with jobs on boards; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
+- Crew of agents with jobs on boards; the model and effort set for all new work, for jobs, or per chat; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
 - Install: curl -fsSL https://awak.sh/install.sh | sh
 - Updates: the app's Update button, or `awak update`. Beta versions (e.g. 0.4.0-beta.1, early, may have bugs) reach only those who opt in: Settings → General → Updates → Release channel: Beta, or `awak update --channel beta`; one beta once: `awak update --beta` or `curl -fsSL https://awak.sh/install.sh | sh -s -- --beta`. Back to Stable never downgrades.
 - Docs: https://awak.sh/docs/codex/, https://awak.sh/docs/accounts/, https://awak.sh/docs/reviews/, https://awak.sh/docs/plugins/

@@ -163,6 +163,7 @@
         <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Chat or terminal</h3><p>Chats render replies, diffs and tool output. Remote Control chats run Claude Code's own interface in awak's built-in terminal and keep running when you quit awak.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--green)"></span>Usage and savings</h3><p>Every chat and job shows its tokens and their API price. The Usage page counts the checks awak did without AI and compares the total with bare Claude CLI sessions.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Plugins</h3><p>Add pages, a sidebar section, settings and tools for agents with a small program, like the Jenkins plugin. The plugin library is MIT.</p></div>
+        <div class="card"><h3><span class="dot" style="background:var(--blue)"></span>Model and effort</h3><p>Pick the model and how hard Claude thinks for new work, and a lighter setting for routine jobs or reviews. Any chat or job can have its own.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--purple)"></span>Scheduled prompts</h3><p>Send a prompt to a chat on a schedule: a morning review, a nightly check, every 30 minutes.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--muted)"></span>Your Claude plan, not an API bill</h3><p>awak always uses your Claude account login and shows how much of your 5-hour and weekly limits you have used. An API key in your shell is never picked up by accident.</p></div>
         <div class="card"><h3><span class="dot" style="background:var(--orange)"></span>Notifications</h3><p>When an agent finishes or needs permission, awak tells you: in the window, or with a system notification while you are elsewhere.</p></div>
@@ -183,8 +184,8 @@
   <section id="crew">
     <div class="wrap">
       <h2>Hire a crew, not just sessions</h2>
-      <p class="sub">Tell a crew member what you need. They put it on their board as jobs and run each one in a sub-agent, three at a time, so they are always free to talk. Finished work waits for your review: approve it, or send it back with a note.</p>
-      <div class="shot" style="margin-top:0"><img src="/img/crew.png" alt="A crew member's board: Backlog, Doing, Review and Done" loading="lazy" width="2560" height="1600"></div>
+      <p class="sub">Tell a crew member what you need. They put it on their board as jobs and run each one in a chat of its own, three at a time, so they are always free to talk. Finished work lands in Done with its result: if it is not right, send it back and say what should change.</p>
+      <div class="shot" style="margin-top:0"><img src="/img/crew.png" alt="A crew member's board: Backlog, Doing and Done" loading="lazy" width="2560" height="1600"></div>
     </div>
   </section>
 
@@ -199,7 +200,7 @@
   <section id="outputs">
     <div class="wrap">
       <h2>What each chat made, a click away</h2>
-      <p class="sub">The Outputs tab gathers the links you gave and the pull requests, tickets, builds, artifacts and files the chat made, one entry per thing. Next to it, Your prompts lists every message you sent there.</p>
+      <p class="sub">The Outputs tab gathers the links you gave and the pull requests, tickets, builds, artifacts and files the chat made, one entry per thing. Next to it, Prompts lists every message you sent there.</p>
       <div class="shot" style="margin-top:0"><img src="/img/outputs.png" alt="A chat with its Outputs panel open: links from you, pull requests, builds, artifacts and files written" loading="lazy" width="2560" height="1600"></div>
     </div>
   </section>
