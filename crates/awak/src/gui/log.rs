@@ -77,6 +77,9 @@ pub fn user_text(from: Option<&str>, text: &str) -> (Option<String>, String) {
 pub struct Sub {
     pub desc: String,
     pub kind: String,
+    /// A shell command in the background, not an agent: no steps, nobody to
+    /// message.
+    pub command: bool,
     /// running, completed, failed or stopped.
     pub status: String,
     pub progress: String,
@@ -390,7 +393,7 @@ impl ChatLog {
     /// Whether a sub-agent's card is open: running ones open, finished ones
     /// shut, unless toggled.
     pub fn sub_open(&self, id: &str) -> bool {
-        let running = self.subs.get(id).is_some_and(|s| s.status == "running");
+        let running = self.subs.get(id).is_some_and(|s| s.status == "running" && !s.command);
         running != self.toggled.contains(id)
     }
 
@@ -548,6 +551,7 @@ impl ChatLog {
                                     Sub {
                                         desc: i["description"].as_str().unwrap_or("sub-agent").to_string(),
                                         kind: i["subagent_type"].as_str().unwrap_or("Agent").to_string(),
+                                        command: false,
                                         status: "running".into(),
                                         ..Sub::default()
                                     },
@@ -582,7 +586,13 @@ impl ChatLog {
                             k.clone(),
                             Sub {
                                 desc: ev["description"].as_str().unwrap_or("task").to_string(),
-                                kind: ev["subagent_type"].as_str().or(ev["task_type"].as_str()).unwrap_or("Task").to_string(),
+                                kind: ev["subagent_type"].as_str().unwrap_or(match ev["task_type"].as_str() {
+                                    // Claude's own words for them.
+                                    Some("local_bash") => "Command",
+                                    Some("local_agent") => "Agent",
+                                    t => t.unwrap_or("Task"),
+                                }).to_string(),
+                                command: ev["task_type"] == "local_bash",
                                 status: "running".into(),
                                 ..Sub::default()
                             },
