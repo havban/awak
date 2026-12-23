@@ -399,7 +399,7 @@ impl Gui {
             Page::Workspace => match self.current() {
                 Some(w) if w.kind == Kind::Chat || (w.chat_view && !self.show_terminal.contains(&w.id)) => self.chat_view(w),
                 Some(w) => self.term_view(w),
-                None => self.empty_view(),
+                None => self.under_toasts(self.empty_view()),
             },
         };
         let body = row![
@@ -428,7 +428,11 @@ impl Gui {
                     .on_press(Msg::JobDialog(false)),
                 ));
             }
-        layers.push(self.toasts_view()).into()
+        // A chat has them itself, under its header (under_toasts).
+        if !self.toasts_in_chat() {
+            layers = layers.push(self.toasts_view());
+        }
+        layers.into()
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {
@@ -1488,7 +1492,7 @@ impl Gui {
     }
 
     fn chat_view<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
-        column![self.header(w), self.chat_body(w, true)].into()
+        column![self.header(w), self.under_toasts(self.chat_body(w, true))].into()
     }
 
     /// Chat log and, unless read-only, the message box (no header).
@@ -2781,7 +2785,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         )
         .padding([6, 10])
         .style(|_| container::Style { background: Some(PANEL.into()), ..container::Style::default() });
-        column![self.header(w), container(body).padding([6, 4]).height(Length::Fill), quick].into()
+        column![self.header(w), self.under_toasts(container(body).padding([6, 4]).height(Length::Fill).into()), quick].into()
     }
 
     fn new_view(&self) -> Element<'_, Msg> {
@@ -4363,6 +4367,19 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         scrollable(container(col.width(Length::Fill)).padding(20).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
     }
 
+    /// Whether the page is a chat, which shows the toasts over its messages.
+    fn toasts_in_chat(&self) -> bool {
+        self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == super::CrewTab::Chat)
+    }
+
+    /// A chat's part below its header, with the toasts over its top right:
+    /// clear of the header however many rows it has open (the ⋯ row, a
+    /// confirmation's buttons). The same shape with none, so the message box
+    /// keeps its focus as one comes or goes.
+    pub(super) fn under_toasts<'a>(&'a self, body: Element<'a, Msg>) -> Element<'a, Msg> {
+        stack![body, self.toasts_view()].into()
+    }
+
     fn toasts_view(&self) -> Element<'_, Msg> {
         let mut col = column![].spacing(8).width(TOASTS_W);
         for (k, t) in self.toasts.iter().enumerate() {
@@ -4396,9 +4413,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // and clear of its icon rail, so they never cover what is typed. On
         // a page: over its bottom right corner, away from the buttons at its
         // top; the page keeps no room for them, so it never moves.
-        let rail = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == super::CrewTab::Chat);
+        let rail = self.toasts_in_chat();
         let right = if rail { RAIL_W + 14.0 } else { 14.0 };
-        let over = container(col).align_right(Length::Fill).padding(Padding { top: 72.0, right, bottom: 14.0, left: 14.0 });
+        let over = container(col).align_right(Length::Fill).padding(Padding { top: 14.0, right, bottom: 14.0, left: 14.0 });
         if rail { over.align_top(Length::Fill) } else { over.align_bottom(Length::Fill) }.into()
     }
 }
