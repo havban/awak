@@ -343,6 +343,8 @@ pub enum Msg {
     Delete,
     Mode(Mode),
     ToggleMenu,
+    /// The "Running now" list opened (true) or folded.
+    ToggleRunning(bool),
     RenameInput(String),
     /// Show or hide the chat's Outputs panel (links and files it made).
     ToggleOutputs,
@@ -1010,6 +1012,8 @@ pub struct Gui {
     /// The side panel's widths (dragged by its edge, kept): Outputs and the
     /// other lists, and a pull request.
     pub panel_w: f32,
+    /// "Running now" opened or folded by hand; None: by how many run.
+    pub run_open: Option<bool>,
     pub pr_w: f32,
     /// A drag of the panel's edge: (pointer x when it started, width then).
     panel_drag: Option<(Option<f32>, f32)>,
@@ -1262,6 +1266,7 @@ impl Gui {
             skill_drafts: crate::skills::drafts(&app),
             whats_new_open: false,
             skills: vec![],
+            run_open: None,
             panel_w: ui["panel_w"].as_f64().map(|v| v as f32).unwrap_or(320.0),
             pr_w: ui["pr_w"].as_f64().map(|v| v as f32).unwrap_or(600.0),
             panel_drag: None,
@@ -2575,6 +2580,7 @@ impl Gui {
                 }
             }
             Msg::Mode(m) => self.with_ws(|app, id| ops::set_mode(app, id, m.0)),
+            Msg::ToggleRunning(open) => self.run_open = Some(open),
             Msg::ToggleMenu => {
                 self.menu = !self.menu;
                 self.confirm_delete = false;
@@ -4573,6 +4579,37 @@ mod tests {
         evs.push(json!({"type": "awak_note", "text": "awak quit", "ended": true}));
         let log = ChatLog::from_events(&evs);
         assert!(log.running().is_empty() && !open(&log));
+    }
+
+    /// However many run, the "Running now" list leaves the chat its room:
+    /// one line, or opened, a list that scrolls. A command says so.
+    #[test]
+    fn many_running_keep_the_chats_room() {
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("running");
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join(format!("awak-many-running-{}", std::process::id())));
+        let id = app.workspaces.lock().unwrap().iter().find(|w| w.kind == Kind::Chat && w.job.is_none() && w.crew.is_none()).unwrap().id.clone();
+        app.update(&id, |w| w.status = Status::Working);
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select(id.clone()));
+        let task = |n: usize| json!({"type": "system", "subtype": "task_started", "task_id": format!("b{n}"), "description": format!("Background step {n}"), "task_type": if n.is_multiple_of(4) { "local_agent" } else { "local_bash" }});
+        let y = |gui: &Gui, what: &str| {
+            let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+            sim.find(what).ok().and_then(|t| t.visible_bounds()).map(|b| b.y)
+        };
+        let with = |n: usize| ChatLog::from_events(&(1..=n).map(task).collect::<Vec<_>>());
+        gui.logs.insert(id.clone(), with(2));
+        assert!(y(&gui, "RUNNING NOW · 2").is_some() && !gui.logs[&id].sub_open("task:b1"));
+        gui.logs.insert(id.clone(), with(20));
+        assert_eq!(gui.logs[&id].subs["task:b1"].kind, "Command");
+        let send = y(&gui, "Send").unwrap();
+        let folded = y(&gui, "RUNNING NOW · 20").unwrap();
+        assert!(send - folded < 90.0, "one line: {folded}..{send}");
+        shot(&gui, &out, "folded");
+        let _ = gui.update(Msg::ToggleRunning(true));
+        let opened = y(&gui, "RUNNING NOW · 20").unwrap();
+        assert!(folded - opened > 60.0 && folded - opened < 170.0, "a short list: {opened}, folded {folded}");
+        shot(&gui, &out, "opened");
     }
 
     /// A forked command (a skill like /code-review), as real Claude sends it:

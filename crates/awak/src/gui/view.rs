@@ -2185,26 +2185,38 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if running.is_empty() {
             return Column::new().into();
         }
-        let mut col = Column::new().spacing(3).push(muted(format!("RUNNING NOW · {}", running.len())).size(FS_XS));
-        for (depth, id) in running.iter().take(8) {
-            let Some(s) = log.subs.get(id) else { continue };
-            let doing = if s.progress.is_empty() { "working…".to_string() } else { crate::app::shorten(&s.progress, 90) };
-            let mut line = row![
-                space().width(Length::Fixed((*depth.min(&4) * 18) as f32)),
-                text(if *depth > 0 { "↳" } else { "⎇" }).size(12).color(BLUE),
-                text(s.kind.clone()).font(BOLD).size(FS_SM).color(ACCENT),
-                text(crate::app::shorten(&s.desc, 48)).size(FS_SM),
-                text(doing).size(12).color(BLUE).width(Length::Fill),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            if s.uses > 0 || s.tokens > 0 {
-                line = line.push(muted(format!("{} tools · {}k", s.uses, s.tokens / 1000)).size(FS_XS));
-            }
-            col = col.push(line);
+        // Over two, folded to one line unless opened by hand; opened, it
+        // scrolls: however many run, the chat keeps its room.
+        let open = self.run_open.unwrap_or(running.len() <= 2);
+        let mut head = row![text(if open { "▾" } else { "▸" }).size(12).color(MUTED), muted(format!("RUNNING NOW · {}", running.len())).size(FS_XS)].spacing(6).align_y(Alignment::Center);
+        if !open && let Some(s) = running.last().and_then(|(_, id)| log.subs.get(id)) {
+            head = head.push(text(crate::app::shorten(&s.desc, 90)).size(FS_SM).wrapping(iced::widget::text::Wrapping::None));
         }
-        if running.len() > 8 {
-            col = col.push(muted(format!("…and {} more", running.len() - 8)).size(FS_XS));
+        let mut col = column![button(head).padding([3, 6]).width(Length::Fill).style(btn("ghost")).on_press(Msg::ToggleRunning(!open))].spacing(3);
+        if open {
+            let mut list = Column::new().spacing(3).padding(Padding { top: 0.0, right: 14.0, bottom: 0.0, left: 6.0 });
+            for (depth, id) in &running {
+                let Some(s) = log.subs.get(id) else { continue };
+                let doing = match s.progress.as_str() {
+                    "" if s.command => String::new(),
+                    "" => "working…".into(),
+                    p => crate::app::shorten(p, 90),
+                };
+                let mut line = row![
+                    space().width(Length::Fixed((*depth.min(&4) * 18) as f32)),
+                    text(if *depth > 0 { "↳" } else { "⎇" }).size(12).color(BLUE),
+                    text(s.kind.clone()).font(BOLD).size(FS_SM).color(ACCENT),
+                    text(crate::app::shorten(&s.desc, 48)).size(FS_SM),
+                    text(doing).size(12).color(BLUE).width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if s.uses > 0 || s.tokens > 0 {
+                    line = line.push(muted(format!("{} tools · {}k", s.uses, s.tokens / 1000)).size(FS_XS));
+                }
+                list = list.push(line);
+            }
+            col = col.push(container(scrollable(list).width(Length::Fill)).max_height(150));
         }
         container(container(col).max_width(900))
             .center_x(Length::Fill)
@@ -2247,7 +2259,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                         text(crate::app::shorten(&r.text, 400)).size(13.5),
                         row![
                             small("Reply", "primary", Msg::ReplySend(r.id.clone())),
-                            small("Ignore", "", Msg::ReplyDiscard(r.id.clone())),
+                            small("Discard", "", Msg::ReplyDiscard(r.id.clone())),
                             small("Edit in Replies", "ghost", Msg::ShowReplies),
                         ]
                         .spacing(6),
@@ -2382,7 +2394,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 // No messages of its own (an agent a sub-agent started): its
                 // progress lines are its steps.
                 if s.history.is_empty() {
-                    steps = steps.push(muted(if s.fork { "Claude shows a forked command's steps when it finishes." } else { "No steps yet." }).size(12));
+                    steps = steps.push(muted(if s.fork { "Claude shows a forked command's steps when it finishes." } else if s.command { "Runs in the background; its output goes to the agent." } else { "No steps yet." }).size(12));
                 }
                 for h in &s.history {
                     steps = steps.push(muted(format!("· {}", crate::app::shorten(h, 140))).size(FS_SM));
@@ -2390,7 +2402,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             }
             col = col.push(steps);
         }
-        if s.status == "running" {
+        // A command has nobody to message.
+        if s.status == "running" && !s.command {
             let typed = self.sub_msgs.get(id).map(String::as_str).unwrap_or("");
             col = col.push(
                 container(

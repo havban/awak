@@ -595,7 +595,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             dirs = dirs.push(small(d, "", Msg::Browse(format!("{}/{d}", self.new.cwd))));
         }
         let mut pick =
-            button(text(if f.suggesting { "Thinking…" } else { "Pick personality" }).size(13)).padding([5, 12]).style(btn(""));
+            button(text(if f.suggesting { "Thinking…" } else { "Suggest a personality" }).size(13)).padding([5, 12]).style(btn(""));
         if !f.suggesting {
             pick = pick.on_press(Msg::SuggestCharacter);
         }

@@ -73,6 +73,8 @@
     taskId?: string
     desc: string
     kind: string
+    /** A shell command in the background, not an agent: no steps, nobody to message. */
+    command?: boolean
     status: 'running' | 'completed' | 'failed' | 'stopped'
     progress?: string
     tokens?: number
@@ -84,6 +86,10 @@
     fork?: boolean
   }
 
+  /** What a background task is called ("local_bash" is Claude's own word). */
+  const taskKind = (t?: string) => (t === 'local_bash' ? 'Command' : t === 'local_agent' ? 'Agent' : t || 'Task')
+  /** The list opened or folded by hand; else it folds when over two run, so it never takes the chat's room. */
+  let runPick = $state<boolean | null>(null)
   /** "Running now": the running sub-agents, each after its parent and one
    *  level deeper. Shown above the message box so they stay in view when
    *  the chat scrolls on. */
@@ -100,6 +106,7 @@
     walk(items, 0)
     return out
   })
+  const runOpen = $derived(runPick ?? running.length <= 2)
 
   /** A message's attached files (lines that are a path in the uploads
    *  folder) and the rest of its text. */
@@ -519,7 +526,7 @@
           // A task started some other way (e.g. a multi-agent step, as a code
           // review runs): its own card, in the main list.
           if (!a && ev.subtype === 'task_started' && ev.task_id) {
-            a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? ev.task_type ?? 'Task', status: 'running', children: [], history: [] }
+            a = { k: 'agent', block: { id: `task:${ev.task_id}`, input: {} }, desc: ev.description ?? 'task', kind: ev.subagent_type ?? taskKind(ev.task_type), command: ev.task_type === 'local_bash', status: 'running', children: [], history: [] }
             // A forked command ("/code-review"): its messages come as
             // "forked-command-code-review", when it is done.
             const name = !ev.tool_use_id && typeof ev.description === 'string' && ev.description.startsWith('/') ? ev.description.slice(1).split(/\s/)[0] : ''
@@ -931,22 +938,22 @@
     {:else if it.k === 'sys'}
       <div class="sys" class:err={it.err}>{it.text}</div>
     {:else if it.k === 'agent'}
-      <details class="agent {it.status}" open={it.status === 'running'}>
+      <details class="agent {it.status}" class:cmd={it.command} open={it.status === 'running' && !it.command}>
         <summary>
           <span class="aicon">⎇</span>
           <span class="tname">{it.kind || 'Agent'}</span>
           <span class="targ">{it.desc}</span>
-          <span class="astate">{it.status === 'running' ? (it.progress ? it.progress : 'working…') : it.status}</span>
+          <span class="astate">{it.status === 'running' ? (it.progress || (it.command ? '' : 'working…')) : it.status}</span>
           {#if it.uses || it.tokens}<span class="ameta">{it.uses ?? 0} tools · {Math.round((it.tokens ?? 0) / 1000)}k tokens</span>{/if}
           {#if it.status === 'running'}<span class="spin"></span>{/if}
         </summary>
         <div class="children">
           {#each it.children as c, j (j)}{@render entry(c, i * 1000 + j + 1)}{/each}
           {#if !it.children.length}
-            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">{it.fork ? `${who} shows a forked command's steps when it finishes.` : 'No steps yet.'}</div>{/each}
+            {#each it.history as h}<div class="hist">· {h}</div>{:else}<div class="sys">{it.fork ? `${who} shows a forked command's steps when it finishes.` : it.command ? 'Runs in the background; its output goes to the agent.' : 'No steps yet.'}</div>{/each}
           {/if}
         </div>
-        {#if it.status === 'running' && !readonly}
+        {#if it.status === 'running' && !readonly && !it.command}
           {#if !telling[it.block.id]}<button class="small ghost tellbtn" onclick={() => (telling[it.block.id] = true)}>✉ Message this sub-agent</button>{/if}
           <div class="tell" class:open={telling[it.block.id]}>
             <input placeholder="Message this sub-agent…" aria-label="Message this sub-agent" bind:value={toAgent[it.block.id]} onkeydown={(e) => e.key === 'Enter' && messageAgent(it)} />
@@ -1199,18 +1206,26 @@
   </div>
 {/if}
 {#if running.length}
-  <div class="running" aria-label="Running sub-agents">
-    <h2 class="rhead eyebrow">Running now · {running.length}</h2>
-    {#each running.slice(0, 8) as { a, depth }}
+  <div class="running" role="region" aria-label="Running now">
+    <button class="ghost runbtn" aria-expanded={runOpen} aria-controls="running-list" onclick={() => (runPick = !runOpen)}>
+      <span aria-hidden="true">{runOpen ? '▾' : '▸'}</span>
+      <span class="eyebrow">Running now · {running.length}</span>
+      {#if !runOpen}<span class="rlast">{running[running.length - 1].a.desc}</span>{/if}
+    </button>
+    {#if runOpen}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls: the keyboard needs it) -->
+    <div class="rlist" id="running-list" tabindex="0" role="group" aria-label="What is running">
+    {#each running as { a, depth }}
       <div class="rline" style:padding-left="{Math.min(depth, 4) * 16}px">
         <span class="rmark">{depth ? '↳' : '⎇'}</span>
         <b>{a.kind}</b>
         <span class="rdesc">{a.desc}</span>
-        <span class="rdoing">{a.progress || 'working…'}</span>
+        <span class="rdoing">{a.progress || (a.command ? '' : 'working…')}</span>
         {#if a.uses || a.tokens}<span class="rmeta">{a.uses ?? 0} tools · {Math.round((a.tokens ?? 0) / 1000)}k</span>{/if}
       </div>
     {/each}
-    {#if running.length > 8}<div class="rhead">…and {running.length - 8} more</div>{/if}
+    </div>
+    {/if}
   </div>
 {/if}
 
@@ -1824,10 +1839,12 @@
   .running {
     border-top: 1px solid var(--border);
     background: var(--panel);
-    padding: 6px max(16px, calc((100% - 860px) / 2));
+    padding: 2px max(12px, calc((100% - 860px) / 2));
     font-size: var(--fs-sm);
   }
-  .running .rhead { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; margin: 0; }
+  .running .runbtn { display: flex; gap: 6px; align-items: center; width: 100%; min-width: 0; padding: 2px 4px; border-color: transparent; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; text-align: left; white-space: nowrap; }
+  .running .rlast { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-sm); color: var(--fg); }
+  .running .rlist { max-height: min(150px, 25vh); overflow-y: auto; padding: 0 4px; }
   .running .rline { display: flex; gap: 6px; align-items: baseline; min-width: 0; white-space: nowrap; }
   .running .rmark { color: var(--blue); }
   .running b { color: var(--accent); }
@@ -1852,6 +1869,10 @@
     font-size: 13px;
     flex-wrap: wrap;
   }
+  /* A command: one line, its spinner says it runs. */
+  .agent.cmd > summary { flex-wrap: nowrap; }
+  .agent.cmd .targ { flex: 1; min-width: 0; }
+  .agent.cmd .astate { flex: none; }
   .agent .astate { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agent .ameta { color: var(--muted); font-size: var(--fs-xs); }
   .agent .children { padding: 4px 10px 8px 18px; border-top: 1px solid var(--border); }
@@ -1868,10 +1889,9 @@
     .agent .tell:not(.open) { display: none; }
     .agent .tellbtn { display: block; margin: 0 6px 6px 6px; }
     .agent { margin: 4px 0; }
-    .running .rline { flex-wrap: wrap; row-gap: 0; }
+    /* One line each: what it does now is on its card. */
     .running .rdesc { max-width: none; flex: 1 1 0; min-width: 0; }
-    .running .rdoing { flex: 1 1 100%; padding-left: 1.3em; }
-    .running .rmeta { display: none; }
+    .running .rdoing, .running .rmeta { display: none; }
   }
   .attach {
     align-self: flex-end;
