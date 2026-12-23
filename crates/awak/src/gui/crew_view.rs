@@ -861,8 +861,8 @@ Include the results of finished jobs. Use `awak job list` for your board."
         });
         let body: Element<Msg> = match self.crew_tab {
             CrewTab::Chat => match self.workspaces.iter().find(|w| w.id == c.desk) {
-                Some(w) => self.chat_body(w, c.active()),
-                None => self.empty_view(),
+                Some(w) => self.under_toasts(self.chat_body(w, c.active())),
+                None => self.under_toasts(self.empty_view()),
             },
             CrewTab::Board => {
                 let jobs: Vec<&Job> = self.crew_jobs(&c.id).collect();

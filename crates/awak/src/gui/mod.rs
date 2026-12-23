@@ -5077,6 +5077,39 @@ mod tests {
         }
     }
 
+    /// In a chat, notifications stay clear of the header's open rows (the
+    /// "⋯" row, a confirmation's Delete) and of the message box, and one
+    /// coming or going moves nothing.
+    #[test]
+    fn a_toast_covers_no_button_of_a_chat() {
+        let app = sample_app(&crate::test_dir().join(format!("awak-toast-chat-{}", std::process::id())));
+        let id = app.workspaces.lock().unwrap().iter().find(|w| w.kind == Kind::Chat && w.job.is_none() && w.crew.is_none()).unwrap().id.clone();
+        let (mut gui, _) = Gui::new(app);
+        let _ = gui.update(Msg::Select(id));
+        let _ = gui.update(Msg::ToggleMenu);
+        for (w, h) in [(1747.0, 1098.0), (1280.0, 820.0), (1000.0, 700.0)] {
+            gui.win_w = w;
+            for ask in [false, true] {
+                gui.confirm_delete = ask;
+                gui.toasts.clear();
+                let at = |gui: &Gui, what: &str| {
+                    let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (w, h), gui.view());
+                    sim.find(what).ok().and_then(|t| t.visible_bounds())
+                };
+                let what = if ask { "Delete" } else { "Delete chat…" };
+                let (button, send) = (at(&gui, what).expect(what), at(&gui, "Send").expect("Send"));
+                for n in ["first finished", "second finished"] {
+                    let _ = gui.notify(None, n.into(), "Done.".into(), false);
+                }
+                assert_eq!((at(&gui, what), at(&gui, "Send")), (Some(button), Some(send)), "nothing moves");
+                let (a, b) = (at(&gui, "first finished").expect("shown"), at(&gui, "second finished").expect("shown"));
+                // A card's edge is 10 px above its title.
+                assert!(a.y.min(b.y) - 10.0 > button.y + button.height, "{w}x{h}, asking {ask}: below {what}");
+                assert!(a.y.max(b.y) + 60.0 < send.y, "{w}x{h}, asking {ask}: above the message box");
+            }
+        }
+    }
+
     /// Under the Concierge's section: the Concierge and the daily log, never
     /// a review's chat whose review was removed.
     #[test]
@@ -5867,6 +5900,10 @@ mod tests {
         }
         let _ = gui.notify(Some("b2".into()), "projects-2 finished".into(), "The session ID is b6f7cfa…".into(), false);
         shot(&gui, &out, "toast");
+        // With the "⋯" row and its confirmation open: below both.
+        (gui.menu, gui.confirm_delete) = (true, true);
+        shot(&gui, &out, "toast-menu");
+        (gui.menu, gui.confirm_delete) = (false, false);
         gui.toasts.clear();
         gui.composer = text_editor::Content::new();
         // A sub-agent card, open, in the chat.
