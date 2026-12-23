@@ -12,7 +12,7 @@
 </p>
 
 A native desktop app (macOS and Linux, pure Rust with
-[iced](https://iced.rs)) for running a crew of Claude Code agents: hire crew
+[iced](https://iced.rs)) for running a crew of Claude Code and Codex agents: hire crew
 members, give them jobs, and let awak review pull requests and answer Slack
 and Teams for you. Ideas taken from cmux (sidebar with status, notification
 rings, a CLI that every agent can use to drive the others) and Hermes Agent
@@ -60,27 +60,27 @@ app through its control socket.
 - **Crew mode**: hire crew members with a name, gender and personality.
   The personality (presets, or sliders for verbosity, formality, warmth,
   directness, humor and how often they update you) only changes how they
-  talk to you: every crew member and sub-agent works to the same standard
+  talk to you: every crew member works to the same standard
   (thorough, verified, the best solution they can find). Talk to them in their chat; work you give them
-  becomes jobs on their kanban board (`awak job add`), each run by a
-  sub-agent (3 at a time by default, Settings), so they stay available.
-  Finished jobs wait in Review: Approve, or Send back with feedback. Each
-  has a report, and their own memory file they keep up to date and that the
-  others can read. Reminders about jobs waiting for review.
+  becomes jobs on their board (`awak job add`), each run in a chat of its
+  own (3 at a time by default, Settings), so they stay available. Finished
+  jobs land in Done with their result: send one back and say what should
+  change. Each crew member has a report, and their own memory file they
+  keep up to date and that the others can read.
   - **Hire from a description**: describe the role ("someone careful who
     reviews our payment code; patient with juniors") and Pick personality
     lets Claude choose the personality, gender and name; the description
     becomes their role.
   - **See the work**: the sidebar lists each crew member's running
-    sub-agents; their page shows Working now (job, current action, latest
-    bit of the session). Open any sub-agent to talk to it directly.
+    jobs; their page shows Working now (job, current action, latest step).
+    Open any job's chat to talk to it directly.
   - **Team board**: every crew member's jobs on one board, filterable.
   - **A worktree per job**: each job in a git repository gets its own branch
     (`awak/<job>-<title>`) and git worktree, so agents working in parallel
     never step on each other or on your checkout. The card shows the branch
     and what is uncommitted or unpushed; clean, merged or pushed worktrees
     go when the job is done, ones with unsaved work stay until you remove
-    them. On by default (Settings → Crew), per crew member and per job. See
+    them. On by default (Settings → General), per crew member and per job. See
     [docs/job-worktrees.md](docs/job-worktrees.md).
   - **Letting go**: unfinished jobs are handed over to another crew member or
     stopped; the crew member is archived with their past jobs, chats and
@@ -94,7 +94,7 @@ app through its control socket.
   mention you (Slack through its connector, Teams through awak's Chrome
   extension, from the site or **Get the extension**). Direct messages are
   answered; the rest wait on **Replies** for your OK, your own answer, or
-  Ignore. A request for work becomes a job for the crew member you pick,
+  Discard. A request for work becomes a job for the crew member you pick,
   pinned and with a Jira ticket. **Replies → Posted** lists everything
   agents posted (`awak posts`).
 - **Code reviews** that approve once the author has fixed the findings,
@@ -108,6 +108,10 @@ app through its control socket.
   and compares the total with bare Claude CLI sessions; the search tool,
   compaction and the cheaper job model are shown as estimates of their own. How it is counted:
   [docs/usage-and-tokens.md](docs/usage-and-tokens.md).
+- **Model and effort**: Settings → Speed and tokens has the model and how
+  hard Claude thinks (low to max) for new work, and their own for crew jobs;
+  reviews have theirs under Accounts. Any chat (⋯) or new job can have its
+  own effort. Effort is for Claude; Codex keeps its own config.
 - **Budgets and forecasts**: a budget per job, per crew member (per job and
   per day) and for all of awak's day, in dollars at API prices or in tokens.
   Reached, work pauses instead of going over, with Raise by, Continue once and
@@ -147,7 +151,7 @@ app through its control socket.
   files with what each is for), so they read only the lines they need. Each
   chat also starts with a short brief of the repository (its commands, main
   folders, recent hot spots), the same bytes in every chat so Claude's prompt
-  cache reuses it; Settings → Agents turns it off. The Usage page compares a
+  cache reuses it; Settings turns it off. The Usage page compares a
   repository's input tokens per turn before and after it was mapped.
 - **Plugins**: small programs that add pages, a sidebar section, settings,
   timers and tools for agents, such as the Jenkins example. See
@@ -159,12 +163,14 @@ app through its control socket.
 - **The sidebar**: crew members and their jobs, reviews, replies and awak's
   inbox, each with a status dot (idle, working, needs you, error), unread
   count and what Claude is doing now. One that needs you gets an orange ring.
-  Settings → Sidebar sets the order of its sections (for example the
+  Settings → General sets the order of its sections (for example the
   Concierge and Replies above Reviews).
 - **Chats** run `claude -p` in stream-json mode and stay running between
   turns: streaming text (Markdown), tool calls with diffs and output, cost
   per turn, queued messages, Stop, permission mode per chat.
-  Permission prompts are **Allow / Always allow / Deny** buttons;
+  They end when awak quits, with what they were running; a chat cut off
+  says so and goes on with your next message. Permission prompts are
+  **Allow / Always allow / Deny** buttons (Ctrl/Cmd+Enter allows);
   `AskUserQuestion` shows its options and `ExitPlanMode` shows the plan.
 - **Remote Control chats** (the inbox, or any chat moved to the phone) run
   Claude Code's own interface in awak's own terminal host (`awak pty-host`,
@@ -172,9 +178,10 @@ app through its control socket.
   native terminal widget (alacritty's terminal core). They keep running
   when awak quits; nothing else (no tmux) is needed. Claude Code hooks
   report status back, so the sidebar and notifications work there too.
-  Each start makes a new session in the Claude app (Claude cannot reattach
-  to an earlier one), named with the chat and the time it started ("awak ·
-  inbox · 17 Dec 11:50"); awak names the earlier ones to archive there.
+  A session is named with the chat and the time it started ("awak · inbox ·
+  17 Dec 11:50"). Phone again on the same conversation comes back to it by
+  that name; when Claude starts a new one instead, awak names the earlier
+  ones to archive in the Claude app.
 - **Agents talk to each other.** Every Claude started by awak gets `awak` on
   its PATH, `AWAK_WORKSPACE` and `AWAK_SOCKET` in its environment and a
   short system prompt that explains the commands below.
@@ -207,7 +214,7 @@ app through its control socket.
 `awak serve` runs awak without a window and serves it as a web app. The
 agents run on that machine (an always-on Linux box, a Mac mini, …); the
 iPad is a remote control with the same features: chats with permission
-buttons and Claude's questions, crew members, their boards and review,
+buttons and Claude's questions, crew members, their boards,
 reviews, replies, schedules and settings.
 
 ```
@@ -215,10 +222,10 @@ awak serve --bind 127.0.0.1:3200,100.x.y.z:3200   # localhost and the Tailscale 
 awak token                                         # the access token to sign in with
 ```
 
-**From the desktop app.** **Start** in the *Web app* strip at the foot of the
+**From the desktop app.** **Start web app** in the *Web app* strip at the foot of the
 sidebar (or Settings → General) does the same while the window runs, on the
 window's own data. The strip turns green and shows the address while it
-serves, with **Copy token** and **Stop**:
+serves, with **Copy token** and **Stop web app**:
 the phone and the desktop show the same chats, crew and reviews. It listens on
 `127.0.0.1:3200` (this computer only) unless you add a private address in
 Settings → General. It stops when you quit the window, and `awak serve`
@@ -263,7 +270,7 @@ awak new --crew Haruka "update the changelog"                  # on Haruka's boa
 awak send api "also update the changelog"
 awak send reviewer --wait "review the diff in ~/proj"   # prints the reply
 awak read api -n 3                 # last 3 replies
-awak read api --screen             # terminal workspace screen
+awak read api --screen             # a terminal chat's screen
 awak notify "deploy finished"
 awak crew                          # the crew and their boards
 awak job add "title" "instructions" --crew Rina   # crew members use it without --crew
@@ -282,8 +289,8 @@ awak update [--check]              # install the latest release
 awak update --beta                 # the newest beta, this once (--channel beta|stable: from now on)
 ```
 
-Inside a workspace, `awak send` marks the message as coming from that
-workspace (`[from api] …`), so one agent can hand work to another and wait
+Inside a chat, `awak send` marks the message as coming from that
+chat (`[from api] …`), so one agent can hand work to another and wait
 for the answer. The CLI needs the app to be running, except `awak map`,
 which reads and updates the map file itself (`--folder` picks the
 repository; default: the current folder), and `awak playbook list`, `show`,
@@ -382,7 +389,7 @@ deploy/site/build.sh
 It lays out https://awak.sh (page, `install.sh`, `latest.json`,
 `beta.json`, `v<version>/` binaries and `SHA256SUMS`) for the newest stable
 release and, if newer, the newest beta, and deploys it as the Ployin
-project `awak`. How to cut a beta and promote it: [docs/releasing.md](docs/releasing.md). Running apps see the new version within 6 hours, or at
+project `awak`. How to cut a beta and promote it: [docs/releasing.md](docs/releasing.md). Running apps see the new version within the hour, or at
 their next start.
 
 `cargo test --profile deploy` renders the main screens headlessly into
@@ -414,7 +421,7 @@ gh attestation verify awak-<version>-<platform> --repo havban/awak
 awak is free software under the [GNU General Public License v3.0 or later](LICENSE).
 You may use, study, share and change it; if you distribute it, changed or not, you
 pass on the same freedoms with its source. Bundled third-party code keeps its own
-license (`vendor/iced_term`: MIT).
+license (`vendor/iced_term` and `vendor/iced_winit`: MIT).
 
 The plugin library (`crates/awak-plugin`) and the example plugins
 (`examples/plugins/`) are under the MIT license (their `LICENSE` files), so
