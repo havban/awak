@@ -117,6 +117,11 @@ instructions, resume, and count on the Usage page, like Codex chats.</p>
   <code>.agents</code>, are still asked about.</li>
 <li><strong>Saying no</strong> to a request ends its turn. If you give a reason, awak sends it
   as the next message.</li>
+<li><strong>Disk writes</strong>: <code>agy</code> saves its whole reply again for each piece that
+  streams in (measured with 1.6.4: 2 to 4 MB for a reply of 3 to 12 KB, 60 MB
+  or more for one of 60 KB). It has no setting for this. Old conversations stay
+  on disk until you remove them: <code>agy conversations clean --older-than</code> (try it
+  with <code>--dry-run</code> first).</li>
 <li><strong>Models</strong> go by Google's names, such as <code>gemini-4-neon-high</code>. A name it does
   not have gets a note with the list.</li>
 </ul>

@@ -61,6 +61,11 @@ What is different:
   `.agents`, are still asked about.
 - **Saying no** to a request ends its turn. If you give a reason, awak sends it
   as the next message.
+- **Disk writes**: `agy` saves its whole reply again for each piece that
+  streams in (measured with 1.6.4: 2 to 4 MB for a reply of 3 to 12 KB, 60 MB
+  or more for one of 60 KB). It has no setting for this. Old conversations stay
+  on disk until you remove them: `agy conversations clean --older-than` (try it
+  with `--dry-run` first).
 - **Models** go by Google's names, such as `gemini-4-neon-high`. A name it does
   not have gets a note with the list.
 
