@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Claude Code and Codex in awak: both coding agents in one desktop app</title>
-<meta name="description" content="awak runs OpenAI Codex and Anthropic Claude Code side by side in one native desktop app for macOS and Linux: Codex accounts with their own CODEX_HOME, approvals as buttons, plan usage and caps, crew jobs on Codex, and chats that switch between Claude and Codex with their conversation.">
+<title>Claude Code, Codex and Antigravity in awak: three coding agents in one desktop app</title>
+<meta name="description" content="awak runs Anthropic Claude Code, OpenAI Codex and Google Antigravity side by side in one native desktop app for macOS and Linux: Codex accounts with their own CODEX_HOME, approvals as buttons, plan usage and caps, crew jobs on Codex, and chats that switch between agents with their conversation, by themselves at a usage limit if you like.">
 <link rel="canonical" href="/docs/codex/">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
@@ -50,19 +50,19 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#what-codex-chats-can-do">What Codex chats can do</a></li><li><a href="#adding-a-codex-account">Adding a Codex account</a></li><li><a href="#choosing-the-agent-for-a-chat">Choosing the agent for a chat</a></li><li><a href="#switching-keeps-the-conversation">Switching keeps the conversation</a></li><li><a href="#limits-and-caps">Limits and caps</a></li><li><a href="#on-linux">On Linux</a></li><li><a href="#compared-with-running-each-cli-on-its-own">Compared with running each CLI on its own</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#what-codex-chats-can-do">What Codex chats can do</a></li><li><a href="#adding-a-codex-account">Adding a Codex account</a></li><li><a href="#antigravity">Antigravity</a></li><li><a href="#choosing-the-agent-for-a-chat">Choosing the agent for a chat</a></li><li><a href="#switching-keeps-the-conversation">Switching keeps the conversation</a></li><li><a href="#limits-and-caps">Limits and caps</a></li><li><a href="#on-linux">On Linux</a></li><li><a href="#compared-with-running-each-cli-on-its-own">Compared with running each CLI on its own</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/reviews/">Reviews and Jira</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
   <header>
-    <h1>Claude Code and Codex</h1>
-    <p>OpenAI Codex and Anthropic Claude Code in one window: Codex accounts, approvals, usage and caps, and chats that switch between them with their conversation.</p>
+    <h1>Claude Code, Codex and Antigravity</h1>
+    <p>Anthropic Claude Code, OpenAI Codex and Google Antigravity in one window: Codex accounts, approvals, usage and caps, and chats that switch between them with their conversation.</p>
   </header>
-  <section id="codex"><p>awak runs coding agents on two engines: Anthropic's Claude Code and OpenAI's
-Codex. Each chat or crew job runs on an account, and the account says which
-agent it is: a Claude account runs Claude Code, a Codex account runs Codex.
-Both appear in the same window, with the same sidebar, approvals, usage,
-reviews, crew boards and phone app, and a chat can move from one to the other
+  <section id="codex"><p>awak runs coding agents on three engines: Anthropic's Claude Code, OpenAI's
+Codex and Google's Antigravity. Each chat or crew job runs on an account, and the account says which
+agent it is: a Claude account runs Claude Code, a Codex account runs Codex, and
+the Antigravity account runs Antigravity. All appear in the same window, with the same sidebar, approvals, usage,
+reviews, crew boards and phone app, and a chat can move from one to another
 without losing its conversation.</p>
 <h2 id="what-codex-chats-can-do">What Codex chats can do</h2>
 <ul>
@@ -91,14 +91,43 @@ without losing its conversation.</p>
 <li><strong>Sign in</strong> shows a link and a code: open the link, sign in with your
    ChatGPT account, enter the code. No terminal needed.</li>
 </ol>
+<h2 id="antigravity">Antigravity</h2>
+<p>Antigravity chats run on Google's own command line, <code>agy</code>, which awak starts
+as it is, through the interface it has for other apps (the Agent Client
+Protocol). They stream replies, show commands and file changes with their
+diffs, ask before acting with the same buttons, use awak's tools and
+instructions, resume, and count on the Usage page, like Codex chats.</p>
+<ol>
+<li>Install it: <code>curl -fsSL https://antigravity.google/cli/install.sh | bash</code>.</li>
+<li>In awak: <strong>Settings → Accounts → Antigravity account → + Add Antigravity
+   account</strong>, then <strong>Save settings</strong>.</li>
+<li><strong>Sign in</strong> opens a terminal with a link: open it, sign in with your Google
+   account, and paste the code back into that terminal. The sign-in stays with
+   <code>agy</code>; awak never reads it.</li>
+</ol>
+<p>What is different:</p>
+<ul>
+<li><strong>One account.</strong> <code>agy</code> keeps one sign-in, so awak has one Antigravity
+  account.</li>
+<li><strong>"Ask before acting"</strong> works through a small hook awak hands to <code>agy</code> for
+  its own chats, which makes it ask before it changes a file or runs a
+  command. Your Antigravity settings are not touched.</li>
+<li><strong>"Accept edits" and "Auto"</strong> both let it edit files inside the chat's folder
+  without asking. Commands, files elsewhere, and files such as <code>.git</code> or
+  <code>.agents</code>, are still asked about.</li>
+<li><strong>Saying no</strong> to a request ends its turn. If you give a reason, awak sends it
+  as the next message.</li>
+<li><strong>Models</strong> go by Google's names, such as <code>gemini-4-neon-high</code>. A name it does
+  not have gets a note with the list.</li>
+</ul>
 <h2 id="choosing-the-agent-for-a-chat">Choosing the agent for a chat</h2>
 <p>Every chat's account menu lists all your accounts, each marked with its agent:
 "Claude · Work · 12% of 5 h", "Codex · ChatGPT Free · 25% of 30 days". Picking
-an account of the same agent moves the chat as before. Picking one of the
-other agent switches the chat to that agent, after a warning that says what
+an account of the same agent moves the chat as before. Picking one of
+another agent switches the chat to that agent, after a warning that says what
 carries over.</p>
 <h2 id="switching-keeps-the-conversation">Switching keeps the conversation</h2>
-<p>When a chat moves between Claude and Codex (or between two Codex accounts),
+<p>When a chat moves between agents (or between two Codex accounts),
 awak copies its conversation over:</p>
 <ul>
 <li><strong>Claude → Codex</strong>: the Claude conversation (your messages, Claude's replies,
@@ -107,6 +136,10 @@ awak copies its conversation over:</p>
 <li><strong>Codex → Claude</strong>: the Codex conversation is written as a Claude Code
   conversation (commands as Bash steps, file changes as Edit and Write steps)
   that Claude resumes.</li>
+<li><strong>To Antigravity</strong>: it takes no history from outside, so the conversation goes
+  in front of your next message, as text (the newest part, if it is long).</li>
+<li><strong>From Antigravity</strong>: awak's own record of the chat becomes the new agent's
+  history, in the same way as above.</li>
 </ul>
 <p>What does not carry over: each agent's own hidden reasoning, images (a short
 note instead), and in a very long chat the oldest part, which goes over as a
@@ -116,9 +149,19 @@ messages and says so.</p>
 <h2 id="limits-and-caps">Limits and caps</h2>
 <p>Caps (Settings → Accounts) work on Codex plans too: a cap on the short window
 and on the long one, whatever their length. With <strong>Switch account at a usage
-limit</strong> on, a Codex chat at its limit moves to another account of the same
-agent with room. "Auto" for new work picks among Claude accounts; pick a Codex
-account to run new work on Codex.</p>
+limit</strong> on, a chat at its limit moves to another account of the same agent with
+room. "Auto" for new work picks among Claude accounts; pick another account to
+run new work on Codex or Antigravity.</p>
+<h3 id="when-an-account-runs-out">When an account runs out</h3>
+<p>If no other account of the same agent has plan left, the chat waits for the
+reset, unless you say otherwise. With accounts of more than one agent, <strong>Settings
+→ Accounts → When an account runs out</strong> has a choice for each account:</p>
+<ul>
+<li><strong>Wait for its reset</strong> (the default);</li>
+<li><strong>Move to the most plan left</strong>, whichever agent that is;</li>
+<li><strong>Move to</strong> one account, such as "Claude · Work".</li>
+</ul>
+<p>The chat then carries on there by itself, told the conversation so far.</p>
 <h2 id="on-linux">On Linux</h2>
 <p>Codex runs commands in a sandbox that needs unprivileged user namespaces.
 Some distributions (Ubuntu among them) restrict these; when Codex warns about
@@ -129,14 +172,14 @@ settings itself.</p>
 <thead>
 <tr>
 <th></th>
-<th>Claude Code and Codex CLIs, each in a terminal</th>
+<th>Each agent's CLI in a terminal of its own</th>
 <th>awak</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Both agents in one place</td>
-<td>two tools, two windows</td>
+<td>Every agent in one place</td>
+<td>a window for each</td>
 <td>one window and one phone app</td>
 </tr>
 <tr>
@@ -145,9 +188,9 @@ settings itself.</p>
 <td>buttons in the chat</td>
 </tr>
 <tr>
-<td>Several accounts of each</td>
+<td>Several accounts</td>
 <td>one login per tool at a time</td>
-<td>any number, side by side</td>
+<td>any number of Claude and Codex accounts, side by side</td>
 </tr>
 <tr>
 <td>Plan usage</td>

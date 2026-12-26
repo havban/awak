@@ -1,4 +1,4 @@
-//! The agents a chat runs on (Claude Code, Codex) and the one way awak
+//! The agents a chat runs on (Claude Code, Codex, Antigravity) and the one way awak
 //! talks to them, whichever it is.
 //!
 //! awak asks an agent for something with an [`Input`] (a message, an
@@ -35,6 +35,8 @@ pub enum Agent {
     #[default]
     Claude,
     Codex,
+    /// Google's Antigravity (`agy`).
+    Antigravity,
 }
 
 impl Agent {
@@ -43,6 +45,7 @@ impl Agent {
         match self {
             Agent::Claude => "Claude",
             Agent::Codex => "Codex",
+            Agent::Antigravity => "Antigravity",
         }
     }
 
@@ -109,6 +112,11 @@ pub trait Backend: Send {
     }
     /// Lines to write for an input.
     fn input(&mut self, i: Input) -> Vec<String>;
+    /// What the last input means for the chat before the agent says
+    /// anything (it was given the message).
+    fn events(&mut self) -> Vec<Value> {
+        vec![]
+    }
     /// One line the agent wrote.
     fn output(&mut self, line: &str) -> Output;
 }

@@ -167,7 +167,7 @@
   const savedW = (k: string, d: number) => { try { return Number(localStorage.getItem(k)) || d } catch { return d } }
   let panelW = $state(savedW('awak.panelW', 320))
   let prW = $state(savedW('awak.prW', 600))
-  /** "Claude" or "Codex": the agent this chat runs. */
+  /** "Claude", "Codex" or "Antigravity": the agent this chat runs. */
   const who = $derived(agentName(ws.account))
   /** The panel's edge from the keyboard: ← wider, → narrower (it sits on the right). */
   function edgeKey(e: KeyboardEvent) {

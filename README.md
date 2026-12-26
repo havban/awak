@@ -12,8 +12,8 @@
 </p>
 
 A native desktop app (macOS and Linux, pure Rust with
-[iced](https://iced.rs)) for running a crew of Claude Code and Codex agents: hire crew
-members, give them jobs, and let awak review pull requests and answer Slack
+[iced](https://iced.rs)) for running a crew of Claude Code, Codex and Antigravity
+agents: hire crew members, give them jobs, and let awak review pull requests and answer Slack
 and Teams for you. Ideas taken from cmux (sidebar with status, notification
 rings, a CLI that every agent can use to drive the others) and Hermes Agent
 (scheduled prompts).
@@ -42,13 +42,14 @@ one hits its usage limit, conversation and all. See
 [docs/multiple-accounts.md](docs/multiple-accounts.md) or
 [awak.sh/docs/accounts](https://awak.sh/docs/accounts/).
 
-**Claude Code and Codex.** A chat runs on Claude Code or on OpenAI's Codex,
-whichever account it is on: add Codex accounts (ChatGPT logins, each with its
+**Claude Code, Codex and Antigravity.** A chat runs on Claude Code, on OpenAI's
+Codex or on Google's Antigravity, whichever account it is on: add Codex accounts (ChatGPT logins, each with its
 own `CODEX_HOME`) in Settings → Accounts, and pick one in a chat's account
 menu. Codex chats get the same approvals, awak's tools and instructions, usage
-and caps (any plan window, such as the Free plan's 30 days). Switching a chat
-between Claude and Codex carries the conversation over: its messages, and the
-commands and tools that ran with their output. See
+and caps (any plan window, such as the Free plan's 30 days). Antigravity runs
+through Google's own `agy`, on one account. Switching a chat between agents carries the conversation over: its messages, and the
+commands and tools that ran with their output. When an account runs out, its
+chats wait, or move to another agent if you say so. See
 [docs/codex.md](docs/codex.md) or [awak.sh/docs/codex](https://awak.sh/docs/codex/).
 
 One binary: `awak` opens the window; `awak install` adds it to
@@ -111,7 +112,7 @@ app through its control socket.
 - **Model and effort**: Settings → Speed and tokens has the model and how
   hard Claude thinks (low to max) for new work, and their own for crew jobs;
   reviews have theirs under Accounts. Any chat (⋯) or new job can have its
-  own effort. Effort is for Claude; Codex keeps its own config.
+  own effort. Effort is for Claude and Antigravity; Codex keeps its own config.
 - **Budgets and forecasts**: a budget per job, per crew member (per job and
   per day) and for all of awak's day, in dollars at API prices or in tokens.
   Reached, work pauses instead of going over, with Raise by, Continue once and

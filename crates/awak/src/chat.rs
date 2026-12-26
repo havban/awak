@@ -112,6 +112,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
             (claude_command(app, w), Box::new(crate::agent::Claude) as Box<dyn Backend>)
         }
         Agent::Codex => crate::codex::command(app, w)?,
+        Agent::Antigravity => crate::antigravity::command(app, w)?,
     };
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // A process group of its own: what it starts (shells, sleeps) is ended
@@ -218,11 +219,21 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
         let _ = raw.send(l);
     }
     let b = backend.clone();
+    let (ea, eid) = (app.clone(), w.id.clone());
     tokio::spawn(async move {
         loop {
             let lines = tokio::select! {
                 i = rx.recv() => match i {
-                    Some(i) => b.lock().unwrap().input(i),
+                    Some(i) => {
+                        let (lines, events) = {
+                            let mut b = b.lock().unwrap();
+                            (b.input(i), b.events())
+                        };
+                        for v in events {
+                            handle(&ea, &eid, v);
+                        }
+                        lines
+                    }
                     // awak let go of it (a one-time chat, a stop): its input
                     // closes, and it exits.
                     None => break,
@@ -591,7 +602,7 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
         app.record(id, json!({"type": "awak_note", "text": "Usage limit: not moving to another account, because that is off in Settings (Switch account on a usage limit)."}));
         return;
     }
-    if app.accounts_of(app.agent_of(Some(&from))).len() < 2 {
+    if !app.can_leave(&from) {
         app.record(id, json!({"type": "awak_note", "text": "Usage limit: there is no other account to move to. Add one in Settings → Accounts."}));
         return;
     }
@@ -660,7 +671,7 @@ fn exit_detail(s: std::process::ExitStatus) -> String {
 /// message (Settings: compact_at_tokens).
 fn too_big(app: &Shared, w: &Workspace) -> bool {
     let limit = app.settings().compact_at_tokens;
-    // Codex compacts its own context when it needs to.
+    // Codex and Antigravity compact their own context when they need to.
     limit > 0 && w.session_id.is_some() && w.context_tokens > limit && app.agent(w) == Agent::Claude
 }
 
@@ -1396,6 +1407,11 @@ fn handle(app: &Shared, id: &str, v: Value) {
     }
     // Counted: a budget it reached pauses it now, after the turn's reply.
     crate::budget::after_turn(app, id, spent);
+    // Antigravity does not report its plan's limits by itself.
+    if let Some(w) = app.get(id).filter(|w| app.agent(w) == Agent::Antigravity) {
+        let a = app.clone();
+        tokio::spawn(async move { crate::antigravity::refresh(&a, w.account.as_deref().unwrap_or(""), false).await });
+    }
     // The turn hit the usage limit: on to another account (moving stops
     // this Claude: not from inside its own reader). What waits goes there.
     let limit = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| std::mem::take(&mut p.limit_hit));
@@ -1405,7 +1421,7 @@ fn handle(app: &Shared, id: &str, v: Value) {
         // What waited is sent again when Claude starts on another account
         // (the menu) or with the next message after the reset.
         let from = app.get(id).and_then(|w| w.account).unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-        let moving = app.settings().auto_switch_account && app.accounts_of(app.agent_of(Some(&from))).len() > 1 && app.fresh_account_for(&from, &app.needs(id)).is_some();
+        let moving = app.settings().auto_switch_account && app.can_leave(&from) && app.fresh_account_for(&from, &app.needs(id)).is_some();
         if !moving {
             let wait = app.limit_wait(&from);
             if let Some(p) = app.procs.lock().unwrap().get_mut(id) {

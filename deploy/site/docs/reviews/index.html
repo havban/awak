@@ -49,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li><li><a href="#tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/accounts/">Multiple Claude accounts</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -171,7 +171,51 @@ one assigned to you. It gives the link in its first reply, and comments
 on the ticket when it is done. The job form's <strong>🎫 Jira ticket</strong> box turns
 this on or off for one job, and can name another project.</p>
 <p>From the command line and plugins, <code>job_add</code> takes <code>jira</code>: a project
-key, <code>""</code> for none, or nothing to follow the setting.</p></section>
+key, <code>""</code> for none, or nothing to follow the setting.</p>
+<h2 id="tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</h2>
+<p>A Jira link, a bare ticket key or a GitHub issue link in a chat (a reply,
+Outputs, Claude's question and its options) opens in a tab of the side
+panel, next to Outputs, like a pull request. Keys become links once the
+Jira site is known: the one the chat's links name, else <code>JIRA_URL</code>, else
+Settings → Jira → Site. "PROJ-5761 and 5774" counts as two keys (a number
+right after a key, with as many digits); keys in code or inside a link do
+not count. Right-click offers awak or the browser; Settings → General can
+send every click to the browser.</p>
+<p>A ticket's tab shows its type, status, priority, people, labels, fix
+version, parent, sub-tasks and linked tickets (each opens in a tab of its
+own), the pull requests in its development panel, its description and its
+newest comments. An issue's tab shows its state, labels, people, the pull
+requests that mention it, its body and comments.</p>
+<p>Jira is read with your own credentials, from the environment awak runs in
+(nothing is stored by awak, nor shown in the web app or handed to agents):</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>JIRA_TOKEN</code></td>
+<td>An API token (Jira Cloud) or a personal access token (Server/Data Center). <code>JIRA_API_TOKEN</code> works too.</td>
+</tr>
+<tr>
+<td><code>JIRA_USER</code></td>
+<td>Your login email, for Jira Cloud (Basic auth, API v3). Not set: the token is a Server/Data Center PAT (Bearer, API v2). <code>JIRA_EMAIL</code> works too.</td>
+</tr>
+<tr>
+<td><code>JIRA_URL</code></td>
+<td>The site, e.g. <code>https://acme.atlassian.net</code>. <code>JIRA_BASE_URL</code> works too.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Export them in <code>~/.zshrc</code> or <code>~/.bashrc</code>: awak started from the Dock or a
+launcher reads them from your login shell. The token goes only to
+<code>JIRA_URL</code> (else the site in Settings); with neither, only to an Atlassian
+Cloud site over https. Settings → Jira shows which variables were found
+(never the token) and <strong>Test</strong> says who they sign in as. GitHub issues use
+the same GitHub login as pull requests (<code>gh auth login</code>, or <code>GH_TOKEN</code>).</p></section>
 </main>
 </div>
 </body>

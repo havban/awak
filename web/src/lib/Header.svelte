@@ -1,6 +1,6 @@
 <script lang="ts">
   import EffortSelect from './EffortSelect.svelte'
-  import { accountLabel, accountName, agentName as agentOfAccount, agentOf, api, confirmAsk, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
+  import { AGENTS, byAgent, type Agent, accountLabel, accountName, agentName as agentOfAccount, agentOf, api, confirmAsk, go, isConcierge, kTokens, run, s, shortPath, statusLabel, wsTitle, type Ws } from './store.svelte'
 
   let { ws }: { ws: Ws } = $props()
   let menu = $state(false)
@@ -29,20 +29,20 @@
     switchTo = null
     if (account) await run(api('PATCH', `/api/workspaces/${ws.id}`, { account }), "Couldn't switch the agent")
   }
-  const agentName = (g: string) => (g === 'codex' ? 'Codex' : 'Claude')
+  const agentName = (g: string) => AGENTS[g as Agent] ?? 'Claude'
 
-  /** The chat's agent (its account's). Every account of both agents is in
+  /** The chat's agent (its account's). Every account of every agent is in
    *  its menu, Claude's first: one of the other agent switches the chat to
    *  it, in a new conversation told this chat's recent messages. */
   const agent = $derived(agentOf(ws.account))
-  /** "Claude" or "Codex": the agent this chat runs. */
+  /** Its name: "Claude", "Codex" or "Antigravity". */
   const who = $derived(agentOfAccount(ws.account))
   /** A job in its own worktree: whose checkout it is. */
   const jobTree = $derived.by(() => {
     const t = ws.job ? s.jobs.find((j) => j.id === ws.job)?.tree : undefined
     return t && !t.removed && ws.cwd.startsWith(t.path) ? t : undefined
   })
-  const accounts = $derived([...s.accounts].sort((a, b) => Number(a.agent === 'codex') - Number(b.agent === 'codex')))
+  const accounts = $derived(byAgent(s.accounts))
 
   function setMode(e: Event) {
     run(api('PATCH', `/api/workspaces/${ws.id}`, { permission_mode: (e.target as HTMLSelectElement).value }), "Couldn't change the permission mode")
@@ -122,7 +122,7 @@
       {#if jobTree}<span class="own" title={`This job's own git worktree, on branch ${jobTree.branch}, made from ${jobTree.base} of ${shortPath(jobTree.repo)}`}>· own worktree</span>{/if}
       {#if ws.trusted}<span class="trusted" title="Trusted: awak allows every action here without asking">· trusted</span>{/if}
       <span>· {ws.model || 'default model'}</span>
-      <span>· {accountName(ws.account)}{agent === 'codex' ? ' (Codex)' : ''}</span>
+      <span>· {accountName(ws.account)}{agent === 'claude' ? '' : ` (${who})`}</span>
       {#if ws.context_tokens}<span class:big={ws.context_tokens > 120000} title="Context {who} reads on every turn. A new conversation is cheaper when it gets big.">· {kTokens(ws.context_tokens)} context</span>{/if}
     </div>
   </div>
@@ -157,7 +157,7 @@
       <div class="menu">
         <button onclick={rename}>{ws.job ? 'Rename job' : 'Rename'}</button>
         <button onclick={setModel}>Model…</button>
-        {#if agent === 'claude'}<label class="effort" title={`Higher thinks longer and uses more of the plan. Applies the next time ${who} starts.`}>Effort <EffortSelect value={ws.effort ?? ''} onpick={setEffort} /></label>{/if}
+        {#if agent !== 'codex'}<label class="effort" title={`Higher thinks longer and uses more of the plan. Applies the next time ${who} starts.`}>Effort <EffortSelect value={ws.effort ?? ''} onpick={setEffort} /></label>{/if}
         <button onclick={() => { menu = false; go({ k: 'schedules' }) }}>Schedule a prompt…</button>
         <button onclick={clear}>New conversation</button>
         {#if ws.kind === 'chat'}<button onclick={() => {

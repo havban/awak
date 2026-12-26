@@ -271,6 +271,9 @@ export interface Settings {
   keep_free: boolean
   auto_switch_account: boolean
   account_caps: Record<string, number>
+  /** Where an account's chats go when its agent has no account with plan
+   *  left: an account id or "auto"; not there: they wait. */
+  account_fallback?: Record<string, string>
   /** Caps on the week; not set yet: the 5-hour caps count for both. */
   account_week_caps?: Record<string, number> | null
   jira_project: string
@@ -488,12 +491,16 @@ export interface Review {
   rounds: { id: string; verdict: string; findings: number; summary: string; logged_in: string | null }[]
 }
 
+/** The agents awak runs, in the order menus list them. */
+export type Agent = 'claude' | 'codex' | 'antigravity'
+export const AGENTS: Record<Agent, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }
+
 export interface Account {
   id: string
   name: string
   config_dir: string
   /** The agent it is a login of; absent: Claude. */
-  agent?: 'claude' | 'codex'
+  agent?: Agent
 }
 
 export interface Usage {
@@ -506,7 +513,7 @@ export interface Usage {
 }
 
 /** The agent an account (an id, or none: the default) is a login of. */
-export function agentOf(account: string | null | undefined): 'claude' | 'codex' {
+export function agentOf(account: string | null | undefined): Agent {
   return s.accounts.find((a) => a.id === (account || 'default'))?.agent ?? 'claude'
 }
 
@@ -519,6 +526,14 @@ export function windowTag(mins: number): string {
   return `${mins} min`
 }
 
+/** Accounts as menus list them: Claude's first, then Codex's, then
+ *  Antigravity's. */
+export function byAgent(accounts: Account[]): Account[] {
+  const order = Object.keys(AGENTS)
+  const at = (a: Account) => order.indexOf(a.agent ?? 'claude')
+  return [...accounts].sort((a, b) => at(a) - at(b))
+}
+
 /** An account as account menus show it: marked with its agent, with how
  *  much of its plan is used ("Claude · Work · 12% of 5 h", "Codex · Free ·
  *  25% of 30 days"). */
@@ -527,8 +542,7 @@ export function accountLabel(a: Account): string {
   const [short, long] = windowTags(a.id)
   const w = u?.five_hour ?? u?.seven_day
   const pct = w ? (w[1] > 0 && w[1] * 1000 <= Date.now() ? 0 : Math.round(w[0] * 100)) : null
-  const agent = (a.agent ?? 'claude') === 'codex' ? 'Codex' : 'Claude'
-  return `${agent} · ${a.name}${pct === null ? '' : ` · ${pct}% of ${u?.five_hour ? short : long}`}`
+  return `${AGENTS[a.agent ?? 'claude']} · ${a.name}${pct === null ? '' : ` · ${pct}% of ${u?.five_hour ? short : long}`}`
 }
 
 /** An account's windows' tags: [short, long]. */
@@ -787,8 +801,8 @@ export function announce(msg: string) {
   setTimeout(() => (live.msg = msg), 50)
 }
 
-/** The agent a chat runs, by name: "Claude" or "Codex". */
-export const agentName = (account: string | null | undefined) => (agentOf(account) === 'codex' ? 'Codex' : 'Claude')
+/** The agent a chat runs, by name: "Claude", "Codex" or "Antigravity". */
+export const agentName = (account: string | null | undefined) => AGENTS[agentOf(account)]
 
 /** A tool id as people read it: mcp__claude_ai_Slack__send_message →
  *  "Slack: send message"; built-ins (Bash, Edit) stay as they are. */

@@ -3,7 +3,9 @@
 //! history, and written the way the new one reads it. Claude → Codex and
 //! Codex → Codex: Responses API items injected into the new thread
 //! (`thread/inject_items`). Codex → Claude: a Claude Code session file that
-//! `claude --resume` takes. What cannot move: the agent's own reasoning
+//! `claude --resume` takes. Antigravity → any: awak's own record of the chat
+//! (agy's files are its own). Any → Antigravity, which takes no history: the
+//! conversation as text before the next message. What cannot move: the agent's own reasoning
 //! (thinking, Codex's encrypted reasoning) and images (a note says so).
 //! A history too big for the new agent keeps its newest part; what was cut
 //! is told as a brief at its start.
@@ -159,6 +161,62 @@ pub fn from_codex(thread: &Value) -> Vec<Entry> {
         }
     }
     paired(out)
+}
+
+/// awak's own record of a chat (its log) as a history, from its last new
+/// conversation on: the messages the agent read, its replies, its tool
+/// calls and their results.
+pub fn from_log(events: &[Value]) -> Vec<Entry> {
+    let start = events.iter().rposition(|v| v["type"] == "awak_clear").map_or(0, |i| i + 1);
+    let events = &events[start..];
+    let taken: std::collections::HashSet<&str> = events.iter().filter(|v| v["type"] == "awak_taken").filter_map(|v| v["uuid"].as_str()).collect();
+    let mut out = vec![];
+    for v in events.iter().filter(|v| v["parent_tool_use_id"].is_null()) {
+        match v["type"].as_str().unwrap_or("") {
+            // One not read yet is sent again to the new agent.
+            "awak_user" if v["uuid"].as_str().is_none_or(|u| taken.contains(u)) => {
+                if let Some(t) = v["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    out.push(Entry::User(t.to_string()));
+                }
+            }
+            "assistant" if v["error"].is_null() => {
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    match b["type"].as_str().unwrap_or("") {
+                        "text" if !b["text"].as_str().unwrap_or("").trim().is_empty() => out.push(Entry::Assistant(b["text"].as_str().unwrap_or("").to_string())),
+                        "tool_use" => out.push(Entry::Call { id: b["id"].as_str().unwrap_or("").to_string(), name: b["name"].as_str().unwrap_or("tool").to_string(), input: b["input"].clone() }),
+                        _ => {}
+                    }
+                }
+            }
+            "user" => {
+                for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    out.push(Entry::Result { id: b["tool_use_id"].as_str().unwrap_or("").to_string(), output: result_text(&b["content"]), is_error: b["is_error"] == true });
+                }
+            }
+            _ => {}
+        }
+    }
+    paired(out)
+}
+
+/// A history as text, for an agent that takes none (Antigravity): put
+/// before the chat's next message.
+pub fn to_text(entries: &[Entry], from: Agent) -> String {
+    let mut out = format!(
+        "(From awak: this chat was on {from} until now and moved to you, with its folder. Its conversation so far is below, as it happened, \
+in <conversation>. Go on from there as if it had been with you: what it shows done is done. The message to answer comes after it.)\n\n<conversation>\n"
+    );
+    for e in entries {
+        let part = match e {
+            Entry::User(t) => format!("[user]\n{t}\n\n"),
+            Entry::Assistant(t) => format!("[you]\n{t}\n\n"),
+            Entry::Call { name, input, .. } => format!("[you used {name}] {}\n", trim_middle(&input.to_string(), MAX_OUTPUT)),
+            Entry::Result { output, is_error, .. } => format!("[{}]\n{}\n\n", if *is_error { "it failed" } else { "result" }, trim_middle(output, MAX_OUTPUT)),
+        };
+        // Its own end mark in the conversation would close it early.
+        out.push_str(&part.replace("</conversation>", "<\\/conversation>"));
+    }
+    out + "</conversation>"
 }
 
 /// Every call with its result right after it (a call with none gets one
@@ -368,6 +426,8 @@ fn budget(to: Agent) -> usize {
     match to {
         Agent::Codex => 258_000 * 6 / 10,
         Agent::Claude => 200_000 * 6 / 10,
+        // Its window is 1M, but this is read as one message.
+        Agent::Antigravity => 100_000,
     }
 }
 
@@ -417,6 +477,7 @@ pub fn carry(app: &crate::app::Shared, w: &crate::app::Workspace, to: &str, fall
             from_claude(&std::fs::read_to_string(&f)?)
         }
         Agent::Codex => from_codex(&crate::codex::read_thread(app, &from_account, sid)?),
+        Agent::Antigravity => from_log(&app.events(&w.id, usize::MAX)),
     };
     if history.is_empty() {
         anyhow::bail!("it has no messages to carry over");
@@ -436,6 +497,10 @@ pub fn carry(app: &crate::app::Shared, w: &crate::app::Workspace, to: &str, fall
     match to_agent {
         Agent::Codex => {
             put(app, &w.id, &crate::codex::Inject { items: to_codex(&kept), fallback: fallback.to_string() })?;
+            Ok(Moved { session: None, note })
+        }
+        Agent::Antigravity => {
+            put(app, &w.id, &crate::codex::Inject { items: vec![], fallback: to_text(&kept, from) })?;
             Ok(Moved { session: None, note })
         }
         Agent::Claude => {
@@ -474,6 +539,32 @@ mod tests {
         .iter()
         .map(|v| format!("{v}\n"))
         .collect()
+    }
+
+    /// awak's own log as a history: only what the agent read, from the last
+    /// new conversation on, and as text for an agent that takes none.
+    #[test]
+    fn awaks_log_becomes_a_history_and_text() {
+        let log = [
+            json!({"type": "awak_user", "text": "old"}),
+            json!({"type": "awak_clear"}),
+            json!({"type": "awak_user", "text": "Fix the cart test.", "uuid": "u1"}),
+            json!({"type": "awak_taken", "uuid": "u1"}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "On it."}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cargo test"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok </conversation> done", "is_error": false}]}}),
+            json!({"type": "assistant", "parent_tool_use_id": "t9", "message": {"content": [{"type": "text", "text": "a sub-agent's"}]}}),
+            json!({"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": "limit reached"}]}}),
+            json!({"type": "awak_user", "text": "not read yet", "uuid": "u2"}),
+        ];
+        let h = from_log(&log);
+        assert_eq!(h.len(), 4, "{h:?}");
+        assert!(matches!(&h[0], Entry::User(t) if t == "Fix the cart test."));
+        assert!(matches!(&h[2], Entry::Call { name, .. } if name == "Bash"));
+        let t = to_text(&h, Agent::Claude);
+        assert!(t.contains("was on Claude until now") && t.contains("[user]\nFix the cart test.") && t.contains("[you]\nOn it.") && t.contains("[you used Bash]"), "{t}");
+        assert_eq!(t.matches("</conversation>").count(), 1, "nothing in it closes it early");
+        assert!(t.ends_with("</conversation>"));
     }
 
     /// A Codex thread as `thread/read` returns it (shapes as Codex 0.177

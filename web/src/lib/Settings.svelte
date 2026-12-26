@@ -6,7 +6,7 @@
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import PluginsSettings from './PluginsSettings.svelte'
-  import { go, windowTags, budgetInput, parseBudget, shortOfReset, usd, type Account } from './store.svelte'
+  import { AGENTS, agentOf, byAgent, go, windowTags, budgetInput, parseBudget, shortOfReset, usd, type Account } from './store.svelte'
 
   let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
 
@@ -25,6 +25,16 @@
   function addCodex() {
     const first = !f.accounts.some((a) => a.agent === 'codex')
     f.accounts = [...f.accounts, { id: '', name: first ? 'Codex' : '', config_dir: first ? '~/.codex' : '', agent: 'codex' }]
+  }
+  /** The Antigravity account: one, as its command line keeps one sign-in. */
+  function addAntigravity() {
+    f.accounts = [...f.accounts, { id: '', name: 'Google', config_dir: '', agent: 'antigravity' }]
+  }
+  function setFallback(from: string, to: string) {
+    const next = { ...(f.account_fallback ?? {}) }
+    if (to) next[from] = to
+    else delete next[from]
+    f.account_fallback = next
   }
   /** Codex sign-ins waiting for the user: the link and the code. */
   let codexLogin: Record<string, { url: string; code: string }> = $state({})
@@ -360,13 +370,52 @@
         </div>
       {/each}
       <div class="row"><button type="button" class="small" onclick={addCodex}>+ Add Codex account</button><span class="muted small">Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.</span></div>
+      <h3 class="sub">Antigravity account</h3>
+      <p class="muted small">Google's agent, run through its own command line (<code>agy</code>), which must be installed on the server. It keeps one sign-in, so awak has one account for it.</p>
+      {#each f.accounts.filter((x) => x.agent === 'antigravity') as a}
+        {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
+        {@const st = saved ? status[saved.id] : undefined}
+        {@const tags = saved ? windowTags(saved.id) : ['', '']}
+        <div class="acctbox">
+          <div class="acct">
+            <input class="name" bind:value={a.name} placeholder="Name, e.g. Google" aria-label="Antigravity account name" />
+            <span class="grow"></span>
+            <span class="use small">{saved ? [s.usages[saved.id]?.five_hour ? `${pct(saved.id, 'five_hour')} ${tags[0]}` : '', s.usages[saved.id]?.seven_day ? `${pct(saved.id, 'seven_day')} ${tags[1]}` : ''].filter(Boolean).join(' · ') || '–' : ''}</span>
+            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
+            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
+            <span class="act">
+              {#if saved}{#if st && st !== 'checking' && st.logged_in}<button type="button" class="small" onclick={() => check(saved.id)}>Check</button>{:else}<button type="button" class="small primary" onclick={() => signIn(saved.id)}>Sign in</button>{/if}{/if}
+              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
+            </span>
+          </div>
+          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
+        </div>
+      {:else}
+        <div class="row"><button type="button" class="small" onclick={addAntigravity}>+ Add Antigravity account</button><span class="muted small">Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.</span></div>
+      {/each}
+      {#if new Set(s.accounts.map((a) => a.agent ?? 'claude')).size > 1}
+        <h3 class="sub">When an account runs out</h3>
+        <p class="muted small">Chats first move to another account of the same agent that has plan left. If there is none, they do this. The new agent is told the conversation so far.</p>
+        <div class="fields fallback">
+          {#each byAgent(s.accounts) as a}
+            <label class="field">{AGENTS[a.agent ?? 'claude']} · {a.name}
+              <select value={f.account_fallback?.[a.id] ?? ''} onchange={(e) => setFallback(a.id, e.currentTarget.value)}>
+                <option value="">Wait for its reset</option>
+                <option value="auto">Move to the most plan left</option>
+                {#each byAgent(s.accounts).filter((b) => agentOf(b.id) !== agentOf(a.id)) as b}<option value={b.id}>Move to {AGENTS[b.agent ?? 'claude']} · {b.name}</option>{/each}
+              </select>
+            </label>
+          {/each}
+        </div>
+        {#if !f.auto_switch_account}<p class="muted small">Chats stay where they are now: “Switch account at a usage limit” is off (Speed and tokens).</p>{/if}
+      {/if}
       <div class="fields">
         <AccountSelect bind:value={f.account} label="New work and crew" />
         <label class="field">Reviews
           <select bind:value={f.review_account}>
             <option value="">Same as new work</option>
             <option value="auto">Auto</option>
-            {#each s.accounts as a}<option value={a.id}>{a.name}{a.agent === 'codex' ? ' (Codex)' : ''}</option>{/each}
+            {#each s.accounts as a}<option value={a.id}>{a.name}{a.agent && a.agent !== 'claude' ? ` (${AGENTS[a.agent]})` : ''}</option>{/each}
           </select>
         </label>
       </div>
@@ -402,7 +451,7 @@
           <input type="number" min="0" bind:value={f.idle_stop_minutes} />
         </label>
       </div>
-      <p class="muted small">Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. Claude only.</p>
+      <p class="muted small">Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. For Claude and Antigravity; Codex has its own setting.</p>
       <div class="row2">
         <label class="field">Compact a chat before the next message when its context is over
           <select bind:value={f.compact_at_tokens}>

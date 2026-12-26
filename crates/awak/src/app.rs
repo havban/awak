@@ -431,6 +431,10 @@ pub struct Settings {
     /// on it first) and picks it for nothing new: a buffer to compact with,
     /// or plan kept for other work (scheduled jobs).
     pub account_caps: std::collections::HashMap<String, u8>,
+    /// Where an account's chats go when it runs out and no other account of
+    /// its agent has room, by account id: another account's id, or "auto"
+    /// (the one with the most plan left, of any agent). Not there: they wait.
+    pub account_fallback: std::collections::HashMap<String, String>,
     /// The same for each account's week (none: 100). Not set yet (settings
     /// from before it): the 5-hour caps count for the week too, as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,6 +630,7 @@ impl Default for Settings {
             keep_free: true,
             auto_switch_account: true,
             account_caps: Default::default(),
+            account_fallback: Default::default(),
             account_week_caps: None,
             jira_project: String::new(),
             jira_for_jobs: false,
@@ -727,6 +732,8 @@ pub struct App {
     pub claude: String,
     /// The Codex command (codex.rs: find).
     pub codex: String,
+    /// The Antigravity command (antigravity::find).
+    pub agy: String,
     /// PATH for Claude processes: the login shell's PATH, so a GUI started
     /// from Finder or a desktop launcher finds the same tools as a terminal.
     pub path: String,
@@ -837,6 +844,7 @@ impl App {
             data,
             bin: std::env::current_exe()?,
             codex: crate::codex::find(&path),
+            agy: crate::antigravity::find(&path),
             claude,
             path,
             tx,
@@ -1123,7 +1131,12 @@ impl App {
     pub fn account_env(&self, account: Option<&str>) -> Vec<(String, String)> {
         match self.account(account) {
             Some(a) if !a.config_dir.trim().is_empty() => {
-                let var = if a.agent == Agent::Codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" };
+                let var = match a.agent {
+                    Agent::Codex => "CODEX_HOME",
+                    Agent::Claude => "CLAUDE_CONFIG_DIR",
+                    // One sign-in of its own, kept by agy.
+                    Agent::Antigravity => return vec![],
+                };
                 vec![(var.into(), crate::ops::expand(a.config_dir.trim()))]
             }
             _ => vec![],
@@ -1278,7 +1291,8 @@ impl App {
     /// chat), e.g. "Usage limit: waiting: Default and Work are at their
     /// limits; goes on at 15:10 (Work resets)".
     pub fn limit_wait(&self, from: &str) -> String {
-        let accounts = self.accounts_of(self.agent_of(Some(from)));
+        let mut accounts = self.accounts_of(self.agent_of(Some(from)));
+        accounts.extend(self.fallbacks(from));
         let blocked: Vec<(String, Option<i64>)> = accounts
             .iter()
             .filter(|a| a.id == from || self.is_limited(&a.id) || self.at_cap(&a.id) || self.room(&a.id) <= 0.0)
@@ -1326,16 +1340,32 @@ impl App {
     pub fn fresh_account_for(&self, from: &str, needs: &[&str]) -> Option<String> {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
-        // Only to another login of the same agent: a move to another agent
-        // is the user's choice (the Agent menu).
-        self.accounts_of(self.agent_of(Some(from)))
-            .into_iter()
+        // Another login of the same agent first; to another agent only as
+        // the user set for this account (account_fallback).
+        let pick = |all: Vec<Account>| {
+            all.into_iter()
             .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
             .map(|a| (self.fit(&a.id, needs), self.room(&a.id), self.used(&a.id).1, a.id))
             // Room under its cap (and under the limit), and week left.
             .filter(|(_, room, week, id)| *room > 0.0 && self.used(id).0 < 0.97 && *week < 0.99)
             .max_by(|x, y| (x.0, x.1, -x.2).partial_cmp(&(y.0, y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|x| x.3)
+        };
+        let agent = self.agent_of(Some(from));
+        pick(self.accounts_of(agent)).or_else(|| pick(self.fallbacks(from)))
+    }
+
+    /// The accounts of other agents `from`'s chats may move to when it runs
+    /// out (Settings: account_fallback).
+    fn fallbacks(&self, from: &str) -> Vec<Account> {
+        let to = self.settings.lock().unwrap().account_fallback.get(from).cloned().unwrap_or_default();
+        let agent = self.agent_of(Some(from));
+        self.accounts().into_iter().filter(|a| a.id != from && a.agent != agent && (to == AUTO_ACCOUNT || a.id == to)).collect()
+    }
+
+    /// Whether an account's chats have anywhere to go when it runs out.
+    pub fn can_leave(&self, from: &str) -> bool {
+        self.accounts_of(self.agent_of(Some(from))).len() > 1 || !self.fallbacks(from).is_empty()
     }
 
     /// Why no other account can take work off `from` (fresh_account_for
@@ -1479,7 +1509,7 @@ impl App {
     pub fn system_prompt(&self, w: &Workspace) -> String {
         // Codex has none of Claude Code's background shells or ToolSearch:
         // the parts about those are Claude's only.
-        let codex = self.agent(w) == Agent::Codex;
+        let codex = self.agent(w) != Agent::Claude;
         let s = self.settings.lock().unwrap().clone();
         let brief = if s.project_brief { crate::map::brief_for(&self.data, &w.cwd) } else { None };
         let brief = brief
@@ -1674,6 +1704,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+
+    /// An account that runs out: its own agent's others first, then only
+    /// where the user said its chats may go.
+    #[test]
+    fn a_chat_goes_to_another_agent_only_as_set() {
+        let dir = crate::test_dir().join(format!("awak-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = App::load(dir.clone(), "claude".into(), String::new()).unwrap();
+        let acct = |id: &str, agent: Agent| Account { id: id.into(), name: id.into(), config_dir: String::new(), agent };
+        let set = |to: &[(&str, &str)]| {
+            let mut s = app.settings();
+            s.accounts = vec![acct("work", Agent::Claude), acct("cx", Agent::Codex), acct("agy", Agent::Antigravity)];
+            s.account_fallback = to.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+            app.save_settings(s);
+        };
+        let now = Utc::now().timestamp();
+        let used = |id: &str, x: f64| app.set_usage(Some(id), Usage { five_hour: Some((x, now + 3600)), ..Default::default() });
+        used("cx", 0.6);
+        used("work", 0.8);
+        set(&[]);
+        assert!(!app.can_leave("agy") && app.fresh_account_for("agy", &[]).is_none(), "not set: it waits");
+        assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"), "Claude's own, however little is left");
+        set(&[("agy", "cx"), ("default", "agy")]);
+        assert!(app.can_leave("agy"));
+        assert_eq!(app.fresh_account_for("agy", &[]).as_deref(), Some("cx"));
+        assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("work"), "its own agent first");
+        app.mark_limited("work");
+        assert_eq!(app.fresh_account_for("default", &[]).as_deref(), Some("agy"));
+        app.mark_limited("cx");
+        assert_eq!(app.fresh_account_for("agy", &[]), None, "the one it may go to is used up too");
+        assert!(app.limit_wait("agy").contains("cx"), "{}", app.limit_wait("agy"));
+        set(&[("agy", AUTO_ACCOUNT)]);
+        assert_eq!(app.fresh_account_for("agy", &[]).as_deref(), Some("default"), "the most plan left, of any other agent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn plugins_go_in_the_users_order() {

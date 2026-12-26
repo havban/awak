@@ -118,7 +118,9 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     if b.oneshot && b.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
         bail!("a quick prompt needs a prompt");
     }
-    if kind == Kind::Terminal && agent != Agent::Claude {
+    // Antigravity's sign-in (account_login) is its own command in one.
+    let signing_in = agent == Agent::Antigravity && b.name.as_deref() == Some(&format!("login-{account}"));
+    if kind == Kind::Terminal && agent != Agent::Claude && !signing_in {
         bail!("terminal workspaces run Claude's own interface: pick a Claude account, or make it a chat to use {agent}");
     }
     let mode = b.permission_mode.filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into());
@@ -568,7 +570,7 @@ pub fn with_brief(app: &Shared, w: &Workspace, text: &str) -> String {
     let Some(brief) = app.get(&w.id).and_then(|x| x.brief) else { return text.to_string() };
     app.update(&w.id, |x| x.brief = None);
     format!(
-        "(From awak: this chat moved to another {} account and goes on in a new conversation. Here is what was said in it \
+        "(From awak: this chat moved to another account, on {}, and goes on in a new conversation. Here is what was said in it \
 so far, as awak has it; go on from this only, not from anything older you may remember.)\n\n{brief}\n\n---\n\n{text}",
         app.agent(w)
     )
@@ -1722,7 +1724,13 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             a.config_dir = match a.agent {
                 Agent::Claude => format!("~/.claude-{}", a.id),
                 Agent::Codex => format!("~/.codex-{}", a.id),
+                Agent::Antigravity => String::new(),
             };
+        }
+        // agy keeps its own sign-in, one at a time: no folder of awak's.
+        if a.agent == Agent::Antigravity {
+            a.config_dir = String::new();
+            continue;
         }
         let dir = expand(a.config_dir.trim());
         // In the home folder, and nowhere odd: a settings change cannot
@@ -1741,12 +1749,16 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
+    if s.accounts.iter().filter(|a| a.agent == Agent::Antigravity).count() > 1 {
+        bail!("awak runs one Antigravity account: its command line is signed in to one at a time");
+    }
     let ids: Vec<String> = std::iter::once(DEFAULT_ACCOUNT.to_string()).chain(s.accounts.iter().map(|a| a.id.clone())).collect();
     for a in [&mut s.account, &mut s.quick_account] {
         if a.as_str() != AUTO_ACCOUNT && !ids.contains(a) {
             *a = DEFAULT_ACCOUNT.into();
         }
     }
+    s.account_fallback.retain(|from, to| ids.contains(from) && from != to && (to == AUTO_ACCOUNT || ids.contains(to)));
     s.knowledge = s.knowledge.iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
     s.crew_max_subagents = s.crew_max_subagents.clamp(1, 10);
     let _ = app;
@@ -1768,6 +1780,9 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
     }
     if app.agent_of(Some(id)) == Agent::Codex {
         return crate::codex::status(app, id).await;
+    }
+    if app.agent_of(Some(id)) == Agent::Antigravity {
+        return crate::antigravity::status(app, id).await;
     }
     let mut cmd = tokio::process::Command::new(&app.claude);
     cmd.args(["auth", "status", "--json"]).envs(app.account_env(Some(id))).env("PATH", &app.path).kill_on_drop(true);
@@ -1812,6 +1827,10 @@ pub async fn account_login(app: &Shared, id: &str) -> anyhow::Result<Workspace> 
     }
     let name = format!("login-{id}");
     if let Some(w) = app.resolve(&name).filter(|w| w.kind == Kind::Terminal) {
+        // Antigravity's ends with the sign-in: another one starts again.
+        if app.agent(&w) == Agent::Antigravity {
+            crate::term::start(app, &w)?;
+        }
         return Ok(w);
     }
     create(app, NewWs { name: Some(name), cwd: "~".into(), kind: Some(Kind::Terminal), account: Some(id.to_string()), ..NewWs::default() }).await
@@ -1828,6 +1847,26 @@ mod tests {
         assert!(pr.contains("awak watch --pr https://github.com/acme/api/pull/7"), "{pr}");
         assert!(super::checkable_hint("Is the build at (https://ci.example.com/job/api/) green?").contains("--page https://ci.example.com/job/api/`"));
         assert_eq!(super::checkable_hint("Ask Dana again about the release notes"), "");
+    }
+
+    /// Antigravity: one account, with no folder of awak's; where chats go
+    /// at a limit names accounts that are there.
+    #[test]
+    fn one_antigravity_account_and_fallbacks_that_exist() {
+        let d = crate::test_dir().join(format!("awak-agy-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(d.clone(), "claude".into(), String::new()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: "Google".into(), config_dir: "~/elsewhere".into(), agent: crate::agent::Agent::Antigravity };
+        let mut s = crate::app::Settings { accounts: vec![acct("agy")], ..Default::default() };
+        for (a, b) in [("agy", "default"), ("default", "auto"), ("gone", "agy"), ("agy2", "agy")] {
+            s.account_fallback.insert(a.into(), b.into());
+        }
+        super::normalize_settings(&app, &mut s).unwrap();
+        assert_eq!(s.accounts[0].config_dir, "");
+        assert_eq!(s.account_fallback.len(), 2, "{:?}", s.account_fallback);
+        s.accounts.push(acct("agy2"));
+        assert!(super::normalize_settings(&app, &mut s).unwrap_err().to_string().contains("one Antigravity account"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

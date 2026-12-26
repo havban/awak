@@ -12,7 +12,7 @@
     const texts = [q.question ?? '', ...(q.options ?? []).flatMap((o: any) => [o.label ?? '', o.description ?? ''])]
     return [...new Set(texts.flatMap((t: string) => ticketKeys(t).map((k) => k.key)))]
   }
-  /** "Claude" or "Codex": the agent asking. */
+  /** "Claude", "Codex" or "Antigravity": the agent asking. */
   const who = $derived(agentName(ws.account))
   let busy = $state(false)
   let denying = $state(false)

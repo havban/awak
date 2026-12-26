@@ -436,7 +436,7 @@
           {@const wk = s.usages[a.id]?.seven_day}
           {@const tags = windowTags(a.id)}
           <div class="acct-usage">
-            {#if !u && wk && a.agent === 'codex'}
+            {#if !u && wk && (a.agent ?? 'claude') !== 'claude'}
               <!-- One long window only (Codex's Free plan). -->
               <div class="line"><span class="who">{a.name} · {tags[1]}</span><span>{`${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}`}</span></div>
               <div class="bar"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>

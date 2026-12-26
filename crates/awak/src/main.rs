@@ -16,6 +16,7 @@ mod backup;
 mod browser;
 mod budget;
 mod chat;
+mod antigravity;
 mod codex;
 mod concierge;
 mod complete;

@@ -295,6 +295,8 @@ pub enum Msg {
     AccountAdd,
     /// A new Codex account (its own CODEX_HOME).
     CodexAccountAdd,
+    /// The Antigravity account (one: agy keeps one sign-in).
+    AntigravityAccountAdd,
     /// A Codex sign-in started: the link and code to show, or why not.
     CodexLogin(String, Result<crate::codex::Login, String>),
     /// A Codex sign-in ended (finished in the browser, or ran out).
@@ -831,6 +833,8 @@ pub enum SettingsField {
     CompactOnSwitch(bool),
     KeepFree(bool),
     AutoSwitch(bool),
+    /// Where an account's chats go when it runs out ("": they wait).
+    Fallback(String, String),
     JiraProject(String),
     JiraSite(String),
     JiraUser(String),
@@ -1392,9 +1396,9 @@ impl Gui {
             v.push(Choice(String::new(), "From Settings".into()));
         }
         v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
-        // Claude's accounts, then Codex's.
+        // Claude's accounts, then Codex's, then Antigravity's.
         let mut all: Vec<crate::app::Account> = self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)).collect();
-        all.sort_by_key(|a| a.agent != crate::agent::Agent::Claude);
+        all.sort_by_key(|a| a.agent as u8);
         for a in all {
             // As the sidebar shows it: a window past its reset is empty again.
             let cap = self.app.cap(&a.id);
@@ -2233,6 +2237,11 @@ impl Gui {
                     ..Default::default()
                 });
             }
+            Msg::AntigravityAccountAdd => {
+                if !self.settings.accounts.iter().any(|a| a.agent == crate::agent::Agent::Antigravity) {
+                    self.settings.accounts.push(crate::app::Account { name: "Google".into(), agent: crate::agent::Agent::Antigravity, ..Default::default() });
+                }
+            }
             Msg::CodexLogin(id, r) => match r {
                 Ok(l) => {
                     self.codex_login.insert(id.clone(), l);
@@ -2354,6 +2363,13 @@ impl Gui {
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
                     SettingsField::KeepFree(on) => s.keep_free = on,
+                    SettingsField::Fallback(from, to) => {
+                        if to.is_empty() {
+                            s.account_fallback.remove(&from);
+                        } else {
+                            s.account_fallback.insert(from, to);
+                        }
+                    }
                     SettingsField::AutoSwitch(on) => s.auto_switch_account = on,
                     SettingsField::JiraProject(v) => s.jira_project = v.trim().to_uppercase(),
                     SettingsField::JiraSite(v) => s.jira_site = v,
@@ -5361,6 +5377,20 @@ mod tests {
         assert_eq!((choices[1].1.as_str(), choices[2].1.as_str()), ("Claude · Default", "Claude · Work"));
         assert_eq!(choices[3].1, "Codex · ChatGPT Free · 25% of 30 days");
         assert_eq!(choices[4].1, "Codex · Team");
+        // An Antigravity account, once, and where chats go when one runs out.
+        let _ = gui.update(Msg::AntigravityAccountAdd);
+        let _ = gui.update(Msg::AntigravityAccountAdd);
+        let google: Vec<usize> = gui.settings.accounts.iter().enumerate().filter(|(_, a)| a.agent == Agent::Antigravity).map(|(i, _)| i).collect();
+        assert_eq!(google.len(), 1, "one: agy keeps one sign-in");
+        gui.settings.accounts[google[0]].id = "agy".into();
+        let _ = gui.update(Msg::SetField(SettingsField::Fallback("agy".into(), "work".into())));
+        let _ = gui.update(Msg::SetField(SettingsField::Fallback("free".into(), "auto".into())));
+        let _ = gui.update(Msg::SetField(SettingsField::Fallback("free".into(), String::new())));
+        assert_eq!(gui.settings.account_fallback, HashMap::from([("agy".to_string(), "work".to_string())]));
+        gui.app.save_settings(gui.settings.clone());
+        gui.account_status.insert("agy".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("Google".into()) }));
+        shot_sized(&gui, &out, "antigravity-settings-accounts", 1500.0);
+        assert_eq!(gui.account_choices(false)[5].1, "Antigravity · Google");
     }
 
     /// A worktree per job, as PNGs in $AWAK_SNAPSHOTS/worktree-snaps: the

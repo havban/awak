@@ -9,7 +9,22 @@
 fn prices(model: &str) -> (f64, f64, f64) {
     let m = model.to_lowercase();
     let has = |s: &str| m.contains(s);
-    if has("gpt") || has("codex") || m.starts_with("o3") || m.starts_with("o4") {
+    if m.starts_with("gemini") {
+        // Google's published Gemini API prices (2026-12); one it does not
+        // list costs as Gemini 4 Neon, the usual one.
+        if has("carbon") {
+            (4.0, 20.0, 0.20)
+        } else if has("hydrogen") {
+            (1.5, 7.5, 0.075)
+        } else if has("flash") {
+            // Twice that from 2027-01-01.
+            if chrono::Utc::now().timestamp() < 1_798_761_600 { (0.75, 3.75, 0.075) } else { (1.5, 7.5, 0.15) }
+        } else if has("3.1-pro") {
+            (2.0, 12.0, 0.20)
+        } else {
+            (3.0, 15.0, 0.15)
+        }
+    } else if has("gpt") || has("codex") || m.starts_with("o3") || m.starts_with("o4") {
         (1.25, 10.0, 0.125)
     } else if has("fable") || has("mythos") {
         if has("5-2") {
@@ -60,6 +75,7 @@ mod tests {
     fn prices_per_model() {
         // 1M input + 1M output on Opus 5.5: $4 + $20.
         assert!((turn_usd("claude-opus-5-5", 1_000_000, 0, 0, 1_000_000) - 24.0).abs() < 1e-9);
+        assert!((turn_usd("gemini-4-carbon-high", 1_000_000, 0, 1_000_000, 1_000_000) - 24.2).abs() < 1e-9);
         // A cache write is 1.25x input; a read is the model's read price.
         assert!((turn_usd("claude-sonnet-5-5", 0, 1_000_000, 1_000_000, 0) - 2.6).abs() < 1e-9);
         assert!((turn_usd("claude-opus-5-6", 1_000_000, 0, 1_000_000, 1_000_000) - 24.2).abs() < 1e-9);

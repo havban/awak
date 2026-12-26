@@ -94,7 +94,16 @@ agent, after a warning: the conversation goes over, with its messages and the
 commands and tools that ran and their output. What does not: the agent's own
 reasoning, images, and in a very long chat the oldest part, which goes over as
 a short summary. Caps and switching at a limit work on Codex plans too, whatever
-their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in [Claude Code and Codex](https://awak.sh/docs/codex/).
+their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in
+[Claude Code, Codex and Antigravity](https://awak.sh/docs/codex/).
+
+## Antigravity, and moving between agents at a limit
+
+Google's Antigravity has one account in awak, on its own command line's sign-in
+(**Settings → Accounts → Antigravity account**). With accounts of more than one
+agent, **When an account runs out** says for each what its chats do when no
+account of the same agent has plan left: wait for the reset, move to the account
+with the most plan left, or move to one you pick.
 
 ## Compared with switching by hand
 

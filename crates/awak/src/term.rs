@@ -98,8 +98,21 @@ pub fn guard_hook(app: &Shared) -> Option<serde_json::Value> {
                 "hooks": [{"type": "command", "command": format!("'{}' hook {event}", app.bin.display()), "timeout": 10}]}))
 }
 
+/// Antigravity's sign-in ($0: agy), kept open at its end so what it said
+/// can be read.
+const SIGN_IN: &str = r#""$0" login --no-browser
+if [ $? = 0 ]; then echo; echo "Signed in. Go back to Settings > Accounts."; else echo; echo "Not signed in: press Sign in under Settings > Accounts to try again."; fi
+printf "Press Enter to close this. "; read _"#;
+
 pub fn start(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if alive(&w.id) {
+        return Ok(());
+    }
+    // Antigravity signs in with its own command: it shows the link and takes
+    // the code; awak sees neither.
+    if app.agent(w) == crate::agent::Agent::Antigravity {
+        host(json!({"op": "spawn", "id": w.id, "cwd": crate::ops::expand(&w.cwd), "cmd": ["/bin/sh", "-c", SIGN_IN, app.agy], "cols": 200, "rows": 50}))?;
+        app.update(&w.id, |w| w.status = Status::Idle);
         return Ok(());
     }
     crate::trust::for_terminal(app, w.account.as_deref(), &w.cwd)?;

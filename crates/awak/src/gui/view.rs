@@ -1329,7 +1329,7 @@ impl Gui {
         // Busy or switching: it can not move now, so no menu (it would only
         // answer with an error).
         let busy = w.moving_to.is_some() || matches!(w.status, Status::Working | Status::Waiting);
-        // Every account of both agents: one of the other agent switches the
+        // Every account of every agent: one of another agent switches the
         // chat to it (a new conversation, told the chat so far).
         if (w.kind == Kind::Chat || w.chat_view) && self.app.accounts().len() > 1 {
             let choices = self.account_choices(false);
@@ -1407,7 +1407,7 @@ impl Gui {
             .spacing(6)
             .align_y(Alignment::Center));
             // Codex has its own (config.toml).
-            let actions = if self.app.agent(w) == crate::agent::Agent::Claude {
+            let actions = if self.app.agent(w) != crate::agent::Agent::Codex {
                 actions.push(row![muted("Effort").size(FS_SM), effort_picker("Default", w.effort.as_deref().unwrap_or(""), Msg::SetEffort).text_size(13).padding([4, 8])].spacing(6).align_y(Alignment::Center))
             } else {
                 actions
@@ -1617,10 +1617,12 @@ impl Gui {
             .id(COMPOSER_ID)
             .placeholder(if w.status == Status::Working {
                 "Queue a message…"
-            } else if self.app.agent(w) == crate::agent::Agent::Codex {
-                "Message Codex…  (Enter sends, Shift+Enter new line; paste or drop files to attach)"
             } else {
-                "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)"
+                match self.app.agent(w) {
+                    crate::agent::Agent::Claude => "Message Claude…  (Enter sends, Shift+Enter new line; paste or drop files to attach)",
+                    crate::agent::Agent::Codex => "Message Codex…  (Enter sends, Shift+Enter new line; paste or drop files to attach)",
+                    crate::agent::Agent::Antigravity => "Message Antigravity…  (Enter sends, Shift+Enter new line; paste or drop files to attach)",
+                }
             })
             .on_action(Msg::Composer)
             .height(Length::Shrink)
@@ -3536,6 +3538,83 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             col = col.push(item);
         }
         col = col.push(row![small("+ Add Codex account", "", Msg::CodexAccountAdd), muted("Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.").size(12)].spacing(10).align_y(Alignment::Center));
+        // Antigravity: one account, on agy's own sign-in.
+        col = col.push(
+            column![
+                text("Antigravity account").font(BOLD).size(FS_LG),
+                muted("Google's agent, run through its own command line (agy), which must be installed. It keeps one sign-in, so awak has one account for it.").size(FS_SM),
+            ]
+            .spacing(2),
+        );
+        let google = s.accounts.iter().enumerate().find(|(_, a)| a.agent == crate::agent::Agent::Antigravity);
+        if let Some((i, a)) = google {
+            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
+            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
+            if known {
+                actions = actions.push(if signed_in(&a.id) { small("Check", "", Msg::AccountCheck(a.id.clone())) } else { small("Sign in", "primary", Msg::AccountSignIn(a.id.clone())) });
+            }
+            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
+            col = col.push(
+                column![
+                    row![
+                        text_input("Name, e.g. Google", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
+                        space().width(Length::Fill),
+                        if known { codex_usage(&a.id) } else { space().width(USE).into() },
+                        if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
+                        actions,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
+                    container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
+                ]
+                .spacing(2),
+            );
+        } else {
+            col = col.push(
+                row![
+                    small("+ Add Antigravity account", "", Msg::AntigravityAccountAdd),
+                    muted("Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.").size(12)
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        // Where an account's chats go when its agent has no plan left.
+        let all = self.app.accounts();
+        let name = |a: &crate::app::Account| format!("{} · {}", a.agent, a.name);
+        if all.iter().any(|a| a.agent != all[0].agent) {
+            col = col.push(
+                column![
+                    text("When an account runs out").font(BOLD).size(FS_LG),
+                    muted("Chats first move to another account of the same agent that has plan left. If there is none, they do this. The new agent is told the conversation so far.").size(FS_SM),
+                ]
+                .spacing(2),
+            );
+            let mut sorted = all.clone();
+            sorted.sort_by_key(|a| a.agent as u8);
+            for a in &sorted {
+                let mut to = vec![
+                    Choice(String::new(), "Wait for its reset".into()),
+                    Choice(crate::app::AUTO_ACCOUNT.into(), "Move to the most plan left".into()),
+                ];
+                to.extend(sorted.iter().filter(|b| b.agent != a.agent).map(|b| Choice(b.id.clone(), format!("Move to {}", name(b)))));
+                let now = s.account_fallback.get(&a.id).map_or("", |x| x.as_str());
+                let sel = to.iter().find(|c| c.0 == now).cloned();
+                let id = a.id.clone();
+                col = col.push(
+                    row![
+                        text(name(a)).size(FS_MD).width(NAME + CONF),
+                        picker(to, sel, move |c: Choice| Msg::SetField(SettingsField::Fallback(id.clone(), c.0))).text_size(13.5).width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if !s.auto_switch_account {
+                col = col.push(muted("Chats stay where they are now: “Switch account at a usage limit” is off (Speed and tokens).").size(12));
+            }
+        }
         let choices = self.account_choices(false);
         let pick = |cur: &str, f: fn(String) -> SettingsField| {
             let sel = choices.iter().find(|c| c.0 == cur).cloned();
@@ -3630,7 +3709,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .width(Length::Fill),
             ]
             .spacing(12),
-            muted("Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. Claude only.").size(12),
+            muted("Higher effort thinks longer and uses more of the plan. A chat (⋯) or a job can have its own. For Claude and Antigravity; Codex has its own setting.").size(12),
             row![
                 column![
                     muted("Model for crew jobs").size(13),
@@ -4061,7 +4140,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let pct = |x: &serde_json::Value| format!("{:.0}%", x.as_f64().unwrap_or(0.0) * 100.0);
                 let cap = a["cap"].as_f64().filter(|c| *c < 1.0).map(|c| format!(" (cap {:.0}%)", c * 100.0)).unwrap_or_default();
                 let tag = |k: &str, d: &str| a[k].as_str().unwrap_or(d).to_string();
-                let windows = if a["has_short"] == false && a["agent"] == "codex" {
+                let windows = if a["has_short"] == false && a["agent"].as_str().is_some_and(|g| g != "claude") {
                     format!("{} {}", tag("long", "week"), pct(&a["week"]))
                 } else {
                     format!("{} {}{cap} · {} {}", tag("short", "5 h"), pct(&a["five_hour"]), tag("long", "week"), pct(&a["week"]))
