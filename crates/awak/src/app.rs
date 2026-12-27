@@ -431,6 +431,8 @@ pub struct Settings {
     /// on it first) and picks it for nothing new: a buffer to compact with,
     /// or plan kept for other work (scheduled jobs).
     pub account_caps: std::collections::HashMap<String, u8>,
+    /// Antigravity's conversations in memory instead of on disk (Linux; agy_store.rs).
+    pub agy_in_memory: bool,
     /// Where an account's chats go when it runs out and no other account of
     /// its agent has room, by account id: another account's id, or "auto"
     /// (the one with the most plan left, of any agent). Not there: they wait.
@@ -631,6 +633,7 @@ impl Default for Settings {
             auto_switch_account: true,
             account_caps: Default::default(),
             account_fallback: Default::default(),
+            agy_in_memory: false,
             account_week_caps: None,
             jira_project: String::new(),
             jira_for_jobs: false,

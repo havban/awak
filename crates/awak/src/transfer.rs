@@ -202,8 +202,13 @@ pub fn from_log(events: &[Value]) -> Vec<Entry> {
 /// A history as text, for an agent that takes none (Antigravity): put
 /// before the chat's next message.
 pub fn to_text(entries: &[Entry], from: Agent) -> String {
+    let why = if from == Agent::Antigravity {
+        "your own copy of this chat's conversation is gone, so awak gives you its record.".to_string()
+    } else {
+        format!("this chat was on {from} until now and moved to you, with its folder.")
+    };
     let mut out = format!(
-        "(From awak: this chat was on {from} until now and moved to you, with its folder. Its conversation so far is below, as it happened, \
+        "(From awak: {why} Its conversation so far is below, as it happened, \
 in <conversation>. Go on from there as if it had been with you: what it shows done is done. The message to answer comes after it.)\n\n<conversation>\n"
     );
     for e in entries {
@@ -460,6 +465,16 @@ fn claude_file(app: &crate::app::Shared, account: &str, sid: &str, cwd: &str) ->
 pub struct Moved {
     pub session: Option<String>,
     pub note: String,
+}
+
+/// A chat's conversation from awak's own record, for an Antigravity that
+/// lost it (kept in memory, and the computer restarted).
+pub fn again(app: &crate::app::Shared, w: &crate::app::Workspace) -> Option<String> {
+    let (mut kept, cut) = fit(from_log(&app.events(&w.id, usize::MAX)), budget(Agent::Antigravity));
+    if let Some(b) = &cut {
+        kept.insert(0, Entry::User(brief_message(b)));
+    }
+    (!kept.is_empty()).then(|| to_text(&kept, Agent::Antigravity))
 }
 
 /// Carries chat `w`'s conversation to account `to`: read where its agent

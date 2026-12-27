@@ -16,6 +16,7 @@ mod backup;
 mod browser;
 mod budget;
 mod chat;
+mod agy_store;
 mod antigravity;
 mod codex;
 mod concierge;

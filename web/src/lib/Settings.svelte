@@ -390,6 +390,7 @@
           </div>
           {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
         </div>
+        {#if s.agyMemory}<label class="check"><input type="checkbox" bind:checked={f.agy_in_memory} />{@render opt('Keep its conversations in memory', "agy writes long replies to disk many times over; this avoids it. A restart of the server clears them: awak's chats then go on from awak's own record, but conversations started with agy in a terminal are lost. Takes effect once no Antigravity chat is running.")}</label>{/if}
       {:else}
         <div class="row"><button type="button" class="small" onclick={addAntigravity}>+ Add Antigravity account</button><span class="muted small">Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.</span></div>
       {/each}

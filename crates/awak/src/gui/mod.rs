@@ -833,6 +833,8 @@ pub enum SettingsField {
     CompactOnSwitch(bool),
     KeepFree(bool),
     AutoSwitch(bool),
+    /// Antigravity's conversations in memory (agy_store.rs).
+    AgyInMemory(bool),
     /// Where an account's chats go when it runs out ("": they wait).
     Fallback(String, String),
     JiraProject(String),
@@ -2370,6 +2372,7 @@ impl Gui {
                             s.account_fallback.insert(from, to);
                         }
                     }
+                    SettingsField::AgyInMemory(on) => s.agy_in_memory = on,
                     SettingsField::AutoSwitch(on) => s.auto_switch_account = on,
                     SettingsField::JiraProject(v) => s.jira_project = v.trim().to_uppercase(),
                     SettingsField::JiraSite(v) => s.jira_site = v,

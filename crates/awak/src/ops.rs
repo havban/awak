@@ -1604,6 +1604,8 @@ pub const WATCH: &str = "watch: ";
 /// memory is free for other agents (small servers run out fast).
 pub async fn idle_reaper(app: Shared) {
     loop {
+        let a = app.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::agy_store::check(&a)).await;
         tokio::time::sleep(Duration::from_secs(60)).await;
         resume_after_limit(&app).await;
         crate::budget::new_day(&app, chrono::Local::now()).await;

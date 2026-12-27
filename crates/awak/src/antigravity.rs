@@ -81,6 +81,9 @@ pub struct Start {
     /// A conversation from another agent, as text: put before the first
     /// message.
     pub history: Option<String>,
+    /// The chat so far from awak's record, if agy no longer has the
+    /// session to resume.
+    pub recover: Option<String>,
     /// Use GEMINI_API_KEY (AWAK_USE_API_KEY).
     pub api_key: bool,
 }
@@ -403,7 +406,12 @@ impl Agy {
             }
             (Call::Session { .. }, Some((-32000, _))) => failed(SIGNED_OUT, out, self),
             (Call::Session { resume: true }, Some((_, e))) => {
-                out.events.push(ev::note(&format!("Antigravity could not resume this conversation ({}): a new one starts, and it does not remember the earlier messages (they are still here to read).", shorten(&e, 160))));
+                if let Some(h) = self.start.recover.take() {
+                    out.events.push(ev::note("Antigravity's own copy of this conversation is gone, so it goes on from awak's record of it."));
+                    self.start.history.get_or_insert(h);
+                } else {
+                    out.events.push(ev::note(&format!("Antigravity could not resume this conversation ({}): a new one starts, and it does not remember the earlier messages (they are still here to read).", shorten(&e, 160))));
+                }
                 self.start.resume = None;
                 let l = self.open();
                 out.reply.push(l);
@@ -696,7 +704,17 @@ pub fn command(app: &Shared, w: &Workspace) -> anyhow::Result<(tokio::process::C
         let _ = std::fs::create_dir_all(&dir);
         dirs.push(dir.display().to_string());
     }
+    // Its conversations' folder as the setting has it, before it starts.
+    let recover = match w.session_id.as_deref() {
+        Some(sid) if !crate::agy_store::has(app, sid) => crate::transfer::again(app, w),
+        Some(_) => None,
+        None => {
+            crate::agy_store::check(app);
+            None
+        }
+    };
     let start = Start {
+        recover,
         cwd: w.cwd.clone(),
         mode: w.permission_mode.clone(),
         instructions: app.system_prompt(w),
@@ -1007,6 +1025,18 @@ mod tests {
         assert!(!r.iter().any(|r| r["method"] == "session/prompt"), "its options first");
         let (_, r) = feed(&mut a, &[json!({"id": set["id"], "result": {}})]);
         assert_eq!(r[0]["params"]["prompt"][0]["text"], "<conversation>…</conversation>\n\n---\n\ngo on");
+    }
+
+    #[test]
+    fn a_lost_conversation_goes_on_from_awaks_record() {
+        let mut a = agy_in("default");
+        a.start.resume = Some("old".into());
+        a.start.recover = Some("<conversation>so far</conversation>".into());
+        a.input(Input::User { uuid: None, text: "go on".into() });
+        let (e, _) = feed(&mut a, &[json!({"id": 1, "result": {}}), json!({"id": 2, "error": {"code": -32603, "message": "Failed to read session"}})]);
+        assert!(e[0]["text"].as_str().unwrap().contains("awak's record"), "{e:?}");
+        let (_, r) = feed(&mut a, &[json!({"id": 3, "result": session()})]);
+        assert_eq!(r.last().unwrap()["params"]["prompt"][0]["text"], "<conversation>so far</conversation>\n\n---\n\ngo on");
     }
 
     #[test]

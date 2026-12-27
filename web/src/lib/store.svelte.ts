@@ -274,6 +274,8 @@ export interface Settings {
   /** Where an account's chats go when its agent has no account with plan
    *  left: an account id or "auto"; not there: they wait. */
   account_fallback?: Record<string, string>
+  /** Antigravity's conversations in memory instead of on disk (Linux). */
+  agy_in_memory?: boolean
   /** Caps on the week; not set yet: the 5-hour caps count for both. */
   account_week_caps?: Record<string, number> | null
   jira_project: string
@@ -679,6 +681,8 @@ export const s = $state({
   home: '',
   /** The Settings tab to open next (a ticket's "Jira settings"), then cleared. */
   settingsTab: '',
+  /** Whether the server can keep Antigravity's conversations in memory. */
+  agyMemory: false,
   host: '',
   version: '',
   terminal: false,
@@ -916,6 +920,7 @@ export async function loadState() {
   s.forecasts = st.forecasts ?? null
   s.home = st.home
   s.host = st.host
+  s.agyMemory = !!st.agy_memory
   s.version = st.version
   s.terminal = st.terminal
   s.presets = st.presets

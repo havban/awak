@@ -3580,6 +3580,15 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .align_y(Alignment::Center),
             );
         }
+        if google.is_some() && crate::agy_store::supported() {
+            col = col.push(
+                column![
+                    check_box(s.agy_in_memory).label("Keep its conversations in memory").on_toggle(|v| Msg::SetField(SettingsField::AgyInMemory(v))).text_size(14),
+                    muted("agy writes long replies to disk many times over; this avoids it. A restart of the computer clears them: awak's chats then go on from awak's own record, but conversations started with agy in a terminal are lost. Takes effect once no Antigravity chat is running.").size(12),
+                ]
+                .spacing(4),
+            );
+        }
         // Where an account's chats go when its agent has no plan left.
         let all = self.app.accounts();
         let name = |a: &crate::app::Account| format!("{} · {}", a.agent, a.name);

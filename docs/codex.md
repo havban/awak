@@ -63,7 +63,12 @@ What is different:
   as the next message.
 - **Disk writes**: `agy` saves its whole reply again for each piece that
   streams in (measured with 1.6.4: 2 to 4 MB for a reply of 3 to 12 KB, 60 MB
-  or more for one of 60 KB). It has no setting for this. Old conversations stay
+  or more for one of 60 KB). It has no setting for this, but on Linux awak can
+  avoid nearly all of it: **Settings → Accounts → Antigravity account → Keep its
+  conversations in memory** (off by default). A restart of the computer clears
+  them. awak's chats then go on from awak's own record of them; conversations
+  you started with `agy` in a terminal are lost. Those on disk when you turn it
+  on are set aside, and come back when you turn it off. Old conversations stay
   on disk until you remove them: `agy conversations clean --older-than` (try it
   with `--dry-run` first).
 - **Models** go by Google's names, such as `gemini-4-neon-high`. A name it does
