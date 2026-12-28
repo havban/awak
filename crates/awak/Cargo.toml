@@ -1,6 +1,6 @@
 [package]
 name = "awak"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Native desktop app for running a crew of Claude Code agents"
@@ -32,7 +32,9 @@ ignore = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 croner = "2"
-iced = { optional = true, version = "0.14", features = ["tokio", "advanced", "canvas", "image-without-codecs", "markdown", "svg"] }
+# iced's defaults without linux-theme-detection: awak has one theme, and
+# that feature brings zbus 5 (RUSTSEC-2026-0724, no fixed 5.x).
+iced = { optional = true, version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "thread-pool", "x11", "wayland", "tokio", "advanced", "canvas", "image-without-codecs", "markdown", "svg"] }
 # The formats attachments show in (iced's "image" feature brings every
 # codec, an AVIF encoder among them: much longer builds, for nothing).
 image = { optional = true, version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }

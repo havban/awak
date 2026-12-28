@@ -2501,7 +2501,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-claude");
-        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}'; done\n").unwrap();
+        // Not at once: a reply before send() has marked the chat as working
+        // (no real one is that fast) makes the move find it busy.
+        std::fs::write(&fake, "#!/bin/sh\nwhile IFS= read -r line; do sleep 0.2; echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}'; done\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
