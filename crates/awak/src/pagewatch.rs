@@ -883,7 +883,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let got = dir.join("got.txt");
         let claude = dir.join("claude");
-        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
+        std::fs::write(&claude, format!("#!/bin/sh\nwhile IFS= read -r line; do sleep 0.2; printf '%s\\n' \"$line\" >> '{}'; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"is_error\":false}}'; done\n", got.display())).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
         let w = crate::ops::create(&app, crate::ops::NewWs { name: Some("fix".into()), cwd: dir.join("work").display().to_string(), kind: Some(crate::app::Kind::Chat), ..Default::default() }).await.unwrap();

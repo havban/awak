@@ -1032,7 +1032,8 @@ impl App {
             o.insert("seq".into(), json!(seq));
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.log_path(id)) {
-            let _ = writeln!(f, "{ev}");
+            // In one write: two events at once must not mix in one line.
+            let _ = f.write_all(format!("{ev}\n").as_bytes());
         }
         // Your own prompt: kept for the prompts panel too (once its file is
         // made; until then prompts() makes it from the log, this one included).
@@ -1041,7 +1042,7 @@ impl App {
             if path.exists()
                 && let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path)
             {
-                let _ = writeln!(f, "{}", json!({"text": ev["text"], "seq": seq}));
+                let _ = f.write_all(format!("{}\n", json!({"text": ev["text"], "seq": seq})).as_bytes());
             }
         }
         self.emit(Out::Ev { id: id.to_string(), ev });
@@ -1790,5 +1791,21 @@ mod tests {
         assert_eq!(s.sidebar_moved(3, true), ["chats", "replies", "crew", "reviews"]);
         assert_eq!(s.sidebar_moved(0, true), ["chats", "replies", "reviews", "crew"], "the top cannot go higher");
         assert_eq!(s.sidebar_moved(3, false), ["chats", "replies", "reviews", "crew"], "nor the bottom lower");
+    }
+
+    /// Events that come at once each keep a line of their own.
+    #[test]
+    fn events_at_once_stay_whole() {
+        let dir = crate::test_dir().join(format!("awak-log-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = App::load(dir.clone(), "claude".into(), String::new()).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let app = &app;
+                s.spawn(move || (0..200).for_each(|n| app.record("w1", json!({"type": "x", "text": "a \"quoted\" text", "t": t, "n": n}))));
+            }
+        });
+        assert_eq!(app.events("w1", 10_000).len(), 1600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

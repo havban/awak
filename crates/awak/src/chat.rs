@@ -2457,6 +2457,7 @@ mod tests {
             sid=''; prev=''; for a in \"$@\"; do [ \"$prev\" = --resume ] && sid=\"$a\"; prev=\"$a\"; done\n\
             slug=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')\n\
             while IFS= read -r line; do\n\
+              sleep 0.2\n\
               if [ -n \"$sid\" ] && [ ! -f \"$CLAUDE_CONFIG_DIR/projects/$slug/$sid.jsonl\" ]; then\n\
                 echo \"No conversation found with session ID: $sid\" >&2; echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"num_turns\":0}'; exit 1\n\
               fi\n\
@@ -2620,7 +2621,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("fake-claude");
-        std::fs::write(&fake, "#!/bin/sh\nread -r line\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\"}]}}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\",\"is_error\":false}'\nexit 0\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nread -r line\nsleep 0.2\necho '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\"}]}}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"API Error: Can\\u0027t reach the API server (ENOTFOUND)\",\"is_error\":false}'\nexit 0\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
@@ -2653,6 +2654,7 @@ mod tests {
         let fake = dir.join("fake-claude");
         std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" > {}/args\n\
             while IFS= read -r line; do\n\
+              sleep 0.2\n\
               echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\",\"mcp_servers\":[{{\"name\":\"plugin:slack:slack\",\"status\":\"needs-auth\"}},{{\"name\":\"github\",\"status\":\"connected\"}},{{\"name\":\"claude.ai Gmail\",\"status\":\"needs-auth\"}}]}}'\n\
               echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Done.\",\"is_error\":false}}'\n\
             done\n", dir.display())).unwrap();
