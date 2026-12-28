@@ -1709,6 +1709,10 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
     if let Some(d) = &s.teams_extension_dir {
         crate::ext::ours(&crate::ext::dir_from(Some(d), None, &app.data)?)?;
     }
+    // Before any account's folder is made.
+    if s.accounts.iter().filter(|a| a.agent == Agent::Antigravity).count() > 1 {
+        bail!("awak runs one Antigravity account: its command line is signed in to one at a time");
+    }
     let mut seen = std::collections::HashSet::new();
     for a in s.accounts.iter_mut() {
         a.name = a.name.trim().to_string();
@@ -1750,9 +1754,6 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
         std::fs::create_dir_all(&dir).with_context(|| a.config_dir.clone())?;
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
-    if s.accounts.iter().filter(|a| a.agent == Agent::Antigravity).count() > 1 {
-        bail!("awak runs one Antigravity account: its command line is signed in to one at a time");
     }
     let ids: Vec<String> = std::iter::once(DEFAULT_ACCOUNT.to_string()).chain(s.accounts.iter().map(|a| a.id.clone())).collect();
     for a in [&mut s.account, &mut s.quick_account] {
@@ -1865,7 +1866,7 @@ mod tests {
         }
         super::normalize_settings(&app, &mut s).unwrap();
         assert_eq!(s.accounts[0].config_dir, "");
-        assert_eq!(s.account_fallback.len(), 2, "{:?}", s.account_fallback);
+        assert_eq!(s.account_fallback.len(), 2);
         s.accounts.push(acct("agy2"));
         assert!(super::normalize_settings(&app, &mut s).unwrap_err().to_string().contains("one Antigravity account"));
         let _ = std::fs::remove_dir_all(&d);

@@ -1700,7 +1700,10 @@ mod tests {
         app.mark_limited("default");
         assert!(app.fresh_account_for("default", &[]).is_none(), "Work is over its cap");
         let t = app.limit_wait("default");
-        let at = chrono::DateTime::from_timestamp(now + 3600, 0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string();
+        // In the hour before midnight the reset is tomorrow, and says its day.
+        let reset = chrono::DateTime::from_timestamp(now + 3600, 0).unwrap().with_timezone(&chrono::Local);
+        let today = reset.date_naive() == chrono::Local::now().date_naive();
+        let at = reset.format(if today { "%H:%M" } else { "%a %H:%M" }).to_string();
         assert!(t.starts_with(crate::ops::LIMIT_WAIT), "resume_after_limit still finds it: {t}");
         assert!(t.contains("Default and Work are at their limits") && t.contains(&format!("goes on at {at} (Work resets)")), "{t}");
         assert_eq!(app.free_at("work"), Some(now + 3600));
