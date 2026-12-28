@@ -49,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li><li><a href="#tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#reviews-on-jenkins">Reviews on Jenkins</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li><li><a href="#tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/accounts/">Multiple Claude accounts</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -63,8 +63,9 @@ workspaces. Press <strong>+ Review</strong> and paste the pull request link. Opt
 add a Slack or Teams link where the result should be posted too.</p>
 <ol>
 <li>awak opens a chat for it (<code>review &lt;repo&gt;#&lt;n&gt;</code>, in a <code>reviews</code> folder in
-    awak's data folder) and sends it
-    <code>/code-review &lt;link&gt;</code>, once, then what to do with the result:<ul>
+    awak's data folder). The review runs on Jenkins, once you have set a job
+    (<a href="#reviews-on-jenkins">below</a>); otherwise awak sends the chat
+    <code>/code-review &lt;link&gt;</code>, once. Then the chat acts on the result:<ul>
 <li><strong>Nothing blocking:</strong> it approves (<code>gh pr review --approve</code>).</li>
 <li><strong>Blocking findings:</strong> it posts one review with each blocking finding
   as its own inline comment, and nits in the review's body. If your own
@@ -104,6 +105,108 @@ closed reviews fold under <strong>History</strong>; their chats are archived onc
 done. <strong>×</strong> takes a review off the list (its rounds still go in the daily
 log). Every round is kept in <code>reviews.json</code> in awak's data folder:
 <code>awak review list</code> shows them.</p>
+<h2 id="reviews-on-jenkins">Reviews on Jenkins</h2>
+<p>A review can run on your Jenkins instead of in its chat. This is the
+default, but it needs a job: until you set one, reviews run here, and each
+says so in the list. In Settings → <strong>Accounts</strong>:</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>In <code>settings.json</code></th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Code reviews run</td>
+<td><code>review_runner</code>: <code>jenkins</code> or <code>local</code></td>
+<td><code>jenkins</code></td>
+</tr>
+<tr>
+<td>Jenkins job</td>
+<td><code>jenkins_review_job</code>: the job's address</td>
+<td>none</td>
+</tr>
+<tr>
+<td>Its parameters</td>
+<td><code>jenkins_review_params</code></td>
+<td><code>PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}</code></td>
+</tr>
+<tr>
+<td>Model on Jenkins</td>
+<td><code>jenkins_review_model</code></td>
+<td><code>opus</code></td>
+</tr>
+<tr>
+<td>Effort on Jenkins</td>
+<td><code>jenkins_review_effort</code></td>
+<td><code>medium</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The model and effort are apart from those of local reviews.</p>
+<p><strong>Signing in.</strong> awak uses <code>JENKINS_USER</code> and <code>JENKINS_TOKEN</code> (an API token,
+from your Jenkins user's Security page) from its own environment or your
+login shell's. It stores neither, and sends them only to the job's own
+host. <code>JENKINS_USER_ID</code> and <code>JENKINS_API_TOKEN</code> work too. <strong>Test connection</strong>
+says whether the job can be reached and has the parameters.</p>
+<p><strong>The job.</strong> awak uses only Jenkins' own REST API, so no plugin is needed. A
+ready one is <code>examples/jenkins/code-review/Jenkinsfile</code>:
+it reviews with Claude Code and changes nothing on GitHub. Any job of your
+own works too, if:</p>
+<ul>
+<li>its parameters can be written as <code>NAME=value</code>, separated by semicolons
+  (<code>\n</code> for a new line in a value). awak fills in <code>{pr_url}</code>, <code>{repo}</code>,
+  <code>{number}</code>, <code>{base}</code>, <code>{head}</code>, <code>{model}</code> and <code>{effort}</code>;</li>
+<li>one of them has the pull request's link, so awak finds its runs again;</li>
+<li>it archives its findings as <code>code_review.json</code>: <code>summary</code>, and <code>comments</code>
+  with <code>path</code>, <code>line</code>, <code>severity</code> (blocker, critical, high, medium or low)
+  and <code>body</code>. Without the file, the chat reads what the job posted on the
+  pull request.</li>
+</ul>
+<p><strong>What happens.</strong> awak first looks for a run of the pull request's newest
+commit. One that is going on or has succeeded is used; otherwise it starts
+one. It then looks at the run every 10 seconds, without AI: waiting uses no
+Claude turns. When the run has succeeded, the review's chat gets the result
+and the run's link, checks each finding against the code, and posts the
+verdict as always. After the author's fixes, the last look stays in the chat.</p>
+<p><strong>When it does not work.</strong> If Jenkins rejects the run, cannot be reached or
+fails twice, or if someone cancels the run, you are notified and the review
+shows <strong>needs you</strong>: <strong>Try Jenkins again</strong> or <strong>Review locally</strong> (<code>awak
+review jenkins &lt;url&gt;</code>, <code>awak review local &lt;url&gt;</code>). awak never starts a local
+review by itself instead.</p>
+<div class="tbl"><table>
+<thead>
+<tr>
+<th>You</th>
+<th>The run on Jenkins</th>
+<th>The review</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Pause</strong></td>
+<td>goes on</td>
+<td>the result waits; its chat is not woken</td>
+</tr>
+<tr>
+<td><strong>Resume</strong></td>
+<td>goes on</td>
+<td>gets the result, or goes on waiting</td>
+</tr>
+<tr>
+<td><strong>Stop</strong></td>
+<td>is cancelled, if awak started it; someone else's goes on</td>
+<td>goes to History</td>
+</tr>
+<tr>
+<td><strong>needs your OK</strong></td>
+<td>not changed</td>
+<td>the approval waits for you, as with a local review</td>
+</tr>
+</tbody>
+</table></div>
 <h2 id="your-own-pull-requests-followed-up">Your own pull requests, followed up</h2>
 <p>When a chat opens a pull request (<code>gh pr create</code>), or asks for a review of
 one of your pull requests in Slack or Teams, awak follows it up by itself.

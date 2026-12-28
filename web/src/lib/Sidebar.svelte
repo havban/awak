@@ -79,11 +79,18 @@
   /** On hold with nothing left for the author (every blocking comment
    * resolved, or not waiting for fixes): it waits for the user's OK. */
   const needsOk = (r: Review) => !!r.hold && !r.dismissed && (r.state === 'reviewing' || r.state === 'commented' || (r.state === 'waiting_fix' && !!r.blockers && r.blockers[0] === 0 && r.blockers[1] > 0))
+  /** No review came from Jenkins: the user picks what now. */
+  const runAsks = (r: Review) => r.run?.on === 'jenkins' && r.run.phase === 'failed'
+  const runLabel = (run: NonNullable<Review['run']>) =>
+    run.on === 'local' ? 'Local'
+      : run.phase === 'running' && !run.link ? 'Jenkins · in the queue'
+        : { queued: 'Jenkins · starting', sending: 'Jenkins · starting', running: 'Jenkins · running', done: 'Jenkins', failed: 'Jenkins · needs you', cancel: 'Jenkins · stopped', stopped: 'Jenkins · stopped' }[run.phase]
   const reviewLabel = (r: Review) => {
     const base = r.state === 'waiting_fix' && r.blockers && r.blockers[1] > 0 ? `monitoring · ${r.blockers[0]}/${r.blockers[1]} open`
       : r.state === 'waiting' ? `waiting for ${r.waiting_for || 'CI'}` : REVIEW_STATE[r.state][1]
     // Blocking comments still open: the author first, the user after.
     if (needsOk(r)) return 'needs your OK'
+    if (runAsks(r)) return 'needs you'
     if (r.hold) return `${base} · then your OK`
     return base
   }
@@ -306,15 +313,17 @@
       {@const w = wsById(r.workspace)}
       {@const asks = w?.status === 'waiting'}
       <div class="reviewrow">
-        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} aria-current={!!r.workspace && isWs(r.workspace) ? 'page' : undefined} class:ring={asks || needsOk(r)} onclick={() => openReview(r)}>
+        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} aria-current={!!r.workspace && isWs(r.workspace) ? 'page' : undefined} class:ring={asks || needsOk(r) || runAsks(r)} onclick={() => openReview(r)}>
           <div class="line">
             <span class="rmark {asks ? 'asks' : r.state}">{REVIEW_STATE[r.state][0]}</span>
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
             <span class="grow"></span>
             {#if w && w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-            <span class="rstate {r.paused ? 'closed' : asks || needsOk(r) ? 'asks' : r.state}">{r.paused ? 'paused' : asks && w ? statusLabel(w) : reviewLabel(r)}</span>
+            <span class="rstate {r.paused ? 'closed' : asks || needsOk(r) || runAsks(r) ? 'asks' : r.state}">{r.paused ? 'paused' : asks && w ? statusLabel(w) : reviewLabel(r)}</span>
           </div>
           {#if r.title || r.author}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
+          {#if r.run && !r.run.link}<div class="sub">{runLabel(r.run)}</div>{/if}
+          {#if r.run?.note && (runAsks(r) || r.run.on === 'local')}<div class="sub" class:waiting={runAsks(r)}>{r.run.note}</div>{/if}
           {#if r.hold}<div class="sub waiting">{r.hold}</div>{/if}
           {#if w && (w.status === 'working' || (w.status === 'waiting' && w.activity))}
             <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
@@ -322,9 +331,18 @@
             <div class="sub error">{problemOf(w)}</div>
           {/if}
         </button>
-        {#if needsOk(r)}
-          <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url }), "Couldn't approve"); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
-          <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }), "Couldn't skip it")}>Don't approve</button>
+        {#if r.run?.link || needsOk(r) || runAsks(r)}
+          <div class="under">
+            {#if runAsks(r) && !r.dismissed}
+              <button class="small primary" onclick={() => run(api('POST', '/api/reviews/jenkins', { url: r.url }), "Couldn't try Jenkins again")}>Try Jenkins again</button>
+              <button class="small ghost" onclick={() => run(api('POST', '/api/reviews/local', { url: r.url }), "Couldn't start the review")}>Review locally</button>
+            {/if}
+            {#if needsOk(r)}
+              <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url }), "Couldn't approve"); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
+              <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }), "Couldn't skip it")}>Don't approve</button>
+            {/if}
+            {#if r.run?.link}<a class="runlink small" href={r.run.link} target="_blank" rel="noopener noreferrer" title="The review's run on Jenkins">{runLabel(r.run)} ↗</a>{/if}
+          </div>
         {/if}
         {#if open(r)}
           {#if r.paused}
@@ -940,7 +958,9 @@
   .reviewbox { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 6px; }
   .reviewline { display: flex; gap: 6px; }
   .reviewbox input { flex: 1; min-width: 0; }
-  .reviewrow { display: flex; align-items: center; }
+  .reviewrow { display: flex; flex-wrap: wrap; align-items: center; }
+  .reviewrow .under { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 10px 6px 30px; }
+  .runlink { color: var(--blue); }
   .reviewrow .item { flex: 1; min-width: 0; }
   .reviewrow .x { opacity: 0.6; border-color: transparent; min-width: 24px; min-height: 24px; }
   .reviewrow:hover .x, .reviewrow:focus-within .x { opacity: 1; }

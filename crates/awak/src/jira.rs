@@ -186,7 +186,7 @@ pub fn env_cached() -> Option<(Env, EnvStatus)> {
 /// Reads the variables again (at start, and Settings → Jira → Test).
 pub fn reload() -> (Env, EnvStatus) {
     let own: std::collections::BTreeMap<String, String> = std::env::vars().filter(|(k, _)| k.starts_with("JIRA_")).collect();
-    let shell = shell_vars().unwrap_or_default();
+    let shell = shell_vars("JIRA_").unwrap_or_default();
     let mut all: std::collections::BTreeMap<String, String> = shell.into_iter().collect();
     all.extend(own.clone());
     let mut e = env_from(&all);
@@ -229,14 +229,14 @@ fn fill_from(app: &Shared, e: &Env) {
     }
 }
 
-/// The JIRA_* variables of the user's interactive login shell, whatever
-/// their names, printed between markers (a shell's greeting may print
+/// The variables of the user's interactive login shell whose names start
+/// with `prefix` (JIRA_, JENKINS_), printed between markers (a shell's greeting may print
 /// too); five seconds at most.
-fn shell_vars() -> Option<std::collections::HashMap<String, String>> {
+pub fn shell_vars(prefix: &'static str) -> Option<std::collections::HashMap<String, String>> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let script = "for n in $(env | sed -n 's/^\\(JIRA_[A-Za-z0-9_]*\\)=.*/\\1/p'); do printf '\\001%s=%s\\002' \"$n\" \"$(printenv \"$n\")\"; done";
+    let script = format!("for n in $(env | sed -n 's/^\\({prefix}[A-Za-z0-9_]*\\)=.*/\\1/p'); do printf '\\001%s=%s\\002' \"$n\" \"$(printenv \"$n\")\"; done");
     let mut child = std::process::Command::new(shell)
-        .args(["-ilc", script])
+        .args(["-ilc", &script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

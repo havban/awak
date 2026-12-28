@@ -1,0 +1,388 @@
+//! The Jenkins job code reviews run on (Settings: Reviews), through
+//! Jenkins' own REST API: any job that takes a pull request as a parameter
+//! (examples/jenkins/code-review has a ready one). Signed in with
+//! JENKINS_USER and JENKINS_TOKEN from the environment, as Jira is: awak
+//! stores no token, and sends it only to the job's own address.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use base64::Engine;
+use reqwest::Url;
+use serde_json::Value;
+
+use crate::app::{Settings, Shared};
+
+/// The file a review job archives: `{"summary", "comments": [{"path",
+/// "line", "severity", "body"}]}`.
+pub const RESULT_FILE: &str = "code_review.json";
+/// Its size at most; a larger one is left on Jenkins.
+const RESULT_MAX: usize = 2_000_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fail {
+    /// Not reached (or it did not answer in time): a request that starts
+    /// something may have done so.
+    Away(String),
+    /// Jenkins answered with an error.
+    Status(u16),
+    Other(String),
+}
+
+impl std::fmt::Display for Fail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fail::Away(why) => write!(f, "Jenkins cannot be reached ({why}); is the VPN on?"),
+            Fail::Status(401) => write!(f, "Jenkins did not accept the sign-in (HTTP 401): check JENKINS_USER and JENKINS_TOKEN"),
+            Fail::Status(403) => write!(f, "Jenkins does not allow it (HTTP 403): check JENKINS_USER, JENKINS_TOKEN and that you may build the job"),
+            Fail::Status(404) => write!(f, "Jenkins has no such job or run, or you cannot see it (HTTP 404)"),
+            Fail::Status(c) => write!(f, "Jenkins answered HTTP {c}"),
+            Fail::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+static AUTH: Mutex<Option<Option<(String, String)>>> = Mutex::new(None);
+
+/// JENKINS_USER and JENKINS_TOKEN (or JENKINS_USER_ID, JENKINS_API_TOKEN),
+/// awak's own first, else the login shell's; `again`: read anew.
+fn auth(again: bool) -> Option<(String, String)> {
+    if !again && let Some(a) = AUTH.lock().unwrap().clone() {
+        return a;
+    }
+    let pick = |get: &dyn Fn(&str) -> Option<String>| {
+        let one = |names: [&str; 2]| names.into_iter().find_map(|n| get(n).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
+        Some((one(["JENKINS_USER", "JENKINS_USER_ID"])?, one(["JENKINS_TOKEN", "JENKINS_API_TOKEN"])?))
+    };
+    let a = pick(&|n| std::env::var(n).ok()).or_else(|| {
+        let shell = crate::jira::shell_vars("JENKINS_")?;
+        pick(&|n| shell.get(n).cloned())
+    });
+    *AUTH.lock().unwrap() = Some(a.clone());
+    a
+}
+
+/// The review job, and how to sign in to it.
+#[derive(Clone)]
+pub struct Job {
+    url: Url,
+    auth: Option<(String, String)>,
+    http: reqwest::Client,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Build {
+    Running,
+    Success,
+    Failed,
+    /// ABORTED or NOT_BUILT: cancelled, or the job itself saw no need.
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Queued {
+    Waiting,
+    Cancelled,
+    Started(String),
+}
+
+/// A run of a pull request's review that is there already.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// Its build page, or its place in the queue.
+    pub build: Option<String>,
+    pub queue: Option<String>,
+    pub running: bool,
+    /// Its parameters or description name the commit asked about.
+    pub same_head: bool,
+}
+
+/// The job's address, tidied; None: none set.
+pub fn job_url(s: &Settings) -> Result<Option<Url>, Fail> {
+    let j = s.jenkins_review_job.trim().trim_end_matches('/');
+    if j.is_empty() {
+        return Ok(None);
+    }
+    match Url::parse(&format!("{j}/")) {
+        Ok(u) if matches!(u.scheme(), "https" | "http") && u.host_str().is_some() && u.path().contains("/job/") && u.query().is_none() && u.username().is_empty() => Ok(Some(u)),
+        _ => Err(Fail::Other("the Jenkins job is an address like https://jenkins.example.com/job/code-review".into())),
+    }
+}
+
+impl Job {
+    pub async fn from_settings(app: &Shared, again: bool) -> Result<Job, Fail> {
+        let url = job_url(&app.settings())?.ok_or_else(|| Fail::Other("no Jenkins job is set (Settings → Accounts → Reviews)".into()))?;
+        let auth = tokio::task::spawn_blocking(move || auth(again)).await.map_err(|e| Fail::Other(e.to_string()))?;
+        Ok(Job::new(url, auth))
+    }
+
+    pub fn new(url: Url, auth: Option<(String, String)>) -> Job {
+        let http = reqwest::Client::builder().user_agent(concat!("awak/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
+        Job { url, auth, http }
+    }
+
+    /// An address Jenkins gave, on the host the job is set at: Jenkins may
+    /// know itself by another name, and the token goes nowhere else.
+    fn here(&self, link: &str) -> Result<Url, Fail> {
+        let l = self.url.join(link).map_err(|_| Fail::Other("Jenkins gave a link that is none".into()))?;
+        let mut u = self.url.clone();
+        u.set_path(&format!("{}/", l.path().trim_end_matches('/')));
+        Ok(u)
+    }
+
+    /// An address under Jenkins' own root (the part before "/job/").
+    fn root(&self, path: &str) -> Url {
+        let mut u = self.url.clone();
+        let base = u.path().split("/job/").next().unwrap_or("").to_string();
+        u.set_path(&format!("{base}/{path}"));
+        u
+    }
+
+    async fn send(&self, r: reqwest::RequestBuilder) -> Result<reqwest::Response, Fail> {
+        let r = match &self.auth {
+            Some((u, t)) => r.header("Authorization", format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{t}")))),
+            None => r,
+        };
+        // Without the address: it can be long, and says nothing new.
+        let a = r.send().await.map_err(|e| Fail::Away(if e.is_timeout() { "no answer in time".into() } else { "no connection".into() }))?;
+        // Redirects are not followed: Jenkins sends to its login page
+        // when it did not accept the sign-in, and a POST that worked to some page.
+        let to = a.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
+        match a.status() {
+            s if s.is_redirection() && (to.contains("/login") || to.contains("/securityRealm/")) => Err(Fail::Status(401)),
+            s if s.is_success() || s.is_redirection() => Ok(a),
+            s => Err(Fail::Status(s.as_u16())),
+        }
+    }
+
+    async fn json(&self, at: Url, tree: &str) -> Result<Value, Fail> {
+        let mut u = at.join("api/json").map_err(|e| Fail::Other(e.to_string()))?;
+        u.query_pairs_mut().append_pair("tree", tree);
+        self.send(self.http.get(u)).await?.json().await.map_err(|_| Fail::Other("Jenkins' answer was not JSON (is that address a job?)".into()))
+    }
+
+    /// Starts the job: its place in the queue.
+    pub async fn start(&self, params: &[(String, String)]) -> Result<String, Fail> {
+        let u = self.url.join("buildWithParameters").map_err(|e| Fail::Other(e.to_string()))?;
+        let a = self.send(self.http.post(u).form(params)).await?;
+        let at = a.headers().get("location").and_then(|l| l.to_str().ok()).filter(|l| l.contains("/queue/item/"));
+        // Taken, but where is not known: as if it had not answered.
+        Ok(self.here(at.ok_or_else(|| Fail::Away("it did not say where the run is".into()))?)?.to_string())
+    }
+
+    pub async fn queued(&self, item: &str) -> Result<Queued, Fail> {
+        let v = match self.json(self.here(item)?, "cancelled,executable[url]").await {
+            // Gone some minutes after its run started: the run knows its number.
+            Err(Fail::Status(404)) => {
+                let id = item.trim_end_matches('/').rsplit('/').next().and_then(|n| n.parse::<u64>().ok());
+                let v = self.json(self.url.clone(), "builds[url,queueId]{0,50}").await?;
+                let b = v["builds"].as_array().into_iter().flatten().find(|b| id.is_some() && b["queueId"].as_u64() == id);
+                return match b.and_then(|b| b["url"].as_str()) {
+                    Some(b) => Ok(Queued::Started(self.here(b)?.to_string())),
+                    None => Ok(Queued::Cancelled),
+                };
+            }
+            v => v?,
+        };
+        Ok(match v["executable"]["url"].as_str() {
+            Some(b) => Queued::Started(self.here(b)?.to_string()),
+            None if v["cancelled"] == true => Queued::Cancelled,
+            None => Queued::Waiting,
+        })
+    }
+
+    pub async fn build(&self, build: &str) -> Result<Build, Fail> {
+        let v = self.json(self.here(build)?, "building,result").await?;
+        Ok(outcome(&v))
+    }
+
+    /// The runs of this pull request there are: in the queue, and among
+    /// the job's newest builds.
+    pub async fn find(&self, pr: &str, head: Option<&str>) -> Result<Vec<Found>, Fail> {
+        const ACTIONS: &str = "actions[parameters[name,value]]";
+        let v = self.json(self.url.clone(), &format!("url,builds[url,building,result,description,{ACTIONS}]{{0,50}}")).await?;
+        let mut out = vec![];
+        for b in v["builds"].as_array().into_iter().flatten().filter(|b| names_pr(b, pr)) {
+            let running = match outcome(b) {
+                Build::Running => true,
+                Build::Success => false,
+                _ => continue,
+            };
+            out.push(Found { build: Some(self.here(b["url"].as_str().unwrap_or(""))?.to_string()), queue: None, running, same_head: head.is_some_and(|h| names_commit(b, h)) });
+        }
+        let ours = self.url.path().trim_end_matches('/');
+        let q = self.json(self.root("queue/"), &format!("items[id,task[url],{ACTIONS}]")).await?;
+        for i in q["items"].as_array().into_iter().flatten().filter(|i| names_pr(i, pr)) {
+            let task = i["task"]["url"].as_str().and_then(|u| self.here(u).ok());
+            if let (Some(id), true) = (i["id"].as_u64(), task.is_some_and(|t| t.path().trim_end_matches('/') == ours)) {
+                out.push(Found { build: None, queue: Some(self.root(&format!("queue/item/{id}/")).to_string()), running: true, same_head: head.is_some_and(|h| names_commit(i, h)) });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The review a run archived (RESULT_FILE), if it did.
+    pub async fn result(&self, build: &str) -> Option<Value> {
+        let b = self.here(build).ok()?;
+        let v = self.json(b.clone(), "artifacts[fileName,relativePath]").await.ok()?;
+        let path = v["artifacts"].as_array()?.iter().find(|a| a["fileName"] == RESULT_FILE)?["relativePath"].as_str()?;
+        let mut a = self.send(self.http.get(b.join(&format!("artifact/{path}")).ok()?)).await.ok()?;
+        // Jenkins can serve files from a host of their own (its resource
+        // URL, which needs no sign-in): there without the token.
+        if a.status().is_redirection() {
+            let to = Url::parse(a.headers().get("location")?.to_str().ok()?).ok().filter(|u| matches!(u.scheme(), "https" | "http"))?;
+            a = self.http.get(to).send().await.ok()?.error_for_status().ok()?;
+        }
+        let mut body = vec![];
+        while let Some(c) = a.chunk().await.ok()? {
+            body.extend_from_slice(&c);
+            if body.len() > RESULT_MAX {
+                return None;
+            }
+        }
+        serde_json::from_slice::<Value>(&body).ok().filter(Value::is_object)
+    }
+
+    /// What a run said about itself (a job that sees the commit reviewed
+    /// already says so there).
+    pub async fn description(&self, build: &str) -> String {
+        let Ok(b) = self.here(build) else { return String::new() };
+        self.json(b, "description").await.ok().and_then(|v| v["description"].as_str().map(str::to_string)).unwrap_or_default()
+    }
+
+    /// Stops a run, in the queue or building.
+    pub async fn cancel(&self, queue: Option<&str>, build: Option<&str>) -> Result<(), Fail> {
+        let build = match (build, queue) {
+            (Some(b), _) => Some(b.to_string()),
+            (None, Some(q)) => match self.queued(q).await? {
+                Queued::Started(b) => Some(b),
+                Queued::Cancelled => return Ok(()),
+                Queued::Waiting => None,
+            },
+            _ => return Ok(()),
+        };
+        let u = match (&build, queue) {
+            (Some(b), _) => self.here(b)?.join("stop").map_err(|e| Fail::Other(e.to_string()))?,
+            (None, q) => {
+                let id = q.unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+                let mut u = self.root("queue/cancelItem");
+                u.query_pairs_mut().append_pair("id", &id);
+                u
+            }
+        };
+        match self.send(self.http.post(u)).await {
+            // Jenkins answers a cancelled queue item with a redirect to a page that is gone.
+            Err(Fail::Status(404)) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    /// Settings → Test: the job is there, and takes the parameters set.
+    pub async fn test(&self, params: &[(String, String)]) -> Result<String, Fail> {
+        let v = self.json(self.url.clone(), "fullDisplayName,buildable,property[parameterDefinitions[name]]").await?;
+        let name = v["fullDisplayName"].as_str().ok_or_else(|| Fail::Other("that address is not a job".into()))?;
+        if v["buildable"] == false {
+            return Err(Fail::Other(format!("{name} is disabled, or not a job that can be built")));
+        }
+        let takes: Vec<&str> = v["property"].as_array().into_iter().flatten().flat_map(|p| p["parameterDefinitions"].as_array().into_iter().flatten()).filter_map(|d| d["name"].as_str()).collect();
+        let unknown: Vec<&str> = params.iter().map(|p| p.0.as_str()).filter(|n| !takes.contains(n)).collect();
+        if !unknown.is_empty() {
+            // Jenkins ignores them: a review could run without what they ask.
+            return Err(Fail::Other(format!("{name} has no parameter {} (it takes {})", unknown.join(", "), if takes.is_empty() { "none; a new job learns them at its first build".into() } else { takes.join(", ") })));
+        }
+        Ok(format!("Connected: {name}{}", if self.auth.is_none() { " (not signed in: JENKINS_USER and JENKINS_TOKEN are not set)" } else { "" }))
+    }
+}
+
+fn outcome(b: &Value) -> Build {
+    match b["result"].as_str() {
+        _ if b["building"] == true => Build::Running,
+        None => Build::Running,
+        Some("SUCCESS") => Build::Success,
+        Some("ABORTED" | "NOT_BUILT") => Build::Stopped,
+        Some(_) => Build::Failed,
+    }
+}
+
+fn values(b: &Value) -> impl Iterator<Item = &str> {
+    b["actions"].as_array().into_iter().flatten().flat_map(|a| a["parameters"].as_array().into_iter().flatten()).filter_map(|p| p["value"].as_str())
+}
+
+/// A run whose parameters have the pull request's link (…/pull/7, not
+/// /pull/77), alone or in a longer text.
+fn names_pr(b: &Value, pr: &str) -> bool {
+    let pr = pr.to_ascii_lowercase();
+    values(b).any(|v| {
+        let v = v.to_ascii_lowercase();
+        v.match_indices(&pr).any(|(i, _)| !v[i + pr.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn names_commit(b: &Value, head: &str) -> bool {
+    head.len() >= 12 && (values(b).any(|v| v.contains(head)) || b["description"].as_str().is_some_and(|d| d.contains(&head[..12])))
+}
+
+/// "NAME=value; NAME=value" (or a line each) with {pr_url}, {repo},
+/// {number}, {base}, {head}, {model} and {effort} filled in. One whose value came
+/// out empty is left to the job's own default. "\n" in a value: a new line.
+pub fn params(template: &str, facts: &[(&str, &str)]) -> Result<Vec<(String, String)>, String> {
+    let mut out = vec![];
+    for part in template.split(['\n', ';']).map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = part.split_once('=').ok_or_else(|| format!("{part:?} is not NAME=value"))?;
+        let name = name.trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(format!("{part:?} is not NAME=value"));
+        }
+        let mut v = value.trim().replace("\\n", "\n");
+        for (k, x) in facts {
+            v = v.replace(&format!("{{{k}}}"), x);
+        }
+        if !v.is_empty() {
+            out.push((name.to_string(), v));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_jobs_address() {
+        let of = |j: &str| job_url(&Settings { jenkins_review_job: j.into(), ..Default::default() }).map(|u| u.map(|u| u.to_string()));
+        assert_eq!(of("").unwrap(), None);
+        assert_eq!(of(" https://ci.example.com/x/job/review ").unwrap().unwrap(), "https://ci.example.com/x/job/review/");
+        for bad in ["ci.example.com/job/review", "https://ci.example.com/", "file:///job/x", "https://dana:pw@ci.example.com/job/review"] {
+            assert!(of(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The token goes to the job's own host, whatever Jenkins names.
+    #[test]
+    fn links_stay_on_the_jobs_host() {
+        let j = Job::new(Url::parse("https://ci.example.com/x/job/review/").unwrap(), None);
+        assert_eq!(j.here("http://evil.example.net/x/job/review/5").unwrap().as_str(), "https://ci.example.com/x/job/review/5/");
+        assert_eq!(j.here("//evil.example.net/a").unwrap().host_str(), Some("ci.example.com"));
+        assert_eq!(j.root("queue/").as_str(), "https://ci.example.com/x/queue/");
+    }
+
+    #[test]
+    fn parameters_from_the_template() {
+        let facts = [("pr_url", "https://github.com/acme/shop/pull/7"), ("model", "opus"), ("effort", ""), ("base", "main")];
+        let p = params("PR_URL={pr_url}; EFFORT={effort};\n PROPS=pr.url={pr_url}\\nbase={base}\\nfix=false ;", &facts).unwrap();
+        assert_eq!(p, [("PR_URL".to_string(), "https://github.com/acme/shop/pull/7".to_string()), ("PROPS".into(), "pr.url=https://github.com/acme/shop/pull/7\nbase=main\nfix=false".into())], "an empty one is the job's own");
+        assert!(params("PR_URL", &facts).is_err() && params("A B=1", &facts).is_err() && params("=x", &facts).is_err());
+    }
+
+    #[test]
+    fn a_pull_request_in_a_runs_parameters() {
+        let b = |v: &str| json!({"actions": [{}, {"parameters": [{"name": "N", "value": 3}, {"name": "P", "value": v}]}]});
+        let pr = "https://github.com/acme/shop/pull/7";
+        assert!(names_pr(&b(pr), pr) && names_pr(&b("a=1\npr.url=https://github.com/Acme/Shop/pull/7\nb=2"), pr));
+        assert!(!names_pr(&b("https://github.com/acme/shop/pull/77"), pr) && !names_pr(&json!({}), pr));
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        assert!(names_commit(&json!({"description": "for commit 0123456789ab"}), head) && names_commit(&b(head), head) && !names_commit(&b("0123"), head) && !names_commit(&b(""), ""));
+    }
+}

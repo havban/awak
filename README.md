@@ -100,7 +100,8 @@ app through its control socket.
   agents posted (`awak posts`).
 - **Code reviews** that approve once the author has fixed the findings,
   re-review on request or when an approval is dismissed, and hold anything
-  complex, suspicious or security-related for your OK. See
+  complex, suspicious or security-related for your OK. They run on your
+  Jenkins once you set a job (waiting for it uses no tokens), or here. See
   [docs/reviews-and-jira.md](docs/reviews-and-jira.md).
 - **Usage and savings**: every chat and job shows its tokens and what they
   would cost at API prices (under the message box, on job cards, in each

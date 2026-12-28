@@ -32,6 +32,7 @@ mod install;
 mod follow;
 mod ipc;
 mod items;
+mod jenkins;
 mod jira;
 mod learn;
 mod leak;
@@ -56,6 +57,7 @@ mod skills;
 mod readonly;
 mod replies;
 mod review;
+mod review_run;
 mod sched;
 mod stats;
 mod term;
@@ -560,6 +562,10 @@ enum ReviewCmd {
     Pause { urls: Vec<String> },
     /// Resume paused reviews.
     Resume { urls: Vec<String> },
+    /// Review it here, in its chat, after Jenkins could not.
+    Local { url: String },
+    /// Try Jenkins again, after it could not review.
+    Jenkins { url: String },
     /// Mark rounds as logged in a Jira ticket: `awak review logged PROJ-1 id1,id2`.
     Logged {
         ticket: String,
@@ -904,6 +910,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
             rt.spawn_blocking({ let a = app.clone(); move || jira::fill_settings(&a) });
             rt.spawn(review::run(app.clone()));
+            rt.spawn(review_run::run(app.clone()));
             rt.spawn(pagewatch::run(app.clone()));
             rt.spawn(ext::serve(app.clone()));
             rt.spawn(follow::run(app.clone()));
@@ -1080,6 +1087,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::task::spawn_blocking({ let a = app.clone(); move || usage_db::migrate(&a) });
     tokio::task::spawn_blocking({ let a = app.clone(); move || jira::fill_settings(&a) });
     tokio::spawn(review::run(app.clone()));
+    tokio::spawn(review_run::run(app.clone()));
     tokio::spawn(pagewatch::run(app.clone()));
     tokio::spawn(ext::serve(app.clone()));
     tokio::spawn(follow::run(app.clone()));
@@ -1492,6 +1500,12 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                             r["rounds"].as_array().map_or(0, |a| a.len()),
                             r["updated_at"].as_str().unwrap_or("").get(..16).unwrap_or("").replace('T', " ")
                         );
+                        if r["run"]["on"] == "jenkins" {
+                            println!("            on Jenkins: {} {}", r["run"]["phase"].as_str().unwrap_or(""), r["run"]["link"].as_str().unwrap_or(""));
+                        }
+                        if r["run"]["phase"] == "failed" {
+                            println!("            {}: `awak review local` or `awak review jenkins` with its link (the user's choice)", r["run"]["note"].as_str().unwrap_or("no review came of it"));
+                        }
                         if let Some(w) = r["waiting_for"].as_str().filter(|_| r["state"] == "waiting") {
                             println!("            waiting for: {w} (checks: {})", r["checks"].as_str().unwrap_or("?"));
                         }
@@ -1540,6 +1554,14 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     call(json!({"op": "review", "do": "resume", "url": u})).await?;
                     println!("Resumed: {u}.");
                 }
+            }
+            ReviewCmd::Local { url } => {
+                call(json!({"op": "review", "do": "local", "url": url})).await?;
+                println!("Reviewing {url} here, in its chat.");
+            }
+            ReviewCmd::Jenkins { url } => {
+                call(json!({"op": "review", "do": "jenkins", "url": url})).await?;
+                println!("Trying Jenkins again for {url}.");
             }
             ReviewCmd::Logged { ticket, ids } => {
                 let n = call(json!({"op": "review", "do": "logged", "ticket": ticket, "ids": ids})).await?;

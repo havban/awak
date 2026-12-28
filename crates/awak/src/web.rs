@@ -309,6 +309,9 @@ pub fn router(web: Web) -> Router {
         .route("/api/jira/test", post(jira_test))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/reviews/pause", post(review_pause))
+        .route("/api/reviews/local", post(review_local))
+        .route("/api/reviews/jenkins", post(review_jenkins))
+        .route("/api/jenkins/test", post(jenkins_test))
         .route("/api/reviews/resume", post(review_resume))
         .route("/api/reviews/stop", post(review_stop))
         .route("/api/usage", post(usage))
@@ -1231,6 +1234,24 @@ async fn review_ok(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Jso
 
 async fn review_skip(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
     crate::review::skip_approval(&web.app, &b.url).map_err(bad)?;
+    Ok(Json(Value::Null))
+}
+
+/// Settings → Reviews → Test connection (the settings as saved).
+async fn jenkins_test(State(web): State<Web>) -> Json<Value> {
+    Json(match crate::review_run::test(&web.app).await {
+        Ok(m) => json!({"ok": m}),
+        Err(e) => json!({"error": e}),
+    })
+}
+
+async fn review_local(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review_run::local(&web.app, &b.url).await.map_err(bad)?;
+    Ok(Json(Value::Null))
+}
+
+async fn review_jenkins(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<Json<Value>> {
+    crate::review_run::retry(&web.app, &b.url).map_err(bad)?;
     Ok(Json(Value::Null))
 }
 

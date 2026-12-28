@@ -691,9 +691,11 @@ impl Gui {
             // resolved, or not watching fixes): it waits for the user's OK,
             // ringed, with the buttons, also before awak's final look runs.
             let needs_ok = crate::review::needs_ok(r);
+            let asks_run = r.run.as_ref().is_some_and(|x| x.asks());
             let (label, color) = match (r.state, r.blockers, &r.hold) {
                 _ if r.paused => ("paused".to_string(), MUTED),
                 _ if needs_ok => ("needs your OK".to_string(), ORANGE),
+                _ if asks_run => ("needs you".to_string(), ORANGE),
                 // Blocking comments still open: the author first, the user after.
                 (R::WaitingFix, Some((open, total)), Some(_)) if total > 0 => (format!("monitoring · {open}/{total} open · then your OK"), color),
                 (R::WaitingFix, _, Some(_)) => ("monitoring · then your OK".to_string(), color),
@@ -708,7 +710,7 @@ impl Gui {
             let chat = r.workspace.as_deref().and_then(|id| self.workspaces.iter().find(|w| w.id == id));
             let asks = chat.is_some_and(|w| w.status == Status::Waiting);
             let (label, color) = if asks { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
-            let ring = asks || needs_ok;
+            let ring = asks || needs_ok || asks_run;
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
             let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 160) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
@@ -732,6 +734,17 @@ impl Gui {
             .size(FS_XS)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
             let mut body = column![top, state].spacing(2);
+            // Where it runs; a Jenkins run opens in the browser.
+            if let Some(run) = &r.run {
+                let t = text(run.label()).size(FS_XS).color(MUTED);
+                body = body.push(match &run.link {
+                    Some(l) => Element::from(iced::widget::mouse_area(text(format!("{} ↗", run.label())).size(FS_XS).color(ACCENT)).on_press(Msg::OpenUrl(l.clone())).interaction(iced::mouse::Interaction::Pointer)),
+                    None => t.into(),
+                });
+                if let Some(why) = run.note.as_ref().filter(|_| run.asks() || run.on == crate::review_run::On::Local) {
+                    body = body.push(text(crate::app::shorten(why, 200)).size(FS_XS).color(if run.asks() { ORANGE } else { MUTED }).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
+                }
+            }
             if let Some(why) = &r.hold {
                 body = body.push(text(crate::app::shorten(why, 140)).size(FS_XS).color(ORANGE));
             }
@@ -768,6 +781,12 @@ impl Gui {
                 actions = actions.push(column![
                     small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
                     small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),
+                ].spacing(4));
+            }
+            if asks_run && !r.dismissed {
+                actions = actions.push(column![
+                    small("Try Jenkins again", "primary", Msg::ReviewJenkins(r.url.clone())),
+                    small("Review locally", "ghost", Msg::ReviewLocal(r.url.clone())),
                 ].spacing(4));
             }
             // Under way: pause (or resume) and stop, for one not wanted.
@@ -3654,7 +3673,55 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             ]
             .spacing(4),
         )
+        .push(self.review_runner_fields())
         .into()
+    }
+
+    /// Where code reviews run, and the Jenkins job for them.
+    fn review_runner_fields(&self) -> Element<'_, Msg> {
+        let s = &self.settings;
+        let choice = |k: &str, l: &str| Choice(k.into(), l.into());
+        let runners = vec![choice("jenkins", "On Jenkins"), choice("local", "Here, in the review's chat")];
+        let sel = runners.iter().find(|c| c.0 == s.review_runner).cloned();
+        let mut c = column![
+            muted("Code reviews run").size(13),
+            picker(runners, sel, |c: Choice| Msg::SetField(SettingsField::ReviewRunner(c.0))).text_size(13.5),
+        ]
+        .spacing(4);
+        if s.review_runner != "jenkins" {
+            return c.into();
+        }
+        let efforts = vec![choice("", "The job's own"), choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
+        let sel = efforts.iter().find(|c| c.0 == s.jenkins_review_effort).cloned();
+        c = c
+            .push(muted(if s.jenkins_review_job.trim().is_empty() {
+                "No Jenkins job is set yet, so reviews run here. The review's chat still checks the findings and posts the verdict."
+            } else {
+                "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict."
+            }).size(12))
+            .push(muted("Jenkins job").size(13))
+            .push(text_input("e.g. https://jenkins.example.com/job/code-review", &s.jenkins_review_job).on_input(|v| Msg::SetField(SettingsField::JenkinsJob(v))).size(FS_MD).style(input_style))
+            .push(muted("Its parameters").size(13))
+            .push(text_input("PR_URL={pr_url}; HEAD_SHA={head}", &s.jenkins_review_params).on_input(|v| Msg::SetField(SettingsField::JenkinsParams(v))).size(FS_MD).style(input_style))
+            .push(muted("NAME=value, separated by semicolons. awak fills in {pr_url}, {repo}, {number}, {base}, {head}, {model} and {effort}. awak's docs have a ready job.").size(12))
+            .push(muted("Model on Jenkins").size(13))
+            .push(text_input("the job's own, e.g. opus or sonnet", &s.jenkins_review_model).on_input(|v| Msg::SetField(SettingsField::JenkinsModel(v))).size(FS_MD).style(input_style))
+            .push(muted("Effort on Jenkins").size(13))
+            .push(picker(efforts, sel, |c: Choice| Msg::SetField(SettingsField::JenkinsEffort(c.0))).text_size(13.5))
+            .push(muted("Signed in with JENKINS_USER and JENKINS_TOKEN from your shell's environment; awak stores neither. Save before you test.").size(12))
+            .push(
+                row![
+                    small("Test connection", "", Msg::JenkinsTest),
+                    match &self.jenkins_test {
+                        None => muted("").size(FS_SM),
+                        Some(Ok(m)) => text(m.clone()).size(FS_SM).color(GREEN),
+                        Some(Err(e)) => text(e.clone()).size(FS_SM).color(RED),
+                    },
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        c.into()
     }
 
     fn speed_section(&self, which: &str) -> Element<'_, Msg> {

@@ -303,6 +303,12 @@ export interface Settings {
   review_account: string
   review_model: string
   review_effort: string
+  /** Where code reviews run: 'jenkins' or 'local'. */
+  review_runner: string
+  jenkins_review_job: string
+  jenkins_review_params: string
+  jenkins_review_model: string
+  jenkins_review_effort: string
   nav_history: number
   chrome_in_chats: boolean
   background_browser: boolean
@@ -490,6 +496,8 @@ export interface Review {
   hold?: string | null
   /** Paused by the user: its chat stopped, the PR not watched until resumed. */
   paused?: boolean
+  /** Where it runs, and how that is going. */
+  run?: { on: 'local' | 'jenkins'; phase: 'queued' | 'sending' | 'running' | 'done' | 'failed' | 'cancel' | 'stopped'; link?: string | null; note?: string | null } | null
   rounds: { id: string; verdict: string; findings: number; summary: string; logged_in: string | null }[]
 }
 

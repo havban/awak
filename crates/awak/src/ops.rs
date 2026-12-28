@@ -1690,11 +1690,22 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("unknown permission mode {m}");
         }
     }
-    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model] {
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model, &mut s.review_runner, &mut s.jenkins_review_job, &mut s.jenkins_review_params, &mut s.jenkins_review_model, &mut s.jenkins_review_effort] {
         *f = f.trim().to_string();
     }
     for f in [&mut s.effort, &mut s.crew_worker_effort, &mut s.review_effort] {
         *f = effort(Some(f))?.unwrap_or_default();
+    }
+    if !matches!(s.review_runner.as_str(), "jenkins" | "local") {
+        bail!("reviews run on jenkins or local, not {:?}", s.review_runner);
+    }
+    crate::jenkins::job_url(s).map_err(|e| anyhow!("{e}"))?;
+    let p = crate::jenkins::params(&s.jenkins_review_params, &[]).map_err(|e| anyhow!("Jenkins parameters: {e}"))?;
+    if !s.jenkins_review_job.is_empty() && !p.iter().any(|(_, v)| v.contains("{pr_url}")) {
+        bail!("one of the Jenkins job's parameters must have {{pr_url}}, the pull request to review");
+    }
+    if !matches!(s.jenkins_review_effort.as_str(), "" | "low" | "medium" | "high") {
+        bail!("Jenkins reviews' effort is low, medium or high, not {:?}", s.jenkins_review_effort);
     }
     if s.update_channel != "beta" {
         s.update_channel = "stable".into();

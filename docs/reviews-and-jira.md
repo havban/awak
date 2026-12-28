@@ -7,8 +7,9 @@ workspaces. Press **+ Review** and paste the pull request link. Optionally,
 add a Slack or Teams link where the result should be posted too.
 
 1.  awak opens a chat for it (`review <repo>#<n>`, in a `reviews` folder in
-    awak's data folder) and sends it
-    `/code-review <link>`, once, then what to do with the result:
+    awak's data folder). The review runs on Jenkins, once you have set a job
+    ([below](#reviews-on-jenkins)); otherwise awak sends the chat
+    `/code-review <link>`, once. Then the chat acts on the result:
     - **Nothing blocking:** it approves (`gh pr review --approve`).
     - **Blocking findings:** it posts one review with each blocking finding
       as its own inline comment, and nits in the review's body. If your own
@@ -46,6 +47,62 @@ closed reviews fold under **History**; their chats are archived once they are
 done. **×** takes a review off the list (its rounds still go in the daily
 log). Every round is kept in `reviews.json` in awak's data folder:
 `awak review list` shows them.
+
+## Reviews on Jenkins
+
+A review can run on your Jenkins instead of in its chat. This is the
+default, but it needs a job: until you set one, reviews run here, and each
+says so in the list. In Settings → **Accounts**:
+
+| Setting | In `settings.json` | Default |
+|---|---|---|
+| Code reviews run | `review_runner`: `jenkins` or `local` | `jenkins` |
+| Jenkins job | `jenkins_review_job`: the job's address | none |
+| Its parameters | `jenkins_review_params` | `PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}` |
+| Model on Jenkins | `jenkins_review_model` | `opus` |
+| Effort on Jenkins | `jenkins_review_effort` | `medium` |
+
+The model and effort are apart from those of local reviews.
+
+**Signing in.** awak uses `JENKINS_USER` and `JENKINS_TOKEN` (an API token,
+from your Jenkins user's Security page) from its own environment or your
+login shell's. It stores neither, and sends them only to the job's own
+host. `JENKINS_USER_ID` and `JENKINS_API_TOKEN` work too. **Test connection**
+says whether the job can be reached and has the parameters.
+
+**The job.** awak uses only Jenkins' own REST API, so no plugin is needed. A
+ready one is [examples/jenkins/code-review/Jenkinsfile](../examples/jenkins/code-review/Jenkinsfile):
+it reviews with Claude Code and changes nothing on GitHub. Any job of your
+own works too, if:
+
+- its parameters can be written as `NAME=value`, separated by semicolons
+  (`\n` for a new line in a value). awak fills in `{pr_url}`, `{repo}`,
+  `{number}`, `{base}`, `{head}`, `{model}` and `{effort}`;
+- one of them has the pull request's link, so awak finds its runs again;
+- it archives its findings as `code_review.json`: `summary`, and `comments`
+  with `path`, `line`, `severity` (blocker, critical, high, medium or low)
+  and `body`. Without the file, the chat reads what the job posted on the
+  pull request.
+
+**What happens.** awak first looks for a run of the pull request's newest
+commit. One that is going on or has succeeded is used; otherwise it starts
+one. It then looks at the run every 10 seconds, without AI: waiting uses no
+Claude turns. When the run has succeeded, the review's chat gets the result
+and the run's link, checks each finding against the code, and posts the
+verdict as always. After the author's fixes, the last look stays in the chat.
+
+**When it does not work.** If Jenkins rejects the run, cannot be reached or
+fails twice, or if someone cancels the run, you are notified and the review
+shows **needs you**: **Try Jenkins again** or **Review locally** (`awak
+review jenkins <url>`, `awak review local <url>`). awak never starts a local
+review by itself instead.
+
+| You | The run on Jenkins | The review |
+|---|---|---|
+| **Pause** | goes on | the result waits; its chat is not woken |
+| **Resume** | goes on | gets the result, or goes on waiting |
+| **Stop** | is cancelled, if awak started it; someone else's goes on | goes to History |
+| **needs your OK** | not changed | the approval waits for you, as with a local review |
 
 ## Your own pull requests, followed up
 

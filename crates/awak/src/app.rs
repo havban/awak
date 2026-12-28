@@ -469,6 +469,17 @@ pub struct Settings {
     pub review_model: String,
     /// Effort for review chats; empty: `effort`.
     pub review_effort: String,
+    /// Where code reviews run: "jenkins" (`jenkins_review_job`; while none
+    /// is set, locally) or "local".
+    pub review_runner: String,
+    /// The address of the Jenkins job that reviews a pull request.
+    pub jenkins_review_job: String,
+    /// What it is started with: "NAME=value; …" (jenkins::params).
+    pub jenkins_review_params: String,
+    /// The model and effort (low, medium, high) of reviews on Jenkins;
+    /// empty: Jenkins' own.
+    pub jenkins_review_model: String,
+    pub jenkins_review_effort: String,
     /// How many places (pages, chats) the window's back and forward buttons
     /// remember; 0: no buttons.
     pub nav_history: u8,
@@ -645,6 +656,11 @@ impl Default for Settings {
             review_account: String::new(),
             review_model: String::new(),
             review_effort: String::new(),
+            review_runner: "jenkins".into(),
+            jenkins_review_job: String::new(),
+            jenkins_review_params: "PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}".into(),
+            jenkins_review_model: "opus".into(),
+            jenkins_review_effort: "medium".into(),
             nav_history: 3,
             chrome_in_chats: false,
             background_browser: false,

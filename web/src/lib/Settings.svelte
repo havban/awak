@@ -58,6 +58,20 @@
   let jenv = $state(s.jira)
   let jiraTesting = $state(false)
   let jiraResult = $state<{ ok: boolean; text: string } | null>(null)
+  let jenkinsTesting = $state(false)
+  let jenkinsResult = $state<{ ok: boolean; text: string } | null>(null)
+  async function jenkinsTest() {
+    jenkinsTesting = true
+    jenkinsResult = null
+    try {
+      const r: any = await api('POST', '/api/jenkins/test')
+      jenkinsResult = r.ok ? { ok: true, text: r.ok } : { ok: false, text: r.error }
+    } catch (e: any) {
+      jenkinsResult = { ok: false, text: e?.message ?? String(e) }
+    } finally {
+      jenkinsTesting = false
+    }
+  }
   async function jiraTest() {
     jiraTesting = true
     jiraResult = null
@@ -428,6 +442,32 @@
       <label class="field">Review effort
         <EffortSelect bind:value={f.review_effort} none="Same as other chats" />
       </label>
+      <label class="field">Code reviews run
+        <select bind:value={f.review_runner}>
+          <option value="jenkins">On Jenkins</option>
+          <option value="local">Here, in the review's chat</option>
+        </select>
+      </label>
+      {#if f.review_runner === 'jenkins'}
+        <p class="muted small">{f.jenkins_review_job.trim() ? "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict." : "No Jenkins job is set yet, so reviews run here."}</p>
+        <label class="field">Jenkins job
+          <input bind:value={f.jenkins_review_job} placeholder="e.g. https://jenkins.example.com/job/code-review" autocomplete="off" />
+        </label>
+        <label class="field">Its parameters
+          <input bind:value={f.jenkins_review_params} placeholder={'PR_URL={pr_url}; HEAD_SHA={head}'} autocomplete="off" />
+        </label>
+        <p class="muted small">NAME=value, separated by semicolons. awak fills in {'{pr_url}, {repo}, {number}, {base}, {head}, {model} and {effort}'}. awak's docs have a ready job.</p>
+        <label class="field">Model on Jenkins
+          <input bind:value={f.jenkins_review_model} placeholder="the job's own, e.g. opus or sonnet" list="models" />
+        </label>
+        <label class="field">Effort on Jenkins
+          <select bind:value={f.jenkins_review_effort}>
+            <option value="">The job's own</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+          </select>
+        </label>
+        <p class="muted small">Signed in with <code>JENKINS_USER</code> and <code>JENKINS_TOKEN</code> from your shell's environment; awak stores neither. Save before you test.</p>
+        <div class="row"><button type="button" class="small" onclick={jenkinsTest} disabled={jenkinsTesting}>{jenkinsTesting ? 'Testing…' : 'Test connection'}</button>{#if jenkinsResult}<span class="small" class:ok={jenkinsResult.ok} class:bad={!jenkinsResult.ok}>{jenkinsResult.text}</span>{/if}</div>
+      {/if}
     </section>
     {/if}
 

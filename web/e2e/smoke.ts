@@ -117,6 +117,20 @@ writeFileSync(join(data, 'workspaces.json'), JSON.stringify([
 ]))
 writeFileSync(join(data, 'crews.json'), JSON.stringify([{ id: 'c1', name: 'Rina', gender: 'female', preset: 'Balanced', traits: { verbosity: 5, formality: 5, warmth: 5, directness: 5, humor: 2, updates: 5 }, cwd: repo, model: null, permission_mode: 'default', desk: 'deskr', created_at: at }]))
 writeFileSync(join(data, 'jobs.json'), JSON.stringify([{ id: 'jb1', crew: 'c1', title: 'Port the parser', prompt: 'Port the parser', column: 'backlog', created_at: at, budget: 2, paused: { scope: 'job:jb1', what: "this job's budget", limit: 2, used: 2.3, day } }, ...treeJobs]))
+// Reviews: one that Jenkins failed (the user picks what now), one that ran
+// here as no job was set; and a Jenkins with one job, for the connection test.
+const reviewRow = (n: number, state: string, run: object) => ({ url: `https://github.com/acme/shop/pull/${n}`, repo: 'acme/shop', number: n, title: `Change ${n}`, author: 'lee', workspace: null, state, started_at: at, updated_at: at, run: { at, ...run } })
+writeFileSync(join(data, 'reviews.json'), JSON.stringify([
+  reviewRow(71, 'reviewing', { on: 'jenkins', phase: 'failed', note: 'the run failed twice', link: 'https://ci.example.com/job/review/5/' }),
+  reviewRow(72, 'waiting_fix', { on: 'local', phase: 'done', note: 'no Jenkins job is set in Settings' }),
+]))
+const jenkinsStarts: string[] = []
+const jenkins = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(r) {
+  const path = new URL(r.url).pathname
+  if (r.method === 'POST') { jenkinsStarts.push(path); return new Response('') }
+  if (path !== '/job/review/api/json') return new Response('', { status: 404 })
+  return Response.json({ fullDisplayName: 'review', buildable: true, builds: [], property: [{ parameterDefinitions: ['PR_URL', 'HEAD_SHA', 'MODEL', 'EFFORT'].map((name) => ({ name })) }] })
+} })
 // Terminal workspaces: a fake claude, its own config folder (trusting the
 // folder it runs in) and a PATH with no tmux anywhere on it.
 const termDir = join(data, 'termwork')
@@ -207,6 +221,13 @@ try {
       const chip = page.locator('.conns .conn', { hasText: 'Teams' }).first()
       check((await chip.getAttribute('class'))!.includes('c-wait') && (await chip.getAttribute('title')) === 'Teams: connecting…', `Teams chip: connecting at launch, not last run's error (${await chip.getAttribute('class')}, ${await chip.getAttribute('title')})`)
       check(await page.locator('button', { hasText: 'Auto' }).count() > 0, 'Reviews: the Auto switch')
+      const row = page.locator('.reviewrow', { hasText: '71' }).first()
+      check((await row.innerText()).includes('the run failed twice') && (await row.innerText()).includes('needs you') && await row.locator('a.runlink').getAttribute('href') === 'https://ci.example.com/job/review/5/', 'Reviews: a failed Jenkins run says why, with its link')
+      const wide = async (n: string) => (await page.locator('.reviewrow', { hasText: n }).first().locator('.item').boundingBox())!.width
+      check(Math.abs(await wide('71') - await wide('72')) < 2, 'Reviews: the buttons leave the row its width')
+      if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT })
+      check(await page.locator('button', { hasText: 'Try Jenkins again' }).count() === 1 && await page.locator('button', { hasText: 'Review locally' }).count() === 1, 'Reviews: Jenkins again or here, only for the failed one')
+      check((await page.locator('.reviewrow', { hasText: '72' }).first().innerText()).includes('no Jenkins job is set'), 'Reviews: a local one says why it is local')
     }
 
     await page.goto(base + '/settings')
@@ -223,6 +244,16 @@ try {
       await Bun.sleep(800)
       const after = await api(token, 'POST', '/api/state', {})
       check(after.settings.review_inbox === true, 'Settings: Auto review saved')
+      // Reviews on Jenkins: the default, its job set, then tested.
+      await page.locator('.tabs .tab', { hasText: 'Accounts' }).click()
+      check(after.settings.review_runner === 'jenkins' && after.settings.jenkins_review_model === 'opus' && after.settings.jenkins_review_effort === 'medium', 'Settings: reviews on Jenkins by default, with opus at medium')
+      await page.locator('label.field', { hasText: 'Jenkins job' }).locator('input').fill(`http://127.0.0.1:${jenkins.port}/job/review`)
+      await page.locator('button', { hasText: 'Save' }).first().click()
+      await Bun.sleep(800)
+      await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+      const tested = page.locator('.row', { hasText: 'Test connection' }).locator('span')
+      await tested.waitFor({ timeout: 30000 }).catch(() => {})
+      check((await tested.getAttribute('class').catch(() => ''))?.includes('ok') === true && jenkinsStarts.length === 0, 'Settings: the Jenkins connection test, which starts nothing: ' + await tested.innerText().catch(() => 'no answer'))
       // The release channel: Stable by default; Beta saved, then back.
       await page.locator('.tabs .tab', { hasText: 'General' }).click()
       const channel = (v: string) => page.locator(`input[name="update_channel"][value="${v}"]`)

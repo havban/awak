@@ -127,6 +127,11 @@ pub enum Msg {
     ReviewStop(String),
     ReviewAgain(String),
     ReviewOk(String),
+    /// Jenkins could not review it: here, or Jenkins again.
+    ReviewLocal(String),
+    ReviewJenkins(String),
+    JenkinsTest,
+    JenkinsTested(Result<String, String>),
     ReviewSkip(String),
     /// The Replies page (auto replies to mentions).
     ShowReplies,
@@ -828,6 +833,11 @@ pub enum SettingsField {
     ReviewEffort(String),
     NavHistory(u8),
     ReviewModel(String),
+    ReviewRunner(String),
+    JenkinsJob(String),
+    JenkinsParams(String),
+    JenkinsModel(String),
+    JenkinsEffort(String),
     IdleStop(u32),
     CompactAt(u64),
     CompactOnSwitch(bool),
@@ -1049,6 +1059,7 @@ pub struct Gui {
     /// Settings → Jira: the JIRA_* variables found (None: not read yet);
     /// what Test said.
     pub jira_env: Option<crate::jira::EnvStatus>,
+    pub jenkins_test: Option<Result<String, String>>,
     pub jira_test: Option<Result<String, String>>,
     /// The link under the pointer in a reply (for its right-click menu).
     pub hover_url: Option<String>,
@@ -1291,6 +1302,7 @@ impl Gui {
             ticket_info: HashMap::new(),
             all_comments: Default::default(),
             jira_env: crate::jira::env_cached().map(|e| e.1),
+            jenkins_test: None,
             jira_test: None,
             hover_url: None,
             pr_files: HashMap::new(),
@@ -2361,6 +2373,11 @@ impl Gui {
                     SettingsField::ReviewEffort(e) => s.review_effort = e,
                     SettingsField::NavHistory(n) => s.nav_history = n,
                     SettingsField::ReviewModel(v) => s.review_model = v,
+                    SettingsField::ReviewRunner(v) => s.review_runner = v,
+                    SettingsField::JenkinsJob(v) => s.jenkins_review_job = v,
+                    SettingsField::JenkinsParams(v) => s.jenkins_review_params = v,
+                    SettingsField::JenkinsModel(v) => s.jenkins_review_model = v,
+                    SettingsField::JenkinsEffort(v) => s.jenkins_review_effort = v,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
                     SettingsField::CompactAt(t) => s.compact_at_tokens = t,
                     SettingsField::CompactOnSwitch(on) => s.compact_on_switch = on,
@@ -3567,6 +3584,21 @@ impl Gui {
                     Err(e) => Msg::Toast(e),
                 });
             }
+            Msg::ReviewLocal(url) => {
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review_run::local(&app, &url).await.map_err(|e| e.to_string()) }, Msg::Done);
+            }
+            Msg::ReviewJenkins(url) => {
+                if let Err(e) = crate::review_run::retry(&self.app, &url) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
+            }
+            Msg::JenkinsTest => {
+                self.jenkins_test = None;
+                let app = self.app.clone();
+                return Task::perform(async move { crate::review_run::test(&app).await }, Msg::JenkinsTested);
+            }
+            Msg::JenkinsTested(r) => self.jenkins_test = Some(r),
             Msg::ReviewDismiss(url) => {
                 if let Err(e) = crate::review::dismiss(&self.app, &url) {
                     return Task::done(Msg::Toast(e.to_string()));
