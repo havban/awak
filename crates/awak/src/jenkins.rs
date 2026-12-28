@@ -33,8 +33,8 @@ impl std::fmt::Display for Fail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Fail::Away(why) => write!(f, "Jenkins cannot be reached ({why}); is the VPN on?"),
-            Fail::Status(401) => write!(f, "Jenkins did not accept the sign-in (HTTP 401): check JENKINS_USER and JENKINS_TOKEN"),
-            Fail::Status(403) => write!(f, "Jenkins does not allow it (HTTP 403): check JENKINS_USER, JENKINS_TOKEN and that you may build the job"),
+            Fail::Status(401) => write!(f, "Jenkins did not accept the sign-in (HTTP 401): check the user (Settings, else JENKINS_USER) and JENKINS_TOKEN"),
+            Fail::Status(403) => write!(f, "Jenkins does not allow it (HTTP 403): check the user (Settings, else JENKINS_USER), JENKINS_TOKEN and that you may build the job"),
             Fail::Status(404) => write!(f, "Jenkins has no such job or run, or you cannot see it (HTTP 404)"),
             Fail::Status(c) => write!(f, "Jenkins answered HTTP {c}"),
             Fail::Other(m) => f.write_str(m),
@@ -42,24 +42,74 @@ impl std::fmt::Display for Fail {
     }
 }
 
-static AUTH: Mutex<Option<Option<(String, String)>>> = Mutex::new(None);
+/// What the environment says, as for Jira (jira.rs): the job
+/// (JENKINS_REVIEW_JOB) and the user are used where Settings has none; the
+/// token is only ever here, never in Settings.
+#[derive(Clone, Default, PartialEq)]
+pub struct Env {
+    /// The Jenkins the token is for (JENKINS_URL); empty: not said.
+    pub url: String,
+    pub job: String,
+    pub user: String,
+    pub token: String,
+}
 
-/// JENKINS_USER and JENKINS_TOKEN (or JENKINS_USER_ID, JENKINS_API_TOKEN),
-/// awak's own first, else the login shell's; `again`: read anew.
-fn auth(again: bool) -> Option<(String, String)> {
-    if !again && let Some(a) = AUTH.lock().unwrap().clone() {
-        return a;
+/// What Settings shows of it: the token only as set or not.
+#[derive(serde::Serialize, Clone, Default, Debug, PartialEq)]
+pub struct EnvStatus {
+    pub job: String,
+    pub user: String,
+    pub token_set: bool,
+}
+
+static ENV: Mutex<Option<Env>> = Mutex::new(None);
+
+fn env_from(get: &dyn Fn(&str) -> Option<String>) -> Env {
+    let one = |names: &[&str]| names.iter().find_map(|n| get(n).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())).unwrap_or_default();
+    Env {
+        url: one(&["JENKINS_URL", "JENKINS_CI_URL"]),
+        job: one(&["JENKINS_REVIEW_JOB"]),
+        user: one(&["JENKINS_USER", "JENKINS_USER_ID", "JENKINS_CI_USER_ID"]),
+        token: one(&["JENKINS_TOKEN", "JENKINS_API_TOKEN", "JENKINS_CI_TOKEN"]),
     }
-    let pick = |get: &dyn Fn(&str) -> Option<String>| {
-        let one = |names: [&str; 2]| names.into_iter().find_map(|n| get(n).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
-        Some((one(["JENKINS_USER", "JENKINS_USER_ID"])?, one(["JENKINS_TOKEN", "JENKINS_API_TOKEN"])?))
-    };
-    let a = pick(&|n| std::env::var(n).ok()).or_else(|| {
-        let shell = crate::jira::shell_vars("JENKINS_")?;
-        pick(&|n| shell.get(n).cloned())
-    });
-    *AUTH.lock().unwrap() = Some(a.clone());
-    a
+}
+
+/// The variables: awak's own, else the login shell's. Read once; `again`
+/// reads them anew. Blocks up to a few seconds then: off the UI thread.
+pub fn env(again: bool) -> Env {
+    if !again && let Some(e) = ENV.lock().unwrap().clone() {
+        return e;
+    }
+    // Tests do not depend on the shell of whoever runs them.
+    let shell = if cfg!(test) { None } else { crate::jira::shell_vars("JENKINS_") }.unwrap_or_default();
+    let e = env_from(&|n| std::env::var(n).ok().filter(|v| !cfg!(test) && !v.trim().is_empty()).or_else(|| shell.get(n).cloned()));
+    *ENV.lock().unwrap() = Some(e.clone());
+    e
+}
+
+/// As last read, without reading them; None: not yet.
+pub fn env_status() -> Option<EnvStatus> {
+    ENV.lock().unwrap().as_ref().map(|e| EnvStatus { job: e.job.clone(), user: e.user.clone(), token_set: !e.token.is_empty() })
+}
+
+/// The one in Settings, else the environment's.
+fn over(set: &str, env: &str) -> String {
+    let s = set.trim();
+    if s.is_empty() { env.to_string() } else { s.to_string() }
+}
+
+/// The job reviews run on; empty: none, in Settings or the environment.
+pub fn job(s: &Settings, e: &Env) -> String {
+    over(&s.jenkins_review_job, &e.job)
+}
+
+/// How to sign in at `job`. An error: the token is for another Jenkins.
+fn auth(s: &Settings, e: &Env, job: &Url) -> Result<Option<(String, String)>, Fail> {
+    if !e.token.is_empty() && !e.url.is_empty() && !Url::parse(&crate::jira::norm_site(&e.url)).is_ok_and(|u| u.origin() == job.origin()) {
+        return Err(Fail::Other(format!("the Jenkins token in the environment is for {} (JENKINS_URL), not for {}", e.url, job.origin().ascii_serialization())));
+    }
+    let user = over(&s.jenkins_user, &e.user);
+    Ok((!user.is_empty() && !e.token.is_empty()).then(|| (user, e.token.clone())))
 }
 
 /// The review job, and how to sign in to it.
@@ -98,8 +148,8 @@ pub struct Found {
 }
 
 /// The job's address, tidied; None: none set.
-pub fn job_url(s: &Settings) -> Result<Option<Url>, Fail> {
-    let j = s.jenkins_review_job.trim().trim_end_matches('/');
+pub fn job_url(job: &str) -> Result<Option<Url>, Fail> {
+    let j = job.trim().trim_end_matches('/');
     if j.is_empty() {
         return Ok(None);
     }
@@ -111,8 +161,10 @@ pub fn job_url(s: &Settings) -> Result<Option<Url>, Fail> {
 
 impl Job {
     pub async fn from_settings(app: &Shared, again: bool) -> Result<Job, Fail> {
-        let url = job_url(&app.settings())?.ok_or_else(|| Fail::Other("no Jenkins job is set (Settings → Accounts → Reviews)".into()))?;
-        let auth = tokio::task::spawn_blocking(move || auth(again)).await.map_err(|e| Fail::Other(e.to_string()))?;
+        let e = tokio::task::spawn_blocking(move || env(again)).await.map_err(|e| Fail::Other(e.to_string()))?;
+        let s = app.settings();
+        let url = job_url(&job(&s, &e))?.ok_or_else(|| Fail::Other("no Jenkins job is set (Settings → Accounts, or JENKINS_REVIEW_JOB)".into()))?;
+        let auth = auth(&s, &e, &url)?;
         Ok(Job::new(url, auth))
     }
 
@@ -290,7 +342,7 @@ impl Job {
             // Jenkins ignores them: a review could run without what they ask.
             return Err(Fail::Other(format!("{name} has no parameter {} (it takes {})", unknown.join(", "), if takes.is_empty() { "none; a new job learns them at its first build".into() } else { takes.join(", ") })));
         }
-        Ok(format!("Connected: {name}{}", if self.auth.is_none() { " (not signed in: JENKINS_USER and JENKINS_TOKEN are not set)" } else { "" }))
+        Ok(format!("Connected: {name}{}", if self.auth.is_none() { " (not signed in: it needs JENKINS_TOKEN in the environment, and JENKINS_USER there or the user in Settings)" } else { "" }))
     }
 }
 
@@ -298,7 +350,8 @@ fn outcome(b: &Value) -> Build {
     match b["result"].as_str() {
         _ if b["building"] == true => Build::Running,
         None => Build::Running,
-        Some("SUCCESS") => Build::Success,
+        // Unstable: it went to its end (another run would post it all again).
+        Some("SUCCESS" | "UNSTABLE") => Build::Success,
         Some("ABORTED" | "NOT_BUILT") => Build::Stopped,
         Some(_) => Build::Failed,
     }
@@ -351,12 +404,33 @@ mod tests {
 
     #[test]
     fn a_jobs_address() {
-        let of = |j: &str| job_url(&Settings { jenkins_review_job: j.into(), ..Default::default() }).map(|u| u.map(|u| u.to_string()));
+        let of = |j: &str| job_url(j).map(|u| u.map(|u| u.to_string()));
         assert_eq!(of("").unwrap(), None);
         assert_eq!(of(" https://ci.example.com/x/job/review ").unwrap().unwrap(), "https://ci.example.com/x/job/review/");
         for bad in ["ci.example.com/job/review", "https://ci.example.com/", "file:///job/x", "https://dana:pw@ci.example.com/job/review"] {
             assert!(of(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The environment's job and user, unless Settings has its own; the
+    /// token is the environment's, and no setting ever holds it.
+    #[test]
+    fn settings_win_over_the_environment() {
+        let vars = |l: &'static [(&str, &str)]| env_from(&move |n| l.iter().find(|v| v.0 == n).map(|v| v.1.to_string()));
+        let e = vars(&[("JENKINS_REVIEW_JOB", "https://ci.example.com/job/review "), ("JENKINS_USER", ""), ("JENKINS_USER_ID", "dana"), ("JENKINS_API_TOKEN", "t0k")]);
+        let at = Url::parse("https://ci.example.com/job/review/").unwrap();
+        let auth = |s: &Settings, e: &Env| auth(s, e, &at).unwrap();
+        let mut s = Settings::default();
+        assert_eq!((job(&s, &e).as_str(), auth(&s, &e)), ("https://ci.example.com/job/review", Some(("dana".into(), "t0k".into()))));
+        s.jenkins_review_job = "https://ci.example.com/job/other".into();
+        s.jenkins_user = "lee".into();
+        assert_eq!((job(&s, &e).as_str(), auth(&s, &e)), ("https://ci.example.com/job/other", Some(("lee".into(), "t0k".into()))));
+        assert_eq!(auth(&s, &Env::default()), None, "a user alone does not sign in");
+        assert_eq!(job(&Settings::default(), &Env::default()), "");
+        // With its Jenkins named, the token goes nowhere else.
+        let ci = |url: &str| super::auth(&s, &Env { url: url.into(), ..vars(&[("JENKINS_CI_USER_ID", "dana"), ("JENKINS_CI_TOKEN", "t0k")]) }, &at);
+        assert_eq!(ci("https://ci.example.com/").unwrap(), Some(("lee".into(), "t0k".into())));
+        assert!(ci("https://other.example.com").unwrap_err().to_string().contains("other.example.com") && ci("http://ci.example.com").is_err());
     }
 
     /// The token goes to the job's own host, whatever Jenkins names.

@@ -126,7 +126,12 @@ says so in the list. In Settings → <strong>Accounts</strong>:</p>
 <tr>
 <td>Jenkins job</td>
 <td><code>jenkins_review_job</code>: the job's address</td>
-<td>none</td>
+<td><code>JENKINS_REVIEW_JOB</code></td>
+</tr>
+<tr>
+<td>Jenkins user</td>
+<td><code>jenkins_user</code></td>
+<td><code>JENKINS_USER</code></td>
 </tr>
 <tr>
 <td>Its parameters</td>
@@ -146,10 +151,14 @@ says so in the list. In Settings → <strong>Accounts</strong>:</p>
 </tbody>
 </table></div>
 <p>The model and effort are apart from those of local reviews.</p>
-<p><strong>Signing in.</strong> awak uses <code>JENKINS_USER</code> and <code>JENKINS_TOKEN</code> (an API token,
-from your Jenkins user's Security page) from its own environment or your
-login shell's. It stores neither, and sends them only to the job's own
-host. <code>JENKINS_USER_ID</code> and <code>JENKINS_API_TOKEN</code> work too. <strong>Test connection</strong>
+<p><strong>Signing in.</strong> As for Jira, awak reads your environment (its own, or your
+login shell's), and Settings can override it: a job or user set there is
+used instead of <code>JENKINS_REVIEW_JOB</code> and <code>JENKINS_USER</code>. The token (an API
+token, from your Jenkins user's Security page) is only read from
+<code>JENKINS_TOKEN</code>: awak never stores it, and sends it only to the job's own
+host. With <code>JENKINS_URL</code> set, the token is used on that Jenkins only.
+<code>JENKINS_USER_ID</code>, <code>JENKINS_API_TOKEN</code>, <code>JENKINS_CI_URL</code>,
+<code>JENKINS_CI_USER_ID</code> and <code>JENKINS_CI_TOKEN</code> work too. <strong>Test connection</strong>
 says whether the job can be reached and has the parameters.</p>
 <p><strong>The job.</strong> awak uses only Jenkins' own REST API, so no plugin is needed. A
 ready one is <code>examples/jenkins/code-review/Jenkinsfile</code>:

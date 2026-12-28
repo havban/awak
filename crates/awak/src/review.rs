@@ -311,7 +311,7 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
         crate::ops::deliver(app, &ws.id, &ack(&canonical, l), Some("awak review")).await?;
     }
     let last = load(app).into_iter().find(|r| r.url == canonical).and_then(|r| r.run);
-    let run = crate::review_run::pick(app, last.as_ref());
+    let run = crate::review_run::pick(app, last.as_ref()).await;
     update(app, &canonical, |r| r.run = Some(run.clone()));
     // On Jenkins: started by review_run, which wakes the chat when it is done.
     if run.on == On::Local {

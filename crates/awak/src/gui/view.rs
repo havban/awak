@@ -3691,16 +3691,22 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if s.review_runner != "jenkins" {
             return c.into();
         }
+        // The environment's, where Settings has none.
+        let env = crate::jenkins::env_status().unwrap_or_default();
+        let or = |v: &str, else_: &str| if v.is_empty() { else_.to_string() } else { format!("{v} (from the environment)") };
         let efforts = vec![choice("", "The job's own"), choice("low", "Low"), choice("medium", "Medium"), choice("high", "High")];
         let sel = efforts.iter().find(|c| c.0 == s.jenkins_review_effort).cloned();
         c = c
-            .push(muted(if s.jenkins_review_job.trim().is_empty() {
+            .push(muted(if s.jenkins_review_job.trim().is_empty() && env.job.is_empty() {
                 "No Jenkins job is set yet, so reviews run here. The review's chat still checks the findings and posts the verdict."
             } else {
                 "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict."
             }).size(12))
             .push(muted("Jenkins job").size(13))
-            .push(text_input("e.g. https://jenkins.example.com/job/code-review", &s.jenkins_review_job).on_input(|v| Msg::SetField(SettingsField::JenkinsJob(v))).size(FS_MD).style(input_style))
+            .push(text_input(&or(&env.job, "JENKINS_REVIEW_JOB, else e.g. https://jenkins.example.com/job/code-review"), &s.jenkins_review_job).on_input(|v| Msg::SetField(SettingsField::JenkinsJob(v))).size(FS_MD).style(input_style))
+            .push(muted("Jenkins user").size(13))
+            .push(text_input(&or(&env.user, "JENKINS_USER, else your Jenkins user id"), &s.jenkins_user).on_input(|v| Msg::SetField(SettingsField::JenkinsUser(v))).size(FS_MD).style(input_style))
+            .push(muted(format!("Its API token: JENKINS_TOKEN in the environment ({}). awak stores no Jenkins secret. A job and user here are used instead of the environment's.", if env.token_set { "set" } else { "not set" })).size(12))
             .push(muted("Its parameters").size(13))
             .push(text_input("PR_URL={pr_url}; HEAD_SHA={head}", &s.jenkins_review_params).on_input(|v| Msg::SetField(SettingsField::JenkinsParams(v))).size(FS_MD).style(input_style))
             .push(muted("NAME=value, separated by semicolons. awak fills in {pr_url}, {repo}, {number}, {base}, {head}, {model} and {effort}. awak's docs have a ready job.").size(12))
@@ -3708,7 +3714,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .push(text_input("the job's own, e.g. opus or sonnet", &s.jenkins_review_model).on_input(|v| Msg::SetField(SettingsField::JenkinsModel(v))).size(FS_MD).style(input_style))
             .push(muted("Effort on Jenkins").size(13))
             .push(picker(efforts, sel, |c: Choice| Msg::SetField(SettingsField::JenkinsEffort(c.0))).text_size(13.5))
-            .push(muted("Signed in with JENKINS_USER and JENKINS_TOKEN from your shell's environment; awak stores neither. Save before you test.").size(12))
+            .push(muted("Save before you test. The test also reads the environment again.").size(12))
             .push(
                 row![
                     small("Test connection", "", Msg::JenkinsTest),

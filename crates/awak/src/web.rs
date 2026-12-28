@@ -553,7 +553,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
         Gender::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "pronouns": g.pronouns()})).collect();
     Json(json!({
         "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "playbook_drafts": crate::learn::drafts(app), "repeats": crate::learn::suggestions(app).iter().map(crate::learn::to_json).collect::<Vec<_>>(), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
-        "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "home": std::env::var("HOME").unwrap_or_default(),
+        "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "jenkins": crate::jenkins::env_status(), "home": std::env::var("HOME").unwrap_or_default(),
         "agy_memory": crate::agy_store::supported(),
         "host": hostname(), "version": crate::update::CURRENT, "terminal": true,
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
@@ -1239,9 +1239,11 @@ async fn review_skip(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<J
 
 /// Settings → Reviews → Test connection (the settings as saved).
 async fn jenkins_test(State(web): State<Web>) -> Json<Value> {
-    Json(match crate::review_run::test(&web.app).await {
-        Ok(m) => json!({"ok": m}),
-        Err(e) => json!({"error": e}),
+    let r = crate::review_run::test(&web.app).await;
+    let env = crate::jenkins::env_status();
+    Json(match r {
+        Ok(m) => json!({"ok": m, "jenkins": env}),
+        Err(e) => json!({"error": e, "jenkins": env}),
     })
 }
 

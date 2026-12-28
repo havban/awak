@@ -306,6 +306,7 @@ export interface Settings {
   /** Where code reviews run: 'jenkins' or 'local'. */
   review_runner: string
   jenkins_review_job: string
+  jenkins_user: string
   jenkins_review_params: string
   jenkins_review_model: string
   jenkins_review_effort: string
@@ -680,6 +681,8 @@ function savedView(): View {
 }
 
 /** The Jira credentials found in the server's environment, without the token. */
+/** What the server found in JENKINS_* variables. */
+export interface JenkinsEnv { job: string; user: string; token_set: boolean }
 export interface JiraEnv { token_set: boolean; token_var: string; email_var: string; email: string; url_var: string; url: string; from_shell: boolean }
 
 export const s = $state({
@@ -721,6 +724,7 @@ export const s = $state({
   defaults: null as Settings | null,
   /** Which JIRA_* variables the server has (never the token); null: not read yet. */
   jira: null as JiraEnv | null,
+  jenkins: null as JenkinsEnv | null,
   usage: null as Usage | null,
   accounts: [] as Account[],
   usages: {} as Record<string, Usage>,
@@ -922,6 +926,7 @@ export async function loadState() {
   s.settings = st.settings
   s.defaults = st.defaults
   s.jira = st.jira ?? null
+  s.jenkins = st.jenkins ?? null
   s.usage = st.usage
   s.accounts = st.accounts
   s.usages = st.usages ?? {}

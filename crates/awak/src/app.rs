@@ -472,8 +472,12 @@ pub struct Settings {
     /// Where code reviews run: "jenkins" (`jenkins_review_job`; while none
     /// is set, locally) or "local".
     pub review_runner: String,
-    /// The address of the Jenkins job that reviews a pull request.
+    /// The address of the Jenkins job that reviews a pull request; empty:
+    /// JENKINS_REVIEW_JOB.
     pub jenkins_review_job: String,
+    /// The Jenkins user to sign in as; empty: JENKINS_USER. The token is an
+    /// environment variable (jenkins.rs), never a setting.
+    pub jenkins_user: String,
     /// What it is started with: "NAME=value; …" (jenkins::params).
     pub jenkins_review_params: String,
     /// The model and effort (low, medium, high) of reviews on Jenkins;
@@ -658,6 +662,7 @@ impl Default for Settings {
             review_effort: String::new(),
             review_runner: "jenkins".into(),
             jenkins_review_job: String::new(),
+            jenkins_user: String::new(),
             jenkins_review_params: "PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}".into(),
             jenkins_review_model: "opus".into(),
             jenkins_review_effort: "medium".into(),

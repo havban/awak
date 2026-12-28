@@ -19,7 +19,7 @@ const data = mkdtempSync(join(tmpdir(), 'awe-'))
 // Jira credentials for another site (nothing is read from Jira here), and no
 // login shell to look in: the token must never reach the web app.
 const JIRA_SECRET = 'e2e-jira-s3cret-token'
-const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}`, JIRA_TOKEN: JIRA_SECRET, JIRA_USER: 'dana@example.com', JIRA_URL: 'http://127.0.0.1:1', SHELL: '/bin/false' }
+const env = { ...process.env, AWAK_DATA: data, AWAK_BIND: `127.0.0.1:${port}`, JIRA_TOKEN: JIRA_SECRET, JIRA_USER: 'dana@example.com', JIRA_URL: 'http://127.0.0.1:1', JENKINS_USER: 'dana', JENKINS_TOKEN: 'j3nkins-t0k', SHELL: '/bin/false' }
 const base = `http://127.0.0.1:${port}`
 let failures = 0
 
@@ -125,8 +125,10 @@ writeFileSync(join(data, 'reviews.json'), JSON.stringify([
   reviewRow(72, 'waiting_fix', { on: 'local', phase: 'done', note: 'no Jenkins job is set in Settings' }),
 ]))
 const jenkinsStarts: string[] = []
+let jenkinsAuth = ''
 const jenkins = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(r) {
   const path = new URL(r.url).pathname
+  jenkinsAuth = atob((r.headers.get('authorization') ?? '').replace('Basic ', ''))
   if (r.method === 'POST') { jenkinsStarts.push(path); return new Response('') }
   if (path !== '/job/review/api/json') return new Response('', { status: 404 })
   return Response.json({ fullDisplayName: 'review', buildable: true, builds: [], property: [{ parameterDefinitions: ['PR_URL', 'HEAD_SHA', 'MODEL', 'EFFORT'].map((name) => ({ name })) }] })
@@ -248,12 +250,17 @@ try {
       await page.locator('.tabs .tab', { hasText: 'Accounts' }).click()
       check(after.settings.review_runner === 'jenkins' && after.settings.jenkins_review_model === 'opus' && after.settings.jenkins_review_effort === 'medium', 'Settings: reviews on Jenkins by default, with opus at medium')
       await page.locator('label.field', { hasText: 'Jenkins job' }).locator('input').fill(`http://127.0.0.1:${jenkins.port}/job/review`)
+      const user = page.locator('label.field', { hasText: 'Jenkins user' }).locator('input')
+      check(await user.getAttribute('placeholder') === 'dana (from the environment)', 'Settings: the Jenkins user found in the environment')
+      await user.fill('lee')
       await page.locator('button', { hasText: 'Save' }).first().click()
       await Bun.sleep(800)
       await page.getByRole('button', { name: 'Test connection', exact: true }).click()
       const tested = page.locator('.row', { hasText: 'Test connection' }).locator('span')
       await tested.waitFor({ timeout: 30000 }).catch(() => {})
       check((await tested.getAttribute('class').catch(() => ''))?.includes('ok') === true && jenkinsStarts.length === 0, 'Settings: the Jenkins connection test, which starts nothing: ' + await tested.innerText().catch(() => 'no answer'))
+      check(jenkinsAuth === 'lee:j3nkins-t0k', 'Settings: the Jenkins user there wins over the environment, with its token')
+      check(!JSON.stringify(await api(token, 'POST', '/api/state', {})).includes('j3nkins-t0k') && !readFileSync(join(data, 'settings.json'), 'utf8').includes('j3nkins-t0k'), 'Settings: the Jenkins token is never stored or shown')
       // The release channel: Stable by default; Beta saved, then back.
       await page.locator('.tabs .tab', { hasText: 'General' }).click()
       const channel = (v: string) => page.locator(`input[name="update_channel"][value="${v}"]`)

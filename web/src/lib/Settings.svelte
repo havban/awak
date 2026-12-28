@@ -58,6 +58,8 @@
   let jenv = $state(s.jira)
   let jiraTesting = $state(false)
   let jiraResult = $state<{ ok: boolean; text: string } | null>(null)
+  // The job and user the server found in JENKINS_* variables (no token).
+  let ken = $state(s.jenkins)
   let jenkinsTesting = $state(false)
   let jenkinsResult = $state<{ ok: boolean; text: string } | null>(null)
   async function jenkinsTest() {
@@ -65,6 +67,7 @@
     jenkinsResult = null
     try {
       const r: any = await api('POST', '/api/jenkins/test')
+      if (r.jenkins) ken = s.jenkins = r.jenkins
       jenkinsResult = r.ok ? { ok: true, text: r.ok } : { ok: false, text: r.error }
     } catch (e: any) {
       jenkinsResult = { ok: false, text: e?.message ?? String(e) }
@@ -449,10 +452,14 @@
         </select>
       </label>
       {#if f.review_runner === 'jenkins'}
-        <p class="muted small">{f.jenkins_review_job.trim() ? "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict." : "No Jenkins job is set yet, so reviews run here."}</p>
+        <p class="muted small">{f.jenkins_review_job.trim() || ken?.job ? "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict." : "No Jenkins job is set yet, so reviews run here."}</p>
         <label class="field">Jenkins job
-          <input bind:value={f.jenkins_review_job} placeholder="e.g. https://jenkins.example.com/job/code-review" autocomplete="off" />
+          <input bind:value={f.jenkins_review_job} placeholder={ken?.job ? `${ken.job} (from the environment)` : 'JENKINS_REVIEW_JOB, else e.g. https://jenkins.example.com/job/code-review'} autocomplete="off" />
         </label>
+        <label class="field">Jenkins user
+          <input bind:value={f.jenkins_user} placeholder={ken?.user ? `${ken.user} (from the environment)` : 'JENKINS_USER, else your Jenkins user id'} autocomplete="off" />
+        </label>
+        <p class="muted small">Its API token: <code>JENKINS_TOKEN</code> in the environment ({ken?.token_set ? 'set' : 'not set'}). awak stores no Jenkins secret. A job and user here are used instead of the environment's.</p>
         <label class="field">Its parameters
           <input bind:value={f.jenkins_review_params} placeholder={'PR_URL={pr_url}; HEAD_SHA={head}'} autocomplete="off" />
         </label>
@@ -465,7 +472,7 @@
             <option value="">The job's own</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
           </select>
         </label>
-        <p class="muted small">Signed in with <code>JENKINS_USER</code> and <code>JENKINS_TOKEN</code> from your shell's environment; awak stores neither. Save before you test.</p>
+        <p class="muted small">Save before you test. The test also reads the environment again.</p>
         <div class="row"><button type="button" class="small" onclick={jenkinsTest} disabled={jenkinsTesting}>{jenkinsTesting ? 'Testing…' : 'Test connection'}</button>{#if jenkinsResult}<span class="small" class:ok={jenkinsResult.ok} class:bad={!jenkinsResult.ok}>{jenkinsResult.text}</span>{/if}</div>
       {/if}
     </section>

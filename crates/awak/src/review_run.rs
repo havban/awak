@@ -127,11 +127,13 @@ impl Run {
 /// Where a new review goes, from Settings. With no Jenkins job set, a
 /// local review, which says so; one that is set but does not work is
 /// another matter: that run fails, and the user is asked.
-pub fn pick(app: &Shared, last: Option<&Run>) -> Run {
+pub async fn pick(app: &Shared, last: Option<&Run>) -> Run {
     let s = app.settings();
     if s.review_runner != "jenkins" {
-        Run::local(None)
-    } else if s.jenkins_review_job.trim().is_empty() {
+        return Run::local(None);
+    }
+    let env = tokio::task::spawn_blocking(|| crate::jenkins::env(false)).await.unwrap_or_default();
+    if crate::jenkins::job(&s, &env).is_empty() {
         Run::local(Some("no Jenkins job is set in Settings"))
     } else {
         Run::next(last)
