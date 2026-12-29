@@ -331,31 +331,34 @@
             <div class="sub error">{problemOf(w)}</div>
           {/if}
         </button>
-        {#if r.run?.link || needsOk(r) || runAsks(r)}
-          <div class="under">
-            {#if runAsks(r) && !r.dismissed}
+        <!-- Its buttons below, so the text has the full width: first what it asks of you, then the small controls. -->
+        <div class="under">
+          {#if runAsks(r) && !r.dismissed}
+            <div class="asksrow">
               <button class="small primary" onclick={() => run(api('POST', '/api/reviews/jenkins', { url: r.url }), "Couldn't try Jenkins again")}>Try Jenkins again</button>
               <button class="small ghost" onclick={() => run(api('POST', '/api/reviews/local', { url: r.url }), "Couldn't start the review")}>Review locally</button>
-            {/if}
-            {#if needsOk(r)}
+            </div>
+          {/if}
+          {#if needsOk(r)}
+            <div class="asksrow">
               <button class="small primary" title="You looked: its chat approves it and posts the verdict" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/ok', { url: r.url }), "Couldn't approve"); if (w?.id) go({ k: 'ws', id: w.id }) }}>OK to approve</button>
               <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }), "Couldn't skip it")}>Don't approve</button>
-            {/if}
-            {#if r.run?.link}<a class="runlink small" href={r.run.link} target="_blank" rel="noopener noreferrer" title="The review's run on Jenkins">{runLabel(r.run)} ↗</a>{/if}
-          </div>
-        {/if}
-        {#if open(r)}
-          {#if r.paused}
-            <button class="ghost small x" title="Resume: watched again, and a review under way goes on" aria-label="Resume review" onclick={() => run(api('POST', '/api/reviews/resume', { url: r.url }), "Couldn't resume the review")}>▶</button>
-          {:else}
-            <button class="ghost small x" title="Pause: its chat stops, and awak does not watch the PR until resumed" aria-label="Pause review" onclick={() => run(api('POST', '/api/reviews/pause', { url: r.url }), "Couldn't pause the review")}>⏸</button>
+            </div>
           {/if}
-          <button class="ghost small x danger" title="End review: not wanted. Its chat stops, nothing more is done, and it goes to History" aria-label="End review" onclick={async () => { if (await confirmAsk({ title: `End the review of ${r.repo.split('/').pop()}#${r.number}?`, body: 'Its chat stops and nothing more is done for it. It goes to History.', confirm: 'End review', cancel: 'Keep reviewing', danger: true })) run(api('POST', '/api/reviews/stop', { url: r.url }), "Couldn't end the review") }}>■</button>
-        {/if}
-        {#if !open(r)}
-          <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" aria-label="Review again" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url }), "Couldn't start the review again"); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
-        {/if}
-        <button class="ghost small x" title="Remove from list (kept in the log)" aria-label="Remove from list" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }), "Couldn't remove it")}>×</button>
+          {#if open(r)}
+            {#if r.paused}
+              <button class="ghost small x" title="Resume: watched again, and a review under way goes on" aria-label="Resume review" onclick={() => run(api('POST', '/api/reviews/resume', { url: r.url }), "Couldn't resume the review")}>▶</button>
+            {:else}
+              <button class="ghost small x" title="Pause: its chat stops, and awak does not watch the PR until resumed" aria-label="Pause review" onclick={() => run(api('POST', '/api/reviews/pause', { url: r.url }), "Couldn't pause the review")}>⏸</button>
+            {/if}
+            <button class="ghost small x danger" title="End review: not wanted. Its chat stops, nothing more is done, and it goes to History" aria-label="End review" onclick={async () => { if (await confirmAsk({ title: `End the review of ${r.repo.split('/').pop()}#${r.number}?`, body: 'Its chat stops and nothing more is done for it. It goes to History.', confirm: 'End review', cancel: 'Keep reviewing', danger: true })) run(api('POST', '/api/reviews/stop', { url: r.url }), "Couldn't end the review") }}>■</button>
+          {/if}
+          {#if !open(r)}
+            <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" aria-label="Review again" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url }), "Couldn't start the review again"); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
+          {/if}
+          <button class="ghost small x" title="Remove from list (kept in the log)" aria-label="Remove from list" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }), "Couldn't remove it")}>×</button>
+          {#if r.run?.link}<a class="runlink small" href={r.run.link} target="_blank" rel="noopener noreferrer" title="The review's run on Jenkins">{runLabel(r.run)} ↗</a>{/if}
+        </div>
       </div>
     {/snippet}
     {#each currentReviews as r (r.url)}
@@ -958,10 +961,11 @@
   .reviewbox { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 6px; }
   .reviewline { display: flex; gap: 6px; }
   .reviewbox input { flex: 1; min-width: 0; }
-  .reviewrow { display: flex; flex-wrap: wrap; align-items: center; }
-  .reviewrow .under { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 10px 6px 30px; }
+  .reviewrow { display: flex; flex-direction: column; }
+  .reviewrow .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 10px 6px 28px; }
+  .reviewrow .asksrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
   .runlink { color: var(--blue); }
-  .reviewrow .item { flex: 1; min-width: 0; }
+  .reviewrow .item { width: 100%; min-width: 0; }
   .reviewrow .x { opacity: 0.6; border-color: transparent; min-width: 24px; min-height: 24px; }
   .reviewrow:hover .x, .reviewrow:focus-within .x { opacity: 1; }
   @media (pointer: coarse) {

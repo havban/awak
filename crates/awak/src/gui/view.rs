@@ -464,8 +464,9 @@ impl Gui {
         .align_y(Alignment::Center)
         .padding([10, 12]);
 
-        // Room at the bottom, so the last card is never cut by the footer.
-        let mut list = Column::new().spacing(3).padding(Padding { top: 6.0, right: 6.0, bottom: 16.0, left: 6.0 });
+        // Room at the bottom, so the last card is never cut by the footer, and
+        // at the right for the scrollbar (10 wide), so it covers no card.
+        let mut list = Column::new().spacing(3).padding(Padding { top: 6.0, right: 13.0, bottom: 16.0, left: 6.0 });
         if self.workspaces.is_empty() && self.crews.is_empty() {
             list = list.push(container(muted("Hire a crew member to hand out work.").size(13)).padding([6, 6]));
         }
@@ -779,18 +780,15 @@ impl Gui {
                 Some(w) if self.workspaces.iter().any(|x| &x.id == w) => card.on_press(Msg::Select(w.clone())),
                 _ => card.on_press(Msg::OpenUrl(r.url.clone())),
             };
-            let mut actions = row![card].align_y(Alignment::Center);
+            // Its buttons below, so the text has the full width: first what it
+            // asks of you, then the small controls.
+            let mut under = Column::new().spacing(4);
+            let mut actions = row![].spacing(4).align_y(Alignment::Center);
             if needs_ok {
-                actions = actions.push(column![
-                    small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())),
-                    small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone())),
-                ].spacing(4));
+                under = under.push(row![small("OK to approve", "primary", Msg::ReviewOk(r.url.clone())), small("Don't approve", "ghost", Msg::ReviewSkip(r.url.clone()))].spacing(4).wrap());
             }
             if asks_run && !r.dismissed {
-                actions = actions.push(column![
-                    small("Try Jenkins again", "primary", Msg::ReviewJenkins(r.url.clone())),
-                    small("Review locally", "ghost", Msg::ReviewLocal(r.url.clone())),
-                ].spacing(4));
+                under = under.push(row![small("Try Jenkins again", "primary", Msg::ReviewJenkins(r.url.clone())), small("Review locally", "ghost", Msg::ReviewLocal(r.url.clone()))].spacing(4).wrap());
             }
             // Under way: pause (or resume) and stop, for one not wanted.
             if matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting) {
@@ -816,13 +814,12 @@ impl Gui {
                     iced::widget::tooltip::Position::Right,
                 ).gap(6));
             }
-            actions
-                .push(iced::widget::tooltip(
-                    sq(button(sq_in("×")).on_press(Msg::ReviewDismiss(r.url.clone()))),
-                    container(text("Take off the list (Review again brings it back)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
-                    iced::widget::tooltip::Position::Right,
-                ).gap(6))
-                .into()
+            actions = actions.push(iced::widget::tooltip(
+                sq(button(sq_in("×")).on_press(Msg::ReviewDismiss(r.url.clone()))),
+                container(text("Take off the list (Review again brings it back)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                iced::widget::tooltip::Position::Right,
+            ).gap(6));
+            column![card, container(under.push(actions)).padding(Padding { top: 3.0, right: 10.0, bottom: 6.0, left: 10.0 })].into()
         };
         if current.is_empty() && self.review_box.is_none() {
             col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(FS_XS)).padding([0, 10]));
