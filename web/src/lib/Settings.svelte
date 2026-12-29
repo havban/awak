@@ -18,6 +18,17 @@
   }
   onMount(() => s.accounts.forEach((a) => check(a.id)))
 
+  /** The accounts in the order set (as app.rs in_order). */
+  const ordered = $derived.by(() => {
+    const o = f.account_order ?? []
+    const at = (id: string) => (o.includes(id) ? o.indexOf(id) : o.length)
+    return [...s.accounts].sort((a, b) => at(a.id) - at(b.id))
+  })
+  function move(i: number, by: number) {
+    const ids = ordered.map((a) => a.id)
+    ;[ids[i], ids[i + by]] = [ids[i + by], ids[i]]
+    f.account_order = ids
+  }
   function addAccount() {
     f.accounts = [...f.accounts, { id: '', name: '', config_dir: '' }]
   }
@@ -411,6 +422,17 @@
       {:else}
         <div class="row"><button type="button" class="small" onclick={addAntigravity}>+ Add Antigravity account</button><span class="muted small">Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.</span></div>
       {/each}
+      {#if ordered.length > 1}
+        <h3 class="sub">Order</h3>
+        <p class="muted small">How the sidebar's plan bars and the account menus list them.</p>
+        <ol class="order">
+          {#each ordered as a, i (a.id)}
+            <li><span class="grow">{a.name}</span>
+              <button type="button" class="small ghost" disabled={i === 0} aria-label={`Move ${a.name} up`} onclick={() => move(i, -1)}>↑</button>
+              <button type="button" class="small ghost" disabled={i === ordered.length - 1} aria-label={`Move ${a.name} down`} onclick={() => move(i, 1)}>↓</button></li>
+          {/each}
+        </ol>
+      {/if}
       {#if new Set(s.accounts.map((a) => a.agent ?? 'claude')).size > 1}
         <h3 class="sub">When an account runs out</h3>
         <p class="muted small">Chats first move to another account of the same agent that has plan left. If there is none, they do this. The new agent is told the conversation so far.</p>
@@ -811,4 +833,6 @@
   }
   .time { width: 4.5em; padding: 2px 6px; }
   .cap input { width: 4.2em; padding: 2px 4px; }
+  .order { list-style: none; margin: 0; padding: 0; max-width: 320px; }
+  .order li { display: flex; gap: 4px; align-items: center; }
 </style>

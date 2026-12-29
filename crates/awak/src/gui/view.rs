@@ -3617,8 +3617,21 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .spacing(4),
             );
         }
+        let mut all = self.app.accounts();
+        crate::app::in_order(&mut all, &s.account_order);
+        if all.len() > 1 {
+            let mut c = column![column![text("Order").font(BOLD).size(FS_LG), muted("How the sidebar's plan bars and the account menus list them.").size(FS_SM)].spacing(2)].spacing(4);
+            for (i, a) in all.iter().enumerate() {
+                let mut r = row![text(a.name.clone()).size(FS_MD).width(NAME)].spacing(4).align_y(Alignment::Center);
+                r = r.push(if i > 0 { icon_btn("↑", "Move up", Msg::AccountMove(i, true)) } else { space().width(30).into() });
+                if i + 1 < all.len() {
+                    r = r.push(icon_btn("↓", "Move down", Msg::AccountMove(i, false)));
+                }
+                c = c.push(r);
+            }
+            col = col.push(c);
+        }
         // Where an account's chats go when its agent has no plan left.
-        let all = self.app.accounts();
         let name = |a: &crate::app::Account| format!("{} · {}", a.agent, a.name);
         if all.iter().any(|a| a.agent != all[0].agent) {
             col = col.push(

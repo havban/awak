@@ -151,6 +151,8 @@ pub enum Msg {
     /// Discarded replies shown (Replies page).
     ToggleDiscarded,
     AutoSendAnswers(bool),
+    /// Settings: the account at this place moved up (true) or down.
+    AccountMove(usize, bool),
     ReplyAskFirst(&'static str, bool),
     ReplyPosted(String),
     AutoJobCrew(String),
@@ -3542,6 +3544,11 @@ impl Gui {
                 self.settings.auto_send_answers = on;
                 self.app.save_settings(s);
             }
+            Msg::AccountMove(i, up) => {
+                let mut all = self.app.accounts();
+                crate::app::in_order(&mut all, &self.settings.account_order);
+                self.settings.account_order = crate::app::moved(&all, i, up);
+            }
             Msg::ReplyAskFirst(name, on) => {
                 let mut s = self.app.settings();
                 s.reply_ask_first.retain(|a| a != name);
@@ -5561,6 +5568,14 @@ mod tests {
         gui.account_status.insert("agy".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("Google".into()) }));
         shot_sized(&gui, &out, "antigravity-settings-accounts", 1500.0);
         assert_eq!(gui.account_choices(false)[5].1, "Antigravity · Google");
+        // Its order: Google first, once saved.
+        while gui.app.accounts()[0].id != "agy" {
+            let i = gui.app.accounts().iter().position(|a| a.id == "agy").unwrap();
+            let _ = gui.update(Msg::AccountMove(i, true));
+            gui.app.save_settings(gui.settings.clone());
+        }
+        assert_eq!(gui.app.accounts().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["agy", "default", "work", "free", "team"]);
+        shot_sized(&gui, &out, "account-order", 1500.0);
     }
 
     /// A worktree per job, as PNGs in $AWAK_SNAPSHOTS/worktree-snaps: the

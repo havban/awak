@@ -256,6 +256,8 @@ export interface Settings {
   crew_max_subagents: number
   crew_reminder_minutes: number
   accounts: Account[]
+  /** The accounts' ids in the order they are listed. */
+  account_order: string[]
   account: string
   quick_account: string
   crew_worker_model: string

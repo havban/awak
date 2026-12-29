@@ -254,6 +254,10 @@ try {
       // Reviews on Jenkins: the default, its job set, then tested.
       await page.locator('.tabs .tab', { hasText: 'Accounts' }).click()
       check(after.settings.review_runner === 'jenkins' && after.settings.jenkins_review_model === 'opus' && after.settings.jenkins_review_effort === 'medium', 'Settings: reviews on Jenkins by default, with opus at medium')
+      // The accounts' order: work above Default (saved with the rest, below).
+      await page.locator('button[aria-label="Move work up"]').click()
+      check((await page.locator('.order li').allInnerTexts()).map((t) => t.split('\n')[0].trim()).join() === 'work,Default,Codex', 'Settings: an account moved up')
+      if (process.env.SHOT) await page.locator('.order').screenshot({ path: process.env.SHOT.replace('.png', '-order.png') })
       await page.locator('label.field', { hasText: 'Jenkins job' }).locator('input').fill(`http://127.0.0.1:${jenkins.port}/job/review`)
       const user = page.locator('label.field', { hasText: 'Jenkins user' }).locator('input')
       check(await user.getAttribute('placeholder') === 'dana (from the environment)', 'Settings: the Jenkins user found in the environment')
@@ -409,7 +413,7 @@ try {
       const menu = page.locator('header select', { has: page.locator('option[value="codex"]') })
       // (Without the plan usage this machine's own ~/.codex may add: " · 0% of 30 days".)
       const accounts = (await menu.locator('option').allInnerTexts()).map((t) => t.replace(/ · \d+% of .*$/, '')).join()
-      check(accounts === 'Claude · Default,Claude · work,Codex · Codex', `Chat: the account menu lists both agents (${accounts})`)
+      check(accounts === 'Claude · work,Claude · Default,Codex · Codex', `Chat: the account menu lists both agents, in the order set (${accounts})`)
       await menu.selectOption('codex')
       // Another agent: a warning first, nothing moves until Switch.
       await page.waitForSelector('.agentwarn', { timeout: 5000 }).catch(() => {})

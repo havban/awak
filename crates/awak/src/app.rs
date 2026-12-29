@@ -431,6 +431,9 @@ pub struct Settings {
     /// on it first) and picks it for nothing new: a buffer to compact with,
     /// or plan kept for other work (scheduled jobs).
     pub account_caps: std::collections::HashMap<String, u8>,
+    /// The accounts' ids in the order they are listed (the sidebar's plan
+    /// bars, menus); ones not named come after, as they were added.
+    pub account_order: Vec<String>,
     /// Antigravity's conversations in memory instead of on disk (Linux; agy_store.rs).
     pub agy_in_memory: bool,
     /// Where an account's chats go when it runs out and no other account of
@@ -619,6 +622,21 @@ impl Settings {
     }
 }
 
+/// Accounts in the order set (Settings::account_order).
+pub fn in_order(all: &mut [Account], order: &[String]) {
+    all.sort_by_key(|a| order.iter().position(|o| *o == a.id).unwrap_or(order.len()));
+}
+
+/// The order with the one at `i` moved one up or down.
+pub fn moved(all: &[Account], i: usize, up: bool) -> Vec<String> {
+    let mut ids: Vec<String> = all.iter().map(|a| a.id.clone()).collect();
+    let to = if up { i.checked_sub(1) } else { Some(i + 1) };
+    if let Some(to) = to.filter(|t| *t < ids.len() && i < ids.len()) {
+        ids.swap(i, to);
+    }
+    ids
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -653,6 +671,7 @@ impl Default for Settings {
             keep_free: true,
             auto_switch_account: true,
             account_caps: Default::default(),
+            account_order: vec![],
             account_fallback: Default::default(),
             agy_in_memory: false,
             account_week_caps: None,
@@ -1199,7 +1218,9 @@ impl App {
     /// All accounts, the default first.
     pub fn accounts(&self) -> Vec<Account> {
         let mut all = vec![Account { id: DEFAULT_ACCOUNT.into(), name: "Default".into(), config_dir: String::new(), agent: Agent::Claude }];
-        all.extend(self.settings.lock().unwrap().accounts.iter().cloned());
+        let s = self.settings.lock().unwrap();
+        all.extend(s.accounts.iter().cloned());
+        in_order(&mut all, &s.account_order);
         all
     }
 
@@ -1736,6 +1757,16 @@ pub fn git_branch(cwd: &str) -> Option<String> {
 mod tests {
     /// Every account at its limit or over its cap: the chat says which, and
     /// when the first of them can take work again.
+    #[test]
+    fn accounts_in_the_users_order() {
+        let a = |id: &str| Account { id: id.into(), ..Account::default() };
+        let mut all = vec![a("default"), a("one"), a("two"), a("new")];
+        in_order(&mut all, &["two".into(), "gone".into(), "default".into()]);
+        assert_eq!(all.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["two", "default", "one", "new"]);
+        assert_eq!(moved(&all, 1, true), ["default", "two", "one", "new"]);
+        assert_eq!(moved(&all, 3, false), ["two", "default", "one", "new"], "the last stays");
+    }
+
     #[test]
     fn a_chat_waiting_at_limits_says_until_when() {
         let dir = crate::test_dir().join(format!("awak-limitwait-{}", std::process::id()));
