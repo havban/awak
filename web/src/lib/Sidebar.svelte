@@ -312,8 +312,9 @@
       <!-- Its chat waiting on you (a permission, a question) rings, as a workspace does; at work, what it does. -->
       {@const w = wsById(r.workspace)}
       {@const asks = w?.status === 'waiting'}
-      <div class="reviewrow">
-        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} aria-current={!!r.workspace && isWs(r.workspace) ? 'page' : undefined} class:ring={asks || needsOk(r) || runAsks(r)} onclick={() => openReview(r)}>
+      <!-- One box around a review and its buttons, so it is plain whose they are. -->
+      <div class="reviewrow" class:active={!!r.workspace && isWs(r.workspace)} class:ring={asks || needsOk(r) || runAsks(r)}>
+        <button class="item" class:active={!!r.workspace && isWs(r.workspace)} aria-current={!!r.workspace && isWs(r.workspace) ? 'page' : undefined} onclick={() => openReview(r)}>
           <div class="line">
             <span class="rmark {asks ? 'asks' : r.state}">{REVIEW_STATE[r.state][0]}</span>
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
@@ -961,11 +962,14 @@
   .reviewbox { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 6px; }
   .reviewline { display: flex; gap: 6px; }
   .reviewbox input { flex: 1; min-width: 0; }
-  .reviewrow { display: flex; flex-direction: column; }
-  .reviewrow .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 10px 6px 28px; }
+  .reviewrow { display: flex; flex-direction: column; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 8px; }
+  .reviewrow.active { background: var(--panel2); }
+  .reviewrow.ring { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange); }
+  .reviewrow .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 10px 8px 28px; }
   .reviewrow .asksrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
   .runlink { color: var(--blue); }
-  .reviewrow .item { width: 100%; min-width: 0; }
+  .reviewrow .item { width: 100%; min-width: 0; margin-bottom: 0; }
+  .reviewrow .item.active { background: transparent; border-color: transparent; }
   .reviewrow .x { opacity: 0.6; border-color: transparent; min-width: 24px; min-height: 24px; }
   .reviewrow:hover .x, .reviewrow:focus-within .x { opacity: 1; }
   @media (pointer: coarse) {

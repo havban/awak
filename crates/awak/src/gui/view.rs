@@ -651,7 +651,7 @@ impl Gui {
             button(text("+ Review").size(12)).padding([2, 8]).style(btn("ghost")).on_press(Msg::ReviewBox(if self.review_box.is_some() { None } else { Some(String::new()) })),
         ]
         .align_y(Alignment::End);
-        let mut col = Column::new().spacing(3).push(head).push(self.connections_row());
+        let mut col = Column::new().spacing(6).push(head).push(self.connections_row());
         if let Some(url) = &self.review_box {
             col = col.push(
                 column![
@@ -763,18 +763,11 @@ impl Gui {
                 }
                 _ => {}
             }
-            let card = button(body).width(Length::Fill).padding([6, 10]).style(move |_, status| {
-                let hover = matches!(status, button::Status::Hovered);
-                button::Style {
-                    background: Some(if active || hover { PANEL2 } else { Color::TRANSPARENT }.into()),
-                    text_color: FG,
-                    border: Border {
-                        color: if ring { ORANGE } else if active { BORDER } else { Color::TRANSPARENT },
-                        width: if ring { 1.5 } else { 1.0 },
-                        radius: Radius::new(8),
-                    },
-                    ..button::Style::default()
-                }
+            let card = button(body).width(Length::Fill).padding([6, 10]).style(move |_, status| button::Style {
+                background: Some(if matches!(status, button::Status::Hovered) { PANEL2 } else { Color::TRANSPARENT }.into()),
+                text_color: FG,
+                border: Border { radius: Radius::new(8), ..Border::default() },
+                ..button::Style::default()
             });
             let card = match &r.workspace {
                 Some(w) if self.workspaces.iter().any(|x| &x.id == w) => card.on_press(Msg::Select(w.clone())),
@@ -819,7 +812,17 @@ impl Gui {
                 container(text("Take off the list (Review again brings it back)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Right,
             ).gap(6));
-            column![card, container(under.push(actions)).padding(Padding { top: 3.0, right: 10.0, bottom: 6.0, left: 10.0 })].into()
+            // One box around a review and its buttons, so it is plain whose they
+            // are; ringed when it waits on you.
+            container(column![card, container(under.push(actions)).padding(Padding { top: 2.0, right: 10.0, bottom: 8.0, left: 10.0 })])
+                .width(Length::Fill)
+                .padding(1)
+                .style(move |_| container::Style {
+                    background: active.then(|| PANEL2.into()),
+                    border: Border { color: if ring { ORANGE } else { BORDER }, width: if ring { 1.5 } else { 1.0 }, radius: Radius::new(8) },
+                    ..container::Style::default()
+                })
+                .into()
         };
         if current.is_empty() && self.review_box.is_none() {
             col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(FS_XS)).padding([0, 10]));
