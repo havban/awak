@@ -1593,7 +1593,8 @@ and with no crew member named or calling, it picks the least busy one. It never 
 - `awak reply draft --link <link> --app slack|teams --text \"<text>\"` (when you use it) puts a Slack or Teams post on \
 awak's Replies page for the user to approve. Answering a message: add `--from \"<who wrote it>\" --message \"<what they \
 wrote, shortened>\"`; a new post of your own (an update in a thread or channel): add `--place \"<team / channel>\"`. \
-Without them the user cannot tell what it answers or where it goes.\n\
+Without them the user cannot tell what it answers or where it goes. Once posted, `awak reply list --json` has the \
+message's own link as posted_link (to follow its thread or add to it).\n\
 - Reviews in awak's sidebar: `awak review list` shows them; `awak review stop <PR link>...` takes ones the user does not \
 want off for good (their chats stop, nothing more is done); `awak review pause <PR link>...` and `awak review resume \
 <PR link>...` pause and resume them. Never edit awak's own files (its data folder: reviews.json, schedules.json, \

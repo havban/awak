@@ -2936,7 +2936,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         // Who wrote what it answers, or where a new post goes; then which
         // chat drafted it.
         let head = |r: &crate::replies::Reply| -> Element<'_, Msg> {
-            let h = row![text(r.title()).font(BOLD).size(FS_MD), muted(r.where_line()).size(FS_SM), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.link.clone()))]
+            let h = row![text(r.title()).font(BOLD).size(FS_MD), muted(r.where_line()).size(FS_SM), space().width(Length::Fill), muted(when(r.at)).size(12), small("Open", "ghost", Msg::OpenUrl(r.posted_link.clone().unwrap_or_else(|| r.link.clone())))]
                 .spacing(8)
                 .align_y(Alignment::Center);
             match r.by_line() {

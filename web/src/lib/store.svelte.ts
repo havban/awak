@@ -470,6 +470,8 @@ export interface Reply {
   state: 'pending' | 'sending' | 'sent' | 'discarded' | 'failed'
   auto: boolean
   error: string | null
+  /** The posted message's own link. */
+  posted_link?: string | null
   /** The chat never said it posted it: it may be posted or not. */
   unconfirmed?: boolean
   at: string

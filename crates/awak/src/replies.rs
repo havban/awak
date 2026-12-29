@@ -55,6 +55,10 @@ pub struct Reply {
     pub at: DateTime<Utc>,
     #[serde(default)]
     pub sent_at: Option<DateTime<Utc>>,
+    /// The posted message's own link (`link` is what it answers, or for a
+    /// new post what the draft gave).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posted_link: Option<String>,
     /// Since when a chat has it to post.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sending_at: Option<DateTime<Utc>>,
@@ -285,6 +289,7 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         error: None,
         at: Utc::now(),
         sent_at: None,
+        posted_link: None,
         sending_at: now_ok.then(Utc::now),
         unconfirmed: false,
         discarded_at: None,
@@ -359,6 +364,7 @@ pub fn unconfirmed(app: &Shared) {
         if let Some(p) = posts.iter().find(|p| p.state == "posted" && p.at >= since && p.text.trim() == r.text.trim()) {
             r.state = State::Sent;
             r.sent_at = Some(p.at);
+            r.posted_link = p.link.clone().filter(|_| p.own);
             continue;
         }
         r.state = State::Failed;
@@ -387,6 +393,39 @@ pub fn posted(app: &Shared, id: &str) -> anyhow::Result<Reply> {
         bail!("this reply is not waiting to be confirmed");
     }
     sent(app, id, None)
+}
+
+/// `sent`, with where it was posted: the link given, else that of the post
+/// awak saw go out for it (by its text; else the only one `chat` made since
+/// it had the reply to post).
+pub fn sent_at(app: &Shared, id: &str, error: Option<String>, link: Option<String>, chat: Option<&str>) -> anyhow::Result<Reply> {
+    let link = link.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+    if let Some(l) = link.as_ref().filter(|l| !l.starts_with("https://")) {
+        bail!("--link is the posted message's address, not {l}");
+    }
+    let r = sent(app, id, error)?;
+    if r.sent_at.is_none() || matches!(r.state, State::Failed) {
+        return Ok(r);
+    }
+    let link = match link {
+        Some(l) => Some(l),
+        None => {
+            let known: Vec<String> = load(app).into_iter().filter(|x| x.id != id).filter_map(|x| x.posted_link).collect();
+            let since = r.sending_at.unwrap_or(r.at);
+            let posts: Vec<crate::posts::Post> = crate::posts::load(app)
+                .into_iter()
+                .filter(|p| p.own && p.state == "posted" && p.at >= since && (r.app.is_empty() || p.app == r.app) && !p.link.as_ref().is_some_and(|l| known.contains(l)))
+                .collect();
+            let chat = chat.and_then(|k| app.resolve(k)).map(|w| w.id);
+            let mine: Vec<&crate::posts::Post> = posts.iter().filter(|p| Some(&p.workspace) == chat.as_ref()).collect();
+            let same = posts.iter().rev().find(|p| p.text.trim() == r.text.trim());
+            same.or(if let [one] = mine[..] { Some(one) } else { None }).and_then(|p| p.link.clone())
+        }
+    };
+    match link {
+        Some(l) => update(app, id, |r| r.posted_link = Some(l)),
+        None => Ok(r),
+    }
 }
 
 fn update(app: &Shared, id: &str, f: impl FnOnce(&mut Reply)) -> anyhow::Result<Reply> {
@@ -669,7 +708,7 @@ prints WAIT, do not post. Do not answer other messages: auto reply is off."
 
 /// For the Replies page and `awak reply list`.
 pub fn summary(r: &Reply) -> serde_json::Value {
-    json!({"id": r.id, "link": r.link, "state": r.state, "from": r.from, "place": r.place})
+    json!({"id": r.id, "link": r.link, "posted_link": r.posted_link, "state": r.state, "from": r.from, "place": r.place})
 }
 
 
@@ -775,6 +814,30 @@ mod tests {
     }
 
     #[test]
+    fn a_posted_reply_knows_where_it_is() {
+        let dir = crate::test_dir().join(format!("awak-replies-link-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let d = |n: u32| draft(&app, Draft { link: format!("https://teams.microsoft.com/v2/#channel=ci/{n}"), app: "teams".into(), kind: "dm".into(), text: format!("Released {n}."), ..Draft::default() }).unwrap().0;
+        let post = |n: u32, text: &str| {
+            crate::posts::note_call(&app, "w1", &json!({"id": format!("t{n}"), "name": "mcp__awak__browser_post", "input": {"url": "https://teams.microsoft.com/l/channel/19:a@thread.tacv2/ci", "text": text}}));
+            crate::posts::note_result(&app, &json!({"tool_use_id": format!("t{n}"), "content": format!("Posted (posted directly). Its link: https://teams.microsoft.com/l/message/19:a@thread.tacv2/{n}?parentMessageId={n}")}));
+        };
+        let (a, b, c) = (d(1), d(2), d(3));
+        post(2, "Released 2.");
+        post(1, "Released 1.");
+        let r = sent_at(&app, &a.id, None, None, None).unwrap();
+        assert!(r.state == State::Sent && r.posted_link.as_deref().is_some_and(|l| l.contains("/1?")) && r.link == a.link, "by its text, its first link kept: {r:?}");
+        assert_eq!(summary(&r)["posted_link"], json!(r.posted_link));
+        // Given by the chat; none known: none made up.
+        assert_eq!(sent_at(&app, &b.id, None, Some("https://acme.slack.com/archives/C1/p5".into()), None).unwrap().posted_link.as_deref(), Some("https://acme.slack.com/archives/C1/p5"));
+        assert_eq!(sent_at(&app, &c.id, None, None, None).unwrap().posted_link, None);
+        assert_eq!(sent_at(&app, &c.id, Some("no".into()), None, None).unwrap().state, State::Failed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_request_finds_the_work_it_follows_up() {
         let k = keys("on PR https://github.com/acme/api/pull/272 (PROJ-5454), thread https://acme.slack.com/archives/C1/p2?thread_ts=1795681963.723279 a-b");
         assert!(k.contains(&"https://github.com/acme/api/pull/272".to_string()) && k.contains(&"PROJ-5454".to_string()) && k.contains(&"1795681963.723279".to_string()), "{k:?}");
@@ -835,7 +898,7 @@ mod tests {
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, posted_link: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();
@@ -859,7 +922,7 @@ mod tests {
     fn a_card_says_what_it_answers_or_where_it_posts() {
         let r = |link: &str, place: &str, from: &str, message: &str| Reply {
             id: "1".into(), link: link.into(), app: "teams".into(), place: place.into(), kind: "channel".into(), from: from.into(), message: message.into(),
-            text: "merged, thanks".into(), state: State::Pending, auto: false, error: None, at: Utc::now(), sent_at: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
+            text: "merged, thanks".into(), state: State::Pending, auto: false, error: None, at: Utc::now(), sent_at: None, posted_link: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
         };
         let thread = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1";
         assert_eq!(r(thread, "Tech / ci-builds", "", "").title(), "New post in Tech / ci-builds (thread)");

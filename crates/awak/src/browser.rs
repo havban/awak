@@ -537,7 +537,54 @@ pub async fn post(app: &Shared, link: &str, text: &str, file: Option<&str>) -> a
     let r = r?;
     let how = if r["how"] == "direct" { "posted directly" } else { "typed and sent in the page" };
     let note = if old { " The Teams extension is out of date, so @mentions went as plain names and links as text: the user should reload it in chrome://extensions." } else { "" };
-    Ok(format!("Posted ({how}). {}{note}", r["text"].as_str().unwrap_or("").lines().next().unwrap_or("")))
+    let said = r["text"].as_str().unwrap_or("").lines().next().unwrap_or("");
+    let id = said.split_once("(message ").and_then(|t| t.1.split_once(')')).map_or("", |t| t.0);
+    let own = if r["how"] == "direct" { message_link(link, id) } else { None };
+    Ok(format!("Posted ({how}). {said}{note}{}", own.map(|l| format!(" {ITS_LINK}{l}")).unwrap_or_default()))
+}
+
+/// What comes before a new message's own link in `post`'s answer (posts.rs
+/// reads it there).
+pub const ITS_LINK: &str = "Its link: ";
+
+/// The link of a message just posted (its id) where `at` points: a new
+/// post in a channel starts a thread, a reply keeps its thread's root.
+fn message_link(at: &str, id: &str) -> Option<String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let u = reqwest::Url::parse(at).ok()?;
+    let p: Vec<&str> = u.path().trim_matches('/').split('/').collect();
+    let ["l", kind @ ("channel" | "message" | "chat"), conversation, rest @ ..] = p.as_slice() else { return None };
+    let get = |k: &str| u.query_pairs().find(|q| q.0 == k).map(|q| q.1.to_string()).filter(|v| !v.is_empty());
+    let mut out = u.clone();
+    out.set_fragment(None);
+    out.set_path(&format!("/l/message/{conversation}/{id}"));
+    out.set_query(None);
+    let lower = conversation.to_ascii_lowercase();
+    let channel = [".tacv2", ".skype"].iter().any(|e| lower.ends_with(&format!("@thread{e}")) || lower.ends_with(&format!("%40thread{e}")));
+    // As the extension's target(): in a channel's thread, under its root.
+    let root = match *kind {
+        "channel" => Some(id.to_string()),
+        _ if channel => Some(get("parentMessageId").or_else(|| rest.first().filter(|m| m.chars().all(|c| c.is_ascii_digit())).map(|m| m.to_string())).filter(|r| r != "0")?),
+        _ => None,
+    };
+    let mut q = out.query_pairs_mut();
+    for k in ["tenantId", "groupId"] {
+        if let Some(v) = get(k) {
+            q.append_pair(k, &v);
+        }
+    }
+    match root {
+        Some(root) => {
+            q.append_pair("parentMessageId", &root);
+        }
+        None => {
+            q.append_pair("context", r#"{"contextType":"chat"}"#);
+        }
+    }
+    drop(q);
+    Some(out.to_string())
 }
 
 /// `@[Name]` as "@Name" and `[text](link)` as "text (link)", for an
@@ -714,6 +761,21 @@ mod tests {
         assert!(guard("mcp__awak__browser_open", &json!({"url": "https://teams.microsoft.com/v2/"})).is_none());
         assert!(bash("open https://teams.microsoft.com/v2/").unwrap().contains("mcp__awak__browser_open"));
         assert!(is_slack("https://acme.slack.com/archives/C1/p2") && !is_slack("https://teams.microsoft.com/l/message/1"));
+    }
+
+    #[test]
+    fn a_new_message_has_its_link() {
+        let l = |at: &str, id: &str| message_link(at, id);
+        assert_eq!(
+            l("https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g1&tenantId=t1&ngc=true", "1796293294966").as_deref(),
+            Some("https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/1796293294966?tenantId=t1&groupId=g1&parentMessageId=1796293294966"),
+            "a new post starts its thread"
+        );
+        assert_eq!(l("https://teams.microsoft.com/l/message/19:abc@thread.tacv2/20?parentMessageId=10", "30").as_deref(), Some("https://teams.microsoft.com/l/message/19:abc@thread.tacv2/30?parentMessageId=10"), "a reply keeps its root");
+        assert!(l("https://teams.microsoft.com/l/message/19:abc@thread.skype/20", "30").unwrap().ends_with("/30?parentMessageId=20"));
+        assert!(l("https://teams.microsoft.com/l/chat/19:lee_kim@unq.gbl.spaces/0", "30").unwrap().contains("/l/message/19:lee_kim@unq.gbl.spaces/30?context="));
+        assert_eq!(l("https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/x", ""), None, "no id: none made up");
+        assert_eq!(l("https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/x", "../1"), None);
     }
 
     #[test]

@@ -122,7 +122,7 @@
   <h3>Waiting for you ({waiting.length})</h3>
   {#each waiting as r (r.id)}
     <div class="card asks">
-      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.posted_link ?? r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       {#if r.error}<div class="err">{r.unconfirmed ? 'Not confirmed' : 'Not sent'}: {r.error}</div>{/if}
@@ -162,7 +162,7 @@
     {#if showGone}
       {#each gone as r (r.id)}
         <div class="card">
-          <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+          <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.posted_link ?? r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
           {#if r.message}<div class="msg">“{r.message}”</div>{/if}
           {#if r.job}<div class="jobtag">Job request: {r.job.title}</div><div class="msg">{r.job.prompt}</div>{/if}
@@ -193,7 +193,7 @@
   <h3>Auto replies sent ({done.length})</h3>
   {#each done as r (r.id)}
     <div class="card">
-      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
+      <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.posted_link ?? r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
       <div class="text">{r.text}</div>

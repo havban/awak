@@ -188,6 +188,8 @@ check(posted.startsWith('Posted (posted directly)') && !!p0 && p0.path.endsWith(
 // A channel's link: a new post in that channel.
 const newPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/ci-builds?groupId=g&tenantId=t', text: 'Review request: PR 241' })
 check(newPost.includes('new post in the channel') && posts.at(-1)!.path.endsWith('/conversations/19:abc@thread.tacv2/messages'), 'browser_post: a new post from a channel link: ' + newPost.slice(0, 90))
+const newId = newPost.match(/\(message (\d+)\)/)?.[1]
+check(!!newId && newPost.includes(`Its link: https://teams.microsoft.com/l/message/19%3Aabc%40thread.tacv2/${newId}?tenantId=t&groupId=g&parentMessageId=${newId}`), 'browser_post: the new post\'s own link: ' + newPost.slice(-190))
 // The service says no: typed in the page instead, and still sent.
 const typedPost = await tool('browser_post', { url: 'https://teams.microsoft.com/l/message/19:nodirect@thread.skype/5?parentMessageId=5', text: 'Fallback reply' })
 check(typedPost.startsWith('Posted (typed and sent in the page)'), 'browser_post: typed when the direct call fails: ' + typedPost.slice(0, 100))

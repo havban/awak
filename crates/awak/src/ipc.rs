@@ -322,7 +322,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 }
                 Ok(json!({"reply": r, "send": send, "had": before, "job_for": job_for}))
             }
-            "sent" => Ok(serde_json::to_value(crate::replies::sent(app, need("id")?, s(req, "error").map(str::to_string))?)?),
+            "sent" => Ok(serde_json::to_value(crate::replies::sent_at(app, need("id")?, s(req, "error").map(str::to_string), s(req, "link").map(str::to_string), s(req, "by"))?)?),
             "hold" => Ok(serde_json::to_value(crate::replies::hold(app, need("id")?)?)?),
             "list" => {
                 let mut list = crate::replies::load(app);

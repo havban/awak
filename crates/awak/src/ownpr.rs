@@ -61,8 +61,10 @@ pub fn note_result(app: &Shared, block: &Value) {
 /// A post that went out: a pull request it asks about is followed by the
 /// chat that posted it (and, in Teams, that thread).
 pub fn posted(app: &Shared, p: &crate::posts::Post) {
-    let thread = (p.app == "teams" && p.place.contains("/l/")).then(|| p.place.clone());
-    let slack = (p.app == "slack").then(|| p.place.clone());
+    // A new post in a channel is a thread of its own: that one, not the channel.
+    let new = p.link.clone().filter(|_| p.own && (p.place.contains("/l/channel/") || (p.app == "slack" && !p.place.contains("(thread "))));
+    let thread = (p.app == "teams" && p.place.contains("/l/")).then(|| new.clone().unwrap_or(p.place.clone()));
+    let slack = (p.app == "slack").then(|| new.map_or(p.place.clone(), |l| format!("{}, {l}", p.place)));
     for url in pr_links(&p.text) {
         follow(app, &p.workspace, &url, thread.clone().map(Place::Teams).or_else(|| slack.clone().map(Place::Slack)));
     }

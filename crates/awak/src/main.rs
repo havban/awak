@@ -621,11 +621,14 @@ enum ReplyCmd {
         id: String,
         #[arg(long)]
         error: Option<String>,
+        /// The posted message's own link, when the post's answer gave one.
+        #[arg(long)]
+        link: Option<String>,
     },
     /// Not posted after SEND, because the user should see it first: it
     /// waits for their approval on the Replies page.
     Hold { id: String },
-    /// The replies, newest first.
+    /// The replies, newest first; posted_link: where one was posted.
     List {
         #[arg(long)]
         json: bool,
@@ -1453,11 +1456,11 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
                     (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),
                     (_, true) => println!("SEND {id}: post it now, then run `awak reply sent {id}`. If the user should see it first, do not post it: run `awak reply hold {id}`."),
-                    _ => println!("WAIT {id}: the user approves it in awak first; do not post it."),
+                    _ => println!("WAIT {id}: the user approves it in awak first; do not post it. Once it is posted, `awak reply list --json` has its own link (posted_link)."),
                 }
             }
-            ReplyCmd::Sent { id, error } => {
-                call(json!({"op": "reply", "do": "sent", "id": id, "error": error})).await?;
+            ReplyCmd::Sent { id, error, link } => {
+                call(json!({"op": "reply", "do": "sent", "id": id, "error": error, "link": link, "by": me()})).await?;
                 println!("Recorded.");
             }
             ReplyCmd::Hold { id } => {

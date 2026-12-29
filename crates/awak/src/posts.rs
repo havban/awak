@@ -34,6 +34,9 @@ pub struct Post {
     /// one, else its thread or channel (Slack), or the Teams link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// `link` is the message itself, not just its thread or channel.
+    #[serde(default)]
+    pub own: bool,
 }
 
 fn path(app: &Shared) -> std::path::PathBuf {
@@ -132,6 +135,7 @@ pub fn note_call(app: &Shared, workspace: &str, block: &Value) {
         state: "posting".into(),
         error: None,
         link,
+        own: false,
     });
     let over = list.len().saturating_sub(MAX);
     list.drain(..over);
@@ -147,8 +151,10 @@ pub fn note_result(app: &Shared, block: &Value) {
     let failed = block["is_error"] == true || text.contains("not posted") || text.starts_with("background browser:");
     p.state = if failed { "failed".into() } else { "posted".into() };
     p.error = failed.then(|| crate::app::shorten(text.trim(), 300));
-    if let Some(l) = permalink(&text).filter(|_| !failed) {
+    let its = if p.app == "teams" { text.split_once(crate::browser::ITS_LINK).and_then(|t| t.1.split_whitespace().next()).map(str::to_string) } else { permalink(&text) };
+    if let Some(l) = its.filter(|_| !failed) {
         p.link = Some(l);
+        p.own = true;
     }
     // A review asked for the user's own PR: followed up.
     let sent = (!failed).then(|| p.clone());
@@ -194,6 +200,12 @@ mod tests {
         note_result(&app, &json!({"type": "tool_result", "tool_use_id": "t2", "content": "channel_not_found", "is_error": true}));
         let list = load(&app);
         assert_eq!(list.iter().map(|p| (p.app.as_str(), p.state.as_str())).collect::<Vec<_>>(), [("teams", "posted"), ("slack", "failed")]);
+        assert!(!list[0].own, "no link of its own: its thread's");
+        // A new post in a channel: the message's own link.
+        note_call(&app, "w1", &json!({"type": "tool_use", "id": "t4", "name": "mcp__awak__browser_post", "input": {"url": "https://teams.microsoft.com/l/channel/19:a@thread.tacv2/ci", "text": "Released."}}));
+        note_result(&app, &json!({"type": "tool_result", "tool_use_id": "t4", "content": "Posted (posted directly). Posted as a new post in the channel (message 5). Its link: https://teams.microsoft.com/l/message/19:a@thread.tacv2/5?parentMessageId=5"}));
+        let new = load(&app).pop().unwrap();
+        assert!(new.own && new.link.as_deref() == Some("https://teams.microsoft.com/l/message/19:a@thread.tacv2/5?parentMessageId=5"), "{new:?}");
         assert_eq!(list[1].error.as_deref(), Some("channel_not_found"));
         assert_eq!(list[0].link.as_deref(), Some("https://teams.microsoft.com/l/message/1"));
         // No workspace known yet: Slack's own redirect to the channel.
