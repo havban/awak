@@ -55,6 +55,13 @@ pub struct Reply {
     pub at: DateTime<Utc>,
     #[serde(default)]
     pub sent_at: Option<DateTime<Utc>>,
+    /// Since when a chat has it to post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sending_at: Option<DateTime<Utc>>,
+    /// No word from the chat that was to post it: it may be posted or not
+    /// (`error` says so), so awak never sends it again by itself.
+    #[serde(default)]
+    pub unconfirmed: bool,
     /// When the user discarded it (it stays, under Discarded, to look back
     /// at or restore).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,7 +268,7 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         prompt: d.job_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()).unwrap_or(t).to_string(),
         ..JobIdea::default()
     });
-    let now_ok = job.is_none() && (d.kind == "dm" || d.replied_before || app.settings().auto_send_answers);
+    let now_ok = job.is_none() && !ask_first(app, &d.app, &link) && (d.kind == "dm" || d.replied_before || app.settings().auto_send_answers);
     // None named: where the link points.
     let place = if d.place.trim().is_empty() { place_for(app, &list, &link) } else { d.place.trim().to_string() };
     let r = Reply {
@@ -278,6 +285,8 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
         error: None,
         at: Utc::now(),
         sent_at: None,
+        sending_at: now_ok.then(Utc::now),
+        unconfirmed: false,
         discarded_at: None,
         sent_to: None,
         acked: false,
@@ -296,10 +305,101 @@ pub fn draft(app: &Shared, d: Draft) -> anyhow::Result<(Reply, bool)> {
     Ok((r, now_ok))
 }
 
+/// The user wants to see every reply in this app first (Replies: Always ask
+/// me first in), whatever else would send it right away.
+pub fn ask_first(app: &Shared, name: &str, link: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let host = link.split("://").nth(1).unwrap_or(link).split(['/', '?']).next().unwrap_or("").to_lowercase();
+    app.settings().reply_ask_first.iter().any(|a| {
+        *a == name
+            || match a.as_str() {
+                "teams" => host == "teams.microsoft.com" || host == "teams.live.com" || host == "teams.cloud.microsoft",
+                "slack" => host.ends_with(".slack.com"),
+                _ => false,
+            }
+    })
+}
+
+/// The chat that was to post it asks the user first after all: it waits
+/// under Waiting for you, and the user is told.
+pub fn hold(app: &Shared, id: &str) -> anyhow::Result<Reply> {
+    match load(app).iter().find(|r| r.id == id).map(|r| r.state) {
+        None => bail!("no reply {id}"),
+        Some(s @ (State::Sent | State::Discarded)) => bail!("this reply is {s:?} already"),
+        Some(_) => {}
+    }
+    let r = update(app, id, |r| {
+        r.state = State::Pending;
+        r.auto = false;
+        r.error = None;
+        r.unconfirmed = false;
+        r.sending_at = None;
+    })?;
+    app.notify_urgent(None, format!("Reply: {} for approval", r.title()), crate::app::shorten(&r.text, 140));
+    Ok(r)
+}
+
+/// How long a chat has to say it posted a reply. It may be busy with
+/// something else first, so not too short.
+const CONFIRM_MINUTES: i64 = 20;
+
+/// Replies a chat was to post and never said it did: back under Waiting for
+/// you, so none is lost out of sight. Not posted again by itself: it may be
+/// in the conversation already.
+pub fn unconfirmed(app: &Shared) {
+    let mut list = load(app);
+    let old = Utc::now() - chrono::Duration::minutes(CONFIRM_MINUTES);
+    let mut late = vec![];
+    let mut changed = false;
+    let posts = crate::posts::load(app);
+    for r in list.iter_mut().filter(|r| r.state == State::Sending && r.sending_at.unwrap_or(r.at) < old) {
+        let since = r.sending_at.unwrap_or(r.at);
+        changed = true;
+        // awak saw it posted; only the word is missing.
+        if let Some(p) = posts.iter().find(|p| p.state == "posted" && p.at >= since && p.text.trim() == r.text.trim()) {
+            r.state = State::Sent;
+            r.sent_at = Some(p.at);
+            continue;
+        }
+        r.state = State::Failed;
+        r.unconfirmed = true;
+        r.error = Some("The chat that was to post this never said it did. Look in the conversation before you send it again.".into());
+        late.push(r.title());
+    }
+    if !changed {
+        return;
+    }
+    if let Err(e) = save(app, &list) {
+        tracing::warn!("replies: {e:#}");
+        return;
+    }
+    // One notification, however many there are.
+    match late.as_slice() {
+        [] => {}
+        [one] => app.notify_urgent(None, "A reply may not be posted".into(), format!("{one}: check it on the Replies page")),
+        many => app.notify_urgent(None, format!("{} replies may not be posted", many.len()), "Check them on the Replies page".into()),
+    }
+}
+
+/// The user saw it in the conversation: posted.
+pub fn posted(app: &Shared, id: &str) -> anyhow::Result<Reply> {
+    if !load(app).iter().any(|r| r.id == id && r.unconfirmed) {
+        bail!("this reply is not waiting to be confirmed");
+    }
+    sent(app, id, None)
+}
+
 fn update(app: &Shared, id: &str, f: impl FnOnce(&mut Reply)) -> anyhow::Result<Reply> {
     let mut list = load(app);
     let r = list.iter_mut().find(|r| r.id == id).ok_or_else(|| anyhow!("no reply {id}"))?;
+    let was = r.state;
     f(r);
+    if r.state != State::Failed {
+        r.unconfirmed = false;
+    }
+    if r.state == State::Sending && was != State::Sending {
+        r.sending_at = Some(Utc::now());
+    }
     let r = r.clone();
     save(app, &list)?;
     Ok(r)
@@ -318,6 +418,7 @@ pub fn sent(app: &Shared, id: &str, error: Option<String>) -> anyhow::Result<Rep
             }
             Some(e) => {
                 r.state = State::Failed;
+                r.unconfirmed = false;
                 r.error = Some(e);
             }
             None => {
@@ -545,7 +646,8 @@ Claude on my behalf\". Then run `awak reply draft --link <the message's permalin
 \"<channel, group or person>\" --kind dm|channel --from \"<who wrote it>\" --message \"<what they wrote, shortened>\" \
 --text \"<your reply>\"`, adding `--replied-before` if the user has written in that thread before. If it prints SEND, \
 post the reply in that thread (that conversation only), then run `awak reply sent <id>`, or `awak reply sent <id> \
---error \"<why>\"` if posting failed. If it prints WAIT, do not post: the user approves it in awak (a job request: makes the job), and you will be \
+--error \"<why>\"` if posting failed; if the user should see it first (they asked for that, or you are not sure), run \
+`awak reply hold <id>` instead of posting: it then waits for them in awak. If it prints WAIT, do not post: the user approves it in awak (a job request: makes the job), and you will be \
 asked to post it then."
         .into()
 }
@@ -622,6 +724,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn a_reply_to_be_seen_first_never_hides() {
+        let dir = crate::test_dir().join(format!("awak-replies-hold-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let d = |name: &str, link: &str| Draft { link: link.into(), app: name.into(), kind: "dm".into(), from: "Lee".into(), text: format!("Yes. {link}"), replied_before: true, ..Draft::default() };
+
+        // Always ask first in Teams: also when the chat does not name the app.
+        let mut st = app.settings();
+        st.reply_ask_first = vec!["teams".into()];
+        st.auto_send_answers = true;
+        app.save_settings(st);
+        let (_, now) = draft(&app, d("Teams", "https://teams.microsoft.com/l/message/1")).unwrap();
+        assert!(!now, "Teams: waits, a direct message too");
+        assert!(!draft(&app, d("", "https://teams.microsoft.com/l/message/2")).unwrap().1, "known by its link");
+        let (a, now) = draft(&app, d("slack", "https://acme.slack.com/archives/D1/p1?x=teams.microsoft.com")).unwrap();
+        assert!(now, "Slack: as before");
+
+        // The chat asks first after all.
+        let mut bus = app.tx.subscribe();
+        let h = hold(&app, &a.id).unwrap();
+        assert!(h.state == State::Pending && !h.auto, "{h:?}");
+        assert!(std::iter::from_fn(|| bus.try_recv().ok()).any(|o| matches!(o, crate::app::Out::Notify { urgent: true, .. })), "the user is told");
+        sent(&app, &a.id, None).unwrap();
+        assert!(hold(&app, &a.id).is_err(), "posted already");
+
+        // Not confirmed: only the old one goes back to the user, and once.
+        let (b, _) = draft(&app, d("slack", "https://acme.slack.com/archives/D1/p2")).unwrap();
+        let (c, _) = draft(&app, d("slack", "https://acme.slack.com/archives/D1/p3")).unwrap();
+        update(&app, &b.id, |r| r.sending_at = Some(Utc::now() - chrono::Duration::minutes(CONFIRM_MINUTES + 1))).unwrap();
+        let mut bus = app.tx.subscribe();
+        unconfirmed(&app);
+        unconfirmed(&app);
+        let get = |id: &str| load(&app).into_iter().find(|r| r.id == id).unwrap();
+        assert!(get(&b.id).state == State::Failed && get(&b.id).unconfirmed && get(&b.id).error.is_some());
+        assert_eq!(get(&c.id).state, State::Sending, "it still has time");
+        assert_eq!(std::iter::from_fn(|| bus.try_recv().ok()).filter(|o| matches!(o, crate::app::Out::Notify { .. })).count(), 1);
+        assert!(posted(&app, &c.id).is_err());
+        let p = posted(&app, &b.id).unwrap();
+        assert!(p.state == State::Sent && !p.unconfirmed && p.error.is_none(), "{p:?}");
+
+        // Approved long after it was drafted: the time runs from then.
+        let list: Vec<Reply> = load(&app).into_iter().map(|mut r| { r.at = Utc::now() - chrono::Duration::days(1); r }).collect();
+        save(&app, &list).unwrap();
+        unconfirmed(&app);
+        assert_eq!(get(&c.id).state, State::Sending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_request_finds_the_work_it_follows_up() {
         let k = keys("on PR https://github.com/acme/api/pull/272 (PROJ-5454), thread https://acme.slack.com/archives/C1/p2?thread_ts=1795681963.723279 a-b");
@@ -683,7 +835,7 @@ mod tests {
     fn a_message_names_its_drafts() {
         let r = |id: &str, state: State| Reply {
             id: id.into(), link: String::new(), app: "teams".into(), place: String::new(), kind: "channel".into(), from: "Lee".into(),
-            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
+            message: String::new(), text: "On it.".into(), state, auto: false, error: None, at: Utc::now(), sent_at: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
         };
         let list = vec![r("5f052bfb", State::Pending), r("a1b2c3d4", State::Sent), r("9e9e9e9e", State::Pending)];
         let named: Vec<&str> = named_in(&list, "Dana (reply draft 5f052bfb, not posted); a1b2c3d4 went out").iter().map(|x| x.id.as_str()).collect();
@@ -707,7 +859,7 @@ mod tests {
     fn a_card_says_what_it_answers_or_where_it_posts() {
         let r = |link: &str, place: &str, from: &str, message: &str| Reply {
             id: "1".into(), link: link.into(), app: "teams".into(), place: place.into(), kind: "channel".into(), from: from.into(), message: message.into(),
-            text: "merged, thanks".into(), state: State::Pending, auto: false, error: None, at: Utc::now(), sent_at: None, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
+            text: "merged, thanks".into(), state: State::Pending, auto: false, error: None, at: Utc::now(), sent_at: None, sending_at: None, unconfirmed: false, discarded_at: None, sent_to: None, acked: false, job: None, by: None,
         };
         let thread = "https://teams.microsoft.com/l/message/19:abc@thread.tacv2/1";
         assert_eq!(r(thread, "Tech / ci-builds", "", "").title(), "New post in Tech / ci-builds (thread)");

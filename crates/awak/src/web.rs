@@ -352,6 +352,7 @@ pub fn router(web: Web) -> Router {
         .route("/api/replies/{id}/send", post(reply_send))
         .route("/api/replies/{id}/discard", post(reply_discard))
         .route("/api/replies/{id}/restore", post(reply_restore))
+        .route("/api/replies/{id}/posted", post(reply_posted))
         .route("/api/replies/{id}/job", post(reply_job))
         .route("/api/replies/{id}/targets", post(reply_targets))
         .route("/api/replies/{id}/send-to", post(reply_send_to))
@@ -1814,6 +1815,12 @@ async fn make_skill(State(web): State<Web>, Path(id): Path<String>) -> Res<Statu
 
 async fn reply_discard(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
     let r = crate::replies::discard(&web.app, &id).map_err(bad)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+/// One never confirmed: the user saw it in the conversation.
+async fn reply_posted(State(web): State<Web>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let r = crate::replies::posted(&web.app, &id).map_err(bad)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 

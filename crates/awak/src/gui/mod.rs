@@ -151,6 +151,8 @@ pub enum Msg {
     /// Discarded replies shown (Replies page).
     ToggleDiscarded,
     AutoSendAnswers(bool),
+    ReplyAskFirst(&'static str, bool),
+    ReplyPosted(String),
     AutoJobCrew(String),
     /// A job request: who does it, then make the job.
     ReplyCrew(String, String),
@@ -3516,6 +3518,21 @@ impl Gui {
                 s.auto_send_answers = on;
                 self.settings.auto_send_answers = on;
                 self.app.save_settings(s);
+            }
+            Msg::ReplyAskFirst(name, on) => {
+                let mut s = self.app.settings();
+                s.reply_ask_first.retain(|a| a != name);
+                if on {
+                    s.reply_ask_first.push(name.into());
+                }
+                self.settings.reply_ask_first = s.reply_ask_first.clone();
+                self.app.save_settings(s);
+            }
+            Msg::ReplyPosted(id) => {
+                self.reply_edits.remove(&id);
+                if let Err(e) = crate::replies::posted(&self.app, &id) {
+                    return Task::done(Msg::Toast(e.to_string()));
+                }
             }
             Msg::AutoJobCrew(crew) => {
                 let mut s = self.app.settings();

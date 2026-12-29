@@ -511,6 +511,9 @@ pub struct Settings {
     /// too; off: those wait for approval unless a direct message or a thread
     /// the user wrote in.
     pub auto_send_answers: bool,
+    /// Apps (slack, teams) where every reply waits for approval, whatever
+    /// else would post it right away.
+    pub reply_ask_first: Vec<String>,
     /// Requests for work become jobs for this crew member right away;
     /// empty: they wait for the user (Replies page).
     pub auto_job_crew: String,
@@ -680,6 +683,7 @@ impl Default for Settings {
             review_inbox_where: String::new(),
             auto_reply: false,
             auto_send_answers: false,
+            reply_ask_first: vec![],
             auto_job_crew: String::new(),
             slack_minutes: 0,
             slack_with_teams: true,

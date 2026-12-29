@@ -315,7 +315,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 // and the acknowledgement posted by the asking chat.
                 let crew = app.settings().auto_job_crew;
                 let mut job_for = None;
-                if !before && r.job.is_some() && !crew.trim().is_empty() && crate::crew::resolve(app, crew.trim()).is_some_and(|c| c.active()) {
+                if !before && r.job.is_some() && !crate::replies::ask_first(app, &r.app, &r.link) && !crew.trim().is_empty() && crate::crew::resolve(app, crew.trim()).is_some_and(|c| c.active()) {
                     r = crate::replies::make_job_only(app, &r.id, crew.trim(), None, None)?;
                     send = true;
                     job_for = Some(crew.trim().to_string());
@@ -323,6 +323,7 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
                 Ok(json!({"reply": r, "send": send, "had": before, "job_for": job_for}))
             }
             "sent" => Ok(serde_json::to_value(crate::replies::sent(app, need("id")?, s(req, "error").map(str::to_string))?)?),
+            "hold" => Ok(serde_json::to_value(crate::replies::hold(app, need("id")?)?)?),
             "list" => {
                 let mut list = crate::replies::load(app);
                 list.reverse();

@@ -294,6 +294,8 @@ export interface Settings {
   review_inbox_where: string
   auto_reply: boolean
   auto_send_answers: boolean
+  /** Apps (slack, teams) where every reply waits for approval. */
+  reply_ask_first: string[]
   auto_job_crew: string
   slack_minutes: number
   slack_with_teams: boolean
@@ -468,6 +470,8 @@ export interface Reply {
   state: 'pending' | 'sending' | 'sent' | 'discarded' | 'failed'
   auto: boolean
   error: string | null
+  /** The chat never said it posted it: it may be posted or not. */
+  unconfirmed?: boolean
   at: string
   sent_at: string | null
   discarded_at?: string | null

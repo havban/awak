@@ -49,6 +49,13 @@
     const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_send_answers: on }))
     if (r !== undefined) s.settings = { ...s.settings, auto_send_answers: on }
   }
+  async function askFirst(app: string, on: boolean) {
+    if (!s.settings) return
+    const reply_ask_first = [...(s.settings.reply_ask_first ?? []).filter((a) => a !== app), ...(on ? [app] : [])]
+    const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, reply_ask_first }))
+    if (r !== undefined) s.settings = { ...s.settings, reply_ask_first }
+  }
+  const posted = (r: Reply) => run(api('POST', `/api/replies/${r.id}/posted`, {}), "Couldn't mark the reply as posted")
   async function makeJob(r: Reply) {
     const crew = crewOf[r.id] ?? crews[0]?.name
     if (!crew) return
@@ -98,10 +105,13 @@
 <div class="page">
 <div class="page-body">
   <div class="row">
-    <p class="muted grow">Every {Math.max(5, s.settings?.review_inbox_minutes ?? 5)} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.</p>
+    <p class="muted grow">Every {Math.max(5, s.settings?.review_inbox_minutes ?? 5)} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away, unless you ask to see it first; others wait here for you. Each reply says Claude posted it.</p>
     <button class="switch" class:on aria-pressed={on} onclick={toggle}><i></i>{on ? 'Auto reply on' : 'Auto reply off'}</button>
   </div>
   <label class="check"><input type="checkbox" checked={!!s.settings?.auto_send_answers} onchange={(e) => setAnswers((e.target as HTMLInputElement).checked)} /> <span>Send answers without asking, in channels too</span></label>
+  <div class="check">Always ask me first in
+    {#each [['slack', 'Slack'], ['teams', 'Teams']] as [k, label] (k)}<label class="check"><input type="checkbox" checked={!!s.settings?.reply_ask_first?.includes(k)} onchange={(e) => askFirst(k, (e.target as HTMLInputElement).checked)} /> <span>{label}</span></label>{/each}
+  </div>
   <label class="check">Requests for work become jobs for
     <select aria-label="Requests for work become jobs for" value={s.settings?.auto_job_crew ?? ''} onchange={async (e) => { if (!s.settings) return; const v = (e.target as HTMLSelectElement).value; const r = await run(api<any>('PUT', '/api/settings', { ...s.settings, auto_job_crew: v })); if (r !== undefined) s.settings = { ...s.settings, auto_job_crew: v } }}>
       <option value="">Ask me</option>
@@ -115,7 +125,7 @@
       <div class="head"><b>{title(r)}</b><span class="muted">{place(r)}</span><span class="grow"></span><span class="muted">{when(r.at)}</span><a href={r.link} target="_blank" rel="noreferrer">Open</a></div>
       {#if byLine(r)}<div class="by">{byLine(r)}</div>{/if}
       {#if r.message}<div class="msg">“{r.message}”</div>{/if}
-      {#if r.error}<div class="err">Not sent: {r.error}</div>{/if}
+      {#if r.error}<div class="err">{r.unconfirmed ? 'Not confirmed' : 'Not sent'}: {r.error}</div>{/if}
       {#if r.job && !r.job.id}
         <div class="jobtag">Job request</div>
         <input value={edits[r.id] ?? r.job.title} oninput={(e) => (edits[r.id] = (e.target as HTMLInputElement).value)} placeholder="job title" aria-label="Job title" />
@@ -140,7 +150,7 @@
         </div>
       {:else}
         <textarea aria-label={`Reply to ${title(r)}`} rows={rows(edits[r.id] ?? r.text)} value={edits[r.id] ?? r.text} oninput={(e) => (edits[r.id] = (e.target as HTMLTextAreaElement).value)}></textarea>
-        <div class="row"><button class="primary small" onclick={() => send(r)}>Send reply</button><button class="small" onclick={() => discard(r)}>Discard</button></div>
+        <div class="row"><button class="primary small" onclick={() => send(r)}>{r.unconfirmed ? 'Send again' : 'Send reply'}</button>{#if r.unconfirmed}<button class="small" onclick={() => posted(r)}>It is posted</button>{/if}<button class="small" onclick={() => discard(r)}>Discard</button></div>
       {/if}
     </div>
   {:else}

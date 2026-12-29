@@ -743,6 +743,7 @@ pub async fn run(app: Shared) {
         if let Err(e) = ensure_inbox(&app).await {
             tracing::warn!("review requests: {e:#}");
         }
+        crate::replies::unconfirmed(&app);
         tidy(&app);
         adopt(&app);
         watch_threads(&app).await;

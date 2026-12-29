@@ -2905,7 +2905,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .spacing(8)
             .align_y(Alignment::Center),
             muted(format!(
-                "Every {} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away; others wait here for you. Each reply says Claude posted it.",
+                "Every {} minutes awak looks in Slack and Teams for messages that mention you. A direct message, or a thread you wrote in before, is answered right away, unless you ask to see it first; others wait here for you. Each reply says Claude posted it.",
                 self.app.settings().review_inbox_minutes.max(5)
             ))
             .size(13),
@@ -2913,6 +2913,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .label("Send answers without asking, in channels too")
                 .on_toggle(Msg::AutoSendAnswers)
                 .text_size(13.5),
+            {
+                let first = self.app.settings().reply_ask_first;
+                let one = |label: &'static str, name: &'static str| check_box(first.iter().any(|a| a == name)).label(label).on_toggle(move |on| Msg::ReplyAskFirst(name, on)).text_size(13.5);
+                row![text("Always ask me first in").size(13.5), one("Slack", "slack"), one("Teams", "teams")].spacing(12).align_y(Alignment::Center)
+            },
             {
                 // Requests for work: a job right away for someone, or ask.
                 let mut choices = vec![Choice(String::new(), "Ask me".into())];
@@ -2952,7 +2957,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 card = card.push(muted(format!("“{}”", r.message)).size(13));
             }
             if let Some(e) = &r.error {
-                card = card.push(text(format!("Not sent: {e}")).size(FS_SM).color(RED));
+                card = card.push(text(if r.unconfirmed { format!("Not confirmed: {e}") } else { format!("Not sent: {e}") }).size(FS_SM).color(RED));
             }
             if let Some(j) = r.job.as_ref().filter(|j| j.id.is_none()) {
                 // A job request: its title (editable), what it does, who does it.
@@ -3016,7 +3021,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     ),
                     None => text_input("your reply", &draft).on_input(move |t| Msg::ReplyEdit(id.clone(), t)).size(FS_MD).style(input_style).into(),
                 });
-                card = card.push(row![small("Send", "primary", Msg::ReplySend(r.id.clone())), small("Discard", "", Msg::ReplyDiscard(r.id.clone()))].spacing(8));
+                let mut acts = row![small(if r.unconfirmed { "Send again" } else { "Send" }, "primary", Msg::ReplySend(r.id.clone()))].spacing(8);
+                if r.unconfirmed {
+                    acts = acts.push(small("It is posted", "", Msg::ReplyPosted(r.id.clone())));
+                }
+                card = card.push(acts.push(small("Discard", "", Msg::ReplyDiscard(r.id.clone()))));
             }
             col = col.push(container(card).padding([10, 12]).width(Length::Fill).style(panel(PANEL, ORANGE)));
         }

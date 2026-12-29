@@ -621,6 +621,9 @@ enum ReplyCmd {
         #[arg(long)]
         error: Option<String>,
     },
+    /// Not posted after SEND, because the user should see it first: it
+    /// waits for their approval on the Replies page.
+    Hold { id: String },
     /// The replies, newest first.
     List {
         #[arg(long)]
@@ -1448,13 +1451,17 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 match (r["had"] == true, r["send"] == true) {
                     (true, _) => println!("HAD {id}: this message is answered or waiting already ({}); do nothing.", r["reply"]["state"].as_str().unwrap_or("")),
                     (_, true) if r["job_for"].is_string() => println!("SEND {id}: a job for {} is made; post the acknowledgement now, then run `awak reply sent {id}`.", r["job_for"].as_str().unwrap_or("")),
-                    (_, true) => println!("SEND {id}: post it now, then run `awak reply sent {id}`."),
+                    (_, true) => println!("SEND {id}: post it now, then run `awak reply sent {id}`. If the user should see it first, do not post it: run `awak reply hold {id}`."),
                     _ => println!("WAIT {id}: the user approves it in awak first; do not post it."),
                 }
             }
             ReplyCmd::Sent { id, error } => {
                 call(json!({"op": "reply", "do": "sent", "id": id, "error": error})).await?;
                 println!("Recorded.");
+            }
+            ReplyCmd::Hold { id } => {
+                call(json!({"op": "reply", "do": "hold", "id": id})).await?;
+                println!("WAIT {id}: the user approves it in awak first; do not post it.");
             }
             ReplyCmd::List { json } => {
                 let list = call(json!({"op": "reply", "do": "list"})).await?;
