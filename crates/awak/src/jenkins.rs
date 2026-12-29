@@ -57,6 +57,7 @@ pub struct Env {
 /// What Settings shows of it: the token only as set or not.
 #[derive(serde::Serialize, Clone, Default, Debug, PartialEq)]
 pub struct EnvStatus {
+    pub url: String,
     pub job: String,
     pub user: String,
     pub token_set: bool,
@@ -89,7 +90,7 @@ pub fn env(again: bool) -> Env {
 
 /// As last read, without reading them; None: not yet.
 pub fn env_status() -> Option<EnvStatus> {
-    ENV.lock().unwrap().as_ref().map(|e| EnvStatus { job: e.job.clone(), user: e.user.clone(), token_set: !e.token.is_empty() })
+    ENV.lock().unwrap().as_ref().map(|e| EnvStatus { url: e.url.clone(), job: e.job.clone(), user: e.user.clone(), token_set: !e.token.is_empty() })
 }
 
 /// The one in Settings, else the environment's.
@@ -242,6 +243,51 @@ impl Job {
             return Err(other_page());
         }
         a.json().await.map_err(|_| Fail::Other("Jenkins' answer was not JSON (is that address a job?)".into()))
+    }
+
+    /// A run's or a job's facts (jenkins_page.rs), as `tree` asks.
+    pub async fn read(&self, link: &str, tree: &str) -> Result<Value, Fail> {
+        self.json(self.here(link)?, tree).await
+    }
+
+    /// JSON at a path under a link, one that takes no `tree`.
+    pub async fn raw(&self, link: &str, path: &str) -> Result<Value, Fail> {
+        let u = self.here(link)?.join(path).map_err(|e| Fail::Other(e.to_string()))?;
+        let a = self.send(self.http.get(u)).await?;
+        a.json().await.map_err(|_| Fail::Other("Jenkins' answer was not JSON".into()))
+    }
+
+    /// The end of a run's log, `tail` bytes at most (whole lines), whether
+    /// there is more before it, and its size now. `size`: as last read
+    /// (0: not yet), so that only the end is sent.
+    pub async fn log(&self, build: &str, tail: u64, size: u64) -> Result<(String, bool, u64), Fail> {
+        let at = self.here(build)?.join("logText/progressiveText").map_err(|e| Fail::Other(e.to_string()))?;
+        let get = |start: u64| {
+            let mut u = at.clone();
+            u.query_pairs_mut().append_pair("start", &start.to_string());
+            self.send(self.http.get(u))
+        };
+        let of = |a: &reqwest::Response| a.headers().get("x-text-size").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let mut start = size.saturating_sub(tail);
+        let mut a = get(start).await?;
+        let mut now = of(&a).ok_or_else(|| Fail::Other("Jenkins gave no log".into()))?;
+        // Longer than wanted: from nearer its end (the rest is not read).
+        if now.saturating_sub(start) > tail {
+            start = now - tail;
+            a = get(start).await?;
+            now = of(&a).unwrap_or(now);
+        }
+        let mut body = vec![];
+        while let Some(c) = a.chunk().await.map_err(no_answer)? {
+            body.extend_from_slice(&c);
+            // It grew meanwhile, or Jenkins began at its start after all.
+            if body.len() as u64 > tail * 2 {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&body);
+        let text = if start > 0 { text.split_once('\n').map_or("", |t| t.1) } else { &text };
+        Ok((crate::jenkins_page::clean(text).trim_end().to_string(), start > 0, now))
     }
 
     /// Starts the job: its place in the queue.

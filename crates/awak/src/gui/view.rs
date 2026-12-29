@@ -2332,7 +2332,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .align_y(Alignment::Center);
         // Pull requests, issues and tickets: in awak (beside the chat) or in
         // the browser. The one right-clicked first, else each in the message.
-        let sites = self.jira_sites();
+        let sites = self.item_sites();
         let item = |u: &str| crate::items::Item::parse(u, &sites);
         let plain = log.plain(i);
         let mut links = super::log::links(&plain);
@@ -3315,7 +3315,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                     column![
                         text("Pull requests, issues and tickets").font(BOLD).size(FS_LG),
                         check_box(s.items_in_browser)
-                            .label("Open pull requests, issues and tickets in the browser (off: in awak, beside the chat)")
+                            .label("Open pull requests, issues, tickets and Jenkins runs in the browser (off: in awak, beside the chat)")
                             .on_toggle(|v| Msg::SetField(F::ItemsInBrowser(v)))
                             .text_size(14),
                         muted("Right-clicking a message offers both.").size(FS_SM),
@@ -4555,7 +4555,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
 
     /// Whether the page is a chat, which shows the toasts over its messages.
     fn toasts_in_chat(&self) -> bool {
-        self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == super::CrewTab::Chat)
+        self.chat_shown()
     }
 
     /// A chat's part below its header, with the toasts over its top right:

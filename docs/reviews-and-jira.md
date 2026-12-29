@@ -233,3 +233,20 @@ launcher reads them from your login shell. The token goes only to
 Cloud site over https. Settings → Jira shows which variables were found
 (never the token) and **Test** says who they sign in as. GitHub issues use
 the same GitHub login as pull requests (`gh auth login`, or `GH_TOKEN`).
+
+## Jenkins runs beside the chat
+
+A Jenkins link in a chat opens the same way: a run (its console or any
+other page of it), a job or a folder. awak knows a link is Jenkins' when it
+is on the review job's Jenkins or on `JENKINS_URL`, when the host is called
+something with "jenkins" or `ci.…`, or when the job is in a folder.
+
+A run's tab shows its result, how long it took or is expected to take, who
+started it, its stages, failed tests, parameters, files, the pull requests
+it names, and the end of its log (**Show more** for a longer piece). While
+it runs, the tab reads it again every five seconds, and **Stop run** stops
+it, after asking. A job's tab lists its newest runs, a folder's its jobs.
+
+awak signs in as for reviews (above): with `JENKINS_USER` and
+`JENKINS_TOKEN`, only at `JENKINS_URL`, or, that not set, at the review
+job's Jenkins. Any other Jenkins is read without signing in.

@@ -306,6 +306,8 @@ pub fn router(web: Web) -> Router {
         .route("/api/pr", post(pull_request))
         .route("/api/issue", post(github_issue))
         .route("/api/jira/ticket", post(jira_ticket))
+        .route("/api/jenkins/page", post(jenkins_page))
+        .route("/api/jenkins/stop", post(jenkins_stop))
         .route("/api/jira/test", post(jira_test))
         .route("/api/reviews/skip", post(review_skip))
         .route("/api/reviews/pause", post(review_pause))
@@ -1216,6 +1218,41 @@ async fn jira_ticket(State(web): State<Web>, Json(b): Json<ReviewBody>) -> Res<J
         Ok(t) => json!({"ticket": t}),
         Err(f) => json!({"fail": f, "message": f.to_string()}),
     }))
+}
+
+#[derive(Deserialize)]
+struct JenkinsLink {
+    url: String,
+    #[serde(default)]
+    more: bool,
+    #[serde(default)]
+    size: u64,
+}
+
+impl JenkinsLink {
+    fn item(&self) -> Res<(String, Option<u64>)> {
+        // The page decided it is Jenkins' (its own list of known ones).
+        let root = self.url.split("/job/").next().unwrap_or("").to_string();
+        match crate::items::Item::parse(&self.url, &[root]) {
+            Some(crate::items::Item::Jenkins { job, number }) => Ok((job, number)),
+            _ => Err(bad("not a Jenkins link")),
+        }
+    }
+}
+
+/// A Jenkins run or job beside a chat, or why it cannot be read.
+async fn jenkins_page(State(web): State<Web>, Json(b): Json<JenkinsLink>) -> Res<Json<Value>> {
+    let (job, number) = b.item()?;
+    Ok(Json(match crate::jenkins_page::read(&web.app, &job, number, b.more, b.size).await {
+        Ok(p) => json!({"page": p}),
+        Err(m) => json!({"miss": m}),
+    }))
+}
+
+async fn jenkins_stop(State(web): State<Web>, Json(b): Json<JenkinsLink>) -> Res<Json<Value>> {
+    let (job, Some(n)) = b.item()? else { return Err(bad("not a Jenkins run")) };
+    crate::jenkins_page::stop(&web.app, &job, n).await.map_err(|m| bad(m.message))?;
+    Ok(Json(Value::Null))
 }
 
 /// Settings → Jira → Test: who the JIRA_* credentials sign in as (read again).

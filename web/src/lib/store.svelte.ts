@@ -687,7 +687,7 @@ function savedView(): View {
 
 /** The Jira credentials found in the server's environment, without the token. */
 /** What the server found in JENKINS_* variables. */
-export interface JenkinsEnv { job: string; user: string; token_set: boolean }
+export interface JenkinsEnv { url: string; job: string; user: string; token_set: boolean }
 export interface JiraEnv { token_set: boolean; token_var: string; email_var: string; email: string; url_var: string; url: string; from_shell: boolean }
 
 export const s = $state({

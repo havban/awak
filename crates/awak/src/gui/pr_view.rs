@@ -27,7 +27,7 @@ impl Gui {
     pub(super) fn panel_tabs(&self) -> Element<'_, Msg> {
         let tab = |label: String, on: bool, m: Msg| button(text(label).size(12.5)).padding([3, 8]).style(btn(if on { "" } else { "ghost" })).on_press(m);
         let mut r = row![tab("Outputs".into(), self.item_tab.is_none(), Msg::ItemTab(None))].spacing(2).align_y(Alignment::Center);
-        let sites = self.jira_sites();
+        let sites = self.item_sites();
         let short = |u: &str| crate::items::Item::parse(u, &sites).map(|i| i.short()).unwrap_or_else(|| u.to_string());
         for u in &self.item_tabs {
             let on = self.item_tab.as_deref() == Some(u.as_str());

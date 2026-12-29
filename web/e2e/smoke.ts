@@ -126,10 +126,15 @@ writeFileSync(join(data, 'reviews.json'), JSON.stringify([
 ]))
 const jenkinsStarts: string[] = []
 let jenkinsAuth = ''
+const jenkinsLog = 'the first line\n' + 'a line of the log\n'.repeat(5000) + '\x1b[32mthe newest line\x1b[0m\n'
 const jenkins = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(r) {
   const path = new URL(r.url).pathname
   jenkinsAuth = atob((r.headers.get('authorization') ?? '').replace('Basic ', ''))
   if (r.method === 'POST') { jenkinsStarts.push(path); return new Response('') }
+  // Its run 12: a log longer than what is first read of it, until stopped.
+  if (path === '/job/review/12/api/json') return Response.json({ fullDisplayName: 'review #12', building: !jenkinsStarts.length, result: jenkinsStarts.length ? 'ABORTED' : null, timestamp: Date.now() - 65000, estimatedDuration: 140000, duration: 70000, actions: [{ parameters: [{ name: 'PR_URL', value: 'https://github.com/acme/web/pull/412' }] }] })
+  if (path === '/job/review/12/wfapi/describe') return Response.json({ stages: [{ name: 'Checkout', status: 'SUCCESS', durationMillis: 4000 }, { name: 'Read the change', status: 'IN_PROGRESS', durationMillis: 61000 }] })
+  if (path === '/job/review/12/logText/progressiveText') return new Response(jenkinsLog.slice(Number(new URL(r.url).searchParams.get('start'))), { headers: { 'X-Text-Size': String(jenkinsLog.length), 'Content-Type': 'text/plain' } })
   if (path !== '/job/review/api/json') return new Response('', { status: 404 })
   return Response.json({ fullDisplayName: 'review', buildable: true, builds: [], property: [{ parameterDefinitions: ['PR_URL', 'HEAD_SHA', 'MODEL', 'EFFORT'].map((name) => ({ name })) }] })
 } })
@@ -474,7 +479,7 @@ try {
       // named), "and 5774" shorthand, an issue link and the question card's
       // tickets open beside the chat; not a key in code.
       const q = { request_id: 'q9', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Close PROJ-5761 and 5774?', options: [{ label: 'Close both' }, { label: 'Retarget', description: 'Move PROJ-5520 instead' }] }] } }
-      const tev = [...ev, { type: 'awak_user', text: 'Sweep https://acme.atlassian.net/browse/PROJ-5500' }, { type: 'assistant', message: { content: [{ type: 'text', text: 'Done: PROJ-5761 and 5774 are merged; see https://github.com/acme/web/issues/77 and `PROJ-1`.' }] } }, { type: 'awak_perm', request: q }]
+      const tev = [...ev, { type: 'awak_user', text: 'Sweep https://acme.atlassian.net/browse/PROJ-5500' }, { type: 'assistant', message: { content: [{ type: 'text', text: 'Done: PROJ-5761 and 5774 are merged; see https://github.com/acme/web/issues/77 and `PROJ-1`. Its run: ' + `http://127.0.0.1:${jenkins.port}/job/review/12/console` }] } }, { type: 'awak_perm', request: q }]
       writeFileSync(join(data, 'logs', `${w.id}.jsonl`), tev.map((e, i) => JSON.stringify({ seq: i + 1, ...e })).join('\n') + '\n')
       await page.goto(`${base}/w/${w.id}`)
       await page.waitForSelector('text=are merged', { timeout: 10000 })
@@ -494,6 +499,22 @@ try {
       check(await page.locator('.outputs.wide .otab', { hasText: 'PROJ-5520' }).count() === 1, 'Question card: a ticket chip opens it beside the chat')
       const issueBad = await fetch(`${base}/api/issue`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://github.com/acme/web/pull/1' }) })
       check(issueBad.status === 400, `Issues: only GitHub issue links (${issueBad.status})`)
+      // A Jenkins run: beside the chat too, with its log's end; stopped there.
+      await page.locator('.md a[href*="/job/review/12"]').click()
+      const run = page.locator('.outputs.wide')
+      await run.locator('.log').waitFor({ timeout: 10000 })
+      const runText = await run.innerText()
+      check(await run.locator('.otab', { hasText: 'review #12' }).count() === 1 && ['running', 'Checkout', 'Read the change', 'web#412', 'the newest line'].every((t) => runText.includes(t)) && !runText.includes('the first line') && !runText.includes('\x1b'), 'Jenkins: a run opens beside the chat, with its stages and the end of its log')
+      if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
+      await run.locator('button', { hasText: 'Show more' }).click()
+      await run.locator('.log', { hasText: 'the first line' }).waitFor({ timeout: 10000 })
+      await run.locator('button', { hasText: 'Stop run' }).click()
+      check(!jenkinsStarts.length, 'Jenkins: Stop run asks first')
+      await run.locator('button', { hasText: 'Stop it' }).click()
+      await run.locator('.pill.stopped').waitFor({ timeout: 10000 })
+      check(jenkinsStarts.join() === '/job/review/12/stop', 'Jenkins: the run is stopped')
+      await run.locator('a', { hasText: 'All its runs' }).click()
+      check(await run.locator('.otab', { hasText: 'review' }).count() === 2, 'Jenkins: its job opens in a tab too')
       // The Jira token: never in the web app's state, its settings or a page.
       const js = await api(token, 'POST', '/api/state', {})
       check(!JSON.stringify(js).includes(JIRA_SECRET) && js.jira?.token_set === true && js.jira?.email === 'dana@example.com', 'Jira: the token is set, and not in /api/state')

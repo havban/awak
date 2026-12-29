@@ -1,5 +1,6 @@
 //! What the side panel beside a chat can show, besides Outputs: a GitHub
-//! pull request (prs.rs), a GitHub issue (here), a Jira ticket (jira.rs).
+//! pull request (prs.rs), a GitHub issue (here), a Jira ticket (jira.rs),
+//! a Jenkins run or job (jenkins_page.rs).
 //! Each is opened from its link, and known by that link.
 
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,15 @@ pub enum Item {
     Issue { repo: String, number: u64 },
     /// A Jira ticket: its site ("https://acme.atlassian.net") and key.
     Ticket { site: String, key: String },
+    /// A Jenkins run, or (no number) a job or folder: the job's address.
+    Jenkins { job: String, number: Option<u64> },
 }
 
 impl Item {
     /// The item a link opens, if any: a GitHub pull request or issue, or a
     /// ticket's page on a Jira site (one of `sites`, or a host that looks
-    /// like Jira's).
+    /// like Jira's); a job or run on a Jenkins (one of `sites`, a host that
+    /// looks like Jenkins', or a job in a folder).
     pub fn parse(url: &str, sites: &[String]) -> Option<Item> {
         let (scheme, after) = url.split_once("://")?;
         let no_query = after.split(['?', '#']).next()?;
@@ -33,6 +37,18 @@ impl Item {
                 "issues" => Some(Item::Issue { repo, number }),
                 _ => None,
             };
+        }
+        if let Some(first) = p.iter().position(|x| *x == "job").filter(|i| *i > 0) {
+            let last = p.iter().rposition(|x| *x == "job")? + 1;
+            if p.get(last)?.is_empty() {
+                return None;
+            }
+            let job = format!("{scheme}://{}", p[..=last].join("/"));
+            let root = format!("{scheme}://{}", p[..first].join("/"));
+            let host = p[0].to_ascii_lowercase();
+            let known = sites.iter().any(|s| s.trim_end_matches('/').eq_ignore_ascii_case(&root));
+            let looks = host.contains("jenkins") || host.starts_with("ci.") || last > first + 1;
+            return (known || looks).then(|| Item::Jenkins { job, number: p.get(last + 1).and_then(|n| n.parse().ok()) });
         }
         let at = no_query.find("/browse/")?;
         let key = no_query[at + 8..].trim_end_matches('/');
@@ -52,6 +68,8 @@ impl Item {
             Item::Pr { repo, number } => format!("https://github.com/{repo}/pull/{number}"),
             Item::Issue { repo, number } => format!("https://github.com/{repo}/issues/{number}"),
             Item::Ticket { site, key } => format!("{site}/browse/{key}"),
+            Item::Jenkins { job, number: Some(n) } => format!("{job}/{n}"),
+            Item::Jenkins { job, number: None } => job.clone(),
         }
     }
 
@@ -60,6 +78,12 @@ impl Item {
         match self {
             Item::Pr { repo, number } | Item::Issue { repo, number } => format!("{}#{number}", repo.rsplit('/').next().unwrap_or(repo)),
             Item::Ticket { key, .. } => key.clone(),
+            Item::Jenkins { job, number } => {
+                // "review #12"; a branch's job: "web/main #3" says more than "main".
+                let names: Vec<&str> = job.split("/job/").skip(1).collect();
+                let name = names[names.len().saturating_sub(2)..].join("/").replace("%252F", "/").replace("%2F", "/").replace("%20", " ");
+                number.map_or(name.clone(), |n| format!("{name} #{n}"))
+            }
         }
     }
 }
@@ -202,6 +226,13 @@ mod tests {
         // A known site (Settings, the chat's), a Server's context path.
         assert!(p("https://tickets.example.com/browse/OPS-1").is_some());
         assert_eq!(p("https://jira.example.com/jira/browse/OPS-1"), Some(Item::Ticket { site: "https://jira.example.com/jira".into(), key: "OPS-1".into() }));
+        // Jenkins: a run (its console too), a job, a folder's; not any site's jobs.
+        let j = p("https://jenkins.example.com/job/acme/job/feature%252Fcart/12/console").unwrap();
+        assert_eq!((j.url().as_str(), j.short().as_str()), ("https://jenkins.example.com/job/acme/job/feature%252Fcart/12", "acme/feature/cart #12"));
+        assert_eq!(p("https://jenkins.example.com/job/review/").unwrap().short(), "review");
+        assert!(p("https://build.example.com/job/a/job/b/3").is_some() && p("https://tickets.example.com/job/a/3").is_some());
+        assert_eq!(p("https://careers.example.com/job/engineer/123"), None);
+        assert_eq!(p("https://jenkins.example.com/job/"), None);
         // Any other site's /browse/ page, and look-alike keys: not tickets.
         assert_eq!(p("https://shop.example.com/browse/PROJ-1"), None);
         assert_eq!(p("https://acme.atlassian.net/browse/UTF-8"), None);

@@ -591,7 +591,7 @@
     </section>
     <section class="card">
       <h3>Pull requests, issues and tickets</h3>
-      <label class="check"><input type="checkbox" bind:checked={f.items_in_browser} />{@render opt('Open pull requests, issues and tickets in the browser', 'Off: a click opens them in awak, beside the chat. Right-clicking a link offers both.')}</label>
+      <label class="check"><input type="checkbox" bind:checked={f.items_in_browser} />{@render opt('Open pull requests, issues, tickets and Jenkins runs in the browser', 'Off: a click opens them in awak, beside the chat. Right-clicking a link offers both.')}</label>
     </section>
     <section class="card">
       <h3>Updates</h3>

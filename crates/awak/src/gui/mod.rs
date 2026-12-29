@@ -541,6 +541,15 @@ pub enum Msg {
     PrInfo(String, Result<crate::prs::Pr, String>),
     IssueInfo(String, Result<crate::items::Issue, String>),
     TicketInfo(String, Result<crate::jira::Ticket, crate::jira::Fail>),
+    JenkinsInfo(String, Result<crate::jenkins_page::Page, crate::jenkins_page::Miss>),
+    /// A run shown is read again while it runs (its link; which reading).
+    JenkinsPoll(String, u64),
+    JenkinsMore(String),
+    JenkinsAskStop(String),
+    /// The answer: stop it, or not.
+    JenkinsStop(String, bool),
+    JenkinsStopped(String, Result<(), String>),
+    JenkinsSettings,
     /// The side panel's tab: Outputs (None) or an item's link.
     ItemTab(Option<String>),
     ItemClose(String),
@@ -1058,6 +1067,15 @@ pub struct Gui {
     pub pr_info: HashMap<String, Result<crate::prs::Pr, String>>,
     pub issue_info: HashMap<String, Result<crate::items::Issue, String>>,
     pub ticket_info: HashMap<String, Result<crate::jira::Ticket, crate::jira::Fail>>,
+    pub jenkins_info: HashMap<String, Result<crate::jenkins_page::Page, crate::jenkins_page::Miss>>,
+    /// Why the last reading failed, where an older one is shown.
+    pub jenkins_stale: HashMap<String, String>,
+    /// Runs whose log is shown longer.
+    pub jenkins_more: std::collections::HashSet<String>,
+    /// The run asked about: stop it?
+    pub jenkins_stop: Option<String>,
+    /// Each run's newest reading: an older one's poll ends.
+    jenkins_turn: HashMap<String, u64>,
     /// Issues and tickets with all their comments shown (by link).
     pub all_comments: std::collections::HashSet<String>,
     /// Settings → Jira: the JIRA_* variables found (None: not read yet);
@@ -1304,6 +1322,11 @@ impl Gui {
             pr_info: HashMap::new(),
             issue_info: HashMap::new(),
             ticket_info: HashMap::new(),
+            jenkins_info: HashMap::new(),
+            jenkins_stale: HashMap::new(),
+            jenkins_more: Default::default(),
+            jenkins_stop: None,
+            jenkins_turn: HashMap::new(),
             all_comments: Default::default(),
             jira_env: crate::jira::env_cached().map(|e| e.1),
             jenkins_test: None,
@@ -1619,7 +1642,7 @@ impl Gui {
     /// focus but shows something else, with a sound, the toast until it is
     /// answered, and the dock icon or taskbar entry asking for attention.
     fn notify(&mut self, id: Option<String>, title: String, body: String, urgent: bool) -> Task<Msg> {
-        let on_ws = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        let on_ws = self.chat_shown();
         let looking = self.focused && on_ws && id.is_some() && id == self.selected;
         if looking {
             return Task::none();
@@ -1796,7 +1819,7 @@ impl Gui {
 
     /// Scrolls the chat log to the newest message if the user is following it.
     fn follow_log(&self) -> Task<Msg> {
-        let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        let chat_open = self.chat_shown();
         if self.follow && chat_open {
             iced::widget::operation::snap_to_end(view::LOG_ID)
         } else {
@@ -3686,7 +3709,7 @@ impl Gui {
                 }
             }
             Msg::Dropped(path) => {
-                let chat_open = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+                let chat_open = self.chat_shown();
                 if chat_open {
                     self.attach_files(Field::Composer, &[path]);
                 } else if self.page == Page::Crew && self.crew_tab == CrewTab::Board {
@@ -3805,7 +3828,7 @@ impl Gui {
             Msg::NavBack | Msg::NavForward => {}
             Msg::LinkOpen(url) => return self.open_link(url),
             Msg::ItemShow(url) => {
-                let Some(item) = crate::items::Item::parse(&url, &self.jira_sites()) else { return Task::none() };
+                let Some(item) = crate::items::Item::parse(&url, &self.item_sites()) else { return Task::none() };
                 let url = item.url();
                 if !self.item_tabs.contains(&url) {
                     self.item_tabs.push(url.clone());
@@ -3818,6 +3841,8 @@ impl Gui {
                     crate::items::Item::Pr { .. } => !matches!(self.pr_info.get(&url), Some(Ok(_))),
                     crate::items::Item::Issue { .. } => !matches!(self.issue_info.get(&url), Some(Ok(_))),
                     crate::items::Item::Ticket { .. } => !matches!(self.ticket_info.get(&url), Some(Ok(_))),
+                    // Changes by the minute: always as it is now.
+                    crate::items::Item::Jenkins { .. } => true,
                 };
                 if read {
                     return self.item_read(url);
@@ -3828,6 +3853,60 @@ impl Gui {
             }
             Msg::TicketInfo(url, r) => {
                 self.ticket_info.insert(url, r);
+            }
+            Msg::JenkinsInfo(url, r) => {
+                let running = match r {
+                    Err(m) if matches!(self.jenkins_info.get(&url), Some(Ok(_))) => {
+                        self.jenkins_stale.insert(url.clone(), format!("Not up to date: {}", m.message));
+                        matches!(self.jenkins_info.get(&url), Some(Ok(p)) if p.running())
+                    }
+                    r => {
+                        self.jenkins_stale.remove(&url);
+                        let running = r.as_ref().is_ok_and(|p| p.running());
+                        self.jenkins_info.insert(url.clone(), r);
+                        running
+                    }
+                };
+                if running {
+                    let turn = self.jenkins_turn.entry(url.clone()).or_default();
+                    *turn += 1;
+                    let turn = *turn;
+                    return Task::perform(async { tokio::time::sleep(Duration::from_secs(5)).await }, move |_| Msg::JenkinsPoll(url.clone(), turn));
+                }
+            }
+            Msg::JenkinsPoll(url, turn) => {
+                if self.jenkins_turn.get(&url) != Some(&turn) {
+                    return Task::none();
+                }
+                let open = self.item_tabs.contains(&url) || self.panels.values().any(|p| p.tabs.contains(&url));
+                if self.outputs_open && self.panel_shown() && self.item_tab.as_deref() == Some(url.as_str()) {
+                    return self.item_read(url);
+                }
+                // Not on the screen now: looked at again when it is.
+                if open {
+                    return Task::perform(async { tokio::time::sleep(Duration::from_secs(5)).await }, move |_| Msg::JenkinsPoll(url.clone(), turn));
+                }
+            }
+            Msg::JenkinsMore(url) => {
+                self.jenkins_more.insert(url.clone());
+                return self.item_read(url);
+            }
+            Msg::JenkinsAskStop(url) => self.jenkins_stop = Some(url),
+            Msg::JenkinsStop(url, yes) => {
+                self.jenkins_stop = None;
+                if yes && let Some(crate::items::Item::Jenkins { job, number: Some(n) }) = crate::items::Item::parse(&url, &self.item_sites()) {
+                    let app = self.app.clone();
+                    return Task::perform(async move { crate::jenkins_page::stop(&app, &job, n).await.map_err(|m| m.message) }, move |r| Msg::JenkinsStopped(url.clone(), r));
+                }
+            }
+            Msg::JenkinsStopped(url, r) => match r {
+                Ok(()) => return self.item_read(url),
+                Err(e) => return Task::done(Msg::Toast(e)),
+            },
+            Msg::JenkinsSettings => {
+                let t = self.update(Msg::ShowSettings);
+                self.settings_tab = "accounts";
+                return t;
             }
             Msg::AllComments(url) => {
                 self.all_comments.insert(url);
@@ -3900,7 +3979,7 @@ impl Gui {
     fn item_read(&mut self, url: String) -> Task<Msg> {
         use crate::items::Item;
         let app = self.app.clone();
-        match Item::parse(&url, &self.jira_sites()) {
+        match Item::parse(&url, &self.item_sites()) {
             Some(Item::Pr { repo, number }) => {
                 self.pr_info.remove(&url);
                 Task::perform(async move { crate::prs::pr(&app, &repo, number).await.map_err(|e| format!("{e:#}")) }, move |r| Msg::PrInfo(url.clone(), r))
@@ -3913,8 +3992,36 @@ impl Gui {
                 self.ticket_info.remove(&url);
                 Task::perform(async move { crate::jira::ticket(&app, &site, &key).await }, move |r| Msg::TicketInfo(url.clone(), r))
             }
+            // What was read before stays until the new one is there.
+            Some(Item::Jenkins { job, number }) => {
+                let more = self.jenkins_more.contains(&url);
+                let size = match self.jenkins_info.get(&url) {
+                    Some(Ok(crate::jenkins_page::Page::Run(r))) => r.log_size,
+                    _ => 0,
+                };
+                Task::perform(async move { crate::jenkins_page::read(&app, &job, number, more, size).await }, move |r| Msg::JenkinsInfo(url.clone(), r))
+            }
             None => Task::none(),
         }
+    }
+
+    /// Whether the page is a chat: its own page, or a crew member's.
+    pub(crate) fn chat_shown(&self) -> bool {
+        self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat)
+    }
+
+    /// Whether that chat has its side panel: not the chat of a crew member
+    /// who was let go, which is only to read.
+    fn panel_shown(&self) -> bool {
+        let gone = || self.crews.iter().any(|c| self.crew_sel.as_ref() == Some(&c.id) && !c.active());
+        self.chat_shown() && !(self.page == Page::Crew && gone())
+    }
+
+    /// Where a link is known to be a ticket or a Jenkins run.
+    pub(crate) fn item_sites(&self) -> Vec<String> {
+        let mut out = self.jira_sites();
+        out.extend(crate::jenkins_page::roots(&self.app.settings(), crate::jenkins::env_status().as_ref()));
+        out
     }
 
     /// The Jira sites links may be on: the chat's, and the one in Settings.
@@ -3932,8 +4039,8 @@ impl Gui {
     /// A pull request, issue or ticket link opens beside the chat
     /// (Settings: or in the browser); any other link outside awak.
     fn open_link(&mut self, url: String) -> Task<Msg> {
-        let item = crate::items::Item::parse(&url, &self.jira_sites()).is_some();
-        if item && !self.app.settings().items_in_browser && self.page == Page::Workspace {
+        let item = crate::items::Item::parse(&url, &self.item_sites()).is_some();
+        if item && !self.app.settings().items_in_browser && self.panel_shown() {
             return self.update(Msg::ItemShow(url));
         }
         // A file's path (rich.rs link_paths): opened in its app.
@@ -3979,7 +4086,7 @@ impl Gui {
         if self.page == Page::Hire {
             return self.update(Msg::Back);
         }
-        let chat = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        let chat = self.chat_shown();
         if chat && self.routine_open {
             return self.update(Msg::ToggleRoutine);
         }
@@ -3998,7 +4105,7 @@ impl Gui {
     /// The message a permission shortcut sends for the chat shown, if it
     /// has an open request this window can answer.
     fn perm_key(&self, enter: bool, shift: bool) -> Option<Msg> {
-        let chat = self.page == Page::Workspace || (self.page == Page::Crew && self.crew_tab == CrewTab::Chat);
+        let chat = self.chat_shown();
         if !chat {
             return None;
         }
@@ -5928,6 +6035,81 @@ mod tests {
             let _ = std::fs::remove_file(&p);
             snap.matches_image(&p).unwrap();
         }
+    }
+
+    /// A link in a crew member's own chat opens beside it too; not where
+    /// there is no panel.
+    #[test]
+    fn links_open_beside_a_crew_members_chat() {
+        let app = sample_app(&crate::test_dir().join("awak-crew-link-data"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let here = gui.crews.iter().find(|c| c.active()).unwrap().id.clone();
+        let gone = gui.crews.iter().find(|c| !c.active()).unwrap().id.clone();
+        let _ = gui.open_crew(gone, CrewTab::Chat);
+        assert!(gui.chat_shown() && !gui.panel_shown(), "let go: only to read");
+        let _ = gui.open_crew(here.clone(), CrewTab::Board);
+        assert!(!gui.panel_shown(), "the board");
+        let _ = gui.open_crew(here, CrewTab::Chat);
+        let url = "https://github.com/acme/web/issues/77";
+        let _ = gui.update(Msg::LinkOpen(url.into()));
+        assert!(gui.outputs_open && gui.item_tab.as_deref() == Some(url));
+    }
+
+    /// A Jenkins run and a job beside the chat, as PNGs in
+    /// $AWAK_SNAPSHOTS/jenkins.
+    #[test]
+    fn jenkins_panel_snapshots() {
+        use crate::jenkins_page::{Head, Listing, Miss, Page as JPage, Run, Stage};
+        let out = std::path::PathBuf::from(std::env::var("AWAK_SNAPSHOTS").unwrap_or("/tmp/awak-snapshots".into())).join("jenkins");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let app = sample_app(&crate::test_dir().join("awak-jenkins-snapshot-data"));
+        // Known by the review job's address, whatever the host is called.
+        let mut st = app.settings();
+        st.jenkins_review_job = "https://build.example.com/job/review".into();
+        app.save_settings(st);
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.update(Msg::Select("a1".into()));
+        let url = "https://build.example.com/job/review/12";
+        let _ = gui.update(Msg::LinkOpen(format!("{url}/console")));
+        assert_eq!(gui.item_tab.as_deref(), Some(url));
+        let _ = gui.update(Msg::JenkinsInfo(url.into(), Err(Miss { message: "Jenkins does not show this without signing in.".into(), setup: true })));
+        shot(&gui, &out, "not-signed-in");
+        let stage = |n: &str, s: &str, ms| Stage { name: n.into(), state: s.into(), ms };
+        let run = Run {
+            head: Head { url: url.into(), name: "review #12".into(), state: "running".into(), started: 1_798_000_000_000, ms: 83_000 },
+            expected_ms: 140_000,
+            job: "https://build.example.com/job/review".into(),
+            causes: vec!["Started by user Dana Lee".into()],
+            params: vec![("PR_URL".into(), "https://github.com/acme/web/pull/412".into())],
+            stages: vec![stage("Checkout", "success", 4_000), stage("Review", "running", 79_000)],
+            prs: vec!["https://github.com/acme/web/pull/412".into()],
+            log: (1..60).map(|n| format!("[review] step {n}: read src/cart/totals.rs\n")).collect(),
+            log_cut: true,
+            log_size: 90_000,
+            ..Run::default()
+        };
+        let _ = gui.update(Msg::JenkinsInfo(url.into(), Ok(JPage::Run(Box::new(run.clone())))));
+        let _ = gui.update(Msg::JenkinsAskStop(url.into()));
+        shot_sized(&gui, &out, "running", 1100.0);
+        // A poll that fails keeps what is shown, and says so.
+        let _ = gui.update(Msg::JenkinsInfo(url.into(), Err(Miss { message: "Jenkins cannot be reached".into(), setup: false })));
+        assert!(gui.jenkins_info[url].is_ok() && gui.jenkins_stale.contains_key(url));
+        let mut done = run;
+        done.head.state = "failed".into();
+        done.tests = Some((2, 40));
+        let _ = gui.update(Msg::JenkinsStop(url.into(), false));
+        let _ = gui.update(Msg::JenkinsInfo(url.into(), Ok(JPage::Run(Box::new(done)))));
+        assert!(gui.jenkins_stale.is_empty());
+        let _ = gui.update(Msg::AllComments(url.into()));
+        shot_sized(&gui, &out, "failed", 1100.0);
+        // Its job: the runs, in a tab of its own.
+        let job = "https://build.example.com/job/review";
+        let _ = gui.update(Msg::ItemShow(job.into()));
+        let head = |n: u32, s: &str| Head { url: format!("{job}/{n}"), name: format!("review #{n}"), state: s.into(), started: 1_798_000_000_000, ms: 140_000 };
+        let _ = gui.update(Msg::JenkinsInfo(job.into(), Ok(JPage::Job(Listing { url: job.into(), name: "review".into(), runs: vec![head(12, "failed"), head(11, "success")], ..Listing::default() }))));
+        assert_eq!(gui.item_tabs.len(), 2);
+        shot(&gui, &out, "job");
     }
 
     /// Settings → General → Updates: the release channel, picked and saved.

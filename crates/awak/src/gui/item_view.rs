@@ -24,6 +24,17 @@ fn category_color(c: &str) -> Color {
     }
 }
 
+/// A Jenkins run's or stage's color by how it is going.
+fn run_color(state: &str) -> Color {
+    match state {
+        "success" => GREEN,
+        "failed" => RED,
+        "unstable" => ORANGE,
+        "running" => BLUE,
+        _ => MUTED,
+    }
+}
+
 /// A small rounded label.
 fn pill<'a>(t: String, fg: Color, bg: Color) -> Element<'a, Msg> {
     container(text(t).size(FS_XS).color(fg)).padding([1, 7]).style(move |_| container::Style {
@@ -46,7 +57,8 @@ fn hex(c: &str) -> Color {
 impl Gui {
     /// The tab for an item's link: a pull request, an issue or a ticket.
     pub(super) fn item_panel<'a>(&'a self, url: &'a str) -> Element<'a, Msg> {
-        match Item::parse(url, &self.jira_sites()) {
+        match Item::parse(url, &self.item_sites()) {
+            Some(Item::Jenkins { .. }) => self.jenkins_panel(url),
             Some(Item::Issue { .. }) => self.issue_panel(url),
             Some(Item::Ticket { key, .. }) => self.ticket_panel(url, key),
             _ => self.pr_panel(url),
@@ -240,6 +252,141 @@ impl Gui {
                 col = col.push(if t.description.trim().is_empty() { muted("No description.").size(12.5).into() } else { self.md(&t.description) });
                 col = col.push(hr());
                 col = col.push(self.comments(url, &t.comments, t.comments_total));
+            }
+        }
+        self.item_frame(url, col)
+    }
+
+    /// A Jenkins run: its result, what it was started with, its stages and
+    /// the end of its log; or a job's newest runs, a folder's jobs.
+    fn jenkins_panel<'a>(&'a self, url: &'a str) -> Element<'a, Msg> {
+        use crate::jenkins_page::{Page, took};
+        let mut col = Column::new().spacing(10);
+        let ago = |t: i64| chrono::DateTime::from_timestamp_millis(t).map(|t| t.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+        // A run or job in a list: opens in a tab of its own.
+        let line = |state: &str, name: String, right: String, to: &str| {
+            button(row![text("●").size(9).color(run_color(state)), text(name).size(12.5).color(BLUE).width(Length::Fill), muted(right).size(FS_XS)].spacing(8).align_y(Alignment::Center))
+                .width(Length::Fill)
+                .padding([3, 6])
+                .style(btn("ghost"))
+                .on_press(Msg::ItemShow(to.to_string()))
+        };
+        if let Some(why) = self.jenkins_stale.get(url) {
+            col = col.push(text(why.clone()).size(12.5).color(ORANGE));
+        }
+        match self.jenkins_info.get(url) {
+            None => col = col.push(muted("Reading it from Jenkins…").size(13)),
+            Some(Err(m)) => {
+                col = col.push(text(m.message.clone()).size(13).color(if m.setup { ORANGE } else { RED }));
+                if m.setup {
+                    col = col.push(muted("awak signs in with JENKINS_USER and JENKINS_TOKEN from the environment it runs in, and only at the Jenkins in JENKINS_URL (that not set: the one your review job is on). It stores no token.").size(12.5));
+                    col = col.push(small("Jenkins settings", "primary", Msg::JenkinsSettings));
+                }
+            }
+            Some(Ok(Page::Job(j))) => {
+                col = col.push(text(j.name.clone()).font(BOLD).size(15));
+                if !j.description.is_empty() {
+                    col = col.push(text(j.description.clone()).size(12.5));
+                }
+                if !j.jobs.is_empty() {
+                    let mut c = column![muted(format!("Jobs ({})", j.jobs.len())).size(12)].spacing(2);
+                    for (name, to, state) in &j.jobs {
+                        c = c.push(line(state, name.clone(), state.clone(), to));
+                    }
+                    col = col.push(c);
+                }
+                if !j.runs.is_empty() {
+                    let mut c = column![muted("Newest runs").size(12)].spacing(2);
+                    for r in &j.runs {
+                        c = c.push(line(&r.state, format!("#{} · {}", r.url.rsplit('/').next().unwrap_or(""), r.state), format!("{} · {}", ago(r.started), took(r.ms)), &r.url));
+                    }
+                    col = col.push(c);
+                } else if j.jobs.is_empty() {
+                    col = col.push(muted("No runs yet.").size(12.5));
+                }
+            }
+            Some(Ok(Page::Run(r))) => {
+                let running = r.head.state == "running";
+                let c = run_color(&r.head.state);
+                let mut time = format!("{} · {}", ago(r.head.started), took(r.head.ms));
+                if running && r.expected_ms > 0 {
+                    time.push_str(&format!(" of about {}", took(r.expected_ms)));
+                }
+                let mut h = row![pill(r.head.state.clone(), c, c.scale_alpha(0.12)), muted(time).size(12)].spacing(8).align_y(Alignment::Center);
+                if running {
+                    if self.jenkins_stop.as_deref() == Some(url) {
+                        h = h.push(text("Stop this run?").size(12.5)).push(small("Stop it", "danger", Msg::JenkinsStop(url.to_string(), true))).push(small("Keep it", "ghost", Msg::JenkinsStop(url.to_string(), false)));
+                    } else {
+                        h = h.push(small("Stop run", "", Msg::JenkinsAskStop(url.to_string())));
+                    }
+                }
+                col = col.push(column![text(r.head.name.clone()).font(BOLD).size(15), h.wrap()].spacing(6));
+                let mut facts = Column::new().spacing(4);
+                if !r.causes.is_empty() {
+                    facts = facts.push(fact("Started", text(r.causes.join("; ")).size(12.5).into()));
+                }
+                if let Some((failed, all)) = r.tests {
+                    facts = facts.push(fact("Tests", text(format!("{failed} failed of {all}")).size(12.5).color(if failed > 0 { RED } else { GREEN }).into()));
+                }
+                let mut links = row![button(text("All its runs").size(12.5).color(BLUE)).padding([1, 4]).style(btn("ghost")).on_press(Msg::ItemShow(r.job.clone()))].spacing(4);
+                for p in &r.prs {
+                    let short = Item::parse(p, &[]).map(|x| x.short()).unwrap_or_else(|| p.clone());
+                    links = links.push(button(text(short).size(12.5).color(BLUE)).padding([1, 4]).style(btn("ghost")).on_press(Msg::LinkOpen(p.clone())));
+                }
+                facts = facts.push(fact("See also", links.wrap().into()));
+                col = col.push(facts);
+                if !r.description.is_empty() {
+                    col = col.push(text(r.description.clone()).size(12.5));
+                }
+                if !r.stages.is_empty() {
+                    let mut c = column![muted("Stages").size(12)].spacing(3);
+                    for g in &r.stages {
+                        let right = match g.state.as_str() {
+                            "success" => took(g.ms),
+                            "skipped" => "skipped".into(),
+                            s => format!("{s} · {}", took(g.ms)),
+                        };
+                        c = c.push(row![text("●").size(9).color(run_color(&g.state)), text(g.name.clone()).size(12.5).width(Length::Fill), muted(right).size(FS_XS)].spacing(8).align_y(Alignment::Center));
+                    }
+                    col = col.push(c);
+                }
+                // Folded: a job can take many, some of them long.
+                let shown = self.all_comments.contains(url);
+                if !r.params.is_empty() || !r.artifacts.is_empty() {
+                    if shown {
+                        let mut c = Column::new().spacing(4);
+                        for (k, v) in &r.params {
+                            c = c.push(column![muted(k.clone()).size(12), text(if v.is_empty() { "(empty)".to_string() } else { v.clone() }).size(12).font(iced::Font::MONOSPACE)]);
+                        }
+                        for (n, u) in &r.artifacts {
+                            c = c.push(button(text(format!("{n} ↗")).size(12.5).color(BLUE)).padding([1, 4]).style(btn("ghost")).on_press(Msg::OpenUrl(u.clone())));
+                        }
+                        col = col.push(c);
+                    } else {
+                        col = col.push(small("Show parameters and files", "ghost", Msg::AllComments(url.to_string())));
+                    }
+                }
+                col = col.push(hr());
+                let mut h = row![text("Log").font(BOLD).size(13)].spacing(8).align_y(Alignment::Center);
+                if r.log_cut {
+                    h = h.push(muted("its end only").size(12));
+                    if !self.jenkins_more.contains(url) {
+                        h = h.push(small("Show more", "ghost", Msg::JenkinsMore(url.to_string())));
+                    }
+                }
+                h = h.push(small("Copy", "ghost", Msg::Copy(r.log.clone())));
+                col = col.push(h);
+                col = col.push(match &r.log_error {
+                    Some(e) => Element::from(muted(e.clone()).size(12.5)),
+                    None => container(
+                        scrollable(container(text(if r.log.is_empty() { "Nothing written yet." } else { &r.log }).size(12).font(iced::Font::MONOSPACE).width(Length::Fill)).padding([8, 10]))
+                            .height(420)
+                            .anchor_bottom(),
+                    )
+                    .width(Length::Fill)
+                    .style(panel(PANEL2, BORDER))
+                    .into(),
+                });
             }
         }
         self.item_frame(url, col)

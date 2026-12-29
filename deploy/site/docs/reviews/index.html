@@ -49,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0 }
 <div class="bar"><a href="/"><img src="/icon.svg" alt="">awak</a></div>
 <div class="wrap">
 <nav aria-label="Contents">
-  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#reviews-on-jenkins">Reviews on Jenkins</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li><li><a href="#tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</a></li></ul>
+  <h4>Contents</h4><ul><li><a href="#reviews-that-approve-once-the-author-fixes-them">Reviews that approve once the author fixes them</a></li><li><a href="#reviews-on-jenkins">Reviews on Jenkins</a></li><li><a href="#your-own-pull-requests-followed-up">Your own pull requests, followed up</a></li><li><a href="#connecting-slack-teams-and-chrome">Connecting Slack, Teams and Chrome</a></li><li><a href="#the-daily-work-log">The daily work log</a></li><li><a href="#a-jira-ticket-for-each-crew-job">A Jira ticket for each crew job</a></li><li><a href="#tickets-and-issues-beside-the-chat">Tickets and issues beside the chat</a></li><li><a href="#jenkins-runs-beside-the-chat">Jenkins runs beside the chat</a></li></ul>
   <h4>More</h4><ul><li><a href="/docs/accounts/">Multiple Claude accounts</a></li><li><a href="/docs/plugins/">Writing plugins</a></li><li><a href="/">awak home</a></li></ul>
 </nav>
 <main>
@@ -344,7 +344,20 @@ launcher reads them from your login shell. The token goes only to
 <code>JIRA_URL</code> (else the site in Settings); with neither, only to an Atlassian
 Cloud site over https. Settings → Jira shows which variables were found
 (never the token) and <strong>Test</strong> says who they sign in as. GitHub issues use
-the same GitHub login as pull requests (<code>gh auth login</code>, or <code>GH_TOKEN</code>).</p></section>
+the same GitHub login as pull requests (<code>gh auth login</code>, or <code>GH_TOKEN</code>).</p>
+<h2 id="jenkins-runs-beside-the-chat">Jenkins runs beside the chat</h2>
+<p>A Jenkins link in a chat opens the same way: a run (its console or any
+other page of it), a job or a folder. awak knows a link is Jenkins' when it
+is on the review job's Jenkins or on <code>JENKINS_URL</code>, when the host is called
+something with "jenkins" or <code>ci.…</code>, or when the job is in a folder.</p>
+<p>A run's tab shows its result, how long it took or is expected to take, who
+started it, its stages, failed tests, parameters, files, the pull requests
+it names, and the end of its log (<strong>Show more</strong> for a longer piece). While
+it runs, the tab reads it again every five seconds, and <strong>Stop run</strong> stops
+it, after asking. A job's tab lists its newest runs, a folder's its jobs.</p>
+<p>awak signs in as for reviews (above): with <code>JENKINS_USER</code> and
+<code>JENKINS_TOKEN</code>, only at <code>JENKINS_URL</code>, or, that not set, at the review
+job's Jenkins. Any other Jenkins is read without signing in.</p></section>
 </main>
 </div>
 </body>

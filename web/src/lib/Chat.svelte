@@ -13,7 +13,8 @@
   import PrPanel from './PrPanel.svelte'
   import IssuePanel from './IssuePanel.svelte'
   import TicketPanel from './TicketPanel.svelte'
-  import { itemOf as linkItem } from './items'
+  import JenkinsPanel from './JenkinsPanel.svelte'
+  import { itemOf as linkItem, jenkinsRoots } from './items'
   import { KINDS, outputsOf } from './outputs'
   import { attachable, pickFiles } from './attach'
 
@@ -153,7 +154,8 @@
   const outputs = $derived(outputsOf(s.events[ws.id] ?? [], s.jira?.url || s.settings?.jira_site || null))
   /** The Jira sites links may be on (the chat's, JIRA_URL, Settings'), and
    * the one bare ticket keys link to. */
-  const jiraSites = $derived(outputs.jira)
+  /** Where tickets and Jenkins runs are known to be. */
+  const itemSites = $derived([...outputs.jira, ...jenkinsRoots([s.settings?.jenkins_review_job, s.jenkins?.job, s.jenkins?.url])])
   const jiraSite = $derived(outputs.jira[0] ?? null)
   let outputsOpen = $state(untrack(() => panels[ws.id]?.outputs ?? false))
   function toggleOutputs() {
@@ -225,8 +227,8 @@
   // Left with the page (another page, not another chat): kept too.
   $effect(() => () => untrack(() => { panels[panelFor] = { outputs: outputsOpen, prompts: promptsOpen, routine: routineOpen, tabs: itemTabs, tab: itemTab } }))
   /** A pull request, issue or ticket link in one form; null for any other link. */
-  const prOf = (href: string): string | null => linkItem(href, jiraSites)?.url ?? null
-  const itemName = (u: string) => linkItem(u, jiraSites)?.short ?? u
+  const prOf = (href: string): string | null => linkItem(href, itemSites)?.url ?? null
+  const itemName = (u: string) => linkItem(u, itemSites)?.short ?? u
   function showItem(u: string) {
     if (!itemTabs.includes(u)) itemTabs = [...itemTabs, u]
     itemTab = u
@@ -1035,8 +1037,8 @@
       <button class="small ghost" onclick={toggleOutputs} aria-label="Close outputs">✕</button>
     </div>
     {#if itemTab}
-      {@const kind = linkItem(itemTab, jiraSites)?.kind}
-      {#if kind === 'issue'}<IssuePanel url={itemTab} site={jiraSite} />{:else if kind === 'ticket'}<TicketPanel url={itemTab} />{:else}<PrPanel url={itemTab} />{/if}
+      {@const kind = linkItem(itemTab, itemSites)?.kind}
+      {#if kind === 'issue'}<IssuePanel url={itemTab} site={jiraSite} />{:else if kind === 'ticket'}<TicketPanel url={itemTab} />{:else if kind === 'jenkins'}<JenkinsPanel url={itemTab} />{:else}<PrPanel url={itemTab} />{/if}
     {:else}
     {#if !outputs.asked.length && !outputs.links.length && !outputs.files.length}
       <p class="muted small">Links and files show here: the ones you give, and the pull requests, tickets, builds, artifacts, pages and files this chat makes.</p>

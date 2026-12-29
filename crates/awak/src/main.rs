@@ -33,6 +33,7 @@ mod follow;
 mod ipc;
 mod items;
 mod jenkins;
+mod jenkins_page;
 mod jira;
 mod learn;
 mod leak;
