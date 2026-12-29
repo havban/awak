@@ -94,7 +94,8 @@ commit. One that is going on or has succeeded is used; otherwise it starts
 one. It then looks at the run every 10 seconds, without AI: waiting uses no
 Claude turns. When the run has succeeded, the review's chat gets the result
 and the run's link, checks each finding against the code, and posts the
-verdict as always. After the author's fixes, the last look stays in the chat.
+verdict as always, without repeating what the job already posted. This goes for
+every review, also those **Auto review** starts. After the author's fixes, the last look stays in the chat.
 
 **When it does not work.** If Jenkins rejects the run, cannot be reached or
 fails twice, or if someone cancels the run, you are notified and the review

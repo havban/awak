@@ -3700,7 +3700,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .push(muted(if s.jenkins_review_job.trim().is_empty() && env.job.is_empty() {
                 "No Jenkins job is set yet, so reviews run here. The review's chat still checks the findings and posts the verdict."
             } else {
-                "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict."
+                "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict. With Auto review on, that is every PR you are asked to review, other people's too."
             }).size(12))
             .push(muted("Jenkins job").size(13))
             .push(text_input(&or(&env.job, "JENKINS_REVIEW_JOB, else e.g. https://jenkins.example.com/job/code-review"), &s.jenkins_review_job).on_input(|v| Msg::SetField(SettingsField::JenkinsJob(v))).size(FS_MD).style(input_style))

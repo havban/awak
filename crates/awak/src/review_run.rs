@@ -638,6 +638,7 @@ mod tests {
         let told = r.told();
         assert_eq!(told.len(), 1, "once: {told:?}");
         assert!(told[0].contains("/job/review/5/") && told[0].contains("awak review result") && !told[0].contains("newer commits"), "{}", told[0]);
+        assert!(told[0].contains("is not listed again"));
         assert!(!told[0].starts_with("/code-review") && told[0].contains("Do not run /code-review"));
         let file = told[0].split("result first: ").nth(1).unwrap().split(" (JSON").next().unwrap();
         assert!(std::fs::read_to_string(file).unwrap().contains("Off by one"));

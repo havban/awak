@@ -118,6 +118,24 @@ pub struct Job {
     url: Url,
     auth: Option<(String, String)>,
     http: reqwest::Client,
+    /// Something that may be Jenkins answers there (`send`).
+    met: std::sync::Arc<tokio::sync::OnceCell<()>>,
+}
+
+/// A page where Jenkins' answer should be: an office or hotel network's own
+/// sign-in page answers for every address.
+fn not_jenkins(a: &reqwest::Response) -> bool {
+    let html = a.headers().get("content-type").and_then(|c| c.to_str().ok()).is_some_and(|c| c.starts_with("text/html"));
+    a.status().is_success() && html && !a.headers().contains_key("x-jenkins")
+}
+
+fn no_answer(e: reqwest::Error) -> Fail {
+    // Without the address: it can be long, and says nothing new.
+    Fail::Away(if e.is_timeout() { "no answer in time".into() } else { "no connection".into() })
+}
+
+fn other_page() -> Fail {
+    Fail::Away("another page answers in its place, maybe the network's sign-in page".into())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,7 +188,7 @@ impl Job {
 
     pub fn new(url: Url, auth: Option<(String, String)>) -> Job {
         let http = reqwest::Client::builder().user_agent(concat!("awak/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
-        Job { url, auth, http }
+        Job { url, auth, http, met: Default::default() }
     }
 
     /// An address Jenkins gave, on the host the job is set at: Jenkins may
@@ -191,12 +209,20 @@ impl Job {
     }
 
     async fn send(&self, r: reqwest::RequestBuilder) -> Result<reqwest::Response, Fail> {
+        if self.auth.is_some() {
+            // First without the token: it is not for whatever else answers.
+            self.met
+                .get_or_try_init(|| async {
+                    let a = self.http.get(self.url.join("api/json?tree=name").map_err(|e| Fail::Other(e.to_string()))?).send().await.map_err(no_answer)?;
+                    if not_jenkins(&a) { Err(other_page()) } else { Ok(()) }
+                })
+                .await?;
+        }
         let r = match &self.auth {
             Some((u, t)) => r.header("Authorization", format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{t}")))),
             None => r,
         };
-        // Without the address: it can be long, and says nothing new.
-        let a = r.send().await.map_err(|e| Fail::Away(if e.is_timeout() { "no answer in time".into() } else { "no connection".into() }))?;
+        let a = r.send().await.map_err(no_answer)?;
         // Redirects are not followed: Jenkins sends to its login page
         // when it did not accept the sign-in, and a POST that worked to some page.
         let to = a.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or("");
@@ -210,7 +236,11 @@ impl Job {
     async fn json(&self, at: Url, tree: &str) -> Result<Value, Fail> {
         let mut u = at.join("api/json").map_err(|e| Fail::Other(e.to_string()))?;
         u.query_pairs_mut().append_pair("tree", tree);
-        self.send(self.http.get(u)).await?.json().await.map_err(|_| Fail::Other("Jenkins' answer was not JSON (is that address a job?)".into()))
+        let a = self.send(self.http.get(u)).await?;
+        if not_jenkins(&a) {
+            return Err(other_page());
+        }
+        a.json().await.map_err(|_| Fail::Other("Jenkins' answer was not JSON (is that address a job?)".into()))
     }
 
     /// Starts the job: its place in the queue.
@@ -440,6 +470,30 @@ mod tests {
         assert_eq!(j.here("http://evil.example.net/x/job/review/5").unwrap().as_str(), "https://ci.example.com/x/job/review/5/");
         assert_eq!(j.here("//evil.example.net/a").unwrap().host_str(), Some("ci.example.com"));
         assert_eq!(j.root("queue/").as_str(), "https://ci.example.com/x/queue/");
+    }
+
+    /// A network's sign-in page in Jenkins' place: not connected, and it
+    /// never sees the token.
+    #[tokio::test]
+    async fn a_sign_in_page_is_not_jenkins() {
+        use axum::http::HeaderMap;
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let s = seen.clone();
+        let router = axum::Router::new().fallback(move |h: HeaderMap| {
+            if h.contains_key("authorization") {
+                s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            async { axum::response::Html("<form>Sign in to the network</form>") }
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/job/review/", l.local_addr().unwrap())).unwrap();
+        tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+        for auth in [Some(("dana".to_string(), "t0k".to_string())), None] {
+            let j = Job::new(url.clone(), auth);
+            assert!(matches!(j.test(&[]).await, Err(Fail::Away(m)) if m.contains("sign-in page")));
+            assert!(j.start(&[]).await.is_err());
+        }
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -452,7 +452,7 @@
         </select>
       </label>
       {#if f.review_runner === 'jenkins'}
-        <p class="muted small">{f.jenkins_review_job.trim() || ken?.job ? "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict." : "No Jenkins job is set yet, so reviews run here."}</p>
+        <p class="muted small">{f.jenkins_review_job.trim() || ken?.job ? "awak starts this job and waits without using Claude; the review's chat then checks the findings and posts the verdict. With Auto review on, that is every PR you are asked to review, other people's too." : "No Jenkins job is set yet, so reviews run here."}</p>
         <label class="field">Jenkins job
           <input bind:value={f.jenkins_review_job} placeholder={ken?.job ? `${ken.job} (from the environment)` : 'JENKINS_REVIEW_JOB, else e.g. https://jenkins.example.com/job/code-review'} autocomplete="off" />
         </label>
