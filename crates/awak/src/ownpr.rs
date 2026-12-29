@@ -151,9 +151,14 @@ pub fn thread_name(url: &str) -> String {
     format!("{WATCH}the review request for {url}")
 }
 
+/// The GitHub user `gh` is signed in as.
+pub async fn me(app: &Shared) -> anyhow::Result<&'static String> {
+    ME.get_or_try_init(|| async { gh(app, &["api", "user", "--jq", ".login"]).await.map(|s| s.trim().to_string()) }).await
+}
+
 /// Whether the PR is open and the signed-in GitHub user wrote it.
 async fn mine_and_open(app: &Shared, url: &str) -> anyhow::Result<bool> {
-    let me = ME.get_or_try_init(|| async { gh(app, &["api", "user", "--jq", ".login"]).await.map(|s| s.trim().to_string()) }).await?;
+    let me = me(app).await?;
     let v: Value = serde_json::from_str(&gh(app, &["pr", "view", url, "--json", "author,state"]).await?)?;
     Ok(v["state"] == "OPEN" && !me.is_empty() && v["author"]["login"].as_str() == Some(me.as_str()))
 }

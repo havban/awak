@@ -131,6 +131,8 @@ pub struct Agy {
     later: Vec<Value>,
     /// The turn is a /compact.
     compacting: bool,
+    /// The user said no to something in this turn.
+    denied: bool,
     /// Told that this version changed a file without asking.
     warned: bool,
 }
@@ -159,6 +161,7 @@ impl Agy {
             began: None,
             later: vec![],
             compacting: false,
+            denied: false,
             warned: false,
         }
     }
@@ -375,6 +378,10 @@ impl Agy {
         // It says nothing itself when it is done.
         if std::mem::take(&mut self.compacting) && sub == "success" {
             out.events.push(ev::note("Antigravity compacted the conversation."));
+        }
+        // It ends its turn on a "no", often without a word.
+        if std::mem::take(&mut self.denied) && sub == "success" && text.trim().is_empty() && self.waiting.is_empty() {
+            out.events.push(ev::note("You said no, and Antigravity stopped there. Tell it what to do instead."));
         }
         let mut e = json!({"type": "result", "subtype": sub, "result": text, "is_error": bad, "duration_ms": ms, "num_turns": 1, "context": self.context,
             "usage": {"input_tokens": n("inputTokens"), "cache_read_input_tokens": n("cachedReadTokens"), "cache_creation_input_tokens": n("cachedWriteTokens"), "output_tokens": n("outputTokens")}});
@@ -621,6 +628,7 @@ impl Backend for Agy {
                 {
                     self.waiting.push_front(Input::User { uuid: None, text: format!("I said no to that, because: {}", message.trim()) });
                 }
+                self.denied |= matches!(reply, Reply::Deny { .. });
                 vec![outcome(&id, &options, matches!(reply, Reply::Allow { .. }))]
             }
             Input::SetMode(m) => {
@@ -828,8 +836,16 @@ pub fn usage_of(v: &Value, now: i64) -> Option<Usage> {
                         reset = time(x).map(|t| if t < 100_000_000 { now + t } else { t }).unwrap_or(reset);
                     }
                 }
-                let week = words.contains("week") || words.contains("7d") || words.contains("7 day");
-                let five = ["5h", "5 h", "5-h", "five h", "five-h", "five_h", "5_h"].iter().any(|t| words.contains(t));
+                // The row's own words first: a group may name both limits.
+                let own = o.iter().filter(|(k, _)| !k.to_lowercase().contains("reset")).filter_map(|(_, x)| x.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
+                let length = |w: &str| {
+                    let week = ["week", "7d", "7 day"].iter().any(|t| w.contains(t));
+                    (week, ["5h", "5 h", "5-h", "five h", "five-h", "five_h", "5_h"].iter().any(|t| w.contains(t)))
+                };
+                let (week, five) = match length(&own) {
+                    (false, false) => length(&words),
+                    l => l,
+                };
                 if let Some(used) = used.filter(|_| week || five) {
                     rows.push(Row { week: week && !five, gemini: words.contains("gemini"), used, reset });
                 } else {
@@ -948,6 +964,17 @@ mod tests {
         let rid = q["request_id"].as_str().unwrap().to_string();
         let l = sent(&a.input(Input::Answer { request_id: rid, reply: Reply::Deny { message: "use b.rs".into() } }));
         assert_eq!(l[0], json!({"jsonrpc": "2.0", "id": "7", "result": {"outcome": {"outcome": "selected", "optionId": "deny"}}}));
+        // Without a reason: awak says why nothing more comes.
+        {
+            let mut a = ready("default");
+            say(&mut a, "go");
+            let (e, _) = feed(&mut a, &[write("/work/shop/a.rs")]);
+            let rid = e.iter().find(|v| v["type"] == "control_request").unwrap()["request_id"].as_str().unwrap().to_string();
+            a.input(Input::Answer { request_id: rid, reply: Reply::Deny { message: String::new() } });
+            let id = a.next;
+            let (e, _) = feed(&mut a, &[json!({"id": id, "result": {"stopReason": "end_turn"}})]);
+            assert!(e.iter().any(|v| v["type"] == "awak_note" && v["text"].as_str().unwrap().contains("You said no")), "{e:?}");
+        }
         // The reason is the next message, once the turn ended on the "no".
         let id = a.next;
         let (_, r) = feed(&mut a, &[json!({"id": id, "result": {"stopReason": "end_turn"}})]);
@@ -1083,6 +1110,13 @@ mod tests {
         assert!((w.0 - 0.6).abs() < 1e-9 && w.1 == now + 3600, "{w:?}");
         let u = usage_of(&json!({"five_hour": {"used": 0.1}, "weekly": {"used": "20%"}}), now).unwrap();
         assert!((u.five_hour.unwrap().0 - 0.1).abs() < 1e-9 && (u.seven_day.unwrap().0 - 0.2).abs() < 1e-9);
+        // As agy 1.6.4 says it, in a group that names both limits.
+        let b = |id: &str, left: f64, reset: Value| json!({"id": id, "name": id, "window": id.split_once('-').unwrap().1, "remaining_fraction": left, "reset_time": reset});
+        let v = json!({"command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini models", "description": "5h and weekly limits", "buckets": [b("gemini-5h", 0.9522, json!("2027-01-15T08:08:09Z")), b("gemini-weekly", 0.9748, json!("2027-01-20T08:08:09Z"))]},
+            {"name": "Other models", "buckets": [b("3p-5h", 1.0, Value::Null), b("3p-weekly", 1.0, Value::Null)]}]}}});
+        let u = usage_of(&v, now).unwrap();
+        assert!((u.five_hour.unwrap().0 - 0.0478).abs() < 1e-9 && (u.seven_day.unwrap().0 - 0.0252).abs() < 1e-9 && u.seven_day.unwrap().1 > now, "{u:?}");
         assert!(usage_of(&json!({"plan": "Pro"}), now).is_none(), "nothing it can read");
     }
 

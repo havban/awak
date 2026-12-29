@@ -352,7 +352,7 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
         if !ok && agent != Agent::Claude && !said.trim().is_empty() {
             a.record(&id, json!({"type": "awak_stderr", "text": said}));
         }
-        a.record(&id, json!({"type": "awak_exit", "ok": ok, "detail": detail}));
+        a.record(&id, json!({"type": "awak_exit", "agent": agent.name(), "ok": ok, "detail": detail}));
         // Watching: an `awak watch` goes on without this Claude; a timer of
         // its own ended with it, and so did that work.
         if let Some(w) = a.get(&id).filter(|w| w.watching.is_some()) {
@@ -2058,7 +2058,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             // A job's chat: its crew member says it ("Haruka finished: <job>",
             // crew::finish), so not twice.
             if let Some(w) = w.filter(|w| w.job.is_none()) {
-                app.notify(Some(id), format!("{} finished", w.name), shorten(&text, 200));
+                app.notify(Some(id), format!("{} finished", w.name), shorten(&crate::app::plain(&text), 200));
             }
             app.emit(Out::Done { id: id.to_string(), text });
             // Its account reached the cap set for it: off to the one with the

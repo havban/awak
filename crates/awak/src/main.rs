@@ -58,6 +58,7 @@ mod readonly;
 mod replies;
 mod review;
 mod review_run;
+mod run_log;
 mod sched;
 mod stats;
 mod term;

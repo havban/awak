@@ -741,10 +741,11 @@ impl ChatLog {
                 // Messages Claude had not read stay waiting: awak sends them
                 // to the next Claude (chat::redeliver), or they are edited.
                 let ok = ev["ok"].as_bool().unwrap_or(false);
+                let who = ev["agent"].as_str().unwrap_or("Claude");
                 let text = match (ok, ev["detail"].as_str()) {
-                    (true, _) => "Claude stopped".to_string(),
-                    (false, Some(d)) => format!("Claude exited with an error ({d})"),
-                    (false, None) => "Claude exited with an error".to_string(),
+                    (true, _) => format!("{who} stopped"),
+                    (false, Some(d)) => format!("{who} exited with an error ({d})"),
+                    (false, None) => format!("{who} exited with an error"),
                 };
                 self.items.push(Item::Sys { text, err: !ok });
             }

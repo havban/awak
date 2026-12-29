@@ -163,6 +163,7 @@ pub struct Found {
     pub running: bool,
     /// Its parameters or description name the commit asked about.
     pub same_head: bool,
+    pub params: Vec<(String, String)>,
 }
 
 /// The job's address, tidied; None: none set.
@@ -290,14 +291,14 @@ impl Job {
                 Build::Success => false,
                 _ => continue,
             };
-            out.push(Found { build: Some(self.here(b["url"].as_str().unwrap_or(""))?.to_string()), queue: None, running, same_head: head.is_some_and(|h| names_commit(b, h)) });
+            out.push(Found { build: Some(self.here(b["url"].as_str().unwrap_or(""))?.to_string()), queue: None, running, same_head: head.is_some_and(|h| names_commit(b, h)), params: named(b) });
         }
         let ours = self.url.path().trim_end_matches('/');
         let q = self.json(self.root("queue/"), &format!("items[id,task[url],{ACTIONS}]")).await?;
         for i in q["items"].as_array().into_iter().flatten().filter(|i| names_pr(i, pr)) {
             let task = i["task"]["url"].as_str().and_then(|u| self.here(u).ok());
             if let (Some(id), true) = (i["id"].as_u64(), task.is_some_and(|t| t.path().trim_end_matches('/') == ours)) {
-                out.push(Found { build: None, queue: Some(self.root(&format!("queue/item/{id}/")).to_string()), running: true, same_head: head.is_some_and(|h| names_commit(i, h)) });
+                out.push(Found { build: None, queue: Some(self.root(&format!("queue/item/{id}/")).to_string()), running: true, same_head: head.is_some_and(|h| names_commit(i, h)), params: named(i) });
             }
         }
         Ok(out)
@@ -385,6 +386,12 @@ fn outcome(b: &Value) -> Build {
         Some("ABORTED" | "NOT_BUILT") => Build::Stopped,
         Some(_) => Build::Failed,
     }
+}
+
+/// A run's text parameters, by name.
+fn named(b: &Value) -> Vec<(String, String)> {
+    let all = b["actions"].as_array().into_iter().flatten().flat_map(|a| a["parameters"].as_array().into_iter().flatten());
+    all.filter_map(|p| Some((p["name"].as_str()?.to_string(), p["value"].as_str()?.to_string()))).collect()
 }
 
 fn values(b: &Value) -> impl Iterator<Item = &str> {

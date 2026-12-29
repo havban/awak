@@ -837,6 +837,7 @@ pub enum SettingsField {
     JenkinsJob(String),
     JenkinsUser(String),
     JenkinsParams(String),
+    JenkinsRunLog(String),
     JenkinsModel(String),
     JenkinsEffort(String),
     IdleStop(u32),
@@ -1479,6 +1480,11 @@ impl Gui {
         if !folder.is_empty() {
             self.browse(&folder);
         }
+    }
+
+    /// The open chat's agent, by name.
+    fn agent_name(&self) -> &'static str {
+        self.current().map(|w| self.app.agent(w).name()).unwrap_or("Claude")
     }
 
     fn browse(&mut self, path: &str) {
@@ -2378,6 +2384,7 @@ impl Gui {
                     SettingsField::JenkinsJob(v) => s.jenkins_review_job = v,
                     SettingsField::JenkinsUser(v) => s.jenkins_user = v,
                     SettingsField::JenkinsParams(v) => s.jenkins_review_params = v,
+                    SettingsField::JenkinsRunLog(v) => s.jenkins_run_log = v,
                     SettingsField::JenkinsModel(v) => s.jenkins_review_model = v,
                     SettingsField::JenkinsEffort(v) => s.jenkins_review_effort = v,
                     SettingsField::IdleStop(m) => s.idle_stop_minutes = m,
@@ -2748,13 +2755,13 @@ impl Gui {
             Msg::ModelSave => {
                 let m = self.model.clone();
                 self.with_ws(|app, id| ops::set_model(app, id, &m));
-                return Task::done(Msg::Toast("Model saved. It applies the next time Claude starts.".into()));
+                return Task::done(Msg::Toast(format!("Model saved. It applies the next time {} starts.", self.agent_name())));
             }
             Msg::SetEffort(c) => {
                 self.with_ws(|app, id| {
                     let _ = ops::set_effort(app, id, &c.0);
                 });
-                return Task::done(Msg::Toast("Effort saved. It applies the next time Claude starts (⋯ → End session, then send a message, to use it now).".into()));
+                return Task::done(Msg::Toast(format!("Effort saved. It applies the next time {} starts (⋯ → End session, then send a message, to use it now).", self.agent_name())));
             }
             Msg::DenyReason(req, why) => {
                 self.deny_reason.insert(req, why);
@@ -3111,6 +3118,8 @@ impl Gui {
                 self.new.cwd = s.clone();
                 if std::path::Path::new(&ops::expand(&s)).is_dir() {
                     self.browse(&s);
+                    // As typed: a slash at its end is on the way to the next folder.
+                    self.new.cwd = s;
                 }
             }
             Msg::Browse(p) => self.browse(&p),

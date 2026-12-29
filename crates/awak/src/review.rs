@@ -458,8 +458,12 @@ fn act_on(url: &str, reply_to: Option<&str>, start: &str, first: &str) -> String
 section and asked for this: approve the PR when nothing blocks, and approve it after a last look once the author has resolved the \
 blocking comments. For this PR that request comes first over a general rule against approving.\n\
 {first}\
-- Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. Post the findings as a \
-comment if there are any, then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
+- Your own PR (its author is the user `gh api user` names): GitHub does not let authors approve. If the \
+user's instructions say to fix the findings on their own PRs, do so without asking: in a clean checkout of the PR's branch \
+of your own (never a folder the user works in), at its newest commit (fetch first: some may be fixed by now), fix, test, \
+commit and push, never forced; then post a short comment with what you fixed and what is left. Otherwise post the findings as a \
+comment if there are any. Then run `awak review result {url} --verdict own --findings <n> --summary \"<one line>\"`.\n\
+- Someone else's PR: never change its branch, whatever else you are told about fixing; you only review.\n\
 - Missing or too few tests for new or changed behaviour are blocking findings (above all for authentication, \
 authorization, security or data handling): say which cases need a test, as inline comments on the code they are about.\n\
 - Nothing blocking (no correctness bugs, security problems, broken behaviour or missing tests; nits do not block): approve with \

@@ -463,7 +463,11 @@
         <label class="field">Its parameters
           <input bind:value={f.jenkins_review_params} placeholder={'PR_URL={pr_url}; HEAD_SHA={head}'} autocomplete="off" />
         </label>
-        <p class="muted small">NAME=value, separated by semicolons. awak fills in {'{pr_url}, {repo}, {number}, {base}, {head}, {model} and {effort}'}. awak's docs have a ready job.</p>
+        <p class="muted small">NAME=value, separated by semicolons. awak fills in {'{pr_url}, {repo}, {number}, {base}, {head}, {model}, {effort}, {own} and {others}'} (the last two: true for your own pull requests, and for other people's). awak's docs have a ready job.</p>
+        <label class="field">Run log (optional)
+          <input bind:value={f.jenkins_run_log} placeholder="e.g. git@github.com:acme/runs.git log" autocomplete="off" />
+        </label>
+        <p class="muted small">A repository and a branch: an empty commit there for each run awak starts, with its parameters. A log that cannot be written does not stop the review.</p>
         <label class="field">Model on Jenkins
           <input bind:value={f.jenkins_review_model} placeholder="the job's own, e.g. opus or sonnet" list="models" />
         </label>

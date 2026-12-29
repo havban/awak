@@ -308,6 +308,7 @@ export interface Settings {
   jenkins_review_job: string
   jenkins_user: string
   jenkins_review_params: string
+  jenkins_run_log: string
   jenkins_review_model: string
   jenkins_review_effort: string
   nav_history: number

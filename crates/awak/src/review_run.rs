@@ -141,12 +141,23 @@ pub async fn pick(app: &Shared, last: Option<&Run>) -> Run {
 }
 
 /// The job's parameters for a pull request.
-pub fn params(app: &Shared, r: &Review, base: &str, head: &str) -> Result<Vec<(String, String)>, String> {
+fn params(app: &Shared, r: &Review, base: &str, head: &str, me: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let s = app.settings();
+    let (own, others) = whose(&r.author, me);
     crate::jenkins::params(
         &s.jenkins_review_params,
-        &[("pr_url", &r.url), ("repo", &r.repo), ("number", &r.number.to_string()), ("base", base), ("head", head), ("model", &s.jenkins_review_model), ("effort", &s.jenkins_review_effort)],
+        &[("pr_url", &r.url), ("repo", &r.repo), ("number", &r.number.to_string()), ("base", base), ("head", head), ("model", &s.jenkins_review_model), ("effort", &s.jenkins_review_effort), ("own", own), ("others", others)],
     )
+}
+
+/// {own} and {others}: "true" for the user's own PRs, and for someone
+/// else's. Not known whose it is: neither, as a job may push where one is true.
+fn whose(author: &str, me: Option<&str>) -> (&'static str, &'static str) {
+    match me.filter(|m| !m.is_empty() && !author.is_empty()) {
+        Some(m) if m.eq_ignore_ascii_case(author) => ("true", "false"),
+        Some(_) => ("false", "true"),
+        None => ("false", "false"),
+    }
 }
 
 /// Changes a review's run, if it is still the one (and in the phase) the
@@ -234,8 +245,11 @@ async fn begin(app: &Shared, job: &Job, r: &Review, run: &Run) {
         }
         return;
     };
+    // Only reviews: a job may do other work for a PR too (fix it, say), told
+    // apart by a parameter that is the same for every review.
+    let fixed: Vec<(String, String)> = crate::jenkins::params(&app.settings().jenkins_review_params, &[]).unwrap_or_default().into_iter().filter(|p| !p.1.contains(['{', '\n'])).collect();
     let found = match job.find(&r.url, Some(&head)).await {
-        Ok(f) => f,
+        Ok(f) => f.into_iter().filter(|f| fixed.iter().all(|p| f.params.contains(p))).collect::<Vec<_>>(),
         Err(Fail::Away(_)) if minutes(run.at) < NO_START => return,
         Err(e) => return fail(app, r, Phase::Queued, &e.to_string()),
     };
@@ -269,7 +283,11 @@ async fn begin(app: &Shared, job: &Job, r: &Review, run: &Run) {
         }
         return;
     }
-    let params = match params(app, r, &base, &head) {
+    let me = match ["{own}", "{others}"].iter().any(|p| app.settings().jenkins_review_params.contains(p)) {
+        true => crate::ownpr::me(app).await.ok(),
+        false => None,
+    };
+    let params = match params(app, r, &base, &head, me.map(String::as_str)) {
         Ok(p) => p,
         Err(e) => return fail(app, r, Phase::Queued, &format!("Jenkins parameters in Settings: {e}")),
     };
@@ -282,6 +300,7 @@ async fn begin(app: &Shared, job: &Job, r: &Review, run: &Run) {
     }
     match job.start(&params).await {
         Ok(queue) => {
+            log(app, r, &params);
             let q = queue.clone();
             let go = |x: &mut Run| {
                 x.queue = Some(q);
@@ -304,6 +323,17 @@ async fn begin(app: &Shared, job: &Job, r: &Review, run: &Run) {
         }
         Err(e) => fail(app, r, Phase::Sending, &e.to_string()),
     }
+}
+
+/// Logs a run that was started, where Settings has a run log.
+fn log(app: &Shared, r: &Review, params: &[(String, String)]) {
+    let Ok(Some((repo, branch))) = crate::run_log::parse(&app.settings().jenkins_run_log) else { return };
+    let (app, r, text) = (app.clone(), r.clone(), crate::run_log::message(params));
+    tokio::spawn(async move {
+        if let Err(e) = crate::run_log::write(app.data.join("run-log"), &app.path, &repo, &branch, &text).await {
+            note(&app, &r, &format!("The run could not be added to the run log ({e:#}). The review goes on."));
+        }
+    });
 }
 
 async fn watch(app: &Shared, job: &Job, r: &Review, run: &Run) {
@@ -342,7 +372,14 @@ async fn watch(app: &Shared, job: &Job, r: &Review, run: &Run) {
                 fail(app, r, Phase::Running, &format!("the run is still going after {TOO_LONG} hours"));
             }
         }
-        Build::Success => finished(app, job, r, run, &link).await,
+        Build::Success => {
+            // A job may go on with fixing what it found, in a run of its own:
+            // the chat starts when that is done, on what the PR is then.
+            let fixing = minutes(run.at) < 90 && job.find(&r.url, None).await.is_ok_and(|f| f.iter().any(|f| f.running && f.build.as_deref() != Some(link.as_str())));
+            if !fixing {
+                finished(app, job, r, run, &link).await;
+            }
+        }
         Build::Failed if run.tries < 2 && !run.shared && !r.dismissed => {
             if change(app, r, Phase::Running, |x| *x = Run { tries: x.tries, ..Run::next(None) }) {
                 note(app, r, &format!("The Jenkins run failed ({link}): trying once more."));
@@ -861,6 +898,56 @@ mod tests {
         r.look(2).await;
         assert!(r.run().asks() && r.run().note.unwrap().contains("cancelled"));
         r.end();
+    }
+
+    /// The review's job started another run for the PR (it fixes what it
+    /// found): the chat hears once that is over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fix_on_jenkins_ends_first() {
+        let r = Rig::new("fixing").await;
+        crate::review::open(&r.app, PR, None).await.unwrap();
+        r.builds(5, json!({"building": false, "result": "SUCCESS"}));
+        r.jenkins.set("/job/review/api/json", json!({"builds": [listed(6, true, Value::Null, "")]}));
+        // Found as a run of an older commit: not taken for the review.
+        r.look(4).await;
+        assert_eq!((r.run().phase, r.told().len(), r.jenkins.starts()), (Phase::Running, 0, 1));
+        r.jenkins.set("/job/review/api/json", json!({"builds": [listed(6, false, json!("SUCCESS"), "")]}));
+        r.head(NEWER);
+        r.look(1).await;
+        assert!(r.told().len() == 1 && r.told()[0].contains("newer commits"));
+        r.end();
+    }
+
+    /// Another kind of run for the PR, at the same commit, is no review.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_that_fixes_is_not_a_review() {
+        let r = Rig::new("kinds").await;
+        let mut s = r.app.settings();
+        s.jenkins_review_params = "MODE=REVIEW; PR_URL={pr_url}; HEAD_SHA={head}".into();
+        r.app.save_settings(s);
+        let kind = |mode: &str| {
+            let mut b = listed(9, true, Value::Null, HEAD);
+            b["actions"][1]["parameters"].as_array_mut().unwrap().push(json!({"name": "MODE", "value": mode}));
+            json!({"builds": [b]})
+        };
+        r.jenkins.set("/job/review/api/json", kind("FIX"));
+        crate::review::open(&r.app, PR, None).await.unwrap();
+        r.look(1).await;
+        assert_eq!(r.jenkins.starts(), 1);
+        r.jenkins.set("/job/review/api/json", kind("REVIEW"));
+        r.jenkins.set("/job/review/9/api/json", json!({"building": true}));
+        crate::review::update(&r.app, PR, |x| x.run = None);
+        crate::review::again(&r.app, PR).await.unwrap();
+        r.look(1).await;
+        assert!(r.jenkins.starts() == 1 && r.run().shared);
+        r.end();
+    }
+
+    #[test]
+    fn whose_pull_request() {
+        assert_eq!(whose("dana", Some("Dana")), ("true", "false"));
+        assert_eq!(whose("lee", Some("dana")), ("false", "true"));
+        assert_eq!((whose("", Some("dana")), whose("lee", None)), (("false", "false"), ("false", "false")), "not known: neither");
     }
 
     #[test]

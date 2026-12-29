@@ -480,6 +480,9 @@ pub struct Settings {
     pub jenkins_user: String,
     /// What it is started with: "NAME=value; …" (jenkins::params).
     pub jenkins_review_params: String,
+    /// Where each run is logged: "<repository> <branch>" (run_log.rs);
+    /// empty: nowhere.
+    pub jenkins_run_log: String,
     /// The model and effort (low, medium, high) of reviews on Jenkins;
     /// empty: Jenkins' own.
     pub jenkins_review_model: String,
@@ -664,6 +667,7 @@ impl Default for Settings {
             jenkins_review_job: String::new(),
             jenkins_user: String::new(),
             jenkins_review_params: "PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}".into(),
+            jenkins_run_log: String::new(),
             jenkins_review_model: "opus".into(),
             jenkins_review_effort: "medium".into(),
             nav_history: 3,
@@ -1685,6 +1689,27 @@ pub fn shorten(s: &str, n: usize) -> String {
     out
 }
 
+/// Markdown as plain text, for a notification: no heading, list, bold or
+/// code marks, and a link as its words.
+pub fn plain(s: &str) -> String {
+    let mut out = vec![];
+    for l in s.lines().filter(|l| !l.trim_start().starts_with("```")) {
+        let l = l.trim();
+        let l = if l.starts_with('#') { l.trim_start_matches('#').trim_start() } else { l };
+        let l = l.replace("**", "").replace('`', "");
+        let (mut t, mut rest) = (String::new(), l.as_str());
+        while let Some(i) = rest.find('[') {
+            let Some((m, e)) = rest[i..].find("](").and_then(|m| rest[i + m..].find(')').map(|e| (i + m, i + m + e))) else { break };
+            t.push_str(&rest[..i]);
+            t.push_str(&rest[i + 1..m]);
+            rest = &rest[e + 1..];
+        }
+        t.push_str(rest);
+        out.push(t);
+    }
+    out.join("\n").trim().to_string()
+}
+
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
 }
@@ -1796,6 +1821,12 @@ mod tests {
         assert_eq!(s.sidebar_moved(3, true), ["chats", "replies", "crew", "reviews"]);
         assert_eq!(s.sidebar_moved(0, true), ["chats", "replies", "reviews", "crew"], "the top cannot go higher");
         assert_eq!(s.sidebar_moved(3, false), ["chats", "replies", "reviews", "crew"], "nor the bottom lower");
+    }
+
+    #[test]
+    fn a_notification_is_plain() {
+        assert_eq!(plain("### Haiku\nSaved **it** in [haiku.txt](file:///tmp/haiku.txt), `ok`.\n```\nx[0]\n```"), "Haiku\nSaved it in haiku.txt, ok.\nx[0]");
+        assert_eq!(plain("a [b] (c) # d"), "a [b] (c) # d");
     }
 
     /// Events that come at once each keep a line of their own.

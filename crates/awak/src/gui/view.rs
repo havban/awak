@@ -1420,7 +1420,7 @@ impl Gui {
                     .width(if w.job.is_some() { 260 } else { 150 })
                     .style(input_style),
                 small(if w.job.is_some() { "Rename job" } else { "Rename" }, "", Msg::RenameSave),
-                text_input("model (opus, sonnet…)", &self.model).on_input(Msg::ModelInput).on_submit(Msg::ModelSave).size(13).width(170).style(input_style),
+                text_input(if self.app.agent(w).is_claude() { "model (opus, sonnet…)" } else { "model" }, &self.model).on_input(Msg::ModelInput).on_submit(Msg::ModelSave).size(13).width(170).style(input_style),
                 small("Set model", "", Msg::ModelSave),
             ]
             .spacing(6)
@@ -3709,7 +3709,10 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             .push(muted(format!("Its API token: JENKINS_TOKEN in the environment ({}). awak stores no Jenkins secret. A job and user here are used instead of the environment's.", if env.token_set { "set" } else { "not set" })).size(12))
             .push(muted("Its parameters").size(13))
             .push(text_input("PR_URL={pr_url}; HEAD_SHA={head}", &s.jenkins_review_params).on_input(|v| Msg::SetField(SettingsField::JenkinsParams(v))).size(FS_MD).style(input_style))
-            .push(muted("NAME=value, separated by semicolons. awak fills in {pr_url}, {repo}, {number}, {base}, {head}, {model} and {effort}. awak's docs have a ready job.").size(12))
+            .push(muted("NAME=value, separated by semicolons. awak fills in {pr_url}, {repo}, {number}, {base}, {head}, {model}, {effort}, and {own} and {others} (true for your own pull requests, and for other people's). awak's docs have a ready job.").size(12))
+            .push(muted("Run log (optional)").size(13))
+            .push(text_input("e.g. git@github.com:acme/runs.git log", &s.jenkins_run_log).on_input(|v| Msg::SetField(SettingsField::JenkinsRunLog(v))).size(FS_MD).style(input_style))
+            .push(muted("A repository and a branch: an empty commit there for each run awak starts, with its parameters. A log that cannot be written does not stop the review.").size(12))
             .push(muted("Model on Jenkins").size(13))
             .push(text_input("the job's own, e.g. opus or sonnet", &s.jenkins_review_model).on_input(|v| Msg::SetField(SettingsField::JenkinsModel(v))).size(FS_MD).style(input_style))
             .push(muted("Effort on Jenkins").size(13))

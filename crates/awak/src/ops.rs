@@ -1690,7 +1690,7 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             bail!("unknown permission mode {m}");
         }
     }
-    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model, &mut s.review_runner, &mut s.jenkins_review_job, &mut s.jenkins_user, &mut s.jenkins_review_params, &mut s.jenkins_review_model, &mut s.jenkins_review_effort] {
+    for f in [&mut s.folder, &mut s.quick_folder, &mut s.model, &mut s.quick_model, &mut s.crew_worker_model, &mut s.review_model, &mut s.review_runner, &mut s.jenkins_review_job, &mut s.jenkins_user, &mut s.jenkins_run_log, &mut s.jenkins_review_params, &mut s.jenkins_review_model, &mut s.jenkins_review_effort] {
         *f = f.trim().to_string();
     }
     for f in [&mut s.effort, &mut s.crew_worker_effort, &mut s.review_effort] {
@@ -1700,6 +1700,7 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
         bail!("reviews run on jenkins or local, not {:?}", s.review_runner);
     }
     crate::jenkins::job_url(&s.jenkins_review_job).map_err(|e| anyhow!("{e}"))?;
+    crate::run_log::parse(&s.jenkins_run_log)?;
     let p = crate::jenkins::params(&s.jenkins_review_params, &[]).map_err(|e| anyhow!("Jenkins parameters: {e}"))?;
     if s.review_runner == "jenkins" && !p.iter().any(|(_, v)| v.contains("{pr_url}")) {
         bail!("one of the Jenkins job's parameters must have {{pr_url}}, the pull request to review");

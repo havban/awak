@@ -71,7 +71,10 @@ add a Slack or Teams link where the result should be posted too.</p>
   as its own inline comment, and nits in the review's body. If your own
   instructions say to only comment on others' PRs, the review goes in as
   a comment; the inline comments are still what awak watches.</li>
-<li><strong>Your own PR:</strong> it only comments (GitHub does not let authors approve).</li>
+<li><strong>Your own PR:</strong> it comments (GitHub does not let authors approve). If
+  your own instructions (CLAUDE.md) say to fix the findings on your PRs,
+  it also fixes, tests, commits and pushes them. It never changes the
+  branch of someone else's PR.</li>
 </ul>
 </li>
 <li>With a Slack or Teams link, it posts the verdict there: with a Slack or
@@ -139,6 +142,11 @@ says so in the list. In Settings → <strong>Accounts</strong>:</p>
 <td><code>PR_URL={pr_url}; HEAD_SHA={head}; MODEL={model}; EFFORT={effort}</code></td>
 </tr>
 <tr>
+<td>Run log</td>
+<td><code>jenkins_run_log</code>: a repository and a branch</td>
+<td>none</td>
+</tr>
+<tr>
 <td>Model on Jenkins</td>
 <td><code>jenkins_review_model</code></td>
 <td><code>opus</code></td>
@@ -167,7 +175,10 @@ own works too, if:</p>
 <ul>
 <li>its parameters can be written as <code>NAME=value</code>, separated by semicolons
   (<code>\n</code> for a new line in a value). awak fills in <code>{pr_url}</code>, <code>{repo}</code>,
-  <code>{number}</code>, <code>{base}</code>, <code>{head}</code>, <code>{model}</code> and <code>{effort}</code>;</li>
+  <code>{number}</code>, <code>{base}</code>, <code>{head}</code>, <code>{model}</code> and <code>{effort}</code>, and <code>{own}</code> and
+  <code>{others}</code>: <code>true</code> for your own pull requests, and for other people's
+  (both <code>false</code> if awak cannot tell). For a job that can also push fixes,
+  they say on whose branches it may;</li>
 <li>one of them has the pull request's link, so awak finds its runs again;</li>
 <li>it archives its findings as <code>code_review.json</code>: <code>summary</code>, and <code>comments</code>
   with <code>path</code>, <code>line</code>, <code>severity</code> (blocker, critical, high, medium or low)
@@ -181,6 +192,11 @@ Claude turns. When the run has succeeded, the review's chat gets the result
 and the run's link, checks each finding against the code, and posts the
 verdict as always, without repeating what the job already posted. This goes for
 every review, also those <strong>Auto review</strong> starts. After the author's fixes, the last look stays in the chat.</p>
+<p>If the job goes on in another run for the same pull request (to fix what it
+found, say), the chat waits for that one too.</p>
+<p>With a <strong>Run log</strong>, awak adds an empty commit to that branch for each run it
+starts, with the parameters it sent. A log that cannot be written is noted
+in the chat and never stops a review.</p>
 <p><strong>When it does not work.</strong> If Jenkins rejects the run, cannot be reached or
 fails twice, or if someone cancels the run, you are notified and the review
 shows <strong>needs you</strong>: <strong>Try Jenkins again</strong> or <strong>Review locally</strong> (<code>awak

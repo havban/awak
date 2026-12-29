@@ -1239,7 +1239,7 @@ pub(crate) fn finish(app: &Shared, job: &str, result: String, failed: bool) {
         let what = if failed { "could not finish" } else { "finished" };
         // A click opens the job's own chat (its result is there), not the desk.
         let open = j.worker.as_deref().filter(|w| app.get(w).is_some()).unwrap_or(&c.desk);
-        app.notify(Some(open), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&j.result, 200));
+        app.notify(Some(open), format!("{} {what}: {}", c.name, j.title), crate::app::shorten(&crate::app::plain(&j.result), 200));
     }
     if j.tree.as_ref().is_some_and(|t| !t.removed) {
         let (app, id) = (app.clone(), j.id.clone());
