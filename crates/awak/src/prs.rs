@@ -112,13 +112,22 @@ pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().user_agent(concat!("awak/", env!("CARGO_PKG_VERSION"))).timeout(std::time::Duration::from_secs(60)).build().unwrap_or_default()
 }
 
+/// GitHub's answer about a pull request or an issue, or why there is none. A
+/// 404 is said in words: GitHub gives it for a wrong link and for no access.
+pub(crate) fn found(r: reqwest::Response, repo: &str, number: u64) -> anyhow::Result<reqwest::Response> {
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        anyhow::bail!("not found: {repo}#{number}. The link may be wrong, or this GitHub account has no access to the repository.");
+    }
+    Ok(r.error_for_status()?)
+}
+
 /// A pull request's details and its checks (passed, failed, running).
 pub async fn pr(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Pr> {
     valid_repo(repo)?;
     let token = token(app).await?;
     let http = client();
     let get = |url: String| http.get(url).bearer_auth(&token).header("Accept", "application/vnd.github+json").send();
-    let p: Value = get(format!("https://api.github.com/repos/{repo}/pulls/{number}")).await?.error_for_status()?.json().await?;
+    let p: Value = found(get(format!("https://api.github.com/repos/{repo}/pulls/{number}")).await?, repo, number)?.json().await?;
     let mut pr = parse_pr(repo, &p);
     // Checks on its head: a failure here leaves them unknown, not an error.
     if let Ok(r) = get(format!("https://api.github.com/repos/{repo}/commits/{}/check-runs?per_page=100", pr.head)).await
@@ -177,13 +186,13 @@ pub async fn files(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Vec<
     let http = client();
     let mut out = vec![];
     for page in 1..=30 {
-        let list: Vec<FileDiff> = http
+        let answer = http
             .get(format!("https://api.github.com/repos/{repo}/pulls/{number}/files?per_page=100&page={page}"))
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
             .send()
-            .await?
-            .error_for_status()?
+            .await?;
+        let list: Vec<FileDiff> = found(answer, repo, number)?
             .json::<Vec<Value>>()
             .await?
             .into_iter()
@@ -209,6 +218,15 @@ pub async fn files(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Vec<
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_404_is_said_in_words() {
+        let answer = |code: u16| reqwest::Response::from(axum::http::Response::builder().status(code).body("").unwrap());
+        let e = found(answer(404), "acme/shop", 38).unwrap_err().to_string();
+        assert!(e.starts_with("not found: acme/shop#38.") && e.contains("link may be wrong") && e.contains("no access"), "{e}");
+        assert!(found(answer(500), "acme/shop", 38).unwrap_err().to_string().contains("500"));
+        assert!(found(answer(200), "acme/shop", 38).is_ok());
+    }
 
     #[test]
     fn a_patch_has_line_numbers() {

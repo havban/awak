@@ -138,7 +138,7 @@ pub async fn issue(app: &Shared, repo: &str, number: u64) -> anyhow::Result<Issu
     let http = crate::prs::client();
     let get = |url: String| {
         let r = http.get(url).bearer_auth(&token).header("Accept", "application/vnd.github+json").send();
-        async move { anyhow::Ok(r.await?.error_for_status()?.json::<Value>().await?) }
+        async move { anyhow::Ok(crate::prs::found(r.await?, repo, number)?.json::<Value>().await?) }
     };
     let api = format!("https://api.github.com/repos/{repo}/issues/{number}");
     let i = get(api.clone()).await?;
