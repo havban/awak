@@ -271,6 +271,9 @@ pub(super) fn input_style(_: &Theme, status: text_input::Status) -> text_input::
     }
 }
 
+/// The model menu's entry for typing one.
+pub(super) const OTHER_MODEL: &str = "\u{0}other";
+
 /// Claude's effort levels, "" (shown as `none`) first.
 pub(super) fn effort_picker<'a>(none: &str, now: &str, on: impl Fn(Choice) -> Msg + 'a) -> iced::widget::PickList<'a, Choice, Vec<Choice>, Choice, Msg> {
     let mut choices = vec![Choice(String::new(), none.to_string())];
@@ -2845,7 +2848,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         ]
         .spacing(10)
         .max_width(720);
-        let model = text_input("default (opus, sonnet, haiku…)", &f.model).on_input(Msg::NewModel).size(FS_MD).style(input_style);
+        // Left empty: what this account's new chats start with.
+        let on = if f.account.is_empty() { let s = self.app.settings(); if f.quick { s.quick_account } else { s.account } } else { f.account.clone() };
+        let model = text_input(&self.starts_with(&self.app.account_for_new(&on, &[]), f.quick), &f.model).on_input(Msg::NewModel).size(FS_MD).style(input_style);
         if f.quick {
             col = col.push(muted("It answers once in this folder and stops. The answer opens in a chat of its own; to keep that chat, use ⋯ → Keep as a chat.").size(13));
             col = col.push(row![
@@ -3380,233 +3385,219 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
 
     /// Where an account's windows are headed at the current pace, one line
     /// (nothing while it is idle).
-    fn account_outlook(&self, id: &str) -> Element<'_, Msg> {
+    fn account_outlook(&self, id: &str) -> Option<Element<'_, Msg>> {
         let f = crate::budget::account_forecast(&self.app, id, chrono::Utc::now().timestamp());
         let said: Vec<String> = f.iter().filter(|f| !f.text.is_empty()).map(|f| f.text.clone()).collect();
         if said.is_empty() {
-            return Column::new().into();
+            return None;
         }
         let color = if f.iter().any(|f| f.short_of_reset()) { ORANGE } else { MUTED };
-        text(format!("Forecast: {}", said.join(" · "))).size(12).color(color).into()
+        Some(text(format!("Forecast: {}", said.join(" · "))).size(12).color(color).into())
+    }
+
+    /// The model new work on an account starts with, and its effort where it
+    /// has one, as one line: "opus · High".
+    fn starts_with(&self, account: &str, quick: bool) -> String {
+        let s = self.app.settings();
+        let agent = self.app.agent_of(Some(account));
+        let own = self.account_status.get(account).and_then(|x| x.as_ref());
+        let model = crate::models::default_for(&s, agent, account, quick);
+        let takes = crate::models::efforts(&self.app, agent, model.as_deref().unwrap_or(""));
+        let effort = [s.account_efforts.get(account).cloned().unwrap_or_default(), s.effort.clone(), own.and_then(|o| o.effort.clone()).unwrap_or_default()].into_iter().find(|e| takes.contains(&e.as_str()));
+        let model = model.or_else(|| own.and_then(|o| o.model.clone())).unwrap_or_else(|| format!("{agent}'s default model"));
+        match effort {
+            Some(e) => format!("{model} · {} effort", crate::models::effort_name(&e)),
+            None => model,
+        }
+    }
+
+    /// One account: who it is and its buttons, its settings, its plan's use
+    /// with the caps, and where that is headed. `at`: its place in
+    /// Settings::accounts (None: the default account).
+    fn account_card<'a>(&'a self, at: Option<usize>, a: &crate::app::Account, saved: bool) -> Element<'a, Msg> {
+        use crate::agent::Agent;
+        const CAP: f32 = 50.0;
+        let s = &self.settings;
+        let id = a.id.clone();
+        let agent = a.agent;
+        let field = |label: &'static str, control: Element<'a, Msg>| column![muted(label).size(12), control].spacing(3).width(Length::Fill);
+
+        // Who.
+        let mut top = row![].spacing(8).align_y(Alignment::Center);
+        top = match at {
+            None => top.push(text("Default").font(BOLD).size(FS_MD)),
+            Some(i) => top.push(
+                text_input(match agent { Agent::Claude => "Name, e.g. Work", Agent::Codex => "Name, e.g. Codex", Agent::Antigravity => "Name, e.g. Google" }, &a.name)
+                    .on_input(move |v| Msg::AccountName(i, v))
+                    .size(FS_MD)
+                    .width(170)
+                    .style(input_style),
+            ),
+        };
+        top = top.push(container(if saved { self.account_state(&id) } else { muted("Save settings to sign in").size(FS_SM).into() }).width(Length::Fill));
+        if saved {
+            let signed_in = matches!(self.account_status.get(&id), Some(Some(st)) if st.logged_in);
+            top = match (signed_in, agent) {
+                (false, _) if at.is_none() && !matches!(self.account_status.get(&id), Some(Some(_))) => top,
+                (false, _) => top.push(small("Sign in", "primary", Msg::AccountSignIn(id.clone()))),
+                (true, Agent::Claude) if at.is_none() => top,
+                (true, Agent::Claude) => top.push(small("Open", "", Msg::AccountSignIn(id.clone()))),
+                (true, _) => top.push(small("Check", "", Msg::AccountCheck(id.clone()))),
+            };
+        }
+        if let Some(i) = at {
+            top = top.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
+        }
+        let mut col = column![top].spacing(10);
+
+        // Its folder, model and effort.
+        let mut fields = row![].spacing(12);
+        match at {
+            None => fields = fields.push(field("Config folder", container(muted("~/.claude").size(13)).padding([6, 0]).into())),
+            Some(i) if agent != Agent::Antigravity => {
+                let base = if agent == Agent::Codex { "codex" } else { "claude" };
+                let placeholder = format!("~/.{base}-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
+                fields = fields.push(field("Config folder", text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).style(input_style).into()));
+            }
+            _ => {}
+        }
+        if saved {
+            let own = self.account_status.get(&id).and_then(|x| x.as_ref());
+            let now = s.account_models.get(&id).cloned().unwrap_or_default();
+            // What "default" comes to: the setting for new work, else what
+            // the agent itself is set to.
+            let without = crate::models::default_for(&crate::app::Settings { account_models: Default::default(), ..s.clone() }, agent, &id, false);
+            let default = match (&without, own.and_then(|o| o.model.as_ref())) {
+                (Some(m), _) => format!("As new work ({m})"),
+                (None, Some(m)) => format!("{agent}'s default ({m})"),
+                (None, None) => format!("{agent}'s default"),
+            };
+            let id2 = id.clone();
+            let control: Element<'a, Msg> = if self.model_typing.contains(&id) {
+                text_input("the model's name", &now).on_input(move |v| Msg::AccountModel(id2.clone(), v)).size(13).style(input_style).into()
+            } else {
+                let mut all = vec![Choice(String::new(), default)];
+                all.extend(crate::models::choices(&self.app, agent).into_iter().map(|m| Choice(m.clone(), m)));
+                if !all.iter().any(|c| c.0 == now) {
+                    all.push(Choice(now.clone(), now.clone()));
+                }
+                all.push(Choice(OTHER_MODEL.into(), "Another, by name…".into()));
+                let sel = all.iter().find(|c| c.0 == now).cloned();
+                picker(all, sel, move |c: Choice| Msg::AccountModel(id2.clone(), c.0)).text_size(13).width(Length::Fill).into()
+            };
+            fields = fields.push(field("Model for new chats", control));
+            let model = if now.trim().is_empty() { without.unwrap_or_default() } else { now };
+            let takes = crate::models::efforts(&self.app, agent, &model);
+            if !takes.is_empty() {
+                let default = match (s.effort.as_str(), own.and_then(|o| o.effort.as_ref())) {
+                    ("", None) => format!("{agent}'s default"),
+                    ("", Some(e)) => format!("{agent}'s default ({})", crate::models::effort_name(e)),
+                    (e, _) => format!("As new work ({})", crate::models::effort_name(e)),
+                };
+                let mut all = vec![Choice(String::new(), default)];
+                all.extend(takes.iter().map(|e| Choice(e.to_string(), crate::models::effort_name(e))));
+                let now = s.account_efforts.get(&id).map_or("", |e| e.as_str());
+                let sel = all.iter().find(|c| c.0 == now).cloned();
+                let id2 = id.clone();
+                fields = fields.push(field("Effort", picker(all, sel, move |c: Choice| Msg::AccountEffort(id2.clone(), c.0)).text_size(13).width(Length::Fill).into()));
+            }
+        }
+        col = col.push(fields);
+
+        // Its plan: each window's use beside its cap.
+        if saved {
+            let u = self.usages.get(&id);
+            let (short, long) = self.app.used(&id);
+            let window = |week: bool| -> Element<'a, Msg> {
+                let (known, x) = if week { (u.and_then(|u| u.seven_day).is_some(), long) } else { (u.and_then(|u| u.five_hour).is_some(), short) };
+                let label = match (agent, u) {
+                    (Agent::Claude, _) | (_, None) => if week { "Week".to_string() } else { "5 hours".to_string() },
+                    (_, Some(u)) => {
+                        let tag = if week { u.long_tag() } else { u.short_tag() };
+                        match tag.to_string().as_str() { "week" => "Week".into(), "5 h" => "5 hours".into(), t => t.to_string() }
+                    }
+                };
+                let caps = if week { s.account_week_caps.as_ref().unwrap_or(&s.account_caps) } else { &s.account_caps };
+                let cap = caps.get(&id).copied();
+                let color = if known && x >= f64::from(cap.unwrap_or(100)) / 100.0 { RED } else if x >= 0.8 { ORANGE } else { FG };
+                let used = if known { format!("{:.0}% used", x * 100.0) } else { "no use yet".into() };
+                let id2 = id.clone();
+                let hint = if week {
+                    "Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets."
+                } else {
+                    "Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it."
+                };
+                let input = text_input("100", &cap.map(|p| p.to_string()).unwrap_or_default())
+                    .on_input(move |x| if week { Msg::AccountWeekCap(id2.clone(), x) } else { Msg::AccountCap(id2.clone(), x) })
+                    .size(13)
+                    .padding([3, 6])
+                    .width(CAP)
+                    .style(input_style);
+                row![
+                    muted(label).size(13),
+                    text(used).size(13).color(color),
+                    muted("· stop at").size(13),
+                    iced::widget::tooltip(input, container(text(hint).size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Top),
+                    muted("%").size(13),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .into()
+            };
+            // A plan with one window (Codex's Free: 30 days) shows that one.
+            let only_long = agent != Agent::Claude && u.is_some_and(|u| u.five_hour.is_none() && u.seven_day.is_some());
+            col = col.push(row![].push((!only_long).then(|| window(false))).push(window(true)).spacing(12));
+            col = col.push(self.account_outlook(&id));
+        }
+        // A Codex sign-in under way: the link to open, the code to enter there.
+        if let Some(l) = self.codex_login.get(&id).filter(|_| saved) {
+            col = col.push(
+                row![
+                    text("Open").size(13),
+                    button(text(l.url.clone()).size(13).color(PURPLE)).padding(0).style(btn("ghost")).on_press(Msg::OpenUrl(l.url.clone())),
+                    text("and enter the code").size(13),
+                    text(l.code.clone()).font(MONO).size(15).color(GREEN),
+                    muted("(15 min)").size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+        container(col).padding(12).width(Length::Fill).style(panel(PANEL, BORDER)).into()
     }
 
     fn accounts_section(&self) -> Element<'_, Msg> {
-        let s = &self.settings;
-        let signed_in = |id: &str| matches!(self.account_status.get(id), Some(Some(st)) if st.logged_in);
-        // Up to how much of its 5-hour window, and of its week, it is used
-        // (empty: all of it).
-        let cap_box = |id: &str, week: bool| -> Element<'_, Msg> {
-            let id2 = id.to_string();
-            let caps = if week { s.account_week_caps.as_ref().unwrap_or(&s.account_caps) } else { &s.account_caps };
-            let v = caps.get(id).map(|p| p.to_string()).unwrap_or_default();
-            let tip = if week {
-                "Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets."
-            } else {
-                "Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it."
-            };
-            iced::widget::tooltip(
-                row![
-                    text_input("100", &v).on_input(move |x| if week { Msg::AccountWeekCap(id2.clone(), x) } else { Msg::AccountCap(id2.clone(), x) }).size(13).width(50).style(input_style),
-                    muted("%").size(12),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-                container(text(tip).size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)),
-                iced::widget::tooltip::Position::Top,
-            )
-            .into()
-        };
-        let cap = |id: &str| -> Element<'_, Msg> { row![container(cap_box(id, false)).width(CAP), container(cap_box(id, true)).width(CAP)].spacing(8).into() };
-        // A table: the same columns for every account.
+        use crate::agent::Agent;
         const NAME: f32 = 150.0;
-        const USE: f32 = 90.0;
-        const CAP: f32 = 76.0;
-        const ACT: f32 = 110.0;
         const CONF: f32 = 160.0;
-        // Used now: 5 hours · week, red at its cap.
-        let usage = |id: &str| -> Element<'_, Msg> {
-            let u = self.usages.get(id);
-            let (five, week) = self.app.used(id);
-            let color = if self.app.at_cap(id) {
-                RED
-            } else if five >= 0.8 || week >= 0.8 {
-                ORANGE
-            } else {
-                FG
-            };
-            let pct = |known: bool, x: f64| if known { format!("{:.0}%", x * 100.0) } else { "–".into() };
-            text(format!("{} · {}", pct(u.and_then(|u| u.five_hour).is_some(), five), pct(u.and_then(|u| u.seven_day).is_some(), week))).size(13).color(color).width(USE).into()
-        };
-        let mut col = column![
-            column![
-                text("Claude accounts").font(BOLD).size(FS_LG),
-                muted("Each signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side.").size(FS_SM),
-            ]
-            .spacing(2),
-            row![
-                muted("Account").size(12).width(NAME),
-                muted("Config folder").size(12).width(CONF),
-                muted("Use 5 h · week").size(12).width(USE),
-                muted("5-hour cap").size(12).width(CAP),
-                muted("Week cap").size(12).width(CAP),
-                space().width(ACT),
-            ]
-            .spacing(8),
-        ]
-        .spacing(8);
-        let mut actions = row![].spacing(4).width(ACT);
-        if matches!(self.account_status.get("default"), Some(Some(st)) if !st.logged_in) {
-            actions = actions.push(small("Sign in", "primary", Msg::AccountSignIn("default".into())));
-        }
-        // Who it is signed in as, on a line of its own (an email is long).
-        let who = Padding { top: 0.0, right: 0.0, bottom: 4.0, left: NAME + 8.0 };
-        col = col.push(
-            column![
-                row![
-                    text("Default").font(BOLD).size(FS_MD).width(NAME),
-                    muted("~/.claude").size(13).width(CONF),
-                    usage("default"),
-                    cap("default"),
-                    actions,
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                container(self.account_state("default")).padding(who),
-                container(self.account_outlook("default")).padding(who),
-            ]
-            .spacing(2),
-        );
+        let s = &self.settings;
         let saved = self.app.settings().accounts;
-        for (i, a) in s.accounts.iter().enumerate().filter(|(_, a)| a.agent == crate::agent::Agent::Claude) {
-            let placeholder = format!("~/.claude-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
-            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
-            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
-            if known {
-                actions = actions.push(small(if signed_in(&a.id) { "Open" } else { "Sign in" }, "", Msg::AccountSignIn(a.id.clone())));
+        let of = |agent: Agent| -> Vec<Element<'_, Msg>> {
+            let mut v = vec![];
+            if agent == Agent::Claude {
+                v.push(self.account_card(None, &crate::app::Account { id: crate::app::DEFAULT_ACCOUNT.into(), name: "Default".into(), ..Default::default() }, true));
             }
-            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
-            col = col.push(
-                column![
-                    row![
-                        text_input("Name, e.g. Work", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
-                        text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(CONF).style(input_style),
-                        if known { usage(&a.id) } else { space().width(USE).into() },
-                        if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
-                        actions,
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
-                    container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
-                ]
-                .spacing(2),
-            );
-        }
-        col = col.push(row![small("+ Add account", "", Msg::AccountAdd), muted("Sign in opens Claude in a terminal: follow it, open the link, paste the code back.").size(12)].spacing(10).align_y(Alignment::Center));
-        // Codex accounts: each its own CODEX_HOME; its plan's windows, whatever their length.
-        col = col.push(
-            column![
-                text("Codex accounts").font(BOLD).size(FS_LG),
-                muted("A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder (CODEX_HOME).").size(FS_SM),
-            ]
-            .spacing(2),
-        );
-        let codex_usage = |id: &str| -> Element<'_, Msg> {
-            let Some(u) = self.usages.get(id) else { return muted("–").size(13).width(USE).into() };
-            let (short, long) = self.app.used(id);
-            let color = if self.app.at_cap(id) { RED } else if short >= 0.8 || long >= 0.8 { ORANGE } else { FG };
-            let mut parts = vec![];
-            if u.five_hour.is_some() {
-                parts.push(format!("{:.0}% {}", short * 100.0, u.short_tag()));
-            }
-            if u.seven_day.is_some() {
-                parts.push(format!("{:.0}% {}", long * 100.0, u.long_tag()));
-            }
-            text(parts.join(" · ")).size(13).color(color).width(USE).into()
+            v.extend(s.accounts.iter().enumerate().filter(|(_, a)| a.agent == agent).map(|(i, a)| self.account_card(Some(i), a, !a.id.is_empty() && saved.iter().any(|x| x.id == a.id))));
+            v
         };
-        for (i, a) in s.accounts.iter().enumerate().filter(|(_, a)| a.agent == crate::agent::Agent::Codex) {
-            let placeholder = format!("~/.codex-{}", if a.name.trim().is_empty() { "name".into() } else { a.name.trim().to_lowercase().replace(' ', "-") });
-            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
-            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
-            if known {
-                actions = actions.push(if signed_in(&a.id) { small("Check", "", Msg::AccountCheck(a.id.clone())) } else { small("Sign in", "primary", Msg::AccountSignIn(a.id.clone())) });
-            }
-            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
-            let mut item = column![
-                row![
-                    text_input("Name, e.g. Codex", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
-                    text_input(&placeholder, &a.config_dir).on_input(move |v| Msg::AccountDir(i, v)).size(13).width(Length::Fill).style(input_style),
-                    if known { codex_usage(&a.id) } else { space().width(USE).into() },
-                    if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
-                    actions,
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
-                container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
-            ]
-            .spacing(2);
-            // Signing in: the link to open and the code to enter there.
-            if let Some(l) = self.codex_login.get(&a.id) {
-                item = item.push(
-                    container(
-                        row![
-                            text("Open").size(13),
-                            button(text(l.url.clone()).size(13).color(PURPLE)).padding(0).style(btn("ghost")).on_press(Msg::OpenUrl(l.url.clone())),
-                            text("and enter the code").size(13),
-                            text(l.code.clone()).font(MONO).size(15).color(GREEN),
-                            muted("(15 min)").size(12),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding(who),
-                );
-            }
-            col = col.push(item);
-        }
-        col = col.push(row![small("+ Add Codex account", "", Msg::CodexAccountAdd), muted("Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.").size(12)].spacing(10).align_y(Alignment::Center));
+        let head = |t: &'static str, sub: &'static str| column![text(t).font(BOLD).size(FS_LG), muted(sub).size(FS_SM)].spacing(2);
+        let add = |label: &'static str, msg: Msg, how: &'static str| row![small(label, "", msg), muted(how).size(12)].spacing(10).align_y(Alignment::Center);
+        let mut col = column![head("Claude accounts", "Each signs in with its own config folder (CLAUDE_CONFIG_DIR), so several plans work side by side.")].spacing(10);
+        col = col.extend(of(Agent::Claude));
+        col = col.push(add("+ Add account", Msg::AccountAdd, "Sign in opens Claude in a terminal: follow it, open the link, paste the code back."));
+        col = col.push(space().height(6));
+        col = col.push(head("Codex accounts", "A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder (CODEX_HOME). Its effort is set in its config.toml."));
+        col = col.extend(of(Agent::Codex));
+        col = col.push(add("+ Add Codex account", Msg::CodexAccountAdd, "Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code."));
+        col = col.push(space().height(6));
         // Antigravity: one account, on agy's own sign-in.
-        col = col.push(
-            column![
-                text("Antigravity account").font(BOLD).size(FS_LG),
-                muted("Google's agent, run through its own command line (agy), which must be installed. It keeps one sign-in, so awak has one account for it.").size(FS_SM),
-            ]
-            .spacing(2),
-        );
-        let google = s.accounts.iter().enumerate().find(|(_, a)| a.agent == crate::agent::Agent::Antigravity);
-        if let Some((i, a)) = google {
-            let known = !a.id.is_empty() && saved.iter().any(|x| x.id == a.id);
-            let mut actions = row![].spacing(4).width(ACT).align_y(Alignment::Center);
-            if known {
-                actions = actions.push(if signed_in(&a.id) { small("Check", "", Msg::AccountCheck(a.id.clone())) } else { small("Sign in", "primary", Msg::AccountSignIn(a.id.clone())) });
-            }
-            actions = actions.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
-            col = col.push(
-                column![
-                    row![
-                        text_input("Name, e.g. Google", &a.name).on_input(move |v| Msg::AccountName(i, v)).size(FS_MD).width(NAME).style(input_style),
-                        space().width(Length::Fill),
-                        if known { codex_usage(&a.id) } else { space().width(USE).into() },
-                        if known { cap(&a.id) } else { space().width(CAP * 2.0 + 8.0).into() },
-                        actions,
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    container(if known { self.account_state(&a.id) } else { muted("save first").size(FS_SM).into() }).padding(who),
-                    container(if known { self.account_outlook(&a.id) } else { Column::new().into() }).padding(who),
-                ]
-                .spacing(2),
-            );
+        col = col.push(head("Antigravity account", "Google's agent, run through its own command line (agy), which must be installed. It keeps one sign-in, so awak has one account for it."));
+        let google = s.accounts.iter().find(|a| a.agent == Agent::Antigravity);
+        if google.is_some() {
+            col = col.extend(of(Agent::Antigravity));
         } else {
-            col = col.push(
-                row![
-                    small("+ Add Antigravity account", "", Msg::AntigravityAccountAdd),
-                    muted("Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.").size(12)
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            );
+            col = col.push(add("+ Add Antigravity account", Msg::AntigravityAccountAdd, "Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there."));
         }
         if google.is_some() && crate::agy_store::supported() {
             col = col.push(

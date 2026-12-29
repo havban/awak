@@ -557,7 +557,7 @@ async fn state(State(web): State<Web>) -> Json<Value> {
     Json(json!({
         "workspaces": app.list(), "reviews": crate::review::load(app), "replies": crate::replies::load(app), "posts": crate::posts::load(app), "watches": crate::pagewatch::load(app), "skill_drafts": crate::skills::drafts(app), "playbook_drafts": crate::learn::drafts(app), "repeats": crate::learn::suggestions(app).iter().map(crate::learn::to_json).collect::<Vec<_>>(), "plugins": crate::plugins::views(app), "plugins_dir": crate::plugins::dir(&app.data), "slack_connector": app.slack_connector(), "schedules": scheds, "crews": crews, "jobs": jobs, "usage": usage,
         "settings": app.settings(), "defaults": Settings::default(), "jira": jira_status(), "jenkins": crate::jenkins::env_status(), "home": std::env::var("HOME").unwrap_or_default(),
-        "agy_memory": crate::agy_store::supported(),
+        "agy_memory": crate::agy_store::supported(), "agy_has": crate::models::agy(app), "claude_models": crate::models::CLAUDE,
         "host": hostname(), "version": crate::update::CURRENT, "terminal": true,
         "presets": presets, "traits": traits, "modes": modes, "genders": genders,
         "push_key": web.push.public, "push_subs": web.push.count(),

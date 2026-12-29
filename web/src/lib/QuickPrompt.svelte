@@ -1,10 +1,12 @@
 <script lang="ts">
   import { api, go, run, s } from './store.svelte'
+  import { startsWith } from './models'
   import TopBar from './TopBar.svelte'
   import AccountSelect from './AccountSelect.svelte'
 
   let cwd = $state(s.settings?.quick_folder || '~')
-  let model = $state(s.settings?.quick_model ?? '')
+  // Empty: its account's (the box says which).
+  let model = $state('')
   let mode = $state(s.settings?.quick_permission_mode ?? 'default')
   let text = $state('')
   let account = $state('')
@@ -28,7 +30,7 @@
     </label>
     <div class="fields">
       <label class="field">Folder <input bind:value={cwd} /></label>
-      <label class="field">Model <input bind:value={model} placeholder="default" list="qmodels" /></label>
+      <label class="field">Model <input bind:value={model} placeholder={startsWith(account, true)} list="qmodels" /></label>
       <label class="field">Permissions
         <select bind:value={mode}>{#each s.modes as m}<option value={m.id}>{m.label}</option>{/each}</select>
       </label>

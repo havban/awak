@@ -258,10 +258,13 @@ impl Job {
     }
 
     /// The end of a run's log, `tail` bytes at most (whole lines), whether
-    /// there is more before it, and its size now. `size`: as last read
+    /// there is more before it, and its size now. More is read than kept:
+    /// Jenkins' notes, left out, can be two thirds of it. `size`: as last read
     /// (0: not yet), so that only the end is sent.
     pub async fn log(&self, build: &str, tail: u64, size: u64) -> Result<(String, bool, u64), Fail> {
         let at = self.here(build)?.join("logText/progressiveText").map_err(|e| Fail::Other(e.to_string()))?;
+        let keep = tail as usize;
+        let tail = tail * 3;
         let get = |start: u64| {
             let mut u = at.clone();
             u.query_pairs_mut().append_pair("start", &start.to_string());
@@ -287,7 +290,9 @@ impl Job {
         }
         let text = String::from_utf8_lossy(&body);
         let text = if start > 0 { text.split_once('\n').map_or("", |t| t.1) } else { &text };
-        Ok((crate::jenkins_page::clean(text).trim_end().to_string(), start > 0, now))
+        let text = crate::jenkins_page::clean(text);
+        let (text, cut) = crate::jenkins_page::last_lines(text.trim_end(), keep);
+        Ok((text.to_string(), cut || start > 0, now))
     }
 
     /// Starts the job: its place in the queue.

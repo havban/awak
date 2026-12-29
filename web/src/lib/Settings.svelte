@@ -3,12 +3,13 @@
   import { onMount, tick } from 'svelte'
   import { leaving, api, confirmAsk, run, s, toast, type Settings, type View, SIDEBAR_SECTIONS, sidebarOrder } from './store.svelte'
   import TopBar from './TopBar.svelte'
+  import { effortName, effortsOf, modelChoices, modelFor } from './models'
   import * as push from './push'
   import AccountSelect from './AccountSelect.svelte'
   import PluginsSettings from './PluginsSettings.svelte'
   import { AGENTS, agentOf, byAgent, go, windowTags, budgetInput, parseBudget, shortOfReset, usd, type Account } from './store.svelte'
 
-  let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null } | 'checking'> = $state({})
+  let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null; model?: string | null; effort?: string | null } | 'checking'> = $state({})
 
   async function check(id: string) {
     status[id] = 'checking'
@@ -28,6 +29,19 @@
     const ids = ordered.map((a) => a.id)
     ;[ids[i], ids[i + by]] = [ids[i + by], ids[i]]
     f.account_order = ids
+  }
+  /** Accounts whose model is typed, not picked. */
+  let typing: Record<string, boolean> = $state({})
+  function setModel(id: string, agent: string, m: string) {
+    const { [id]: _, ...rest } = f.account_models ?? {}
+    f.account_models = m.trim() ? { ...rest, [id]: m } : rest
+    // An effort the new model does not take goes.
+    const e = f.account_efforts?.[id]
+    if (!typing[id] && e && !effortsOf(agent, modelFor(f, agent, id)).includes(e)) setAccountEffort(id, '')
+  }
+  function setAccountEffort(id: string, e: string) {
+    const { [id]: _, ...rest } = f.account_efforts ?? {}
+    f.account_efforts = e ? { ...rest, [id]: e } : rest
   }
   function addAccount() {
     f.accounts = [...f.accounts, { id: '', name: '', config_dir: '' }]
@@ -313,8 +327,8 @@
       <h3>Claude accounts</h3>
       {#snippet capBox(id: string, week: boolean)}
         {@const caps = week ? (f.account_week_caps ?? f.account_caps ?? {}) : (f.account_caps ?? {})}
-        <label class="cap small" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.'}>
-          <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''} aria-label={`${week ? 'Week' : '5-hour'} cap for ${accountNameOf(id)} (percent)`}
+        <label class="cap" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.'}>
+          · stop at <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''} aria-label={`${week ? 'Week' : '5-hour'} cap for ${accountNameOf(id)} (percent)`}
             oninput={(e) => {
               const n = Number(e.currentTarget.value)
               const next = { ...caps }
@@ -326,102 +340,97 @@
                 if (!f.account_week_caps) f.account_week_caps = { ...(f.account_caps ?? {}) }
                 f.account_caps = next
               }
-            }} />%
+            }} /> %
         </label>
       {/snippet}
-      <p class="muted small">Each signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side.</p>
-      <div class="acct head muted small"><span class="name">Account</span><span class="grow">Config folder</span><span class="use">Use 5 h · week</span><span class="capcol">5-hour cap</span><span class="capcol">Week cap</span><span class="act"></span></div>
-      {#snippet outlook(id: string)}
-        <!-- Where its windows are headed at the current pace. -->
-        {@const ws = (s.forecasts?.accounts.find((a) => a.id === id)?.windows ?? []).filter((w) => w.text)}
-        {#if ws.length}<div class="who small forecast" class:warn={ws.some(shortOfReset)}>Forecast: {ws.map((w) => w.text).join(' · ')}</div>{/if}
-      {/snippet}
-      {#snippet who(st: any)}
-        <div class="who small">{#if st === 'checking'}<span class="muted">checking…</span>{:else if st}<span class:ok={st.logged_in} class:bad={!st.logged_in}>{st.logged_in ? (st.email ?? 'signed in') : 'not signed in'}</span>{/if}</div>
-      {/snippet}
-      {#each s.accounts.filter((a) => a.id === 'default') as a}
-        {@const st = status[a.id]}
-        <div class="acctbox">
-          <div class="acct">
-            <b class="name">Default</b>
-            <span class="grow muted small">~/.claude</span>
-            <span class="use small">{pct(a.id, 'five_hour')} · {pct(a.id, 'seven_day')}</span>
-            <span class="capcol five">{@render capBox(a.id, false)}</span>
-            <span class="capcol week">{@render capBox(a.id, true)}</span>
-            <span class="act">{#if st && st !== 'checking' && !st.logged_in}<button type="button" class="small primary" onclick={() => signIn(a.id)}>Sign in</button>{/if}</span>
-          </div>
-          {@render who(st)}
-          {@render outlook(a.id)}
-        </div>
-      {/each}
-      {#each f.accounts.filter((x) => (x.agent ?? 'claude') === 'claude') as a}
-        {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
-        {@const st = saved ? status[saved.id] : undefined}
-        <div class="acctbox">
-          <div class="acct">
-            <input class="name" bind:value={a.name} placeholder="Name, e.g. Work" aria-label="Account name" />
-            <input class="grow" bind:value={a.config_dir} aria-label={`Config folder of ${a.name || 'this account'}`} placeholder={`~/.claude-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
-            <span class="use small">{saved ? `${pct(saved.id, 'five_hour')} · ${pct(saved.id, 'seven_day')}` : ''}</span>
-            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
-            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
+      <!-- One account: who it is and its buttons, its settings, its plan's
+           use with the caps, and where that is headed. -->
+      {#snippet card(a: Account, saved: Account | undefined)}
+        {@const agent = a.agent ?? 'claude'}
+        {@const id = saved?.id ?? ''}
+        {@const fixed = id === 'default'}
+        {@const st = saved ? status[id] : undefined}
+        {@const known = st && st !== 'checking' ? st : undefined}
+        <div class="acctbox" data-account={id}>
+          <div class="who">
+            {#if fixed}<b>Default</b>{:else}<input class="name" bind:value={a.name} placeholder={`Name, e.g. ${agent === 'claude' ? 'Work' : agent === 'codex' ? 'Codex' : 'Google'}`} aria-label={agent === 'claude' ? 'Account name' : `${AGENTS[agent]} account name`} />{/if}
+            <span class="email small">{#if !saved}<span class="muted">Save settings to sign in</span>{:else if st === 'checking'}<span class="muted">checking…</span>{:else if known}<span class:ok={known.logged_in} class:bad={!known.logged_in}>{known.logged_in ? (known.email ?? 'signed in') : 'not signed in'}</span>{/if}</span>
             <span class="act">
-              {#if saved}<button type="button" class="small" onclick={() => signIn(saved.id)}>{st && st !== 'checking' && st.logged_in ? 'Open' : 'Sign in'}</button>{/if}
-              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
+              {#if saved && !known?.logged_in && (known || !fixed)}<button type="button" class="small primary" onclick={() => signIn(id)}>Sign in</button>
+              {:else if saved && !fixed && agent === 'claude'}<button type="button" class="small" onclick={() => signIn(id)}>Open</button>
+              {:else if saved && !fixed}<button type="button" class="small" onclick={() => check(id)}>Check</button>{/if}
+              {#if !fixed}<button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>{/if}
             </span>
           </div>
-          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
-        </div>
-      {/each}
-      <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
-      <h3 class="sub">Codex accounts</h3>
-      <p class="muted small">A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder on the server (<code>CODEX_HOME</code>).</p>
-      {#each f.accounts.filter((x) => x.agent === 'codex') as a}
-        {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
-        {@const st = saved ? status[saved.id] : undefined}
-        {@const tags = saved ? windowTags(saved.id) : ['', '']}
-        <div class="acctbox">
-          <div class="acct">
-            <input class="name" bind:value={a.name} placeholder="Name, e.g. Codex" aria-label="Codex account name" />
-            <input class="grow" bind:value={a.config_dir} aria-label={`Config folder of ${a.name || 'this account'}`} placeholder={`~/.codex-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
-            <span class="use small">{saved ? [s.usages[saved.id]?.five_hour ? `${pct(saved.id, 'five_hour')} ${tags[0]}` : '', s.usages[saved.id]?.seven_day ? `${pct(saved.id, 'seven_day')} ${tags[1]}` : ''].filter(Boolean).join(' · ') || '–' : ''}</span>
-            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
-            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
-            <span class="act">
-              {#if saved}{#if st && st !== 'checking' && st.logged_in}<button type="button" class="small" onclick={() => check(saved.id)}>Check</button>{:else}<button type="button" class="small primary" onclick={() => signIn(saved.id)}>Sign in</button>{/if}{/if}
-              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
-            </span>
+          <div class="set">
+            {#if fixed}<div class="field">Config folder<span class="fixed">~/.claude</span></div>
+            {:else if agent !== 'antigravity'}
+              <label class="field">Config folder
+                <input bind:value={a.config_dir} aria-label={`Config folder of ${a.name || 'this account'}`} placeholder={`~/.${agent}-${(a.name || 'name').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} />
+              </label>
+            {/if}
+            {#if saved}
+              {@const now = f.account_models?.[id] ?? ''}
+              {@const without = modelFor({ ...f, account_models: {} }, agent, id)}
+              {@const takes = effortsOf(agent, now || without)}
+              <label class="field">Model for new chats
+                {#if typing[id]}<input value={now} oninput={(e) => setModel(id, agent, e.currentTarget.value)} placeholder="the model's name" />
+                {:else}
+                  <select value={now} onchange={(e) => (e.currentTarget.value === '\0' ? (typing[id] = true) : setModel(id, agent, e.currentTarget.value))}>
+                    <option value="">{without ? `As new work (${without})` : `${AGENTS[agent]}'s default${known?.model ? ` (${known.model})` : ''}`}</option>
+                    {#each modelChoices(agent) as m}<option value={m}>{m}</option>{/each}
+                    {#if now && !modelChoices(agent).includes(now)}<option value={now}>{now}</option>{/if}
+                    <option value={'\0'}>Another, by name…</option>
+                  </select>
+                {/if}
+              </label>
+              {#if takes.length}
+                <label class="field">Effort
+                  <select value={f.account_efforts?.[id] ?? ''} onchange={(e) => setAccountEffort(id, e.currentTarget.value)}>
+                    <option value="">{f.effort ? `As new work (${effortName(f.effort)})` : `${AGENTS[agent]}'s default${known?.effort ? ` (${effortName(known.effort)})` : ''}`}</option>
+                    {#each takes as e}<option value={e}>{effortName(e)}</option>{/each}
+                  </select>
+                </label>
+              {/if}
+            {/if}
           </div>
-          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
-          {#if saved && codexLogin[saved.id]}
-            <div class="who small codexlogin">Open <a href={codexLogin[saved.id].url} target="_blank" rel="noopener">{codexLogin[saved.id].url}</a> and enter the code <code class="code">{codexLogin[saved.id].code}</code> (it expires in 15 minutes), then press <button type="button" class="small" onclick={() => { delete codexLogin[saved.id]; check(saved.id) }}>Done</button></div>
+          {#if saved}
+            {@const tags = agent === 'claude' ? ['5 hours', 'Week'] : windowTags(id).map((t) => (t === 'week' ? 'Week' : t === '5 h' ? '5 hours' : t))}
+            <!-- Where its windows are headed at the current pace. -->
+            {@const ws = (s.forecasts?.accounts.find((x) => x.id === id)?.windows ?? []).filter((w) => w.text)}
+            <div class="plan small">
+              <!-- A plan with one window (Codex's Free: 30 days) shows that one. -->
+              {#each agent !== 'claude' && s.usages[id]?.seven_day && !s.usages[id]?.five_hour ? [true] : [false, true] as week}
+                {@const used = pct(id, week ? 'seven_day' : 'five_hour')}
+                <span class="muted">{tags[week ? 1 : 0]} <span class="used">{used === '–' ? 'no use yet' : `${used} used`}</span> {@render capBox(id, week)}</span>
+              {/each}
+            </div>
+            {#if ws.length}<div class="small muted forecast" class:warn={ws.some(shortOfReset)}>Forecast: {ws.map((w) => w.text).join(' · ')}</div>{/if}
+            {#if codexLogin[id]}
+              <div class="small codexlogin">Open <a href={codexLogin[id].url} target="_blank" rel="noopener">{codexLogin[id].url}</a> and enter the code <code class="code">{codexLogin[id].code}</code> (it expires in 15 minutes), then press <button type="button" class="small" onclick={() => { delete codexLogin[id]; check(id) }}>Done</button></div>
+            {/if}
           {/if}
         </div>
-      {/each}
+      {/snippet}
+      {#snippet cards(agent: string)}
+        {#each f.accounts.filter((x) => (x.agent ?? 'claude') === agent) as a}{@render card(a, s.accounts.find((x) => x.id && x.id === a.id))}{/each}
+      {/snippet}
+      <p class="muted small">Each signs in with its own config folder on the server (<code>CLAUDE_CONFIG_DIR</code>), so several plans work side by side.</p>
+      {#each s.accounts.filter((a) => a.id === 'default') as a}{@render card(a, a)}{/each}
+      {@render cards('claude')}
+      <div class="row"><button type="button" class="small" onclick={addAccount}>+ Add account</button><span class="muted small">Sign in opens Claude in a terminal: follow it, open the link, paste the code back.</span></div>
+      <h3 class="sub">Codex accounts</h3>
+      <p class="muted small">A chat runs on Codex when its account is a Codex one (the Agent menu in a chat switches). Each signs in with its own folder on the server (<code>CODEX_HOME</code>). Its effort is set in its config.toml.</p>
+      {@render cards('codex')}
       <div class="row"><button type="button" class="small" onclick={addCodex}>+ Add Codex account</button><span class="muted small">Sign in shows a link and a code: open the link, sign in with your ChatGPT account, enter the code.</span></div>
       <h3 class="sub">Antigravity account</h3>
       <p class="muted small">Google's agent, run through its own command line (<code>agy</code>), which must be installed on the server. It keeps one sign-in, so awak has one account for it.</p>
-      {#each f.accounts.filter((x) => x.agent === 'antigravity') as a}
-        {@const saved = s.accounts.find((x) => x.id && x.id === a.id)}
-        {@const st = saved ? status[saved.id] : undefined}
-        {@const tags = saved ? windowTags(saved.id) : ['', '']}
-        <div class="acctbox">
-          <div class="acct">
-            <input class="name" bind:value={a.name} placeholder="Name, e.g. Google" aria-label="Antigravity account name" />
-            <span class="grow"></span>
-            <span class="use small">{saved ? [s.usages[saved.id]?.five_hour ? `${pct(saved.id, 'five_hour')} ${tags[0]}` : '', s.usages[saved.id]?.seven_day ? `${pct(saved.id, 'seven_day')} ${tags[1]}` : ''].filter(Boolean).join(' · ') || '–' : ''}</span>
-            <span class="capcol five">{#if saved}{@render capBox(saved.id, false)}{/if}</span>
-            <span class="capcol week">{#if saved}{@render capBox(saved.id, true)}{/if}</span>
-            <span class="act">
-              {#if saved}{#if st && st !== 'checking' && st.logged_in}<button type="button" class="small" onclick={() => check(saved.id)}>Check</button>{:else}<button type="button" class="small primary" onclick={() => signIn(saved.id)}>Sign in</button>{/if}{/if}
-              <button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>
-            </span>
-          </div>
-          {#if saved}{@render who(st)}{@render outlook(saved.id)}{:else}<div class="who small muted">Save settings to sign in to this account.</div>{/if}
-        </div>
+      {@render cards('antigravity')}
+      {#if f.accounts.some((x) => x.agent === 'antigravity')}
         {#if s.agyMemory}<label class="check"><input type="checkbox" bind:checked={f.agy_in_memory} />{@render opt('Keep its conversations in memory', "agy writes long replies to disk many times over; this avoids it. A restart of the server clears them: awak's chats then go on from awak's own record, but conversations started with agy in a terminal are lost. Takes effect once no Antigravity chat is running.")}</label>{/if}
       {:else}
         <div class="row"><button type="button" class="small" onclick={addAntigravity}>+ Add Antigravity account</button><span class="muted small">Sign in opens a terminal: open the link, sign in with your Google account, paste the code back there.</span></div>
-      {/each}
+      {/if}
       {#if ordered.length > 1}
         <h3 class="sub">Order</h3>
         <p class="muted small">How the sidebar's plan bars and the account menus list them.</p>
@@ -696,42 +705,52 @@
     font-size: var(--fs-sm);
   }
   .acctbox {
-    border-top: 1px solid var(--border);
-    padding-top: 8px;
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
   }
-  .acct {
+  .who {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     align-items: center;
   }
-  .acct.head {
-    padding-bottom: 0;
+  .who .name {
+    width: 170px;
   }
-  .acct .name {
-    width: 140px;
-    flex: none;
-  }
-  .acct .grow {
+  .email {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
-  .acct .use {
-    width: 96px;
-    flex: none;
-  }
-  .acct .capcol {
-    width: 70px;
-    flex: none;
-  }
-  .acct .act {
-    width: 110px;
-    flex: none;
+  .act {
     display: flex;
     gap: 4px;
-    justify-content: flex-end;
+  }
+  .set,
+  .plan {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px 12px;
+  }
+  .plan {
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  }
+  .set .field > * {
+    width: 100%;
+    min-width: 0;
+  }
+  .fixed {
+    padding: 7px 0;
+  }
+  .used {
+    color: var(--fg);
   }
   h3.sub {
     margin-top: 18px;
+    padding-left: 0;
   }
   .codexlogin .code {
     font-size: 15px;
@@ -744,9 +763,6 @@
   .daybudget .row input {
     width: 140px;
   }
-  .who {
-    padding: 2px 0 0 148px;
-  }
   .note2 {
     display: block;
     font-size: var(--fs-sm);
@@ -758,53 +774,6 @@
   }
   .key {
     width: 9em;
-  }
-  /* A phone: the account's parts wrap, the email under its name. */
-  @media (max-width: 640px) {
-    /* Name and buttons, then the folder, then use and cap. */
-    .acct {
-      flex-wrap: wrap;
-      row-gap: 6px;
-    }
-    .acct .name {
-      order: 1;
-      flex: 1;
-      width: auto;
-    }
-    .acct .act {
-      order: 2;
-      width: auto;
-    }
-    .acct .grow {
-      order: 3;
-      flex-basis: 100%;
-    }
-    .acct .use {
-      order: 4;
-      width: auto;
-    }
-    .acct .use:not(:empty)::before {
-      content: 'use 5 h · week ';
-      color: var(--muted);
-    }
-    .acct .capcol {
-      order: 5;
-      width: auto;
-    }
-    .acct .capcol.five:not(:empty)::before {
-      content: '5-hour cap ';
-      color: var(--muted);
-    }
-    .acct .capcol.week:not(:empty)::before {
-      content: 'week cap ';
-      color: var(--muted);
-    }
-    .acct.head {
-      display: none;
-    }
-    .who {
-      padding-left: 0;
-    }
   }
   .ok {
     color: var(--green);
@@ -832,6 +801,7 @@
     padding-top: 10px;
   }
   .time { width: 4.5em; padding: 2px 6px; }
+  .cap { white-space: nowrap; }
   .cap input { width: 4.2em; padding: 2px 4px; }
   .order { list-style: none; margin: 0; padding: 0; max-width: 320px; }
   .order li { display: flex; gap: 4px; align-items: center; }

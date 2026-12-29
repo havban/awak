@@ -1488,6 +1488,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                     crate::complete::learn(app, cwd, list.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
                 }
                 let first = app.procs.lock().unwrap().get_mut(id).is_some_and(|p| !std::mem::replace(&mut p.started, true));
+                crate::models::learn(app, &v);
                 if let Some(m) = v["model"].as_str().filter(|m| !m.is_empty()) {
                     let m = m.to_string();
                     if app.get(id).is_some_and(|w| w.last_model != m) {

@@ -488,6 +488,8 @@ impl Agy {
         }
         let mut init = ev::init(&sid, &model, &self.start.cwd, &self.start.mode);
         init["agent"] = json!(Agent::Antigravity.name());
+        let ids = |id: &str| options(id).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
+        init["has"] = json!({"models": ids("model"), "efforts": ids("thought_level")});
         out.events.push(init);
         out.reply.extend(lines);
         self.go(out);
@@ -758,7 +760,7 @@ pub async fn status(app: &Shared, id: &str) -> anyhow::Result<crate::ops::Accoun
         refresh(app, id, true).await;
     }
     let email = said.split_whitespace().map(|t| t.trim_matches(|c: char| !c.is_alphanumeric())).find(|t| t.contains('@')).map(str::to_string);
-    Ok(crate::ops::AccountStatus { logged_in, email, expires: None, method: logged_in.then(|| "Google".to_string()) })
+    Ok(crate::ops::AccountStatus { logged_in, email, method: logged_in.then(|| "Google".to_string()), ..Default::default() })
 }
 
 /// When the plan's limits were last read.

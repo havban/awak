@@ -619,7 +619,7 @@ pub async fn hire(app: &Shared, h: Hire) -> anyhow::Result<Crew> {
         preset: if h.preset.is_empty() { "Custom".into() } else { h.preset },
         traits: h.traits,
         cwd: desk.cwd.clone(),
-        model: desk.model.clone(),
+        model: h.model.filter(|m| !m.trim().is_empty()),
         permission_mode,
         desk: desk.id.clone(),
         created_at: Utc::now(),
@@ -1145,7 +1145,9 @@ async fn start_worker(app: &Shared, j: &Job) -> anyhow::Result<()> {
     let worker_model = app.settings().crew_worker_model;
     let model = match &j.model {
         Some(m) => Some(m.clone()),
-        None if worker_model.trim().is_empty() => c.model.clone(),
+        // Not a crew member's that is only the setting for new work: its
+        // account may have its own.
+        None if worker_model.trim().is_empty() => c.model.clone().filter(|m| m.trim() != app.settings().model.trim()),
         None => Some(worker_model),
     };
     let w = ops::create(

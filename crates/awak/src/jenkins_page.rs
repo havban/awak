@@ -311,9 +311,37 @@ fn plain(html: &str) -> String {
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&").trim().to_string()
 }
 
+/// Without Jenkins' console notes: hidden text (ESC[8mha:…ESC[0m) that its
+/// own page turns into links and such, often most of a log.
+fn without_notes(log: &str) -> String {
+    let mut out = String::with_capacity(log.len());
+    let mut rest = log;
+    while let Some(i) = rest.find("\u{1b}[8mha:") {
+        out.push_str(&rest[..i]);
+        let note = &rest[i..];
+        // To its end; one cut off, to the end of its line.
+        let line = note.find('\n').unwrap_or(note.len());
+        let end = note[..line].find("\u{1b}[0m").map_or(line, |e| e + 4);
+        rest = &note[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The last `max` bytes of a text, from the start of a line, and whether
+/// that leaves some out.
+pub fn last_lines(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let from = (text.len() - max..=text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
+    (text[from..].split_once('\n').map_or(&text[from..], |t| t.1), true)
+}
+
 /// A log's text without its colors, links and other terminal codes, and
 /// with only the last state of a line written over (progress bars).
 pub fn clean(log: &str) -> String {
+    let log = &without_notes(log);
     let mut out = String::with_capacity(log.len());
     let mut it = log.chars().peekable();
     while let Some(c) = it.next() {
@@ -398,6 +426,10 @@ mod tests {
     #[test]
     fn a_log_reads_as_text() {
         assert_eq!(clean("\u{1b}[32mok\u{1b}[0m\r\n 10%\r 100%\nend \u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{1b}\\!"), "ok\n 100%\nend link!");
+        // Jenkins' notes: whole ones, two in a line, and one cut off.
+        assert_eq!(clean("\u{1b}[8mha:////4AbC==\u{1b}[0m[Pipeline] \u{1b}[8mha:////4x=\u{1b}[0mstage\nok \u{1b}[8mha:////4cut\nend ha: kept"), "[Pipeline] stage\nok \nend ha: kept");
+        assert_eq!(last_lines("one\ntwo\nthree", 9), ("three", true));
+        assert_eq!(last_lines("é\nb", 4), ("é\nb", false));
         assert_eq!((took(45_900), took(140_000), took(3_900_000)), ("45 s".into(), "2 min 20 s".into(), "1 h 5 min".into()));
         assert_eq!(plain("a < b and <b>c</b>"), "a < b and c");
     }

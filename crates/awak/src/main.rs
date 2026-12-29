@@ -38,6 +38,7 @@ mod jira;
 mod learn;
 mod leak;
 mod map;
+mod models;
 mod ops;
 mod pagewatch;
 mod playbooks;

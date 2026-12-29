@@ -280,6 +280,9 @@ export interface Settings {
   agy_in_memory?: boolean
   /** Caps on the week; not set yet: the 5-hour caps count for both. */
   account_week_caps?: Record<string, number> | null
+  /** The model and effort an account's new chats start with, by id. */
+  account_models?: Record<string, string>
+  account_efforts?: Record<string, string>
   jira_project: string
   jira_for_jobs: boolean
   /** The Jira site tickets are read from when JIRA_URL is not set. */
@@ -703,6 +706,9 @@ export const s = $state({
   settingsTab: '',
   /** Whether the server can keep Antigravity's conversations in memory. */
   agyMemory: false,
+  /** What Antigravity last said it has, and Claude Code's model names. */
+  agyHas: null as { models: string[]; efforts: string[] } | null,
+  claudeModels: [] as string[],
   host: '',
   version: '',
   terminal: false,
@@ -943,6 +949,8 @@ export async function loadState() {
   s.home = st.home
   s.host = st.host
   s.agyMemory = !!st.agy_memory
+  s.agyHas = st.agy_has ?? null
+  s.claudeModels = st.claude_models ?? []
   s.version = st.version
   s.terminal = st.terminal
   s.presets = st.presets

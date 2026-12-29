@@ -79,15 +79,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     // Settings fill in what the caller left out.
     let s = app.settings();
     let blank = |v: &Option<String>| v.as_deref().is_none_or(|x| x.trim().is_empty());
-    let (model, mode) = if b.oneshot {
-        (s.quick_model.clone(), s.quick_permission_mode.clone())
-    } else {
-        (s.model.clone(), s.permission_mode.clone())
-    };
-    let settings_model = model.clone();
-    if blank(&b.model) && !model.is_empty() {
-        b.model = Some(model);
-    }
+    let mode = if b.oneshot { s.quick_permission_mode.clone() } else { s.permission_mode.clone() };
     if blank(&b.permission_mode) {
         b.permission_mode = Some(mode);
     }
@@ -102,10 +94,11 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
     // At its cap: new work starts where there is room.
     let account = app.account_for_new(&wanted, &[]);
     let agent = app.agent_of(Some(&account));
-    // Settings' models are Claude's: a Codex chat uses Codex's own default,
-    // unless the caller named one.
-    if agent != Agent::Claude && b.model.as_deref().is_some_and(|m| !m.trim().is_empty() && m.trim() == settings_model.trim()) {
-        b.model = None;
+    // The account's own model, else the setting (never a Claude name for
+    // another agent), unless the caller named one.
+    let ours = if b.oneshot { &s.quick_model } else { &s.model };
+    if blank(&b.model) || (agent != Agent::Claude && b.model.as_deref().map(str::trim) == Some(ours.trim())) {
+        b.model = crate::models::default_for(&s, agent, &account, b.oneshot);
     }
     let cwd = std::fs::canonicalize(expand(b.cwd.trim()))
         .with_context(|| format!("folder {}", b.cwd))?
@@ -394,7 +387,8 @@ pub fn effort(e: Option<&str>) -> anyhow::Result<Option<String>> {
 }
 
 /// The effort a chat's Claude starts with: its own, else the setting for
-/// jobs or reviews, else the one for all; None: Claude Code's default.
+/// jobs or reviews, else its account's (when its model takes that one),
+/// else the one for all; None: Claude Code's default.
 pub fn effort_of(app: &Shared, w: &Workspace) -> Option<String> {
     let s = app.settings();
     let kind = if w.job.is_some() {
@@ -404,7 +398,10 @@ pub fn effort_of(app: &Shared, w: &Workspace) -> Option<String> {
     } else {
         String::new()
     };
-    [w.effort.clone().unwrap_or_default(), kind, s.effort].into_iter().find(|e| !e.is_empty())
+    let account = w.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT);
+    let own = s.account_efforts.get(account).cloned().unwrap_or_default();
+    let own = if crate::models::efforts(app, app.agent(w), w.model.as_deref().unwrap_or("")).contains(&own.as_str()) { own } else { String::new() };
+    [w.effort.clone().unwrap_or_default(), kind, own, s.effort].into_iter().find(|e| !e.is_empty())
 }
 
 /// A chat's own effort (empty: the setting); from its Claude's next start.
@@ -522,11 +519,15 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
         None => (None, None),
     };
     let brief = if carried.is_some() { None } else { brief };
+    let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
+    let s = app.settings();
+    let default = |agent, account: &str| crate::models::default_for(&s, agent, account, w.oneshot);
     app.update(id, |x| {
         x.account = (to != crate::app::DEFAULT_ACCOUNT).then(|| to.clone());
-        // One agent's model names mean nothing to the other.
-        if from_agent != to_agent {
-            x.model = None;
+        // One agent's model names mean nothing to the other; a chat on its
+        // account's default model takes the new account's.
+        if from_agent != to_agent || x.model == default(from_agent, &from) {
+            x.model = default(to_agent, &to);
         }
         // The old account's limit or sign-in is not this one's.
         x.problem = None;
@@ -1773,23 +1774,40 @@ pub fn normalize_settings(app: &Shared, s: &mut crate::app::Settings) -> anyhow:
             *a = DEFAULT_ACCOUNT.into();
         }
     }
+    s.account_models.iter_mut().for_each(|(_, m)| *m = m.trim().to_string());
+    s.account_models.retain(|a, m| ids.contains(a) && !m.is_empty());
+    // An effort only where the account's model takes it.
+    for e in s.account_efforts.values() {
+        effort(Some(e))?;
+    }
+    let agents: std::collections::HashMap<String, Agent> = s.accounts.iter().map(|a| (a.id.clone(), a.agent)).collect();
+    let models: Vec<(String, String)> = ids.iter().map(|a| (a.clone(), crate::models::default_for(s, agents.get(a).copied().unwrap_or_default(), a, false).unwrap_or_default())).collect();
+    s.account_efforts.retain(|a, e| models.iter().any(|(id, m)| id == a && crate::models::efforts(app, agents.get(a).copied().unwrap_or_default(), m).contains(&e.as_str())));
     s.account_fallback.retain(|from, to| ids.contains(from) && from != to && (to == AUTO_ACCOUNT || ids.contains(to)));
     s.knowledge = s.knowledge.iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
     s.crew_max_subagents = s.crew_max_subagents.clamp(1, 10);
-    let _ = app;
     Ok(())
 }
 
 /// Whether an account is signed in, from `claude auth status` (no tokens).
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub struct AccountStatus {
     pub logged_in: bool,
     pub email: Option<String>,
     pub expires: Option<String>,
     pub method: Option<String>,
+    /// The model and effort its agent uses by itself (models::own).
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
+    let mut st = signed_in(app, id).await?;
+    (st.model, st.effort) = crate::models::own(app, id);
+    Ok(st)
+}
+
+async fn signed_in(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
     if !app.accounts().iter().any(|a| a.id == id) {
         bail!("no such account");
     }
@@ -1807,7 +1825,7 @@ pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountSta
     let out = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await.context("claude auth status timed out")??;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     let s = |k: &str| v[k].as_str().map(str::to_string);
-    Ok(AccountStatus { logged_in: v["loggedIn"].as_bool().unwrap_or(false), email: s("email"), expires: s("loginExpiresAt"), method: s("authMethod") })
+    Ok(AccountStatus { logged_in: v["loggedIn"].as_bool().unwrap_or(false), email: s("email"), expires: s("loginExpiresAt"), method: s("authMethod"), ..Default::default() })
 }
 
 /// Connecting an MCP server (signing in to Slack, say) needs Claude's own
@@ -2404,6 +2422,13 @@ esac
         assert_eq!([&chat, &job, &review].map(|w| effort_of(&app, w).unwrap()), ["high", "high", "medium"]);
         review.effort = Some("max".into());
         assert_eq!(effort_of(&app, &review).as_deref(), Some("max"));
+        // The account's, before the one for all; not on a model without effort.
+        let mut s = app.settings();
+        s.account_efforts.insert("default".into(), "low".into());
+        app.save_settings(s);
+        let mut old = ws("o");
+        old.model = Some("claude-haiku-4-5".into());
+        assert_eq!([&chat, &job, &old].map(|w| effort_of(&app, w).unwrap()), ["low", "low", "high"]);
         app.insert(chat);
         assert!(set_effort(&app, "c", "extreme").is_err());
         set_effort(&app, "c", "low").unwrap();

@@ -126,7 +126,7 @@ writeFileSync(join(data, 'reviews.json'), JSON.stringify([
 ]))
 const jenkinsStarts: string[] = []
 let jenkinsAuth = ''
-const jenkinsLog = 'the first line\n' + 'a line of the log\n'.repeat(5000) + '\x1b[32mthe newest line\x1b[0m\n'
+const jenkinsLog = 'the first line\n' + '\x1b[8mha:////4AAAA==\x1b[0ma line of the log\n'.repeat(5000) + '\x1b[32mthe newest line\x1b[0m\n'
 const jenkins = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(r) {
   const path = new URL(r.url).pathname
   jenkinsAuth = atob((r.headers.get('authorization') ?? '').replace('Basic ', ''))
@@ -254,6 +254,16 @@ try {
       // Reviews on Jenkins: the default, its job set, then tested.
       await page.locator('.tabs .tab', { hasText: 'Accounts' }).click()
       check(after.settings.review_runner === 'jenkins' && after.settings.jenkins_review_model === 'opus' && after.settings.jenkins_review_effort === 'medium', 'Settings: reviews on Jenkins by default, with opus at medium')
+      // Each account's own model, and its effort where the model takes one.
+      const work = page.locator('.acctbox[data-account="work"]')
+      const pick = (label: string) => work.locator('label.field', { hasText: label }).locator('select')
+      await pick('Effort').selectOption('high')
+      await pick('Model for new chats').selectOption({ label: 'Another, by name…' })
+      await work.locator('input[placeholder="the model\'s name"]').fill('claude-haiku-4-5')
+      check(await pick('Effort').count() === 0, 'Settings: no effort for a model without it')
+      await work.locator('input[placeholder="the model\'s name"]').fill('opus')
+      check(await pick('Effort').inputValue() === 'high' && await page.locator('.acctbox[data-account="codex"] label.field', { hasText: 'Effort' }).count() === 0, 'Settings: effort for opus, none for Codex')
+      if (process.env.SHOT) await page.locator('section.card').first().screenshot({ path: process.env.SHOT.replace('.png', '-accounts.png') })
       // The accounts' order: work above Default (saved with the rest, below).
       await page.locator('button[aria-label="Move work up"]').click()
       check((await page.locator('.order li').allInnerTexts()).map((t) => t.split('\n')[0].trim()).join() === 'work,Default,Codex', 'Settings: an account moved up')
@@ -265,6 +275,8 @@ try {
       await page.locator('button', { hasText: 'Save' }).first().click()
       await Bun.sleep(800)
       await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+      const own = (await api(token, 'POST', '/api/state', {})).settings
+      check(own.account_models?.work === 'opus' && own.account_efforts?.work === 'high', "Settings: an account's model and effort saved")
       const tested = page.locator('.row', { hasText: 'Test connection' }).locator('span')
       await tested.waitFor({ timeout: 30000 }).catch(() => {})
       check((await tested.getAttribute('class').catch(() => ''))?.includes('ok') === true && jenkinsStarts.length === 0, 'Settings: the Jenkins connection test, which starts nothing: ' + await tested.innerText().catch(() => 'no answer'))
@@ -508,7 +520,7 @@ try {
       const run = page.locator('.outputs.wide')
       await run.locator('.log').waitFor({ timeout: 10000 })
       const runText = await run.innerText()
-      check(await run.locator('.otab', { hasText: 'review #12' }).count() === 1 && ['running', 'Checkout', 'Read the change', 'web#412', 'the newest line'].every((t) => runText.includes(t)) && !runText.includes('the first line') && !runText.includes('\x1b'), 'Jenkins: a run opens beside the chat, with its stages and the end of its log')
+      check(await run.locator('.otab', { hasText: 'review #12' }).count() === 1 && ['running', 'Checkout', 'Read the change', 'web#412', 'the newest line'].every((t) => runText.includes(t)) && !runText.includes('the first line') && !runText.includes('ha:////') && !runText.includes('\x1b'), 'Jenkins: a run opens beside the chat, with its stages and the end of its log')
       if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT })
       await run.locator('button', { hasText: 'Show more' }).click()
       await run.locator('.log', { hasText: 'the first line' }).waitFor({ timeout: 10000 })

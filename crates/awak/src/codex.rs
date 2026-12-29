@@ -973,8 +973,8 @@ pub async fn status(app: &Shared, id: &str) -> anyhow::Result<crate::ops::Accoun
     Ok(crate::ops::AccountStatus {
         logged_in: signed_in,
         email: acct["email"].as_str().map(str::to_string),
-        expires: None,
         method: plan.or_else(|| acct["type"].as_str().map(str::to_string)),
+        ..Default::default()
     })
 }
 

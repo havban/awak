@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { api, go, s, shortPath } from './store.svelte'
+  import { startsWith } from './models'
   import TopBar from './TopBar.svelte'
   import AccountSelect from './AccountSelect.svelte'
 
   let name = $state('')
   let cwd = $state('')
   let kind = $state<'chat' | 'terminal'>(s.settings?.kind ?? 'chat')
-  let model = $state(s.settings?.model ?? '')
+  // Empty: its account's (the box says which).
+  let model = $state('')
   let mode = $state(s.settings?.permission_mode ?? 'default')
   let promptText = $state('')
   let account = $state('')
@@ -69,7 +71,7 @@
 
   <div class="grid">
     <label>Name <input bind:value={name} placeholder="folder name" /></label>
-    <label>Model <input bind:value={model} placeholder="default" list="models" /></label>
+    <label>Model <input bind:value={model} placeholder={startsWith(account)} list="models" /></label>
     <datalist id="models"><option value="opus"></option><option value="claude-opus-5-6"></option><option value="sonnet"></option><option value="haiku"></option></datalist>
   </div>
 

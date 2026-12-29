@@ -11,7 +11,7 @@ mod pr_view;
 mod rich;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -315,6 +315,9 @@ pub enum Msg {
     AccountCap(String, String),
     /// An account's cap on its week, in percent (empty: none).
     AccountWeekCap(String, String),
+    /// An account's own model (OTHER_MODEL: typed from now on) and effort.
+    AccountModel(String, String),
+    AccountEffort(String, String),
     AccountDir(usize, String),
     AccountRemove(usize),
     AccountCheck(String),
@@ -980,6 +983,8 @@ pub struct Gui {
     /// The Settings page's form (saved with Save).
     pub settings: crate::app::Settings,
     pub settings_error: Option<String>,
+    /// Accounts whose model is typed, not picked.
+    pub model_typing: HashSet<String>,
     /// Settings as the page opened (or last saved): changes are what differs.
     pub settings_base: crate::app::Settings,
     /// Where the user went with Settings changed but not saved: the page
@@ -1268,6 +1273,7 @@ impl Gui {
             update: Update::None,
             settings: app.settings(),
             settings_error: None,
+            model_typing: HashSet::new(),
             settings_base: app.settings(),
             leaving: None,
             crews,
@@ -1492,16 +1498,13 @@ impl Gui {
     /// Settings.
     fn open_form(&mut self, quick: bool) {
         let s = self.app.settings();
-        let (folder, model, mode) = if quick {
-            (s.quick_folder, s.quick_model, s.quick_permission_mode)
-        } else {
-            (s.folder, s.model, s.permission_mode)
-        };
+        let (folder, mode) = if quick { (s.quick_folder, s.quick_permission_mode) } else { (s.folder, s.permission_mode) };
         self.page = Page::New;
         self.new.quick = quick;
         self.new.account = String::new();
         self.new.error = None;
-        self.new.model = model;
+        // Empty: its account's (the box says which).
+        self.new.model = String::new();
         self.new.mode = mode_of(&mode);
         self.new.kind = s.kind;
         if !folder.is_empty() {
@@ -2115,6 +2118,7 @@ impl Gui {
                 self.settings_base = self.settings.clone();
                 self.leaving = None;
                 self.settings_error = None;
+                self.model_typing.clear();
                 self.page = Page::Settings;
                 return self.check_accounts();
             }
@@ -2335,6 +2339,32 @@ impl Gui {
                     }
                 }
             }
+            Msg::AccountModel(id, m) => {
+                if m == view::OTHER_MODEL {
+                    self.model_typing.insert(id);
+                } else {
+                    let s = &mut self.settings;
+                    if m.trim().is_empty() {
+                        s.account_models.remove(&id);
+                    } else {
+                        s.account_models.insert(id.clone(), m);
+                    }
+                    // An effort the new model does not take goes.
+                    let agent = self.app.agent_of(Some(&id));
+                    let m = crate::models::default_for(s, agent, &id, false).unwrap_or_default();
+                    let takes = crate::models::efforts(&self.app, agent, &m);
+                    if !self.model_typing.contains(&id) && s.account_efforts.get(&id).is_some_and(|e| !takes.contains(&e.as_str())) {
+                        s.account_efforts.remove(&id);
+                    }
+                }
+            }
+            Msg::AccountEffort(id, e) => {
+                if e.is_empty() {
+                    self.settings.account_efforts.remove(&id);
+                } else {
+                    self.settings.account_efforts.insert(id, e);
+                }
+            }
             Msg::AccountName(i, v) => {
                 if let Some(a) = self.settings.accounts.get_mut(i) {
                     a.name = v;
@@ -2510,6 +2540,7 @@ impl Gui {
                 }
                 self.day_budget_text = None;
                 self.settings_error = None;
+                self.model_typing.clear();
                 // The web app from this window: started, moved or stopped.
                 let before = self.app.settings();
                 let serve = if (before.serve_web, before.serve_bind.as_str()) != (s.serve_web, s.serve_bind.as_str()) {
@@ -2559,6 +2590,7 @@ impl Gui {
                 self.settings = self.settings_base.clone();
                 self.day_budget_text = None;
                 self.settings_error = None;
+                self.model_typing.clear();
                 return self.leave_settings();
             }
             Msg::StayInSettings => self.leaving = None,
@@ -2567,6 +2599,7 @@ impl Gui {
                 let keep = self.settings.clone();
                 self.settings = crate::app::Settings { accounts: keep.accounts, knowledge: keep.knowledge, ..crate::app::Settings::default() };
                 self.settings_error = None;
+                self.model_typing.clear();
             }
             Msg::Keep => {
                 self.menu = false;
@@ -5161,7 +5194,8 @@ mod tests {
         assert_eq!(w.model.as_deref(), Some("opus"), "an explicit model wins");
         let (mut gui, _) = Gui::new(app.clone());
         let _ = gui.update(Msg::ShowNew);
-        assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("haiku", "acceptEdits"));
+        assert_eq!((gui.new.model.as_str(), gui.new.mode.0), ("", "acceptEdits"));
+        iced_test::simulator(gui.view()).find("haiku").expect("the box says which model it will be");
         // Saved to disk and read back on the next start.
         let again = crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap();
         assert_eq!(again.settings().model, "haiku");
@@ -5542,8 +5576,8 @@ mod tests {
         let _ = gui.update(Msg::AgentSwitch(false));
         assert!(gui.agent_switch.is_none() && gui.app.get("cx1").unwrap().account.as_deref() == Some("free"));
         // Settings: Codex accounts, one signed in, one showing its code.
-        gui.account_status.insert("free".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("ChatGPT free".into()) }));
-        gui.account_status.insert("team".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
+        gui.account_status.insert("free".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), method: Some("ChatGPT free".into()), ..Default::default() }));
+        gui.account_status.insert("team".into(), Some(ops::AccountStatus { logged_in: false, email: None, ..Default::default() }));
         gui.codex_login.insert("team".into(), crate::codex::Login { url: "https://auth.example.com/codex/device".into(), code: "ABCD-12345".into() });
         let _ = gui.update(Msg::ShowSettings);
         let _ = gui.update(Msg::SettingsTab("accounts"));
@@ -5565,9 +5599,21 @@ mod tests {
         let _ = gui.update(Msg::SetField(SettingsField::Fallback("free".into(), String::new())));
         assert_eq!(gui.settings.account_fallback, HashMap::from([("agy".to_string(), "work".to_string())]));
         gui.app.save_settings(gui.settings.clone());
-        gui.account_status.insert("agy".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: Some("Google".into()) }));
+        gui.account_status.insert("agy".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), method: Some("Google".into()), ..Default::default() }));
         shot_sized(&gui, &out, "antigravity-settings-accounts", 1500.0);
         assert_eq!(gui.account_choices(false)[5].1, "Antigravity · Google");
+        // Its models, as its last chat said; the effort goes with a model
+        // that has none to set.
+        crate::models::learn(&gui.app, &serde_json::json!({"has": {"models": ["gemini-4-neon", "gemini-4-neon-high"], "efforts": ["low", "high"]}}));
+        let _ = gui.update(Msg::AccountModel("agy".into(), "gemini-4-neon".into()));
+        let _ = gui.update(Msg::AccountEffort("agy".into(), "high".into()));
+        assert_eq!(gui.settings.account_efforts.get("agy").map(|e| e.as_str()), Some("high"));
+        let _ = gui.update(Msg::AccountModel("agy".into(), "gemini-4-neon-high".into()));
+        assert_eq!((gui.settings.account_models["agy"].as_str(), gui.settings.account_efforts.get("agy")), ("gemini-4-neon-high", None));
+        let _ = gui.update(Msg::AccountModel("free".into(), view::OTHER_MODEL.into()));
+        let _ = gui.update(Msg::AccountModel("free".into(), "gpt-x".into()));
+        assert_eq!(gui.settings.account_models["free"], "gpt-x", "typed by name");
+        gui.app.save_settings(gui.settings.clone());
         // Its order: Google first, once saved.
         while gui.app.accounts()[0].id != "agy" {
             let i = gui.app.accounts().iter().position(|a| a.id == "agy").unwrap();
@@ -6453,6 +6499,8 @@ mod tests {
         // Work keeps a buffer in each window: 90% of 5 hours, 70% of its week.
         s.account_caps = [("work".to_string(), 90u8)].into_iter().collect();
         s.account_week_caps = Some([("work".to_string(), 70u8), ("default".to_string(), 95u8)].into_iter().collect());
+        s.account_models = HashMap::from([("work".to_string(), "opus".to_string())]);
+        s.account_efforts = HashMap::from([("work".to_string(), "high".to_string())]);
         gui.app.save_settings(s);
         let now = chrono::Utc::now().timestamp();
         for (id, u) in [
@@ -6463,8 +6511,8 @@ mod tests {
             gui.usages.insert(id.into(), u);
         }
         let _ = gui.update(Msg::ShowSettings);
-        gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), expires: None, method: None }));
-        gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, expires: None, method: None }));
+        gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), ..Default::default() }));
+        gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, ..Default::default() }));
         // Settings, one tab at a time.
         for tab in ["general", "accounts", "speed", "chat", "jira", "backup"] {
             let _ = gui.update(Msg::SettingsTab(tab));

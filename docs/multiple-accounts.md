@@ -97,6 +97,16 @@ a short summary. Caps and switching at a limit work on Codex plans too, whatever
 their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in
 [Claude Code, Codex and Antigravity](https://awak.sh/docs/codex/).
 
+## A model and effort for each account
+
+**Settings → Accounts** has a **Model for new chats** on each account, and an
+**Effort** where its agent and model have one. Left on the default, it says what
+that comes to: the model for new work (Speed and tokens), else what the agent is
+set to itself. The New chat box shows the model and effort a chat will start
+with. A model you name for a chat, a job, a crew member or reviews still wins,
+and a chat on its account's default takes the new account's when it moves.
+Codex's effort is set in its own config.toml.
+
 ## Antigravity, and moving between agents at a limit
 
 Google's Antigravity has one account in awak, on its own command line's sign-in

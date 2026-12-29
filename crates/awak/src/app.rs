@@ -444,6 +444,11 @@ pub struct Settings {
     /// from before it): the 5-hour caps count for the week too, as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_week_caps: Option<std::collections::HashMap<String, u8>>,
+    /// The model an account's new chats start with, by account id; none:
+    /// `model` for Claude's, the agent's own default for the others.
+    pub account_models: std::collections::HashMap<String, String>,
+    /// Their effort; none: `effort`.
+    pub account_efforts: std::collections::HashMap<String, String>,
     /// Jira project key used by default (crew jobs' tickets, the review
     /// log); empty: none.
     pub jira_project: String,
@@ -675,6 +680,8 @@ impl Default for Settings {
             account_fallback: Default::default(),
             agy_in_memory: false,
             account_week_caps: None,
+            account_models: Default::default(),
+            account_efforts: Default::default(),
             jira_project: String::new(),
             jira_for_jobs: false,
             jira_site: String::new(),
@@ -809,6 +816,8 @@ pub struct App {
     pub playbook_runs: Mutex<Vec<crate::playbooks::Run>>,
     /// Slash commands per folder, for completion (complete.rs).
     pub commands: Mutex<crate::complete::Commands>,
+    /// The models and efforts Antigravity last said it has (models.rs).
+    pub agy_has: Mutex<Option<crate::models::Has>>,
     /// Running plugins (plugins.rs).
     pub plugins: crate::plugins::Plugins,
     /// The background browser (browser.rs).
@@ -912,6 +921,7 @@ impl App {
             jobs: Mutex::new(jobs),
             playbook_runs: Mutex::new(playbook_runs),
             commands: Mutex::new(commands),
+            agy_has: Mutex::new(None),
             plugins: crate::plugins::Plugins::default(),
             browser: Default::default(),
             seq: Mutex::new(0),
