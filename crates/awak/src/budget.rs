@@ -557,16 +557,26 @@ pub struct Window {
     pub target: f64,
 }
 
+/// When use last fell without a reset, and to what: a bigger plan, or a
+/// provider that gave some back. Small corrections are not a fall.
+fn fell(samples: &[(i64, f64)]) -> Option<(i64, f64)> {
+    samples.windows(2).rev().find(|p| p[0].1 - p[1].1 > 0.05).map(|p| p[1])
+}
+
 /// The pace a window fills at, per second, from its samples (time, share
 /// used) and now: in a window under a day, the last hour's pace (bursts of
 /// work average out over it; the day's own budget too); in longer ones,
 /// the mean of the last day's pace and the window's so far (a week has
 /// nights and weekends a busy hour does not show). Too little to tell: the
-/// window's own average.
+/// window's own average. After a fall in use, only what came since counts.
 fn pace(samples: &[(i64, f64)], w: &Window, now: i64) -> f64 {
     let start = w.reset - w.mins as i64 * 60;
+    let mut seen: Vec<(i64, f64)> = samples.iter().copied().filter(|(t, _)| *t >= start && *t <= now).collect();
+    seen.sort_by_key(|s| s.0);
+    seen.push((now, w.used));
+    let (start, base) = fell(&seen).unwrap_or((start, 0.0));
     let elapsed = (now - start).max(1);
-    let average = w.used / elapsed as f64;
+    let average = (w.used - base).max(0.0) / elapsed as f64;
     let look = if w.mins <= 1440 { 3600 } else { 86_400 };
     let since = (now - look).max(start);
     let first = samples.iter().filter(|(t, _)| *t >= since && *t <= now).min_by_key(|(t, _)| *t);
@@ -664,6 +674,9 @@ pub struct WindowForecast {
     pub at: Option<i64>,
     /// In words (empty when idle).
     pub text: String,
+    /// When its use last fell without a reset (0: not known to).
+    #[serde(skip)]
+    pub fell: i64,
 }
 
 impl WindowForecast {
@@ -707,6 +720,7 @@ pub fn account_forecast(app: &Shared, account: &str, now: i64) -> Vec<WindowFore
             target: w.target,
             outlook: tag,
             at,
+            fell: fell(&pts).map_or(0, |x| x.0),
         });
     }
     out
@@ -776,7 +790,8 @@ pub fn on_usage(app: &Shared, account: &str, u: &crate::app::Usage) {
     }
     for f in account_forecast(app, account, now) {
         let Some(at) = f.at.filter(|at| f.reset - at > hours as i64 * 3600) else { continue };
-        let key = format!("{account}:{}:{}", f.tag, f.reset);
+        // Once per window; again if use fell in it (the pace starts anew).
+        let key = format!("{account}:{}:{}:{}", f.tag, f.reset, f.fell);
         if !app.budget.warned.lock().unwrap().insert(key) {
             continue;
         }
@@ -927,6 +942,23 @@ mod tests {
         assert_eq!(outlook(&flat, &win(0.3, 300, -10, now), now), Outlook::Idle);
         // Nothing known yet and just started: no forecast.
         assert_eq!(outlook(&[], &win(0.01, 300, 5 * H - 60, now), now), Outlook::Idle);
+    }
+
+    /// A bigger plan puts the week's use back, not its reset: the pace is
+    /// what came since, not "none", nor thinned out by the days before.
+    #[test]
+    fn use_that_fell_starts_the_pace_anew() {
+        let now = 10_000_000;
+        let pts = vec![(now - 24 * H, 0.70), (now - 20 * H, 0.79), (now - 19 * H, 0.0)];
+        // 26 points in 19 h: 74 left take about 54 h.
+        let o = outlook(&pts, &win(0.26, 7 * 24 * 60, 90 * H, now), now);
+        assert!(matches!(o, Outlook::RunsOut(t) if (t - now - 54 * H).abs() < H), "{o:?}");
+        // Not all the way down, and in a short window.
+        let o = outlook(&[(now - 2 * H, 0.8), (now - H, 0.2)], &win(0.6, 300, 2 * H, now), now);
+        assert!(runs_out_at(o, now + H), "{o:?}");
+        // A small correction changes nothing.
+        let flat = |b: f64| outlook(&[(now - 24 * H, 0.2), (now - 20 * H, b)], &win(0.6, 7 * 24 * 60, 96 * H, now), now);
+        assert_eq!(flat(0.19), flat(0.2));
     }
 
     /// A week and a 30-day window: the day's pace and the window's average,
@@ -1229,6 +1261,32 @@ done
         wait_for("the held message", || turns(&log) == ["[from rina] Check the build"]).await;
         assert!(app.get(&other.id).unwrap().budget_pause.is_some(), "a job's budget does not reset at midnight");
         crate::ops::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The early warning: once per window, and again after its use fell.
+    #[test]
+    fn warned_again_after_a_bigger_plan() {
+        let (app, dir, _) = setup("warn");
+        let now = Utc::now().timestamp();
+        let u = |long: f64| crate::app::Usage { seven_day: Some((long, now + 4 * 24 * H)), ..Default::default() };
+        let mut bus = app.tx.subscribe();
+        let mut warned = |long: f64| {
+            app.set_usage(None, u(long));
+            on_usage(&app, "default", &u(long));
+            let mut n = 0;
+            while let Ok(o) = bus.try_recv() {
+                n += matches!(o, Out::Notify { ref title, .. } if title.contains("may run out early")) as u32;
+            }
+            n
+        };
+        note_usage(&app, "default", &u(0.2), now - 20 * H);
+        assert_eq!((warned(0.8), warned(0.8)), (1, 0));
+        app.budget.samples.lock().unwrap().insert("default".into(), vec![]);
+        for (t, x) in [(30, 0.2), (20, 0.8), (10, 0.0)] {
+            note_usage(&app, "default", &u(x), now - t * H);
+        }
+        assert_eq!((warned(0.5), warned(0.5)), (1, 0), "the same reset, a new pace");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
