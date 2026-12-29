@@ -56,7 +56,7 @@
   let stick = $state(true)
 
   type Item =
-    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean; ts?: string }
+    | { k: 'user'; text: string; from?: string | null; queue: 'queued' | 'taken' | 'lost'; uuid?: string; withClaude?: boolean; ts?: string; account?: string }
     | { k: 'text'; text: string }
     | { k: 'thinking'; text: string }
     | { k: 'tool'; block: any; result?: any }
@@ -475,7 +475,7 @@
         case 'awak_user': {
           // With an id, it waits until Claude says it took it (older messages have none).
           const ut = userText(ev.from, ev.text ?? '')
-          const u: Item & { k: 'user' } = { k: 'user', text: ut.text, from: ut.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false, ts: ev.ts }
+          const u: Item & { k: 'user' } = { k: 'user', text: ut.text, from: ut.from, queue: ev.uuid ? 'queued' : 'taken', uuid: ev.uuid, withClaude: ev.held === false, ts: ev.ts, account: ev.account }
           // Until Claude takes it, it waits below the chat.
           if (ev.uuid) queued.set(ev.uuid, u)
           else out.push(u)
@@ -865,6 +865,7 @@
         {/if}
         <!-- When it was sent, then where it is, as a messenger shows it: ⏳ waiting in awak, ✓ with Claude, ✓✓ read. -->
         <div class="foot">
+        {#if it.account}<span class="sent-at" title="The account it went to">{it.account} ·</span>{/if}
         {#if it.ts}<span class="sent-at" title={new Date(it.ts).toLocaleString()}>{when(it.ts)}</span>{/if}
         {#if it.uuid}
           {#if it.queue === 'lost'}<div class="tick lost" title={`${who} isn't running; this sends when it starts again.`}>⏳ waits for {who}</div>
@@ -935,6 +936,7 @@
             ? `still working: waiting for ${it.ev.background ?? 1} background task${(it.ev.background ?? 1) === 1 ? '' : 's'}`
             : 'done'}
         {#if it.ev.duration_ms}· {ago(it.ev.duration_ms)}{/if}
+        {#if it.ev.account}<span title="The account this ran on">· {it.ev.account}</span>{/if}
         {#if it.ev.ts}<span title={new Date(it.ev.ts).toLocaleString()}>· {when(it.ev.ts)}</span>{/if}
       </div>
     {:else if it.k === 'sys'}

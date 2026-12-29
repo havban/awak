@@ -467,11 +467,14 @@ pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
         return Ok(());
     }
     // Moved because its account hit the limit: it carries on there.
-    let at_limit = w.problem.as_deref().is_some_and(|p| {
+    let at_limit = w.limit_paused || w.problem.as_deref().is_some_and(|p| {
         let p = p.to_lowercase();
         (p.contains("hit your") && p.contains("limit")) || p.contains("usage limit")
     });
     move_account(app, id, &to)?;
+    if at_limit {
+        app.update(id, |x| x.limit_paused = false);
+    }
     if at_limit && let Some(w) = app.get(id) {
         chat::send(app, &w, "The last account hit its usage limit, so this chat moved to another one. Continue where you left off.", Some("awak"))?;
     }
@@ -1639,7 +1642,7 @@ pub async fn idle_reaper(app: Shared) {
 /// Chats stopped by a usage limit carry on by themselves, jobs and review
 /// chats included: on their own account once it has reset (and is under its
 /// cap), else moved to one with room. Every minute; nothing to press.
-async fn resume_after_limit(app: &Shared) {
+pub(crate) async fn resume_after_limit(app: &Shared) {
     let stopped_at_limit = |w: &Workspace| {
         w.problem.as_deref().is_some_and(|p| {
             let p = p.to_lowercase();
@@ -1650,9 +1653,16 @@ async fn resume_after_limit(app: &Shared) {
         .list()
         .into_iter()
         .filter(|w| w.kind == Kind::Chat && !matches!(w.status, Status::Working | Status::Waiting) && w.moving_to.is_none() && w.budget_pause.is_none())
+        // On its way to another account now (its Claude is there until the
+        // move stops it); after a restart it is not, and goes on here.
+        .filter(|w| !(w.activity == LIMIT_MOVE && chat::running_pub(app, &w.id)))
         .filter(|w| w.limit_paused || w.activity.starts_with(LIMIT_WAIT) || (w.status == Status::Error && stopped_at_limit(w)))
         .collect();
     for w in paused {
+        // Carrying the ones before it on took a moment: still paused?
+        if app.get(&w.id).is_none_or(|x| x.limit_paused != w.limit_paused || x.status != w.status || x.account != w.account) {
+            continue;
+        }
         let from = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
         let free = !app.is_limited(&from) && !app.at_cap(&from);
         let to = if free { None } else if app.settings().auto_switch_account { app.fresh_account_for(&from, &app.needs(&w.id)) } else { None };
@@ -1680,6 +1690,8 @@ async fn resume_after_limit(app: &Shared) {
 }
 /// How a chat waiting at a usage limit says so (chat::handle).
 pub const LIMIT_WAIT: &str = "Usage limit: waiting";
+/// The same while it moves to another account.
+pub const LIMIT_MOVE: &str = "usage limit: moving to another account";
 
 /// Checks and completes settings before they are saved (web and desktop):
 /// known permission modes, accounts with an id and a config folder of their

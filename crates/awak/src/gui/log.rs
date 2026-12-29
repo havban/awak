@@ -255,6 +255,15 @@ pub fn when(ev: &Value) -> String {
     if t.date_naive() == chrono::Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%a %d %b %H:%M").to_string() }
 }
 
+fn account_and_when(ev: &Value) -> String {
+    let at = when(ev);
+    match ev["account"].as_str() {
+        Some(a) if at.is_empty() => a.to_string(),
+        Some(a) => format!("{a} · {at}"),
+        None => at,
+    }
+}
+
 fn duration(ms: Option<u64>) -> String {
     match ms {
         Some(ms) => {
@@ -508,9 +517,9 @@ impl ChatLog {
                         } else {
                             Queue::Queued
                         };
-                        self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue, at: when(ev) }));
+                        self.pending.push((u.to_string(), Item::User { text, from, shown, files, queue, at: account_and_when(ev) }));
                     }
-                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Old, at: when(ev) }),
+                    None => self.items.push(Item::User { text, from, shown, files, queue: Queue::Old, at: account_and_when(ev) }),
                 }
             }
             "assistant" => {
@@ -702,7 +711,7 @@ impl ChatLog {
                     }
                 }
                 label.push_str(&duration(ev["duration_ms"].as_u64()));
-                let at = when(ev);
+                let at = account_and_when(ev);
                 if !at.is_empty() {
                     label.push_str(&format!(" · {at}"));
                 }

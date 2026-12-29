@@ -103,6 +103,7 @@ fn ensure(app: &Shared, w: &Workspace) -> anyhow::Result<()> {
     if running(app, &w.id) {
         return Ok(());
     }
+    end_others(app, &w.id);
     // A job's worktree cleaned up when it finished: back for more work.
     crate::crew::restore_cwd(app, w);
     let agent = app.agent(w);
@@ -203,6 +204,7 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
     };
     let pid = child.id();
     if let Some(p) = pid {
+        app.living.lock().unwrap().entry(w.id.clone()).or_default().push(p);
         note_pid(&app.data, &w.id, p);
     }
     let mut stdin = child.stdin.take().unwrap();
@@ -288,6 +290,7 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
                     r = lines.next_line() => r,
                     s = child.wait() => {
                         exited = Some(s.ok());
+                        no_longer(&a, &id, pid);
                         continue;
                     }
                 }
@@ -310,6 +313,8 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
             Some(s) => s,
             None => child.wait().await.ok(),
         };
+        let current = is_current(&a, &id, pid);
+        no_longer(&a, &id, pid);
         if let Some(p) = pid {
             forget_pid(&a.data, &id, p);
         }
@@ -318,7 +323,7 @@ fn spawn(app: &Shared, w: &Workspace, agent: Agent, mut cmd: Command, backend: B
         // removed, and its messages are with that one (they were lost when
         // an old Claude, ending after an account move, removed the new one).
         // Its end is still noted: one replaced mid-turn had gone on unseen.
-        if !is_current(&a, &id, pid) && a.procs.lock().unwrap().contains_key(&id) {
+        if !current || !is_current(&a, &id, pid) {
             tracing::info!("an earlier Claude of {id} ended after a new one started");
             let how = status.filter(|s| !s.success()).map(|s| format!(" ({})", exit_detail(s))).unwrap_or_default();
             a.record(&id, json!({"type": "awak_note", "text": format!("An earlier {agent} of this chat ended{how}: a newer one had taken over.")}));
@@ -506,6 +511,15 @@ pub fn taken_in_conversation(app: &Shared, id: &str) -> usize {
     n
 }
 
+/// Whether the running Claude was given a message it has not said it took:
+/// a turn that ends now is not that message's. Only for one that says what
+/// it takes; a slash command may end without.
+fn not_taken_yet(app: &Shared, id: &str) -> bool {
+    let held: Vec<String> = app.procs.lock().unwrap().get(id).map(|p| p.held.iter().map(|(u, _)| u.clone()).collect()).unwrap_or_default();
+    undelivered(app, id).iter().any(|(u, text, _)| !held.contains(u) && !text.trim_start().starts_with('/'))
+        && std::fs::read_to_string(app.log_path(id)).is_ok_and(|log| log.contains("\"awak_taken\""))
+}
+
 /// Sends the messages Claude never read again (each is taken back, then
 /// sent anew), starting Claude. Their number.
 pub fn redeliver(app: &Shared, id: &str) -> usize {
@@ -613,8 +627,12 @@ pub fn switch_after_limit(app: &Shared, id: &str) {
         return;
     };
     app.record(id, json!({"type": "awak_note", "text": format!("{} hit its usage limit: moving to {}, the account with the most plan left, and carrying on.", name(&from), name(&to))}));
+    // No longer waiting at the limit: the message below carries it on, not
+    // ops::resume_after_limit as well (two messages, two Claudes at work).
+    app.update(id, |w| w.limit_paused = false);
     if let Err(e) = crate::ops::move_account(app, id, &to) {
         app.record(id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+        app.update(id, |w| w.limit_paused = true);
         return;
     }
     let (app, id) = (app.clone(), id.to_string());
@@ -1211,6 +1229,43 @@ pub fn note_cut_off(app: &Shared) {
     }
 }
 
+/// Out of the list of a chat's living processes: it exited.
+fn no_longer(app: &Shared, id: &str, pid: Option<u32>) {
+    let mut living = app.living.lock().unwrap();
+    if let Some(l) = living.get_mut(id) {
+        l.retain(|p| Some(*p) != pid);
+        if l.is_empty() {
+            living.remove(id);
+        }
+    }
+}
+
+/// Ends an agent process: asked first, then made to if it still runs some
+/// seconds later (it writes its conversation down as it ends).
+fn end(app: &Shared, id: &str, pid: u32) {
+    signal_group(pid, libc::SIGTERM);
+    let (app, id) = (app.clone(), id.to_string());
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    rt.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        if app.living.lock().unwrap().get(&id).is_some_and(|l| l.contains(&pid)) {
+            tracing::warn!("{id}'s agent (pid {pid}) did not end when asked: killed");
+            signal_group(pid, libc::SIGKILL);
+        }
+    });
+}
+
+/// Before a chat's agent starts: any other of its processes still alive is
+/// ended. awak had let go of it (its entry is gone), so it would work on
+/// the same conversation beside the new one, unseen.
+fn end_others(app: &Shared, id: &str) {
+    let old = app.living.lock().unwrap().get(id).cloned().unwrap_or_default();
+    for pid in old {
+        tracing::info!("ending {id}'s earlier agent (pid {pid}): a new one starts");
+        end(app, id, pid);
+    }
+}
+
 pub fn stop(app: &Shared, id: &str) {
     let p = app.procs.lock().unwrap().remove(id);
     app.update(id, |w| {
@@ -1219,7 +1274,7 @@ pub fn stop(app: &Shared, id: &str) {
         w.activity.clear();
     });
     if let Some(pid) = p.and_then(|p| p.pid) {
-        signal_group(pid, libc::SIGTERM);
+        end(app, id, pid);
     }
 }
 
@@ -1295,10 +1350,12 @@ pub fn answer(app: &Shared, id: &str, request_id: &str, decision: &str, message:
 }
 
 /// Whether the chat's running Claude is this process (by its id), or none
-/// is running: a replaced one's output and exit belong to nothing.
+/// is running and this is the last one started: a replaced one's output
+/// and exit belong to nothing.
 fn is_current(app: &Shared, id: &str, pid: Option<u32>) -> bool {
     match (app.procs.lock().unwrap().get(id), pid) {
         (Some(p), Some(me)) => p.pid.is_none_or(|x| x == me),
+        (None, Some(me)) => app.living.lock().unwrap().get(id).and_then(|l| l.last()).is_none_or(|x| *x == me),
         _ => true,
     }
 }
@@ -1393,6 +1450,18 @@ fn trim(mut v: Value) -> Value {
 
 fn handle(app: &Shared, id: &str, v: Value) {
     let ended = v["type"] == "result";
+    // Resumed after a move, Claude first notes the shells that were cut off:
+    // an empty result, before it takes the message it was started for. Not
+    // the end of anything (a job's Claude was let go of while at work).
+    if ended
+        && v["num_turns"] == 0
+        && v["is_error"] != true
+        && v["result"].as_str().is_none_or(|t| t.trim().is_empty())
+        && app.procs.lock().unwrap().get(id).is_some_and(|p| !p.compacting && !p.interrupted && !p.limit_hit)
+        && not_taken_yet(app, id)
+    {
+        return;
+    }
     // The turn's spend, for its budgets (budget::after_turn, below).
     let spent = if ended {
         let (u, model) = (&v["usage"], app.get(id).map(|w| w.last_model).unwrap_or_default());
@@ -1956,7 +2025,10 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                 return;
             }
             let background = app.procs.lock().unwrap().get(id).map(|p| p.background.max(p.tasks.len())).unwrap_or(0);
-            if background > 0 && !is_error {
+            // A one-time chat closes when it is done: not with a message
+            // still to be read (it would go on unseen).
+            let unread = !is_error && app.get(id).is_some_and(|w| w.oneshot) && !app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) && not_taken_yet(app, id);
+            if (background > 0 || unread) && !is_error {
                 // The turn ended but sub-agents still run; Claude continues
                 // when they report back. Keep the reply, but this is not done:
                 // no "finished", no Done event, and a one-time session stays
@@ -1966,7 +2038,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                        "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}));
                 app.update(id, |w| {
                     w.status = Status::Working;
-                    w.activity = waiting_for(background);
+                    w.activity = if background > 0 { waiting_for(background) } else { String::new() };
                     if !text.trim().is_empty() {
                         w.preview = shorten(&text, 160);
                     }
@@ -1980,6 +2052,11 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
                        "num_turns": v["num_turns"], "no_answer": lost,
                        "usage": v["usage"], "model": app.get(id).map(|w| w.last_model).unwrap_or_default()}),
             );
+            // It got through a turn: not waiting at a limit any more (else it
+            // was told "the usage limit has reset" with its work done).
+            if !is_error && app.get(id).is_some_and(|w| w.limit_paused) && !app.procs.lock().unwrap().get(id).is_some_and(|p| p.limit_hit) {
+                app.update(id, |w| w.limit_paused = false);
+            }
             // The usage limit, and another account will take over (handle ->
             // switch_after_limit): not an error and not done (a job is not
             // failed); this Claude stays until the move stops it.
@@ -1990,7 +2067,7 @@ fn handle_event(app: &Shared, id: &str, v: Value) {
             if moving_on {
                 app.update(id, |w| {
                     w.status = Status::Stopped;
-                    w.activity = "usage limit: moving to another account".into();
+                    w.activity = crate::ops::LIMIT_MOVE.into();
                     w.pending.clear();
                     w.limit_paused = true;
                 });
@@ -2440,6 +2517,91 @@ mod tests {
         let log = std::fs::read_to_string(app.log_path("w1")).unwrap();
         assert!(log.contains("moving to WORK"), "it says so");
         assert_eq!(app.fresh_account_for("work", &[]).as_deref(), Some("home"), "the limited one is left out");
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A limit and a move, with the every-minute check for paused chats
+    /// falling at any moment of it, an old Claude slow to end, and a new one
+    /// that first says an empty result (a shell the move cut off): told to
+    /// carry on once, by one Claude.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_at_the_limit_carries_on_once() {
+        let dir = crate::test_dir().join(format!("awak-once-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, format!("#!/bin/sh\ntrap 'sleep 1.5; exit 143' TERM\necho \"$$\" >> '{}'\n\
+            while IFS= read -r line; do \
+            u=$(printf '%s' \"$line\" | sed -n 's/.*\"uuid\":\"\\([^\"]*\\)\".*/\\1/p'); \
+            if [ -z \"$CLAUDE_CONFIG_DIR\" ]; then \
+              echo '{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"'$u'\"}}'; echo '{{\"type\":\"assistant\",\"error\":\"rate_limit\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"You have hit your 5-hour limit\"}}]}}}}'; \
+              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"You have hit your 5-hour limit\",\"is_error\":false}}'; \
+            else echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"\",\"num_turns\":0,\"is_error\":false}}'; \
+              sleep 1; echo '{{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"'$u'\"}}'; \
+              sleep 2; echo '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Carried on.\",\"num_turns\":3,\"is_error\":false}}'; fi; done\n", dir.join("starts").display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let work = crate::app::Account { id: "work".into(), name: "Work".into(), config_dir: dir.join("cfg").display().to_string(), agent: Default::default() };
+        app.save_settings(crate::app::Settings { accounts: vec![work], ..Default::default() });
+        let now = chrono::Utc::now();
+        app.insert(serde_json::from_value(json!({"id": "w1", "name": "job", "cwd": dir.display().to_string(), "kind": "chat", "oneshot": true,
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap());
+        // Earlier messages it said it took, as Claude Code does.
+        app.record("w1", json!({"type": "awak_user", "text": "before", "uuid": "a"}));
+        app.record("w1", json!({"type": "awak_taken", "uuid": "a"}));
+        send(&app, &app.get("w1").unwrap(), "Do the job", None).unwrap();
+        for _ in 0..80 {
+            crate::ops::resume_after_limit(&app).await;
+            assert!(app.living.lock().unwrap().get("w1").is_none_or(|l| l.len() <= 2), "the old one ending, and the new one");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let ev = app.events("w1", 200);
+        let told = ev.iter().filter(|e| e["type"] == "awak_user" && e["from"] == "awak").count();
+        assert_eq!(told, 1, "told once: {ev:?}");
+        assert_eq!(ev.iter().filter(|e| e["result"] == "Carried on.").count(), 1, "{ev:?}");
+        assert_eq!(ev.iter().filter(|e| e["type"] == "awak_exit").count(), 1, "one end: the job's own: {ev:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("starts")).unwrap().lines().count(), 2, "one Claude on each account");
+        assert!(!app.get("w1").unwrap().limit_paused);
+        // Each message and reply says which account.
+        let on: Vec<&str> = ev.iter().filter(|e| e["type"] == "result" || e["type"] == "awak_user").filter_map(|e| e["account"].as_str()).collect();
+        assert_eq!(on, ["Default", "Default", "Default", "Work", "Work"], "{ev:?}");
+        stop(&app, "w1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Claude awak lost sight of, still at work, ends when the chat's next
+    /// one starts, and what it says meanwhile is not the chat's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn never_two_claudes_in_one_chat() {
+        let dir = crate::test_dir().join(format!("awak-two-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        std::fs::write(&fake, "#!/bin/sh\nread -r line\nsleep 60\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let now = chrono::Utc::now();
+        app.insert(serde_json::from_value(json!({"id": "w1", "name": "job", "cwd": dir.display().to_string(), "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now})).unwrap());
+        send(&app, &app.get("w1").unwrap(), "one", None).unwrap();
+        let first = app.procs.lock().unwrap().get("w1").and_then(|p| p.pid).unwrap();
+        // Lost: its entry gone, the process not.
+        let lost = app.procs.lock().unwrap().remove("w1");
+        send(&app, &app.get("w1").unwrap(), "two", None).unwrap();
+        let second = app.procs.lock().unwrap().get("w1").and_then(|p| p.pid).unwrap();
+        assert_ne!(first, second);
+        for _ in 0..50 {
+            if app.living.lock().unwrap()["w1"] == [second] {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(app.living.lock().unwrap()["w1"], [second], "only the new one is left");
+        assert_eq!(app.procs.lock().unwrap().get("w1").and_then(|p| p.pid), Some(second), "and is the chat's");
+        drop(lost);
         stop(&app, "w1");
         let _ = std::fs::remove_dir_all(&dir);
     }

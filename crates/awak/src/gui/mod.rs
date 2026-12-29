@@ -6533,6 +6533,26 @@ mod tests {
         gui.knowledge.hits = Some(gui.app.rag.search(std::slice::from_ref(&docs), "invoice tax", 5));
         assert!(!gui.knowledge.hits.as_ref().unwrap().is_empty(), "knowledge search found nothing");
         shot(&gui, &out, "knowledge");
+        // Which account each message went to, and each reply ran on.
+        gui.app.insert(serde_json::from_value(json!({"id": "moved", "name": "Add a discount field", "cwd": "/home/dev/projects/shop", "kind": "chat",
+            "permission_mode": "default", "status": "idle", "created_at": chrono::Utc::now(), "updated_at": chrono::Utc::now()})).unwrap());
+        let say = |ev: serde_json::Value| gui.app.record("moved", ev);
+        say(json!({"type": "awak_user", "text": "Add a discount field to the cart.", "uuid": "a1", "held": false}));
+        say(json!({"type": "awak_taken", "uuid": "a1"}));
+        say(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The field is in the cart form. Next: the tests."}]}}));
+        say(json!({"type": "result", "subtype": "success", "result": "The field is in the cart form. Next: the tests.", "is_error": false, "duration_ms": 33_000}));
+        say(json!({"type": "awak_note", "text": "Default hit its usage limit: moving to Work, the account with the most plan left, and carrying on."}));
+        gui.app.update("moved", |w| w.account = Some("work".into()));
+        let say = |ev: serde_json::Value| gui.app.record("moved", ev);
+        say(json!({"type": "awak_user", "from": "awak", "text": "Your last account hit its usage limit, so this chat moved to another one. Continue where you left off.", "uuid": "a2", "held": false}));
+        say(json!({"type": "awak_taken", "uuid": "a2"}));
+        say(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Tests added for the discount field: 6 pass."}]}}));
+        say(json!({"type": "result", "subtype": "success", "result": "Tests added for the discount field: 6 pass.", "is_error": false, "duration_ms": 71_000}));
+        gui.workspaces = gui.app.list();
+        let _ = gui.update(Msg::Select("moved".into()));
+        shot(&gui, &out, "message-accounts");
+        gui.app.workspaces.lock().unwrap().retain(|w| w.id != "moved");
+        gui.workspaces = gui.app.list();
         // The New workspace form offers the accounts.
         let _ = gui.update(Msg::ShowNew);
         let _ = gui.update(Msg::NewAccount(Choice("work".into(), "Work".into())));

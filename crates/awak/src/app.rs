@@ -798,6 +798,9 @@ pub struct App {
     pub tx: broadcast::Sender<Out>,
     pub workspaces: Mutex<Vec<Workspace>>,
     pub procs: Mutex<HashMap<String, ChatProc>>,
+    /// Each chat's agent processes that have not exited, oldest first: one,
+    /// but for a moment while an older one ends (chat::end_others).
+    pub living: Mutex<HashMap<String, Vec<u32>>>,
     pub schedules: Mutex<Vec<Schedule>>,
     pub usage: Mutex<Option<Usage>>,
     /// Plan usage per account id.
@@ -910,6 +913,7 @@ impl App {
             tx,
             workspaces: Mutex::new(workspaces),
             procs: Mutex::new(HashMap::new()),
+            living: Default::default(),
             schedules: Mutex::new(schedules),
             usage: Mutex::new(None),
             usages: Mutex::new(usages),
@@ -1064,6 +1068,13 @@ impl App {
 
     /// Appends an event to the workspace transcript and broadcasts it.
     pub fn record(&self, id: &str, mut ev: Value) {
+        // With more than one account: which one a message went to, and which
+        // one a turn ran on (by name, as it was then).
+        if matches!(ev["type"].as_str(), Some("awak_user" | "result"))
+            && let Some(name) = self.account_label(id)
+        {
+            ev["account"] = json!(name);
+        }
         let seq = {
             let mut last = self.seq.lock().unwrap();
             *last = (Utc::now().timestamp_micros().max(0) as u64).max(*last + 1);
@@ -1088,6 +1099,12 @@ impl App {
             }
         }
         self.emit(Out::Ev { id: id.to_string(), ev });
+    }
+
+    fn account_label(&self, id: &str) -> Option<String> {
+        let account = self.get(id)?.account.unwrap_or_else(|| DEFAULT_ACCOUNT.into());
+        let all = self.accounts();
+        (all.len() > 1).then(|| all.into_iter().find(|a| a.id == account).map(|a| a.name)).flatten()
     }
 
     /// The last `limit` transcript events.
