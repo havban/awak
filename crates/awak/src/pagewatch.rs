@@ -697,7 +697,8 @@ mod tests {
         let again = load(&app).into_iter().next().unwrap();
         look(&app, &again).await;
         for _ in 0..200 {
-            if got.exists() {
+            // A whole line: the file is there before it is written to.
+            if std::fs::read_to_string(&got).is_ok_and(|t| t.ends_with('\n')) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -822,7 +823,8 @@ mod tests {
         // From then on, a new item is new.
         judge(&app, &mine(), Ok(format!("{api}\n2026-12-04T11:30:00Z Kim (reply) in ci-builds: done — link: https://teams.microsoft.com/l/message/19%3Aci%40thread.tacv2/2?parentMessageId=1")), true).await;
         for _ in 0..200 {
-            if got.exists() {
+            // A whole line: the file is there before it is written to.
+            if std::fs::read_to_string(&got).is_ok_and(|t| t.ends_with('\n')) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
