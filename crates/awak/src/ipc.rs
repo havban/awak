@@ -77,6 +77,10 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
     let need = |k: &str| s(req, k).ok_or_else(|| anyhow!("missing {k}"));
     match need("op")? {
         "list" => Ok(serde_json::to_value(app.list())?),
+        "status" => {
+            let r = crate::status::report(app, s(req, "workspace"), req["all"] == true);
+            Ok(json!({"text": crate::status::text(&r, chrono::Utc::now()), "report": r}))
+        }
         "send" => {
             let (w, reply) = ops::send(
                 app,
@@ -479,8 +483,13 @@ pub(crate) async fn handle(app: &Shared, req: &Value) -> anyhow::Result<Value> {
             Ok(json!({"text": text}))
         }
         "hook" => {
-            ops::hook(app, need("workspace")?, need("event")?, &req["payload"])?;
-            Ok(Value::Null)
+            let (ws, event) = (need("workspace")?, need("event")?);
+            ops::hook(app, ws, event, &req["payload"])?;
+            let context = match (event, app.get(ws), req["payload"]["prompt"].as_str()) {
+                ("prompt", Some(w), Some(p)) => crate::status::for_inbox(app, &w, p),
+                _ => None,
+            };
+            Ok(json!({"context": context}))
         }
         other => bail!("unknown op {other}"),
     }

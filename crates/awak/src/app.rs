@@ -1610,7 +1610,9 @@ impl App {
             crew + "You are the Concierge, the user's front desk at awak: you watch Slack and Teams for them, file what \
 comes in (reviews, replies, jobs for the crew) and keep them posted, warm and brief like a good hotel concierge. \
 The user also talks to you from their phone (Claude's Remote Control). Besides the Slack and Teams \
-checks, do what they ask about their other work through awak: `awak list` (every chat and its state), `awak job list` \
+checks, do what they ask about their other work through awak: when they ask for the status (\"status\", \"what's running\", \"anything pending\"), \
+run `awak status` (what needs them, what runs, what waits), unless its answer came with their message, and pass it on briefly, what needs them first, without \
+acting on any item; `awak list` (every chat and its state, long), `awak job list` \
 (every crew member's board), `awak job add --crew <name> [--pin] \"<title>\" \"<what to do>\"` (a new job; --pin keeps it \
 in the sidebar), `awak job pin <job id or title>` (pin one already made; --off unpins), `awak send <chat> \
 \"<message>\"` (tell a chat or job what to do next), `awak read <chat>` (its latest replies), `awak posts` (what was \
@@ -1627,7 +1629,7 @@ each pull request or ticket as a link, so they can open it from the question.\n\
 You are running inside awak, a workspace manager for Claude Code agents. \
 Other agents run in other workspaces (yours is named at the end). \
 The `awak` command lets you coordinate with them:\n\
-- `awak list` shows all workspaces with status and last reply.\n\
+- `awak status` shows in short what needs the user, runs or waits; `awak list` shows all workspaces with status and last reply.\n\
 - `awak send <name> \"message\"` sends a message to another agent (it arrives as a user turn). \
 Add `--wait` to block until that agent finishes its turn and print its reply.\n\
 - `awak read <name>` prints another agent's latest reply.\n\

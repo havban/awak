@@ -20,6 +20,7 @@ mod agy_store;
 mod antigravity;
 mod codex;
 mod concierge;
+mod status;
 mod complete;
 mod control;
 mod cost;
@@ -159,6 +160,15 @@ enum Cmd {
     Restore { file: String },
     /// List workspaces.
     List,
+    /// What needs you, what runs and what waits, in short (finished work
+    /// left out).
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// Also chats that stopped or waited over a week ago.
+        #[arg(long)]
+        all: bool,
+    },
     /// Send a message to a workspace.
     Send {
         target: String,
@@ -1247,6 +1257,14 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
                 );
             }
         }
+        Cmd::Status { json, all } => {
+            let r = call(json!({"op": "status", "workspace": me(), "all": all})).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r["report"])?);
+            } else {
+                println!("{}", r["text"].as_str().unwrap_or(""));
+            }
+        }
         Cmd::Send { target, text, wait, timeout } => {
             let text = joined_or_stdin(text)?;
             let r = call(json!({"op": "send", "target": target, "text": text, "from": me(),
@@ -1717,11 +1735,17 @@ async fn client(cmd: Cmd) -> anyhow::Result<()> {
             }
             if let Some(ws) = me() {
                 let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
-                let _ = tokio::time::timeout(
+                let answer = tokio::time::timeout(
                     std::time::Duration::from_secs(3),
                     call(json!({"op": "hook", "workspace": ws, "event": event, "payload": payload})),
                 )
                 .await;
+                // Printed on a prompt, Claude reads it with the prompt.
+                if let ("prompt", Ok(Ok(v))) = (event.as_str(), answer)
+                    && let Some(t) = v["context"].as_str()
+                {
+                    println!("{t}");
+                }
             }
         }
         Cmd::Open { .. } | Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Serve { .. } | Cmd::Token | Cmd::Backup { .. } | Cmd::Restore { .. } | Cmd::Mcp | Cmd::McpControl { .. } | Cmd::Map { .. } | Cmd::PtyHost { .. } | Cmd::Pty { .. } => {

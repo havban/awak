@@ -265,6 +265,7 @@ A server-only binary (no window, no GUI libraries) builds with
 
 ```
 awak                               # open the app (returns to the terminal at once)
+awak status                        # what needs you, runs and waits (--json, --all)
 awak list                          # chats, status, last reply
 awak ask "why does the build fail?" # one-time prompt here, prints the reply
 awak new --cwd ~/proj --name fix-test "fix the failing test"   # a job for the least busy crew member
