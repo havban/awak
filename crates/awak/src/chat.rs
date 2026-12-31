@@ -724,9 +724,7 @@ fn not_running(app: &Shared, id: &str) -> anyhow::Error {
 /// the chat moves to that account when it is done.
 pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> anyhow::Result<()> {
     ensure(app, w)?;
-    if !write(app, &w.id, Input::Compact) {
-        return Err(not_running(app, &w.id));
-    }
+    // Marked before it is sent: its end may come at once.
     if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
         p.compacting = true;
         p.busy = true;
@@ -737,11 +735,22 @@ pub fn compact(app: &Shared, w: &Workspace, then_account: Option<String>) -> any
         Some(a) => format!("Compacting the conversation ({k}k context) before it moves to {}…", app.account(Some(a)).map(|a| a.name).unwrap_or("Default".into())),
         None => format!("Compacting the conversation first: {k}k context…"),
     };
+    let was = app.get(&w.id).map(|x| (x.status, x.activity)).unwrap_or((w.status, w.activity.clone()));
     app.record(&w.id, json!({"type": "awak_note", "text": why}));
     app.update(&w.id, |w| {
         w.status = Status::Working;
         w.activity = "Compacting…".into();
     });
+    if !write(app, &w.id, Input::Compact) {
+        if let Some(p) = app.procs.lock().unwrap().get_mut(&w.id) {
+            p.compacting = false;
+            p.busy = false;
+            p.then_account = None;
+        }
+        app.record(&w.id, json!({"type": "awak_note", "text": "Compacting failed: the agent is not running."}));
+        app.update(&w.id, |x| (x.status, x.activity) = was);
+        return Err(not_running(app, &w.id));
+    }
     Ok(())
 }
 
@@ -812,14 +821,20 @@ fn send_one(app: &Shared, w: &Workspace, text: &str, from: Option<&str>) -> anyh
             None => return Err(not_running(app, &w.id)),
         }
     };
-    if !held && !write(app, &w.id, msg) {
-        return Err(not_running(app, &w.id));
-    }
+    // At work before the message goes: an answer that comes at once ends the
+    // turn, and marked after it the chat stayed "working" for good.
+    let was = app.get(&w.id).map(|x| (x.status, x.activity)).unwrap_or((w.status, w.activity.clone()));
     app.record(&w.id, json!({"type": "awak_user", "text": text, "from": from, "uuid": uuid, "held": held}));
     app.update(&w.id, |w| {
         w.status = Status::Working;
         w.activity.clear();
     });
+    if !held && !write(app, &w.id, msg) {
+        // Not delivered: the caller says so, and it is not kept to go later.
+        app.record(&w.id, json!({"type": "awak_unqueued", "uuid": uuid}));
+        app.update(&w.id, |x| (x.status, x.activity) = was);
+        return Err(not_running(app, &w.id));
+    }
     Ok(())
 }
 
@@ -977,12 +992,15 @@ fn send_held(app: &Shared, id: &str) {
     };
     if let Some((u, msg)) = next {
         app.record(id, json!({"type": "awak_sent", "uuid": u}));
-        if write(app, id, msg) {
-            app.update(id, |w| {
-                w.status = Status::Working;
-                w.problem = None;
-                w.activity.clear();
-            });
+        // Before it goes, as in send_one.
+        let was = app.get(id).map(|w| (w.status, w.problem, w.activity));
+        app.update(id, |w| {
+            w.status = Status::Working;
+            w.problem = None;
+            w.activity.clear();
+        });
+        if let Some(was) = was.filter(|_| !write(app, id, msg)) {
+            app.update(id, |w| (w.status, w.problem, w.activity) = was);
         }
     }
 }

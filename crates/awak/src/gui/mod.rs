@@ -181,6 +181,10 @@ pub enum Msg {
     /// Auto review (Settings: review requests) on or off.
     AutoReview(bool),
     ToggleOldReviews,
+    /// A review's details in the sidebar, shown or folded.
+    ReviewMore(String),
+    /// All open reviews, or the first few.
+    ReviewsAll,
     /// Keep a done job in the sidebar, or stop.
     PinJob(String, bool),
     /// The right-click menu of a job in the sidebar (None: closed).
@@ -1136,6 +1140,9 @@ pub struct Gui {
     /// Where the new review's result is posted too (Slack, Teams link).
     pub review_reply: String,
     pub show_old_reviews: bool,
+    /// The reviews (by link) shown in full in the sidebar.
+    pub review_open: std::collections::HashSet<String>,
+    pub reviews_all: bool,
     /// When the last update check ran (another runs when the window comes
     /// back after 30 minutes).
     last_check: Instant,
@@ -1371,6 +1378,8 @@ impl Gui {
             review_box: None,
             review_reply: String::new(),
             show_old_reviews: false,
+            review_open: Default::default(),
+            reviews_all: false,
             last_check: Instant::now(),
             restart_when_idle: true,
             pending_link: None,
@@ -3415,6 +3424,12 @@ impl Gui {
             Msg::Archive(id, on) => {
                 ops::archive(&self.app, &id, on);
                 self.menu = false;
+            }
+            Msg::ReviewsAll => self.reviews_all = !self.reviews_all,
+            Msg::ReviewMore(url) => {
+                if !self.review_open.remove(&url) {
+                    self.review_open.insert(url);
+                }
             }
             Msg::ToggleOldReviews => self.show_old_reviews = !self.show_old_reviews,
             Msg::ReviewBox(v) => {
@@ -6515,7 +6530,26 @@ mod tests {
         long.hold = Some("Changes what customers see in search; needs your OK before approving once the open comments are resolved".into());
         gui.reviews.insert(0, long);
         gui.show_old_reviews = false;
+        let _ = gui.update(Msg::ReviewMore(gui.reviews[0].url.clone()));
         shot(&gui, &out, "reviews-long");
+        let _ = gui.update(Msg::ReviewMore(gui.reviews[0].url.clone()));
+        assert!(gui.review_open.is_empty());
+        // Many: two lines each, five of them and what waits on the user.
+        let before = gui.reviews.clone();
+        for n in 1..=7 {
+            let mut r = rv(300 + n, "waiting", "Show delivery dates on the checkout page", "dana", json!(null));
+            r.waiting_for = Some("a test order from the new checkout page linked on the PR; docs#12 merged and published".into());
+            gui.reviews.push(r);
+        }
+        shot(&gui, &out, "reviews-many");
+        {
+            let mut ui = iced_test::simulator(gui.view());
+            assert!(ui.find("docs#12").is_err() && ui.find("▸ 5 more").is_ok() && ui.find("api#91").is_ok());
+        }
+        let _ = gui.update(Msg::ReviewsAll);
+        assert!(iced_test::simulator(gui.view()).find("▾ Show fewer").is_ok());
+        let _ = gui.update(Msg::ReviewsAll);
+        gui.reviews = before;
         gui.reviews.remove(0);
         // Renaming from the title.
         let _ = gui.update(Msg::EditTitle(true));

@@ -29,7 +29,16 @@
   // under History, newest first, their chats archived once done.
   const open = (r: Review) => r.state === 'reviewing' || r.state === 'waiting_fix' || r.state === 'waiting'
   const shownReviews = $derived(s.reviews.filter((r) => !r.dismissed).slice().sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)))
-  const currentReviews = $derived(shownReviews.filter(open))
+  /** It waits on the user: ringed, and first. */
+  const rings = (r: Review) => wsById(r.workspace)?.status === 'waiting' || needsOk(r) || runAsks(r)
+  const isOpenReview = (r: Review) => !!r.workspace && isWs(r.workspace)
+  const currentReviews = $derived(shownReviews.filter(open).sort((a, b) => Number(rings(b)) - Number(rings(a))))
+  // Five of them, and never folded away: what waits on the user, and the open one.
+  const fewReviews = $derived(currentReviews.filter((r, i) => i < 5 || rings(r) || isOpenReview(r)))
+  const moreReviews = $derived(currentReviews.filter((r) => !fewReviews.includes(r)))
+  let allReviews = $state(false)
+  /** The reviews shown in full (by link). */
+  const reviewOpen = $state<Record<string, boolean>>({})
   const oldReviews = $derived(shownReviews.filter((r) => !open(r)))
   let showOldReviews = $state(false)
   /** Auto replies waiting for the user's approval. */
@@ -340,17 +349,28 @@
       <!-- Its chat waiting on you (a permission, a question) rings, as a workspace does; at work, what it does. -->
       {@const w = wsById(r.workspace)}
       {@const asks = w?.status === 'waiting'}
+      {@const ring = rings(r)}
+      <!-- Two lines, unless it is the open one or unfolded. -->
+      {@const full = isOpenReview(r) || !!reviewOpen[r.url]}
       <!-- One box around a review and its buttons, so it is plain whose they are. -->
-      <div class="reviewrow" class:active={!!r.workspace && isWs(r.workspace)} class:ring={asks || needsOk(r) || runAsks(r)}>
+      <div class="reviewrow" class:active={!!r.workspace && isWs(r.workspace)} class:ring>
+        <div class="head">
         <button class="item" class:active={!!r.workspace && isWs(r.workspace)} aria-current={!!r.workspace && isWs(r.workspace) ? 'page' : undefined} onclick={() => openReview(r)}>
           <div class="line">
             <span class="rmark {asks ? 'asks' : r.state}">{REVIEW_STATE[r.state][0]}</span>
             <span class="name">{r.repo.split('/').pop()}#{r.number}</span>
             <span class="grow"></span>
             {#if w && w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-            <span class="rstate {r.paused ? 'closed' : asks || needsOk(r) || runAsks(r) ? 'asks' : r.state}">{r.paused ? 'paused' : asks && w ? statusLabel(w) : reviewLabel(r)}</span>
           </div>
-          {#if r.title || r.author}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
+          {#if !full && !ring && w?.status === 'working' && w.activity}
+            <div class="rstate reviewing one">{w.activity}</div>
+          {:else if !full && !ring && problemOf(w)}
+            <div class="rstate error one">{problemOf(w)}</div>
+          {:else}
+            <div class="rstate {r.paused ? 'closed' : ring ? 'asks' : r.state}" class:one={!full}>{r.paused ? 'paused' : asks && w ? statusLabel(w) : reviewLabel(r)}</div>
+          {/if}
+          {#if full && (r.title || r.author)}<div class="preview">{r.title}{r.author ? ` · ${r.author}` : ''}</div>{/if}
+          {#if full || ring}
           {#if r.run && !r.run.link}<div class="sub">{runLabel(r.run)}</div>{/if}
           {#if r.run?.note && (runAsks(r) || r.run.on === 'local')}<div class="sub" class:waiting={runAsks(r)}>{r.run.note}</div>{/if}
           {#if r.hold}<div class="sub waiting">{r.hold}</div>{/if}
@@ -359,7 +379,13 @@
           {:else if problemOf(w)}
             <div class="sub error">{problemOf(w)}</div>
           {/if}
+          {/if}
         </button>
+        {#if !isOpenReview(r)}
+          <button class="ghost small x unfold" aria-expanded={full} aria-label="{full ? 'Less' : 'More'} about {r.repo.split('/').pop()}#{r.number}" title={full ? 'Show less' : 'Title, author, why it waits, and its buttons'} onclick={() => (reviewOpen[r.url] = !reviewOpen[r.url])}>{full ? '▾' : '▸'}</button>
+        {/if}
+        </div>
+        {#if full || needsOk(r) || (runAsks(r) && !r.dismissed)}
         <!-- Its buttons below, so the text has the full width: first what it asks of you, then the small controls. -->
         <div class="under">
           {#if runAsks(r) && !r.dismissed}
@@ -374,6 +400,7 @@
               <button class="small ghost" title="Not approved: to History, nothing posted" onclick={() => run(api('POST', '/api/reviews/skip', { url: r.url }), "Couldn't skip it")}>Don't approve</button>
             </div>
           {/if}
+          {#if full}
           {#if open(r)}
             {#if r.paused}
               <button class="ghost small x" title="Resume: watched again, and a review under way goes on" aria-label="Resume review" onclick={() => run(api('POST', '/api/reviews/resume', { url: r.url }), "Couldn't resume the review")}>▶</button>
@@ -386,15 +413,21 @@
             <button class="ghost small x" title="Review again: back on the list, reviewed in its chat" aria-label="Review again" onclick={async () => { const w = await run(api<any>('POST', '/api/reviews/again', { url: r.url }), "Couldn't start the review again"); if (w?.id) go({ k: 'ws', id: w.id }) }}>↻</button>
           {/if}
           <button class="ghost small x" title="Remove from list (kept in the log)" aria-label="Remove from list" onclick={() => run(api('POST', '/api/reviews/dismiss', { url: r.url }), "Couldn't remove it")}>×</button>
+          {/if}
           {#if r.run?.link}<a class="runlink small" href={r.run.link} target="_blank" rel="noopener noreferrer" title="The review's run on Jenkins">{runLabel(r.run)} ↗</a>{/if}
         </div>
+        {/if}
       </div>
     {/snippet}
-    {#each currentReviews as r (r.url)}
+    {#each fewReviews as r (r.url)}
       {@render reviewItem(r)}
     {:else}
       {#if reviewUrl === null}<p class="none">+ Review a PR: approved once nothing blocks, checked again when the author pushes fixes.</p>{/if}
     {/each}
+    {#if moreReviews.length}
+      {#if allReviews}{#each moreReviews as r (r.url)}{@render reviewItem(r)}{/each}{/if}
+      <button class="ghost small gone" aria-expanded={allReviews} onclick={() => (allReviews = !allReviews)}>{allReviews ? '▾ Show fewer' : `▸ ${moreReviews.length} more`}</button>
+    {/if}
     {#if oldReviews.length}
       <button class="ghost small gone" onclick={() => (showOldReviews = !showOldReviews)}>{showOldReviews ? '▾' : '▸'} History ({oldReviews.length})</button>
       {#if showOldReviews}
@@ -409,38 +442,29 @@
     </button>
   {/snippet}
   {#snippet chatsSection()}
-    {#each reviewChats as w (w.id)}
+    {#each [...reviewChats, ...plain] as w (w.id)}
       {@const wl = watchStatus(w.id)}
+      {@const next = s.watches.filter((x) => x.workspace === w.id && x.next).map((x) => x.next!).sort()[0]}
       {@const looking = wl && (w.status === 'idle' || w.status === 'stopped')}
-      <button class="item" class:active={isWs(w.id)} aria-current={isWs(w.id) ? 'page' : undefined} onclick={() => go({ k: 'ws', id: w.id })}>
-        <div class="line"><span class="dot {looking ? 'look-' + wl[1] : w.status}" title={looking ? wl[0] : statusLabel(w)}></span>{#if isConcierge(w)}<img class="concierge" src="/api/avatar/concierge" alt="" /><span class="name">Concierge</span><span class="muted small">inbox</span>{:else}<span class="name">{w.name}</span>{/if}<span class="grow"></span>{#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}</div>
-        {#if w.preview}<div class="preview">{w.preview}</div>{/if}
-      </button>
-      {#if wl}<div class="watchline {wl[1]}"><span>{wl[1] === 'problem' ? '⚠ ' : ''}{wl[0]}</span><button class="ghost small" onclick={() => run(api('POST', `/api/workspaces/${w.id}/watch-now`, {}), "Couldn't check now")}>Check now</button></div>{/if}
-    {/each}
-
-    {#each plain as w (w.id)}
-      <button class="item" class:active={isWs(w.id)} aria-current={isWs(w.id) ? 'page' : undefined} class:ring={w.status === 'waiting'} onclick={() => go({ k: 'ws', id: w.id })}>
-        <div class="line">
-          <span class="dot {w.status}" title={statusLabel(w)}></span>
-          {#if isConcierge(w)}<img class="concierge" src="/api/avatar/concierge" alt="" /><span class="name">Concierge</span><span class="muted small">inbox</span>{:else}<span class="name">{w.name}</span>{/if}
-          {#if w.remote_control}<span class="rcmark" title={w.remote_url && w.status !== 'stopped' && w.status !== 'error' ? 'Remote Control connected' : 'Remote Control'}><i class:ok={!!w.remote_url && w.status !== 'stopped' && w.status !== 'error'}></i>📱</span>
-          {:else if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
-          <span class="grow"></span>
-          {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
-        </div>
-        <div class="meta">
-          {#if w.branch}<span class="branch">⎇ {w.branch}</span>{/if}
-          <span class="path">{shortPath(w.cwd)}</span>
-        </div>
-        {#if w.status === 'waiting' || w.status === 'working'}
-          <div class="sub {w.status}">{w.activity || statusLabel(w)}</div>
-        {:else if w.problem}
-          <div class="sub error">{w.problem}</div>
-        {:else if w.preview}
-          <div class="preview">{w.preview}</div>
-        {/if}
-      </button>
+      <!-- Two lines; the rest is in the tip. -->
+      <div class="ownchat">
+        <button class="item" class:active={isWs(w.id)} aria-current={isWs(w.id) ? 'page' : undefined} class:ring={w.status === 'waiting'} title={[wl?.[0], w.preview].filter(Boolean).join('\n')} onclick={() => go({ k: 'ws', id: w.id })}>
+          <div class="line">
+            <span class="dot {looking ? 'look-' + wl[1] : w.status}" title={looking ? wl[0] : statusLabel(w)}></span>
+            {#if isConcierge(w)}<img class="concierge" src="/api/avatar/concierge" alt="" /><span class="name">Concierge</span><span class="muted small">inbox</span>{:else}<span class="name">{w.name}</span>{/if}
+            {#if w.remote_control}<span class="rcmark" title={w.remote_url && w.status !== 'stopped' && w.status !== 'error' ? 'Remote Control connected' : 'Remote Control'}><i class:ok={!!w.remote_url && w.status !== 'stopped' && w.status !== 'error'}></i>📱</span>
+            {:else if w.kind === 'terminal'}<span class="chip">tty</span>{/if}
+            <span class="grow"></span>
+            {#if w.unread > 0}<span class="badge">{w.unread}</span>{/if}
+          </div>
+          {#if wl?.[1] === 'problem'}<div class="rstate error">⚠ {wl[0]}</div>
+          {:else if w.status === 'waiting' || w.status === 'working'}<div class="rstate one {w.status === 'waiting' ? 'asks' : 'reviewing'}">{w.activity || statusLabel(w)}</div>
+          {:else if w.problem}<div class="rstate error">{w.problem}</div>
+          {:else if wl}<div class="rstate one" class:approved={wl[1] === 'checking'}>{wl[1] === 'waiting' && next ? `Next check ${new Date(next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : wl[0]}</div>
+          {:else if w.preview}<div class="rstate one">{w.preview}</div>{/if}
+        </button>
+        {#if wl}<button class="ghost small" title="Check now" aria-label="Check now" onclick={() => run(api('POST', `/api/workspaces/${w.id}/watch-now`, {}), "Couldn't check now")}>↻</button>{/if}
+      </div>
     {/each}
   {/snippet}
 
@@ -555,7 +579,7 @@
     {#snippet forecast(id: string)}
       <!-- A window that runs out before it resets, at the current pace. -->
       {@const f = s.forecasts?.accounts.find((a) => a.id === id)?.windows.find(shortOfReset)}
-      {#if f}<div class="forecast">⚠ {f.tag} {f.at ? `runs out ${whenAt(f.at)} at this pace` : 'at its cap'}</div>{/if}
+      {#if f}<div class="forecast">⚠ {f.tag} {f.at ? `${f.target < 0.985 ? `reaches its ${Math.round(f.target * 100)}% cap` : 'runs out'} ${whenAt(f.at)} at this pace` : 'at its cap'}</div>{/if}
     {/snippet}
     {#snippet dayBudget()}
       {#if s.forecasts?.day}<div class="forecast" class:calm={s.forecasts.day.outlook !== 'runs_out' && s.forecasts.day.outlook !== 'at_cap'}>Day budget · {s.forecasts.day.text}</div>{/if}
@@ -686,14 +710,11 @@
   .conns .conn.c-ok i { background: var(--green); }
   .conns .conn.c-bad i { background: var(--red); }
   .conns .conn.c-wait i { background: var(--orange); }
-  .watchline { display: flex; align-items: center; gap: 6px; padding: 0 8px 4px 30px; font-size: var(--fs-xs); }
-  .watchline.checking { color: var(--green); }
-  .watchline.waiting { color: var(--blue); }
-  .watchline.problem { color: var(--red); }
+  .ownchat { display: flex; align-items: center; gap: 4px; }
+  .ownchat > .item { flex: 1; min-width: 0; }
   .dot.look-checking { background: var(--green); }
   .dot.look-waiting { background: var(--blue); }
   .dot.look-problem { background: var(--red); }
-  .watchline span { flex: 1; }
   .section button {
     text-transform: none;
     letter-spacing: 0;
@@ -1081,12 +1102,14 @@
   .reviewline { display: flex; gap: 6px; }
   .reviewbox input { flex: 1; min-width: 0; }
   .reviewrow { display: flex; flex-direction: column; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 8px; }
+  .reviewrow .head { display: flex; align-items: flex-start; }
+  .reviewrow .unfold { flex: none; margin: 6px 4px 0 0; }
   .reviewrow.active { background: var(--panel2); }
   .reviewrow.ring { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange); }
   .reviewrow .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 10px 8px 28px; }
   .reviewrow .asksrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px; }
   .runlink { color: var(--blue); }
-  .reviewrow .item { width: 100%; min-width: 0; margin-bottom: 0; }
+  .reviewrow .item { flex: 1; min-width: 0; margin-bottom: 0; }
   .reviewrow .item.active { background: transparent; border-color: transparent; }
   .reviewrow .x { opacity: 0.6; border-color: transparent; min-width: 24px; min-height: 24px; }
   .reviewrow:hover .x, .reviewrow:focus-within .x { opacity: 1; }
@@ -1098,7 +1121,9 @@
   .rmark.waiting_fix, .rstate.waiting_fix, .rmark.waiting, .rstate.waiting { color: var(--orange); }
   .rmark.approved, .rstate.approved { color: var(--green); }
   .rmark.asks, .rstate.asks { color: var(--orange); }
-  .rstate { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+  .rstate { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+  .rstate.error { color: var(--red); }
+  .rstate.one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
   .rcmark { font-size: var(--fs-xs); display: inline-flex; align-items: center; gap: 3px; }
   .rcmark i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
   .rcmark i.ok { background: var(--green); }

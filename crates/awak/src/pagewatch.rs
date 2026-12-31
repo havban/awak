@@ -152,6 +152,12 @@ pub fn status_of(list: &[PageWatch], workspace: &str) -> Option<(String, Looking
     ))
 }
 
+/// When a chat's watched pages are looked at next ("15:25").
+pub fn next_of(list: &[PageWatch], workspace: &str) -> Option<String> {
+    let next = list.iter().filter(|w| w.workspace == workspace).filter_map(|w| w.next).min()?;
+    Some(next.with_timezone(&chrono::Local).format("%H:%M").to_string())
+}
+
 /// Looks at a chat's watched pages at the next tick (Check now).
 pub fn check_now(app: &Shared, workspace: &str) {
     change(app, |list| {

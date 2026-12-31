@@ -720,7 +720,12 @@ impl Gui {
         // under History, newest first, their chats archived once done.
         let mut shown: Vec<&crate::review::Review> = self.reviews.iter().filter(|r| !r.dismissed).collect();
         shown.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
-        let (current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting));
+        let (mut current, old): (Vec<_>, Vec<_>) = shown.into_iter().partition(|r| matches!(r.state, R::Reviewing | R::WaitingFix | R::Waiting));
+        // Those that wait on the user first; then only a few, the rest folded.
+        let chat_of = |r: &crate::review::Review| r.workspace.as_deref().and_then(|id| self.workspaces.iter().find(|w| w.id == id));
+        let rings = |r: &crate::review::Review| chat_of(r).is_some_and(|w| w.status == Status::Waiting) || crate::review::needs_ok(r) || r.run.as_ref().is_some_and(|x| x.asks());
+        let is_active = |r: &crate::review::Review| self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
+        current.sort_by_key(|r| !rings(r));
         let line = |r: &crate::review::Review| -> Element<'_, Msg> {
             let (mark, label, color) = match r.state {
                 R::Reviewing => ("●", "reviewing", BLUE),
@@ -730,7 +735,9 @@ impl Gui {
                 R::Commented => ("✎", "commented", MUTED),
                 R::Closed => ("×", "closed", MUTED),
             };
-            let active = self.page == Page::Workspace && r.workspace.is_some() && self.selected == r.workspace;
+            let active = is_active(r);
+            // Two lines, unless it is the open one or unfolded.
+            let full = active || self.review_open.contains(&r.url);
             // On hold and nothing left for the author (every blocking comment
             // resolved, or not watching fixes): it waits for the user's OK,
             // ringed, with the buttons, also before awak's final look runs.
@@ -751,10 +758,10 @@ impl Gui {
             };
             // The review's chat: waiting on you (a permission, a question)
             // shows as on a workspace card, ringed; at work, what it does.
-            let chat = r.workspace.as_deref().and_then(|id| self.workspaces.iter().find(|w| w.id == id));
+            let chat = chat_of(r);
             let asks = chat.is_some_and(|w| w.status == Status::Waiting);
             let (label, color) = if asks { (status_label(chat.unwrap()).to_string(), ORANGE) } else { (label, color) };
-            let ring = asks || needs_ok || asks_run;
+            let ring = rings(r);
             let name = format!("{}#{}", r.repo.rsplit('/').next().unwrap_or(&r.repo), r.number);
             let title = if r.title.is_empty() { String::new() } else { crate::app::shorten(&r.title, 160) };
             let by = if r.author.is_empty() { String::new() } else { format!(" · {}", r.author) };
@@ -771,15 +778,23 @@ impl Gui {
                         .style(|_| container::Style { background: Some(ACCENT.into()), border: Border { radius: Radius::new(9), ..Border::default() }, ..container::Style::default() }),
                 );
             }
+            let short = {
+                let (t, c) = match chat {
+                    Some(w) if !ring && w.status == Status::Working && !w.activity.is_empty() => (w.activity.clone(), status_color(w.status)),
+                    Some(w) if !ring && w.problem.is_some() => (w.problem.clone().unwrap_or_default(), RED),
+                    _ => (label.clone(), color),
+                };
+                container(text(crate::app::shorten(&t, 42)).size(FS_XS).color(c).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true)
+            };
             let state = iced::widget::rich_text::<String, Msg, Theme, iced::Renderer>([
                 iced::widget::span(label).color(color),
                 iced::widget::span(if title.is_empty() && by.is_empty() { String::new() } else { format!(" · {title}{by}") }).color(MUTED),
             ])
             .size(FS_XS)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
-            let mut body = column![top, state].spacing(2);
+            let mut body = column![top].push(if full { Element::from(state) } else { short.into() }).spacing(2);
             // Where it runs; a Jenkins run opens in the browser.
-            if let Some(run) = &r.run {
+            if let Some(run) = r.run.as_ref().filter(|_| full || ring) {
                 let t = text(run.label()).size(FS_XS).color(MUTED);
                 body = body.push(match &run.link {
                     Some(l) => Element::from(iced::widget::mouse_area(text(format!("{} ↗", run.label())).size(FS_XS).color(ACCENT)).on_press(Msg::OpenUrl(l.clone())).interaction(iced::mouse::Interaction::Pointer)),
@@ -789,10 +804,10 @@ impl Gui {
                     body = body.push(text(crate::app::shorten(why, 200)).size(FS_XS).color(if run.asks() { ORANGE } else { MUTED }).wrapping(iced::widget::text::Wrapping::WordOrGlyph));
                 }
             }
-            if let Some(why) = &r.hold {
+            if let Some(why) = r.hold.as_ref().filter(|_| full || ring) {
                 body = body.push(text(crate::app::shorten(why, 140)).size(FS_XS).color(ORANGE));
             }
-            match chat {
+            match chat.filter(|_| full || ring) {
                 // Waiting: the label already says so; the line only for what it asks.
                 Some(w) if w.status == Status::Working || (w.status == Status::Waiting && !w.activity.is_empty()) => {
                     let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
@@ -852,9 +867,24 @@ impl Gui {
                 container(text("Take off the list (Review again brings it back)").size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Right,
             ).gap(6));
+            // Folded: only what it asks of you, not the small controls.
+            let has_asks = needs_ok || (asks_run && !r.dismissed);
+            if full {
+                under = under.push(actions);
+            }
+            let under = (full || has_asks).then(|| container(under).padding(Padding { top: 2.0, right: 10.0, bottom: 8.0, left: 10.0 }));
+            // The open one is in full anyway: no arrow.
+            let arrow = (!active).then(|| {
+                iced::widget::tooltip(
+                    button(muted(if full { "▾" } else { "▸" }).size(12)).padding([8, 8]).style(btn("bare")).on_press(Msg::ReviewMore(r.url.clone())),
+                    container(text(if full { "Show less" } else { "Title, author, why it waits, and its buttons" }).size(12)).padding([4, 8]).max_width(280).style(panel(PANEL2, BORDER)),
+                    iced::widget::tooltip::Position::Right,
+                )
+                .gap(6)
+            });
             // One box around a review and its buttons, so it is plain whose they
             // are; ringed when it waits on you.
-            container(column![card, container(under.push(actions)).padding(Padding { top: 2.0, right: 10.0, bottom: 8.0, left: 10.0 })])
+            container(column![row![card].push(arrow)].push(under))
                 .width(Length::Fill)
                 .padding(1)
                 .style(move |_| container::Style {
@@ -867,8 +897,20 @@ impl Gui {
         if current.is_empty() && self.review_box.is_none() {
             col = col.push(container(muted("Paste a PR link with + Review: approved once nothing blocks, re-checked when the author pushes fixes.").size(FS_XS)).padding([0, 10]));
         }
-        for r in current {
+        // Never folded away: what waits on the user, and the open one.
+        const FEW: usize = 5;
+        let (few, more): (Vec<_>, Vec<_>) = current.into_iter().enumerate().partition(|(i, r)| *i < FEW || rings(r) || is_active(r));
+        for (_, r) in few {
             col = col.push(line(r));
+        }
+        if !more.is_empty() {
+            if self.reviews_all {
+                for (_, r) in &more {
+                    col = col.push(line(r));
+                }
+            }
+            let said = if self.reviews_all { "▾ Show fewer".to_string() } else { format!("▸ {} more", more.len()) };
+            col = col.push(button(muted(said).size(FS_XS)).padding([2, 10]).style(btn("ghost")).on_press(Msg::ReviewsAll));
         }
         if !old.is_empty() {
             let arrow = if self.show_old_reviews { "▾" } else { "▸" };
@@ -915,38 +957,6 @@ impl Gui {
         // (taken off for good) is not listed here.
         for w in self.workspaces.iter().filter(|w| own_review_chat(w, &self.reviews)) {
             col = col.push(self.ws_card(w));
-            // What awak's own looking (no AI) is doing for it, and Check now.
-            if let Some((line, state)) = crate::pagewatch::status_of(&self.watches, &w.id) {
-                // While it looks, what it is doing; just after, how it went.
-                let checking = state == crate::pagewatch::Looking::Checking;
-                let line = if !self.browser_step.is_empty() && (checking || self.browser_step_at.elapsed() < std::time::Duration::from_secs(30)) {
-                    if checking {
-                        self.browser_step.clone()
-                    } else if line.contains(&self.browser_step) || self.browser_step.contains(&line) {
-                        line
-                    } else {
-                        format!("{line} · {}", self.browser_step)
-                    }
-                } else {
-                    line
-                };
-                use crate::pagewatch::Looking;
-                let bad = state == Looking::Problem;
-                let color = match state {
-                    Looking::Checking => GREEN,
-                    Looking::Waiting => BLUE,
-                    Looking::Problem => RED,
-                };
-                col = col.push(
-                    row![
-                        text(if bad { format!("⚠ {line}") } else { line }).size(FS_XS).color(color).width(Length::Fill),
-                        button(text("Check now").size(FS_XS)).padding([1, 6]).style(btn("ghost")).on_press(Msg::WatchNow(w.id.clone())),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .padding(Padding { top: 0.0, right: 6.0, bottom: 4.0, left: 30.0 }),
-                );
-            }
         }
         // No workspaces or quick prompts any more: work is crew jobs. Only
         // awak's own chats show here; any other chat is reached from its
@@ -1269,6 +1279,7 @@ impl Gui {
     fn forecast_line(&self, account: &str) -> Option<Element<'_, Msg>> {
         let f = crate::budget::account_forecast(&self.app, account, chrono::Utc::now().timestamp()).into_iter().find(|f| f.short_of_reset())?;
         let said = match f.at {
+            Some(at) if f.target < 0.985 => format!("⚠ {} reaches its {:.0}% cap {} at this pace", f.tag, f.target * 100.0, crate::budget::when(at)),
             Some(at) => format!("⚠ {} runs out {} at this pace", f.tag, crate::budget::when(at)),
             None => format!("⚠ {} at its cap", f.tag),
         };
@@ -1282,7 +1293,9 @@ impl Gui {
         Some(text(format!("Day budget · {}", crate::budget::day_text(used, limit, o))).size(FS_XS).color(color).into())
     }
 
+    /// One of awak's own chats (the Concierge, the review log), in two lines.
     fn ws_card<'a>(&'a self, w: &'a Workspace) -> Element<'a, Msg> {
+        use crate::pagewatch::Looking;
         let active = self.page == Page::Workspace && self.selected.as_deref() == Some(&w.id);
         let ring = w.status == Status::Waiting;
         // Between turns while awak watches pages for it (no AI): a green
@@ -1291,7 +1304,6 @@ impl Gui {
         let mark: Element<Msg> = match &looking {
             Some((_, state)) => container(space().width(9).height(9))
                 .style({
-                    use crate::pagewatch::Looking;
                     let c = match state {
                         Looking::Checking => GREEN,
                         Looking::Waiting => BLUE,
@@ -1326,29 +1338,30 @@ impl Gui {
                     }),
             );
         }
-        let mut meta = row![].spacing(8);
-        if let Some(b) = &w.branch {
-            meta = meta.push(text(format!("⎇ {b}")).size(FS_XS).color(PURPLE));
-        }
-        meta = meta.push(muted(self.short_path(&w.cwd)).size(FS_XS));
-        let detail = match w.status {
-            Status::Working | Status::Waiting => {
-                let t = if w.activity.is_empty() { status_label(w).to_string() } else { w.activity.clone() };
-                text(t).size(FS_SM).color(status_color(w.status))
-            }
+        // One line on how it stands; the rest is in the tip.
+        let one = |t: &str, c: Color| container(text(crate::app::shorten(t, 40)).size(FS_XS).color(c).wrapping(iced::widget::text::Wrapping::None)).width(Length::Fill).clip(true);
+        let wraps = |t: String| container(text(crate::app::shorten(&t, 110)).size(FS_XS).color(RED).wrapping(iced::widget::text::Wrapping::WordOrGlyph)).width(Length::Fill);
+        let watch = crate::pagewatch::status_of(&self.watches, &w.id);
+        // While it looks, what it is doing; just after, how it went.
+        let step = (!self.browser_step.is_empty() && self.browser_step_at.elapsed() < std::time::Duration::from_secs(30)).then_some(self.browser_step.as_str());
+        let detail = match (&watch, w.status) {
+            // A page that cannot be read shows whatever else goes on.
+            (Some((line, Looking::Problem)), _) => Some(wraps(format!("⚠ {line}"))),
+            (_, Status::Working | Status::Waiting) => Some(one(if w.activity.is_empty() { status_label(w) } else { &w.activity }, status_color(w.status))),
             // Why it stopped (the usage limit, an error), not its last words.
-            _ => match &w.problem {
-                Some(p) => text(crate::app::shorten(p, 110)).size(FS_SM).color(RED),
-                None => muted(crate::app::shorten(&w.preview, 110)),
-            },
+            _ if w.problem.is_some() => Some(wraps(w.problem.clone().unwrap_or_default())),
+            (Some((line, Looking::Checking)), _) => Some(one(if self.browser_step.is_empty() { line } else { &self.browser_step }, GREEN)),
+            (Some((line, _)), _) => Some(match crate::pagewatch::next_of(&self.watches, &w.id) {
+                Some(at) => one(&format!("Next check {at}"), MUTED),
+                None => one(line, MUTED),
+            }),
+            _ if !w.preview.trim().is_empty() => Some(one(&w.preview, MUTED)),
+            _ => None,
         };
-        let mut content = column![top, container(meta).padding(Padding::ZERO.left(17))].spacing(3);
-        if matches!(w.status, Status::Working | Status::Waiting) || !w.preview.trim().is_empty() || w.problem.is_some() {
-            content = content.push(container(detail).padding(Padding::ZERO.left(17)));
-        }
-        button(content)
+        let content = column![top].push(detail.map(|d| d.padding(Padding::ZERO.left(17)))).spacing(3);
+        let card = button(content)
             .width(Length::Fill)
-            .padding([8, 10])
+            .padding([6, 10])
             .on_press(Msg::Select(w.id.clone()))
             .style(move |_, status| {
                 let hover = matches!(status, button::Status::Hovered);
@@ -1362,8 +1375,17 @@ impl Gui {
                     },
                     ..button::Style::default()
                 }
-            })
-            .into()
+            });
+        let Some((line, _)) = watch else { return card.into() };
+        let said: Vec<String> = [line, step.unwrap_or_default().to_string(), crate::app::shorten(&w.preview, 160)].into_iter().filter(|t| !t.trim().is_empty()).collect();
+        let tipped = iced::widget::tooltip(card, container(text(said.join("\n")).size(12)).padding([4, 8]).max_width(320).style(panel(PANEL2, BORDER)), iced::widget::tooltip::Position::Right).gap(6);
+        let check = iced::widget::tooltip(
+            button(text("↻").size(12)).padding([4, 8]).style(btn("ghost")).on_press(Msg::WatchNow(w.id.clone())),
+            container(text("Check now").size(12)).padding([4, 8]).style(panel(PANEL2, BORDER)),
+            iced::widget::tooltip::Position::Right,
+        )
+        .gap(6);
+        row![container(tipped).width(Length::Fill), check].spacing(4).align_y(Alignment::Center).padding(Padding::ZERO.right(6)).into()
     }
 
     pub(super) fn empty_view(&self) -> Element<'_, Msg> {

@@ -650,7 +650,10 @@ pub fn outlook(samples: &[(i64, f64)], w: &Window, now: i64) -> Outlook {
         return Outlook::Idle;
     }
     let out = now + ((w.target - w.used) / p) as i64;
-    if w.reset > 0 && out >= w.reset { Outlook::UntilReset } else { Outlook::RunsOut(out) }
+    // In a long window, the last tenth before the reset is as good as lasting:
+    // a forecast days ahead is no closer than that.
+    let near = if w.mins > 1440 { w.mins as i64 * 6 } else { 0 };
+    if w.reset > 0 && out + near >= w.reset { Outlook::UntilReset } else { Outlook::RunsOut(out) }
 }
 
 /// "Thu 14:00", or "14:00" today.
@@ -761,7 +764,10 @@ pub fn account_forecast(app: &Shared, account: &str, now: i64) -> Vec<WindowFore
         let name = if long { u.long_name() } else { u.short_name() };
         let (tag, at) = outlook_tag(o);
         out.push(WindowForecast {
-            text: describe(&name, o).unwrap_or_default(),
+            text: match o {
+                Outlook::RunsOut(t) if w.target < 0.985 => format!("at this pace your {name} reaches its {:.0}% cap {}", w.target * 100.0, when(t)),
+                _ => describe(&name, o).unwrap_or_default(),
+            },
             name,
             tag: if long { u.long_tag() } else { u.short_tag() },
             used,
@@ -1053,6 +1059,10 @@ mod tests {
         // 12% in the first 8 hours: a day's use, not a third of one.
         let start = |used: f64| outlook(&[(now - 7 * H, 0.01)], &win(used, week, 160 * H, now), now);
         assert_eq!(start(0.12), Outlook::UntilReset);
+        // A 90% cap reached three hours before the reset: no warning.
+        let w = |used: f64| Window { target: 0.9, ..win(used, week, 159 * H, now) };
+        assert_eq!(outlook(&[], &w(0.12), now), Outlook::UntilReset);
+        assert!(matches!(outlook(&[], &w(0.2), now), Outlook::RunsOut(_)));
         assert!(matches!(start(0.5), Outlook::RunsOut(_)), "half of it on the first day still warns");
     }
 
@@ -1411,6 +1421,11 @@ done
         s.account_caps.insert("default".into(), 40);
         app.save_settings(s);
         assert_eq!(account_forecast(&app, "default", now)[0].outlook, "at_cap");
+        // Below its cap: what it reaches is the cap, not the plan's end.
+        let mut s = app.settings();
+        s.account_caps.insert("default".into(), 50);
+        app.save_settings(s);
+        assert!(account_forecast(&app, "default", now)[0].text.starts_with("at this pace your 5-hour window reaches its 50% cap "));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

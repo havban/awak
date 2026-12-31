@@ -2084,11 +2084,14 @@ done
         let get = |app: &Shared| app.get(&w.id).unwrap();
 
         ops::deliver(&app, &w.id, "first", None).await.unwrap();
-        wait_for("first reply", || get(&app).status == Status::Idle).await;
+        // Idle shows a moment before the turn is wrapped up: a message in
+        // between joins that turn, with no /compact before it.
+        let at_rest = |app: &Shared| get(app).status == Status::Idle && !crate::chat::is_busy(app, &w.id);
+        wait_for("first reply", || at_rest(&app)).await;
         assert_eq!(get(&app).context_tokens, 200_010);
 
         ops::deliver(&app, &w.id, "second", None).await.unwrap();
-        wait_for("second reply", || get(&app).status == Status::Idle && get(&app).context_tokens < 10_000).await;
+        wait_for("second reply", || at_rest(&app) && get(&app).context_tokens < 10_000).await;
         let inputs = std::fs::read_to_string(&log).unwrap();
         let order: Vec<&str> = inputs.lines().map(|l| if l.contains("/compact") { "compact" } else if l.contains("second") { "second" } else { "first" }).collect();
         assert_eq!(order, ["first", "compact", "second"], "compacted before the second message");

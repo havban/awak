@@ -234,7 +234,10 @@ try {
       check(Math.abs(await wide('71') - await wide('72')) < 2, 'Reviews: the buttons leave the row its width')
       if (process.env.E2E_SHOT) await page.screenshot({ path: process.env.E2E_SHOT })
       check(await page.locator('button', { hasText: 'Try Jenkins again' }).count() === 1 && await page.locator('button', { hasText: 'Review locally' }).count() === 1, 'Reviews: Jenkins again or here, only for the failed one')
-      check((await page.locator('.reviewrow', { hasText: '72' }).first().innerText()).includes('no Jenkins job is set'), 'Reviews: a local one says why it is local')
+      const quiet = page.locator('.reviewrow', { hasText: '72' }).first()
+      check(!(await quiet.innerText()).includes('Change 72') && await quiet.locator('[aria-label="Pause review"]').count() === 0, 'Reviews: a quiet one takes two lines')
+      await quiet.locator('.unfold').click()
+      check((await quiet.innerText()).includes('no Jenkins job is set') && await quiet.locator('[aria-label="Pause review"]').count() === 1, 'Reviews: unfolded, a local one says why it is local, with its buttons')
     }
 
     await page.goto(base + '/settings')
