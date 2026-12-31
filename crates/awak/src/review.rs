@@ -1281,19 +1281,20 @@ pub const INBOX_CHAT: &str = "inbox";
 
 /// Settings: Slack and Teams are checked now and then (one chat, one
 /// check) for PR reviews asked of the user, each started as a review
-/// (`awak review request`), and for mentions to answer (replies).
+/// (`awak review request`), and for mentions to answer (replies). The chat
+/// itself (the Concierge) is there either way: the user reaches their other
+/// chats and jobs through it. With the checks off it costs nothing until
+/// they write to it, and Remote Control is not turned on for it.
 pub async fn ensure_inbox(app: &Shared) -> anyhow::Result<()> {
     let s = app.settings();
+    let ws = inbox_chat(app).await?;
     let inbox_pages = |n: &str| n == TEAMS_ACTIVITY || n == SLACK_ACTIVITY;
     if !s.review_inbox && !s.auto_reply {
         disable_schedule(app, INBOX_SCHEDULE);
         disable_schedule(app, SLACK_SCHEDULE);
-        if let Some(w) = app.resolve(INBOX_CHAT) {
-            crate::pagewatch::remove(app, &w.id, inbox_pages);
-        }
+        crate::pagewatch::remove(app, &ws.id, inbox_pages);
         return Ok(());
     }
-    let ws = inbox_chat(app).await?;
     // Reachable from the phone (Settings): Remote Control, once it is idle.
     if s.inbox_remote_control && !ws.remote_control && matches!(ws.status, crate::app::Status::Idle | crate::app::Status::Stopped) && ws.pending.is_empty()
         && let Err(e) = crate::ops::to_phone(app, &ws.id).await
@@ -1429,7 +1430,17 @@ Then reply with one line per thing done; nothing to do: reply only \"Nothing to 
 
 /// The chat that checks Slack and Teams (ensure_inbox) and posts replies.
 pub async fn inbox_chat(app: &Shared) -> anyhow::Result<crate::app::Workspace> {
-    scheduled_chat(app, INBOX_CHAT).await
+    let ws = scheduled_chat(app, INBOX_CHAT).await?;
+    // Archived in an earlier version: always there now.
+    if ws.archived {
+        crate::ops::archive(app, &ws.id, false);
+    }
+    Ok(ws)
+}
+
+/// The Concierge: awak's own inbox chat, not a crew member's.
+pub fn is_inbox(w: &crate::app::Workspace) -> bool {
+    w.name == INBOX_CHAT && w.crew.is_none()
 }
 
 fn review_requests_prompt() -> String {
@@ -1846,6 +1857,24 @@ mod tests {
         let r11 = load(&app).into_iter().find(|r| r.number == 11).unwrap();
         assert!(r11.hold.is_none() && r11.state == State::Waiting && r11.rounds.len() == 1);
         assert!(result(&app, "https://github.com/a/c/pull/11", "maybe", 0, "", None).await.is_err());
+
+        // The Concierge is there with the checks off too, once, without
+        // looking anywhere or Remote Control; it cannot be archived, and one
+        // archived before comes back.
+        assert!(!app.settings().review_inbox && !app.settings().auto_reply && app.settings().inbox_remote_control);
+        ensure_inbox(&app).await.unwrap();
+        ensure_inbox(&app).await.unwrap();
+        let all: Vec<_> = app.list().into_iter().filter(is_inbox).collect();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].status == crate::app::Status::Stopped || all[0].status == crate::app::Status::Idle, "{:?}", all[0].status);
+        assert!(!all[0].remote_control && all[0].kind == crate::app::Kind::Chat);
+        assert!(crate::pagewatch::load(&app).iter().all(|w| w.workspace != all[0].id));
+        crate::ops::archive(&app, &all[0].id, true);
+        assert!(!app.get(&all[0].id).unwrap().archived, "always there");
+        app.update(&all[0].id, |w| w.archived = true);
+        ensure_inbox(&app).await.unwrap();
+        assert!(!app.get(&all[0].id).unwrap().archived, "back from an earlier version's archive");
+        assert!(app.system_prompt(&all[0]).contains("The user asks:"), "it passes on what the user says");
 
         // Auto review on, without the background browser: nothing looks
         // (a Claude turn every few minutes would cost tokens).

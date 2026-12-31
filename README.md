@@ -87,10 +87,13 @@ app through its control socket.
     stopped; the crew member is archived with their past jobs, chats and
     memory, read-only.
 
-- **The Concierge** (the inbox chat): greets you with what waits (replies to
-  approve, reviews, running jobs, the next Slack and Teams check) and answers
-  at once, both written by awak itself, without AI tokens. It runs on Remote
-  Control by default, so you can talk to it from the Claude app on your phone.
+- **The Concierge** (the inbox chat): always in the sidebar. Ask it about any
+  chat or job, or have it pass a message on, and it reaches the right one for
+  you. It greets you with what waits (replies to approve, reviews, running
+  jobs, the next Slack and Teams check) and answers at once, both written by
+  awak itself, without AI tokens. While it checks Slack and Teams, it runs on
+  Remote Control by default, so you can talk to it from the Claude app on your
+  phone.
 - **Slack and Teams**: every few minutes awak looks for messages that
   mention you (Slack through its connector, Teams through awak's Chrome
   extension, from the site or **Get the extension**). Direct messages are

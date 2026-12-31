@@ -172,7 +172,7 @@
           }}>{ws.trusted ? 'Stop trusting' : 'Trust this chat…'}</button>{/if}
         {#each ws.allow ?? [] as r}<button title="Remove this rule: it will ask again" onclick={() => { menu = false; run(api('PATCH', `/api/workspaces/${ws.id}`, { remove_rule: r }), "Couldn't remove the rule") }}>Stop always allowing {r.replace(/^Bash:/, '')}</button>{/each}
         {#if ws.kind === 'terminal'}<button onclick={() => act('chat')} title="Closes the terminal {who}; the same conversation goes on here in chat mode (Remote Control ends)">{ws.chat_view ? 'Stop Remote Control' : 'Back to chat mode'}</button>{/if}
-        {#if !ws.crew}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
+        {#if !ws.crew && !isConcierge(ws)}<button onclick={() => act(ws.archived ? 'unarchive' : 'archive')}>{ws.archived ? 'Unarchive' : 'Archive (hide from the list)'}</button>{/if}
         {#if ws.kind === 'terminal' && ws.status === 'stopped'}
           <button onclick={() => act('start')}>Start {who}</button>
         {/if}

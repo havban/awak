@@ -238,6 +238,18 @@ try {
       check(!(await quiet.innerText()).includes('Change 72') && await quiet.locator('[aria-label="Pause review"]').count() === 0, 'Reviews: a quiet one takes two lines')
       await quiet.locator('.unfold').click()
       check((await quiet.innerText()).includes('no Jenkins job is set') && await quiet.locator('[aria-label="Pause review"]').count() === 1, 'Reviews: unfolded, a local one says why it is local, with its buttons')
+      // The Concierge is there with Auto review and Auto reply off, and stays.
+      const st = await api(token, 'POST', '/api/state', {})
+      const desk = page.locator('.ownchat', { hasText: 'Concierge' })
+      await desk.first().waitFor({ timeout: 10000 }).catch(() => {})
+      check(!st.settings.review_inbox && !st.settings.auto_reply && await desk.count() === 1, 'Concierge: in the sidebar with the checks off')
+      const inbox = st.workspaces.find((w: any) => w.name === 'inbox')
+      check(!!inbox && !inbox.remote_control && inbox.status !== 'working', 'Concierge: nothing runs until it is asked')
+      await desk.locator('.item').click()
+      await page.locator('.welcome').waitFor({ timeout: 10000 })
+      if (process.env.E2E_DESK_SHOT) await page.screenshot({ path: process.env.E2E_DESK_SHOT })
+      await api(token, 'POST', `/api/workspaces/${inbox.id}/do/archive`)
+      check(!(await api(token, 'POST', '/api/state', {})).workspaces.find((w: any) => w.id === inbox.id).archived, 'Concierge: cannot be archived')
     }
 
     await page.goto(base + '/settings')

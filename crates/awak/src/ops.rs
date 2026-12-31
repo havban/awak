@@ -968,7 +968,11 @@ pub fn remove_rule(app: &Shared, id: &str, rule: &str) {
 }
 
 /// Archives (hides) a workspace, stopping its Claude, or brings it back.
+/// Not the Concierge: it is always there.
 pub fn archive(app: &Shared, id: &str, on: bool) {
+    if on && app.get(id).is_some_and(|w| crate::review::is_inbox(&w)) {
+        return;
+    }
     if on {
         stop(app, id);
     }

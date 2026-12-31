@@ -191,7 +191,7 @@ const CONCIERGE: &str = "Concierge";
 /// The inbox chat, whether or not it checks Slack and Teams (then it is a
 /// review chat too).
 fn is_concierge(w: &Workspace) -> bool {
-    w.name == crate::review::INBOX_CHAT && w.crew.is_none()
+    crate::review::is_inbox(w)
 }
 
 /// The Concierge's face (avatar.rs), round.
@@ -507,7 +507,7 @@ impl Gui {
         // Room at the bottom, so the last card is never cut by the footer, and
         // at the right for the scrollbar (10 wide), so it covers no card.
         let mut list = Column::new().spacing(3).padding(Padding { top: 6.0, right: 13.0, bottom: 16.0, left: 6.0 });
-        if self.workspaces.is_empty() && self.crews.is_empty() {
+        if self.crews.is_empty() && self.workspaces.iter().all(is_concierge) {
             list = list.push(container(muted("Hire a crew member to hand out work.").size(13)).padding([6, 6]));
         }
         let section = |t: &'static str| container(muted(t).size(FS_XS)).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 10.0 });
@@ -1601,7 +1601,7 @@ impl Gui {
             let mut actions = actions
                 .push(small("Schedule a prompt…", "", Msg::ShowSchedules))
                 .push(small("New conversation…", "", Msg::AskClear(!self.confirm_clear)))
-                .push(if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) });
+                .push((!is_concierge(w)).then(|| if w.archived { small("Unarchive", "", Msg::Archive(w.id.clone(), false)) } else { small("Archive", "", Msg::Archive(w.id.clone(), true)) }));
             if w.oneshot {
                 actions = actions.push(small("Keep as a chat", "", Msg::Keep));
             }
