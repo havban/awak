@@ -198,7 +198,11 @@
     <div class="wrap">
       <h2>Code reviews that finish themselves</h2>
       <p class="sub">Press <b>+ Review</b> and paste a pull request link, and optionally a Slack or Teams link for the result. The review runs once. Nothing blocking: approved. Otherwise each blocking finding becomes a review comment, the review shows as <i>monitoring</i>, and awak approves when the author has resolved them all. A review waiting on you rings orange and comes first. Reviews can also run on your own Jenkins: awak starts the job, waits without using AI, then checks the findings and posts the verdict. <a href="/docs/reviews/">How it works, and the daily Jira log</a>.</p>
-      <div class="shot" style="margin-top:0"><img src="/img/reviews.png" alt="The Reviews section: one review reviewing and asking a question, one monitoring with 1 of 3 comments open, approved ones under History" loading="lazy" width="2560" height="1600"></div>
+      <div class="shot" style="margin-top:0"><img src="/img/reviews.png" alt="The Reviews section: one review has a question, one is opened with its pause, end and remove buttons, finished ones under History (sample data)" loading="lazy" width="2560" height="1600"></div>
+      <div class="pair" style="margin:28px auto 0;max-width:1080px">
+        <figure><img src="/img/review-open.png" alt="A review opened in the sidebar: its state, title and author, and under them three buttons: pause, end and remove (sample data)" loading="lazy" width="576" height="476"><figcaption>Two lines each; the arrow opens one, with its buttons: ⏸ pause it, ■ end it, × take it off the list. A finished one has ↻ to review it again.</figcaption></figure>
+        <figure><img src="/img/review-ok.png" alt="A review ringed in orange that needs your OK, with the buttons OK to approve and Don't approve (sample data)" loading="lazy" width="576" height="476"><figcaption>One that needs your OK rings orange and says why, with its two buttons always in view.</figcaption></figure>
+      </div>
     </div>
   </section>
 

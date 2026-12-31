@@ -5625,6 +5625,7 @@ mod tests {
         let _ = gui.update(Msg::Bus(Out::Delta { id: "cx1".into(), text: "Running it once you allow it: it writes hello.txt and prints".into() }));
         shot(&gui, &out, "codex-chat-approval");
         // Allowed: it writes on, idle again, and the Agent menu opens.
+        let _ = gui.update(Msg::Bus(Out::Ev { id: "cx1".into(), ev: json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "exec-1", "content": "hi"}]}}) }));
         let _ = gui.update(Msg::Bus(Out::Delta { id: "cx1".into(), text: " hi.".into() }));
         gui.app.update("cx1", |x| {
             x.status = Status::Idle;
@@ -5633,11 +5634,20 @@ mod tests {
         gui.workspaces = gui.app.list();
         shot(&gui, &out, "codex-chat-idle");
         {
-            // The account menu, open: both agents' accounts.
+            // The account menu, open: both agents' accounts, each with its use.
+            let later = now.timestamp() + 7200;
+            for (id, five, week) in [("default", 0.22, 0.56), ("work", 0.64, 0.31), ("team", 0.12, 0.18)] {
+                let u = crate::app::Usage { five_hour: Some((five, later)), seven_day: Some((week, later + 200_000)), ..Default::default() };
+                gui.app.set_usage(Some(id), u.clone());
+                gui.usages.insert(id.into(), u);
+            }
             let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
             sim.point_at(iced::Point::new(ACCOUNT_MENU_X, 26.0));
             sim.simulate(iced_test::simulator::click());
             sim.snapshot(&gui.theme).unwrap().matches_image(out.join("codex-account-menu.png")).unwrap();
+            drop(sim);
+            gui.usages.retain(|id, _| id == "free");
+            gui.app.usages.lock().unwrap().retain(|id, _| id == "free");
         }
         // Picking a Claude account in this Codex chat: a warning first, and
         // nothing moves until Switch; Cancel leaves it as it was.
@@ -6548,6 +6558,17 @@ mod tests {
         gui.show_old_reviews = true;
         shot(&gui, &out, "reviews");
         gui.review_box = None;
+        // One opened: its whole title, and its buttons under it.
+        let _ = gui.update(Msg::ReviewMore(gui.reviews[3].url.clone()));
+        shot(&gui, &out, "reviews-open");
+        let _ = gui.update(Msg::ReviewMore(gui.reviews[3].url.clone()));
+        // One that needs the user's OK: ringed, with its two buttons.
+        let mut ok = rv(94, "waiting_fix", "Change the refund rules", "lee", json!([0, 2]));
+        ok.hold = Some("Changes how customers get their money back".into());
+        assert!(crate::review::needs_ok(&ok));
+        gui.reviews.push(ok);
+        shot(&gui, &out, "reviews-ok");
+        gui.reviews.pop();
         // Long names, titles and reasons wrap: nothing cut off or drawn
         // under the buttons.
         let mut long = rv(1287, "waiting_fix", "Move the product catalogue to the new search service (12 category pages, with a fallback for each language)", "dana", json!([2, 2]));
