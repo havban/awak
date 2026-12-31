@@ -2495,7 +2495,12 @@ esac
         let dir = crate::test_dir().join(format!("awak-back-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
-        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "/bin/cat".into(), String::new()).unwrap());
+        // Stays, reading what it is told (one that exits at once can be gone
+        // before the message is written).
+        let claude = dir.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), claude.display().to_string(), "/usr/bin:/bin".into()).unwrap());
         let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(id).display().to_string(), agent: Default::default() };
         app.save_settings(crate::app::Settings {
             accounts: vec![acct("office"), acct("own")], account_order: vec!["office".into(), "own".into(), "default".into()],
