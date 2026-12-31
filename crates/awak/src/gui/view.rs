@@ -3569,6 +3569,8 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         if saved {
             let signed_in = matches!(self.account_status.get(&id), Some(Some(st)) if st.logged_in);
             top = match (signed_in, agent) {
+                // Still checking: not known to need it.
+                (false, _) if matches!(self.account_status.get(&id), Some(None)) => top,
                 (false, _) if at.is_none() && !matches!(self.account_status.get(&id), Some(Some(_))) => top,
                 (false, _) => top.push(small("Sign in", "primary", Msg::AccountSignIn(id.clone()))),
                 (true, Agent::Claude) if at.is_none() => top,
@@ -3580,6 +3582,16 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             top = top.push(icon_btn("✕", "Remove this account", Msg::AccountRemove(i)));
         }
         let mut col = column![top].spacing(10);
+        // Slack, as its chats get it: a chat that needs it goes where it is.
+        if let Some(yes) = self.account_status.get(&id).and_then(|x| x.as_ref()).filter(|st| st.logged_in).and_then(|st| st.slack) {
+            let mut line = row![text(if yes { "Slack connected" } else { "Slack not connected" }).size(FS_SM).color(if yes { GREEN } else { MUTED }), small("Check again", "ghost", Msg::AccountCheck(id.clone()))]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            if !yes {
+                line = line.push(muted(SLACK_HINT).size(FS_XS).width(Length::Fill));
+            }
+            col = col.push(line);
+        }
 
         // Its folder, model and effort.
         let mut fields = row![].spacing(12);
@@ -3756,6 +3768,11 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             // Only Auto follows it: a fixed account is used as it is.
             if s.accounts_in_order && s.account != crate::app::AUTO_ACCOUNT {
                 c = c.push(text("New work and crew is set to one account (below): set it to Auto for new work to follow this order.").size(12).color(ORANGE));
+            }
+            // Nor does a crew member with an account of their own.
+            let fixed: Vec<String> = self.crews.iter().filter(|c| c.active()).filter_map(|c| Some((c, c.account.as_deref().filter(|a| *a != crate::app::AUTO_ACCOUNT && !a.is_empty())?))).map(|(c, a)| format!("{} ({})", c.name, self.account_name(Some(a)))).collect();
+            if s.accounts_in_order && !fixed.is_empty() {
+                c = c.push(text(format!("Set to one account, so not in this order: {}. Pick Auto on their page to change that.", fixed.join(", "))).size(12).color(ORANGE));
             }
             col = col.push(c);
         }
@@ -4798,6 +4815,9 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
     });
     Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
 }
+
+/// Beside an account without Slack.
+const SLACK_HINT: &str = "awak's chats use the connectors of this account on claude.ai: connect Slack there (Settings → Connectors). A sign-in to the Slack plugin in the terminal may not count.";
 
 /// Under "Agents compared" on the Usage page.
 const COMPARE_NOTE: &str = "Half of the jobs cost less, half more (the median). Dollars are the tokens at each maker's API prices, as each agent counts tokens its own way. Green: the lowest. What a plan does counts only work in awak, so use the account elsewhere and it shows too low.";

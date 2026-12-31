@@ -56,7 +56,11 @@ next one in the order. Once an earlier account has plan again (a tenth of it
 or more), new work starts there, and those chats go back to it with their next
 message, never in the middle of a turn. A chat whose account you picked
 yourself stays on it. A chat that needs a connector
-(Slack, Teams) still prefers the accounts where it is connected.
+(Slack, Teams) still prefers the accounts where it is connected. awak asks
+each Claude account for its connectors when it starts, every hour and when you
+open Settings → Accounts (**Check again** there asks at once; it uses no plan).
+Chats get the connectors of that account on claude.ai, so connect Slack there: a
+sign-in to a Slack plugin in the terminal may not count.
 
 The order covers Claude, Codex and Antigravity together: put a Codex account
 first and new work starts on Codex. Accounts that are not signed in are passed

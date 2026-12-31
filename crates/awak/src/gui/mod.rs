@@ -6632,7 +6632,7 @@ mod tests {
             gui.usages.insert(id.into(), u);
         }
         let _ = gui.update(Msg::ShowSettings);
-        gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), ..Default::default() }));
+        gui.account_status.insert("default".into(), Some(ops::AccountStatus { logged_in: true, email: Some("dev@example.com".into()), slack: Some(false), ..Default::default() }));
         gui.account_status.insert("work".into(), Some(ops::AccountStatus { logged_in: false, email: None, ..Default::default() }));
         // Settings, one tab at a time.
         for tab in ["general", "accounts", "speed", "chat", "jira", "backup"] {

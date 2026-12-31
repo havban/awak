@@ -413,10 +413,10 @@
             <h3>Account</h3>
             <select aria-label="Account" value={crew.account ?? ''} onchange={(e) => run(api('POST', `/api/crew/${crew.id}/account`, { account: e.currentTarget.value || null }), "Couldn't change the account")}>
               <option value="">Settings ({accountName(s.settings?.account)})</option>
-              <option value="auto">Auto: the most room left when each job starts</option>
+              <option value="auto">{s.settings?.accounts_in_order ? 'Auto: the first in your order' : 'Auto: the most room left when each job starts'}</option>
               {#each s.accounts as a}<option value={a.id}>{a.name}</option>{/each}
             </select>
-            <p class="muted small">The account {crew.name}'s new jobs start on (a job can pick another). Auto keeps them going when one account runs low: each job takes the account with the most room left, within your caps, and a job that hits its limit moves on by itself.</p>
+            <p class="muted small">The account {crew.name}'s new jobs start on (a job can pick another). Auto keeps them going when one account runs low: each job takes {s.settings?.accounts_in_order ? 'the first account in your order with plan left' : 'the account with the most room left'}, within your caps, and a job that hits its limit moves on by itself.</p>
           </div>
         {/if}
       {/if}

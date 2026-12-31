@@ -1571,15 +1571,25 @@ impl App {
     }
 
     /// Notes the connectors an account had when a chat started on it (the
-    /// init message's mcp_servers).
+    /// init message's mcp_servers). Claude says this before all of them are
+    /// loaded: one it leaves out stays as known, and a connected one that is
+    /// "pending" (still connecting) stays connected.
     pub fn note_connectors(&self, account: Option<&str>, servers: &Value) {
         let id = account.filter(|a| !a.is_empty()).unwrap_or(DEFAULT_ACCOUNT).to_string();
-        let now: HashMap<String, String> = servers
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m["name"].as_str()?.to_string(), m["status"].as_str()?.to_string())))
-            .collect();
+        let mut now = self.connectors.lock().unwrap().get(&id).cloned().unwrap_or_default();
+        for m in servers.as_array().into_iter().flatten() {
+            if let (Some(name), Some(st)) = (m["name"].as_str(), m["status"].as_str())
+                && !(st == "pending" && now.get(name).is_some_and(|was| was == "connected"))
+            {
+                now.insert(name.to_string(), st.to_string());
+            }
+        }
+        self.set_connectors(&id, now);
+    }
+
+    /// All of an account's connectors, as asked for (ops::ask_connectors).
+    pub fn set_connectors(&self, account: &str, now: HashMap<String, String>) {
+        let id = account.to_string();
         let all = {
             let mut c = self.connectors.lock().unwrap();
             if c.get(&id) == Some(&now) {
@@ -1592,12 +1602,19 @@ impl App {
     }
 
     /// Whether an account has a connector (slack, teams): Some(true) if one
-    /// by that name was connected when a chat last started there, None if
-    /// no chat has started there yet.
+    /// by that name was connected when awak last asked or a chat last
+    /// started there, None if neither happened yet or it is still connecting.
     pub fn has_connector(&self, account: &str, what: &str) -> Option<bool> {
         let c = self.connectors.lock().unwrap();
         let servers = c.get(account)?;
-        Some(servers.iter().any(|(name, status)| status == "connected" && mcp_name(name).to_lowercase().contains(what)))
+        let is = |st: &str| servers.iter().any(|(name, status)| status == st && mcp_name(name).to_lowercase().contains(what));
+        if is("connected") {
+            Some(true)
+        } else if is("pending") {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     /// The Slack connector: Some(true) if it was connected on any account

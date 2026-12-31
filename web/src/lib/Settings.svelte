@@ -9,7 +9,7 @@
   import PluginsSettings from './PluginsSettings.svelte'
   import { AGENTS, agentOf, byAgent, go, windowTags, budgetInput, parseBudget, shortOfReset, usd, type Account } from './store.svelte'
 
-  let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null; model?: string | null; effort?: string | null } | 'checking'> = $state({})
+  let status: Record<string, { logged_in: boolean; email: string | null; expires: string | null; model?: string | null; effort?: string | null; slack?: boolean | null } | 'checking'> = $state({})
 
   async function check(id: string) {
     status[id] = 'checking'
@@ -115,6 +115,8 @@
   }
   // The day budget as typed ("$10", "20M"): kept in dollars as it is typed.
   let dayText = $state(budgetInput(s.settings?.day_budget))
+  /** Crew members with an account of their own: the order does not apply to them. */
+  const fixedCrew = $derived(s.crews.filter((c) => !c.archived_at && c.account && c.account !== 'auto'))
   const dayParsed = $derived(parseBudget(dayText, s.forecasts?.rate ?? 0.7e-6))
   function dayInput(v: string) {
     dayText = v
@@ -356,12 +358,16 @@
             {#if fixed}<b>Default</b>{:else}<input class="name" bind:value={a.name} placeholder={`Name, e.g. ${agent === 'claude' ? 'Work' : agent === 'codex' ? 'Codex' : 'Google'}`} aria-label={agent === 'claude' ? 'Account name' : `${AGENTS[agent]} account name`} />{/if}
             <span class="email small">{#if !saved}<span class="muted">Save settings to sign in</span>{:else if st === 'checking'}<span class="muted">checking…</span>{:else if known}<span class:ok={known.logged_in} class:bad={!known.logged_in}>{known.logged_in ? (known.email ?? 'signed in') : 'not signed in'}</span>{/if}</span>
             <span class="act">
-              {#if saved && !known?.logged_in && (known || !fixed)}<button type="button" class="small primary" onclick={() => signIn(id)}>Sign in</button>
+              {#if saved && !known?.logged_in && (known || (!fixed && st !== 'checking'))}<button type="button" class="small primary" onclick={() => signIn(id)}>Sign in</button>
               {:else if saved && !fixed && agent === 'claude'}<button type="button" class="small" onclick={() => signIn(id)}>Open</button>
               {:else if saved && !fixed}<button type="button" class="small" onclick={() => check(id)}>Check</button>{/if}
               {#if !fixed}<button type="button" class="small ghost danger" aria-label={`Remove account ${a.name || '(unnamed)'}`} title="Remove account" onclick={() => removeAccount(a)}>✕</button>{/if}
             </span>
           </div>
+          {#if known?.logged_in && known.slack != null}
+            <div class="row small"><span class:ok={known.slack} class:muted={!known.slack}>{known.slack ? 'Slack connected' : 'Slack not connected'}</span><button type="button" class="small ghost" onclick={() => check(id)}>Check again</button>
+              {#if !known.slack}<span class="muted grow">awak's chats use the connectors of this account on claude.ai: connect Slack there (Settings → Connectors). A sign-in to the Slack plugin in the terminal may not count.</span>{/if}</div>
+          {/if}
           <div class="set">
             {#if fixed}<div class="field">Config folder<span class="fixed">~/.claude</span></div>
             {:else if agent !== 'antigravity'}
@@ -443,6 +449,7 @@
         </ol>
         <label class="check"><input type="checkbox" bind:checked={f.accounts_in_order} />{@render opt('Use them in this order', 'Auto, and chats that move at a limit or cap, use the first account here that is signed in and has plan left, then the next one, across Claude, Codex and Antigravity. A chat that changes agent takes its conversation along. Once an earlier one has plan again, they go back to it with their next message; a chat whose account you picked stays. Off: the one with the most plan left.')}</label>
         {#if f.accounts_in_order && f.account !== 'auto'}<p class="small warn">New work and crew is set to one account (below): set it to Auto for new work to follow this order.</p>{/if}
+        {#if f.accounts_in_order && fixedCrew.length}<p class="small warn">Set to one account, so not in this order: {fixedCrew.map((c) => `${c.name} (${accountNameOf(c.account!)})`).join(', ')}. Pick Auto on their page to change that.</p>{/if}
       {/if}
       {#if !f.accounts_in_order && new Set(s.accounts.map((a) => a.agent ?? 'claude')).size > 1}
         <h3 class="sub">When an account runs out</h3>

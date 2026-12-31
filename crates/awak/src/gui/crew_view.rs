@@ -709,7 +709,7 @@ Include the results of finished jobs. Use `awak job list` for your board."
             let sel = choices.iter().find(|x| x.0 == current).cloned();
             actions = actions.push(iced::widget::tooltip(
                 picker(choices, sel, Msg::CrewAccount).placeholder("Account").text_size(13).padding([4, 8]).width(220),
-                container(text("The account new jobs start on (a job can pick another). Auto: the one with the most room left.").size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
+                container(text(format!("The account new jobs start on (a job can pick another). Auto: {}.", if self.app.settings().accounts_in_order { "the first in your order with plan left" } else { "the one with the most room left" })).size(12)).padding([4, 8]).max_width(300).style(panel(PANEL2, BORDER)),
                 iced::widget::tooltip::Position::Bottom,
             ));
         }

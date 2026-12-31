@@ -1874,12 +1874,17 @@ pub struct AccountStatus {
     /// The model and effort its agent uses by itself (models::own).
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// A Claude account: whether Slack is connected there (None: not known).
+    pub slack: Option<bool>,
 }
 
 pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
-    let st = signed_in(app, id).await;
+    let (st, _) = tokio::join!(signed_in(app, id), check_connectors(app, id));
     note_signin(app, id, &st);
     let mut st = st?;
+    if app.agent_of(Some(id)) == Agent::Claude {
+        st.slack = app.has_connector(id, "slack");
+    }
     (st.model, st.effort) = crate::models::own(app, id);
     Ok(st)
 }
@@ -1915,6 +1920,93 @@ pub async fn check_signins(app: Shared) {
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
+}
+
+/// Notes which connectors a Claude account has now: one connected since
+/// (or signed out of) counts without waiting for a chat to start there.
+async fn check_connectors(app: &Shared, id: &str) {
+    if app.agent_of(Some(id)) != Agent::Claude || !app.accounts().iter().any(|a| a.id == id) {
+        return;
+    }
+    match ask_connectors(app, id).await {
+        Ok(mut now) => {
+            // A connected one that is slow this time stays connected.
+            for (name, st) in now.iter_mut().filter(|(_, st)| *st == "pending") {
+                if app.connectors.lock().unwrap().get(id).and_then(|c| c.get(name)).is_some_and(|was| was == "connected") {
+                    *st = "connected".into();
+                }
+            }
+            app.set_connectors(id, now)
+        }
+        Err(e) => tracing::debug!("connectors of {id}: {e:#}"),
+    }
+}
+
+/// An account's connectors at awak's start and every hour.
+pub async fn watch_connectors(app: Shared) {
+    loop {
+        for a in app.accounts() {
+            check_connectors(&app, &a.id).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+
+/// Asks Claude for an account's MCP servers, as a chat of awak's gets them
+/// (`claude mcp list` can say otherwise). No message is sent, so no plan is
+/// used. A server with tools counts as connected, whatever its status says.
+async fn ask_connectors(app: &Shared, id: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let dir = app.data.join("probe");
+    std::fs::create_dir_all(&dir)?;
+    let mut cmd = tokio::process::Command::new(&app.claude);
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#])
+        .current_dir(&dir)
+        .envs(app.account_env(Some(id)))
+        .env("PATH", &app.path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for k in crate::app::API_KEY_VARS {
+        cmd.env_remove(k);
+    }
+    let mut child = cmd.spawn()?;
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().context("no stdout")?).lines();
+    let ask = async {
+        let mut last = None;
+        // claude.ai's connectors come a few seconds after the others: the
+        // list counts once it stays the same, with none still connecting.
+        for n in 0..12 {
+            stdin.write_all(format!("{}\n", json!({"type": "control_request", "request_id": format!("mcp-{n}"), "request": {"subtype": "mcp_status"}})).as_bytes()).await?;
+            stdin.flush().await?;
+            let now: std::collections::HashMap<String, String> = loop {
+                let l = lines.next_line().await?.context("claude ended")?;
+                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+                if v["type"] != "control_response" {
+                    continue;
+                }
+                let list = v["response"]["response"]["mcpServers"].as_array().context("claude does not list its connectors")?;
+                break list
+                    .iter()
+                    .filter_map(|m| {
+                        let tools = m["tools"].as_array().is_some_and(|t| !t.is_empty());
+                        Some((m["name"].as_str()?.to_string(), if tools { "connected".into() } else { m["status"].as_str()?.to_string() }))
+                    })
+                    .collect();
+            };
+            if n >= 3 && last.as_ref() == Some(&now) && !now.values().any(|s| s == "pending") {
+                return Ok(now);
+            }
+            last = Some(now);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        last.context("no answer")
+    };
+    let r = tokio::time::timeout(Duration::from_secs(40), ask).await.context("no answer in time")?;
+    let _ = child.kill().await;
+    r
 }
 
 async fn signed_in(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
@@ -2609,6 +2701,40 @@ esac
         for id in [&a, &b, &mine] {
             chat::stop(&app, id);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account's connectors are asked for until the late ones are there;
+    /// a chat's early list does not take one away, a sign-out does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connectors_are_asked_for() {
+        let dir = crate::test_dir().join(format!("awak-connectors-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-claude");
+        // First only a plugin; then claude.ai's Slack, "needs-auth" but with tools.
+        std::fs::write(&fake, r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn":true}'; exit; }
+n=0
+while IFS= read -r line; do
+  n=$((n+1))
+  a='{"name":"plugin:slack:slack","status":"needs-auth"}'
+  [ $n -gt 2 ] && a="$a"',{"name":"claude.ai Slack","status":"needs-auth","tools":[{"name":"send"}]}'
+  echo '{"type":"system","subtype":"other"}'
+  echo '{"type":"control_response","response":{"subtype":"success","response":{"mcpServers":['"$a"']}}}'
+done
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), fake.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        assert_eq!(app.has_connector("default", "slack"), None);
+        assert_eq!(account_status(&app, "default").await.unwrap().slack, Some(true));
+        app.note_connectors(None, &json!([{"name": "plugin:slack:slack", "status": "needs-auth"}, {"name": "claude.ai Slack", "status": "pending"}]));
+        assert_eq!(app.has_connector("default", "slack"), Some(true), "a chat's list, before all are loaded");
+        app.note_connectors(None, &json!([{"name": "claude.ai Slack", "status": "needs-auth"}]));
+        assert_eq!(app.has_connector("default", "slack"), Some(false), "signed out");
+        app.note_connectors(None, &json!([{"name": "claude.ai Slack", "status": "pending"}]));
+        assert_eq!(app.has_connector("default", "slack"), None, "still connecting is not known, not missing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
