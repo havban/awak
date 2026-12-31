@@ -591,7 +591,9 @@ pub fn cap_move(app: &Shared, id: &str, from: &str) {
 }
 
 /// An account's usage changed: if it is past its cap, its chats that are
-/// not mid-turn move now (one mid-turn moves when its turn ends).
+/// not mid-turn move now (one mid-turn moves when its turn ends). A stopped
+/// or archived one moves with its next message, if one comes (ops::deliver):
+/// compacting it for the move uses plan too.
 pub fn cap_check(app: &Shared, account: &str) {
     let at = app.settings().auto_switch_account && app.at_cap(account);
     let on = |w: &Workspace| w.account.as_deref().unwrap_or(crate::app::DEFAULT_ACCOUNT) == account;
@@ -600,7 +602,7 @@ pub fn cap_check(app: &Shared, account: &str) {
         CAP_TOLD.lock().unwrap().retain(|id| list.iter().find(|w| &w.id == id).is_some_and(|w| !on(w)));
         return;
     }
-    for w in app.list().into_iter().filter(|w| on(w) && w.kind == Kind::Chat && !w.oneshot && w.moving_to.is_none() && !matches!(w.status, Status::Working | Status::Waiting)) {
+    for w in app.list().into_iter().filter(|w| on(w) && w.kind == Kind::Chat && !w.oneshot && w.moving_to.is_none() && !w.archived && !matches!(w.status, Status::Working | Status::Waiting | Status::Stopped)) {
         cap_move(app, &w.id, account);
     }
 }
@@ -2806,6 +2808,16 @@ mod tests {
         app.insert(w2);
         cap_check(&app, "work");
         assert_eq!(app.get("w2").unwrap().account, None, "moved off WORK while idle");
+        // A stopped or archived one waits for its next message.
+        for (id, status, archived) in [("w4", "stopped", false), ("w5", "idle", true)] {
+            let w: Workspace = serde_json::from_value(json!({"id": id, "name": id, "cwd": dir.display().to_string(), "kind": "chat", "archived": archived,
+                "permission_mode": "default", "status": status, "account": "work", "created_at": now, "updated_at": now})).unwrap();
+            app.insert(w);
+        }
+        cap_check(&app, "work");
+        for id in ["w4", "w5"] {
+            assert_eq!(app.get(id).unwrap().account.as_deref(), Some("work"), "{id} stays until a message comes");
+        }
         // Nowhere to go: it says why, once.
         let w3: Workspace = serde_json::from_value(json!({"id": "w3", "name": "stuck", "cwd": dir.display().to_string(), "kind": "chat",
             "permission_mode": "default", "status": "idle", "account": "work", "created_at": now, "updated_at": now})).unwrap();
