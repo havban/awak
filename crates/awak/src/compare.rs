@@ -150,7 +150,7 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
             };
             let (turn, time, failed, limit) = (sum("turn"), sum("time"), sum("failed"), sum("limit"));
             let j = jobs.remove(&(g as u8)).unwrap_or_default();
-            let share = |n: usize, of: usize| (of > 0).then(|| n as f64 / of as f64);
+            let share = |n: usize, of: usize| (of > 0).then_some(n as f64 / of as f64);
             let plans: Vec<Value> = accounts
                 .iter()
                 .filter(|a| a.agent == g)
@@ -163,10 +163,10 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
             json!({
                 "agent": g, "name": g.to_string(),
                 "turns": turn.n, "tokens": turn.tokens, "tokens_in": turn.tin, "tokens_out": turn.tout, "tokens_cached": turn.cached, "usd": turn.usd,
-                "usd_per_turn": (turn.n > 0).then(|| turn.usd / turn.n as f64),
-                "cached_share": (turn.tin + turn.cached > 0).then(|| turn.cached as f64 / (turn.tin + turn.cached) as f64),
-                "seconds_per_turn": (time.n > 0).then(|| time.tokens as f64 / 1000.0 / time.n as f64),
-                "failed_turns": (time.n > 0).then(|| failed.n as f64 / time.n as f64),
+                "usd_per_turn": (turn.n > 0).then_some(turn.usd / turn.n as f64),
+                "cached_share": (turn.tin + turn.cached > 0).then_some(turn.cached as f64 / (turn.tin + turn.cached) as f64),
+                "seconds_per_turn": (time.n > 0).then_some(time.tokens as f64 / 1000.0 / time.n as f64),
+                "failed_turns": (time.n > 0).then_some(failed.n as f64 / time.n as f64),
                 "limits": limit.n,
                 "jobs": j.n, "enough": j.n >= ENOUGH,
                 "job_usd": median(j.usd), "job_tokens": median(j.tokens), "job_minutes": median(j.minutes),

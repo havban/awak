@@ -421,6 +421,16 @@ impl Gui {
         if let Some(menu) = self.job_menu_view() {
             layers = layers.push(menu);
         }
+        if let Some(card) = self.confirm_view() {
+            // In the middle, over everything; a click outside is "no".
+            layers = layers.push(iced::widget::opaque(
+                mouse_area(container(iced::widget::opaque(card)).center(Length::Fill).padding(24).style(|_| container::Style {
+                    background: Some(Color { a: 0.55, ..Color::BLACK }.into()),
+                    ..container::Style::default()
+                }))
+                .on_press(Msg::ConfirmClose),
+            ));
+        }
         if self.job_dialog && self.page == Page::Crew
             && let Some(d) = self.job_dialog_view() {
                 // Over everything; a click outside closes it (what was typed stays).
@@ -438,6 +448,34 @@ impl Gui {
             layers = layers.push(self.toasts_view());
         }
         layers.into()
+    }
+
+    /// The question before something big in the open chat (its "⋯" row):
+    /// trusting it, deleting it, starting its conversation over.
+    fn confirm_view(&self) -> Option<Element<'_, Msg>> {
+        if self.page != Page::Workspace {
+            return None;
+        }
+        let w = self.current()?;
+        let agent = self.app.agent(w).name();
+        let (title, body, yes, kind, msg, no) = if self.confirm_trust {
+            ("Trust this chat?", format!("awak will allow every action here (commands, edits, pushes, merges) without asking. {agent}'s questions and plans still wait for you."), "Yes, trust it", "danger", Msg::TrustConfirm, "Keep asking")
+        } else if self.confirm_delete {
+            ("Delete this chat?", "Its conversation is deleted. This can't be undone.".into(), "Delete", "danger", Msg::Delete, "Keep")
+        } else if self.confirm_clear {
+            ("Start a new conversation?", format!("{agent} forgets this one; its messages stay above."), "Start new conversation", "primary", Msg::Clear, "Cancel")
+        } else {
+            return None;
+        };
+        // Which chat it is about, then the answers together, by the question.
+        let card = column![
+            text(title).font(BOLD).size(18),
+            text(crate::app::shorten(&self.ws_title(w), 80)).size(FS_MD).color(MUTED),
+            text(body).size(FS_MD),
+            row![space().width(Length::Fill), small(no, "", Msg::ConfirmClose), small(yes, kind, msg)].spacing(8),
+        ]
+        .spacing(12);
+        Some(container(card).padding(20).width(440).style(panel(PANEL, BORDER)).into())
     }
 
     fn sidebar(&self) -> Element<'_, Msg> {
@@ -1558,39 +1596,6 @@ impl Gui {
             actions = actions.push(small("Delete chat…", "danger", Msg::AskDelete));
             // Wrapped, not scrolled sideways: every action in sight.
             col = col.push(actions.wrap().vertical_spacing(6));
-            if self.confirm_clear {
-                col = col.push(
-                    row![
-                        text(format!("Start a new conversation? {} forgets this one; its messages stay above.", agent.name())).size(FS_SM).width(Length::Fill),
-                        small("Start new conversation", "primary", Msg::Clear),
-                        small("Cancel", "ghost", Msg::AskClear(false)),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
-            }
-            if self.confirm_delete {
-                col = col.push(
-                    row![
-                        text(format!("Delete chat “{}”? Its conversation is deleted. This can't be undone.", crate::app::shorten(&self.ws_title(w), 60))).size(FS_SM).width(Length::Fill),
-                        small("Delete", "danger", Msg::Delete),
-                        small("Keep", "ghost", Msg::KeepChat),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
-            }
-            if self.confirm_trust {
-                col = col.push(
-                    row![
-                        text("Trust this chat? awak will allow every action here (commands, edits, pushes, merges) without asking. Claude's questions and plans still wait for you.").size(FS_SM).color(ORANGE).width(Length::Fill),
-                        small("Yes, trust it", "danger", Msg::TrustConfirm),
-                        small("Cancel", "", Msg::Trust(false)),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
-            }
             // What "Always allow … here" remembered, each removable.
             if !w.allow.is_empty() {
                 let mut rules = row![muted("Always allowed here:").size(12)].spacing(6).align_y(Alignment::Center);

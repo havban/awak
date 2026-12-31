@@ -357,7 +357,6 @@ pub enum Msg {
     AskClear(bool),
     AskDelete,
     /// The delete confirmation taken back.
-    KeepChat,
     Delete,
     Mode(Mode),
     ToggleMenu,
@@ -461,6 +460,8 @@ pub enum Msg {
     JobToPhone(String),
     /// Trust this workspace (true asks first), stop trusting, or confirm.
     Trust(bool),
+    /// "No" to the open chat's question (view::confirm_view).
+    ConfirmClose,
     TrustConfirm,
     RemoveRule(String),
     OpenUrl(String),
@@ -1582,6 +1583,7 @@ impl Gui {
         self.menu = false;
         self.confirm_delete = false;
         self.confirm_clear = false;
+        self.confirm_trust = false;
         self.selected = Some(id.clone());
         self.save_ui();
         ops::seen(&self.app, &id);
@@ -2701,7 +2703,6 @@ impl Gui {
                 self.confirm_delete = true;
                 self.confirm_clear = false;
             }
-            Msg::KeepChat => self.confirm_delete = false,
             Msg::Delete => {
                 self.menu = false;
                 self.confirm_delete = false;
@@ -3065,6 +3066,11 @@ impl Gui {
                     self.confirm_trust = false;
                     self.with_ws(|app, id| ops::trust(app, id, false));
                 }
+            }
+            Msg::ConfirmClose => {
+                self.confirm_trust = false;
+                self.confirm_delete = false;
+                self.confirm_clear = false;
             }
             Msg::TrustConfirm => {
                 self.confirm_trust = false;
@@ -5368,8 +5374,8 @@ mod tests {
     }
 
     /// In a chat, notifications stay clear of the header's open rows (the
-    /// "⋯" row, a confirmation's Delete) and of the message box, and one
-    /// coming or going moves nothing.
+    /// "⋯" row) and of the message box, and one coming or going moves
+    /// nothing; a question's dialog is over them.
     #[test]
     fn a_toast_covers_no_button_of_a_chat() {
         let app = sample_app(&crate::test_dir().join(format!("awak-toast-chat-{}", std::process::id())));
@@ -5386,7 +5392,8 @@ mod tests {
                     let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (w, h), gui.view());
                     sim.find(what).ok().and_then(|t| t.visible_bounds())
                 };
-                let what = if ask { "Delete" } else { "Delete chat…" };
+                let what = "Delete chat…";
+                assert_eq!(at(&gui, "Delete this chat?").is_some(), ask);
                 let (button, send) = (at(&gui, what).expect(what), at(&gui, "Send").expect("Send"));
                 for n in ["first finished", "second finished"] {
                     let _ = gui.notify(None, n.into(), "Done.".into(), false);
@@ -6346,6 +6353,18 @@ mod tests {
         shot(&gui, &out, "toast-menu");
         (gui.menu, gui.confirm_delete) = (false, false);
         gui.toasts.clear();
+        // Trusting a chat asks in the middle; it is about that chat only.
+        gui.menu = true;
+        let _ = gui.update(Msg::Trust(true));
+        shot(&gui, &out, "confirm-trust");
+        let here = gui.selected.clone().unwrap();
+        let _ = gui.update(Msg::ConfirmClose);
+        assert!(!gui.confirm_trust && !gui.app.get(&here).unwrap().trusted, "no is no");
+        let _ = gui.update(Msg::Trust(true));
+        let _ = gui.update(Msg::Select("b2".into()));
+        assert!(!gui.confirm_trust, "not carried over to another chat");
+        let _ = gui.update(Msg::Select(here));
+        gui.menu = false;
         gui.composer = text_editor::Content::new();
         // A sub-agent card, open, in the chat.
         let mut sub = ChatLog::from_events(&subagent_events());
