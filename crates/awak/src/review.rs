@@ -1229,11 +1229,27 @@ then `awak review result {url} --verdict approved ...`){post}.{held}",
     app.notify(Some(&ws.id), "Findings resolved".into(), format!("{}: a last look before approving", r.url));
     Ok(())
 }
+/// Changes a review. `updated_at` moves only when something happened to it:
+/// what awak notes while it looks (when it last asked, what the checks say)
+/// does not make a review that waits for days new again.
 pub fn update(app: &Shared, url: &str, f: impl FnOnce(&mut Review)) {
+    let news = |r: &Review| {
+        let mut r = r.clone();
+        r.thread_checked = None;
+        r.replies_seen = None;
+        r.checks = None;
+        if let Some(run) = r.run.as_mut() {
+            run.seen = None;
+        }
+        serde_json::to_value(r).unwrap_or_default()
+    };
     let mut list = load(app);
     if let Some(r) = list.iter_mut().find(|r| r.url == url) {
+        let before = news(r);
         f(r);
-        r.updated_at = Utc::now();
+        if news(r) != before {
+            r.updated_at = Utc::now();
+        }
     }
     let _ = save(app, &list);
 }
@@ -1551,6 +1567,29 @@ the ticket fails, say why and do not run `awak review logged`: those rounds then
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A look that finds nothing new leaves a review's age alone.
+    #[test]
+    fn a_look_does_not_make_a_review_new() {
+        let dir = crate::test_dir().join(format!("awak-review-age-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap());
+        let url = "https://github.com/acme/app/pull/1";
+        let old = Utc::now() - chrono::Duration::days(2);
+        let r: Review = serde_json::from_value(serde_json::json!({"url": url, "repo": "acme/app", "number": 1, "state": "waiting_fix", "blockers": [1, 2], "started_at": old, "updated_at": old})).unwrap();
+        save(&app, &[r]).unwrap();
+        let at = || load(&app)[0].updated_at;
+        update(&app, url, |x| {
+            x.checks = Some("passing".into());
+            x.thread_checked = Some(Utc::now());
+            x.replies_seen = Some(Utc::now());
+            x.blockers = Some((1, 2));
+        });
+        assert_eq!((at(), load(&app)[0].checks.as_deref()), (old, Some("passing")));
+        update(&app, url, |x| x.blockers = Some((0, 2)));
+        assert!(at() > old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_held_review_needs_the_user_once_nothing_is_left_for_the_author() {

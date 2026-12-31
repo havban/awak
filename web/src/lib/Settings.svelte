@@ -327,7 +327,7 @@
       <h3>Claude accounts</h3>
       {#snippet capBox(id: string, week: boolean)}
         {@const caps = week ? (f.account_week_caps ?? f.account_caps ?? {}) : (f.account_caps ?? {})}
-        <label class="cap" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it.'}>
+        <label class="cap" title={week ? 'Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets. It is not a hard stop: a long turn, background work or Claude run outside awak can still go over it.' : 'Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it. It is not a hard stop: a long turn, background work or Claude run outside awak can still go over it.'}>
           · stop at <input type="number" min="1" max="100" placeholder="100" value={caps[id] ?? ''} aria-label={`${week ? 'Week' : '5-hour'} cap for ${accountNameOf(id)} (percent)`}
             oninput={(e) => {
               const n = Number(e.currentTarget.value)

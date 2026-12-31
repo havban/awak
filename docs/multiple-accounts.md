@@ -86,6 +86,10 @@ a summary). Caps are a buffer, or a way to keep part of a plan for yourself
 or for scheduled jobs. An account whose week is used up is never picked,
 even with a fresh 5-hour window.
 
+A cap is not a hard stop: a long turn, background work or Claude run outside
+awak can still go over it. A crew job moves with its next message, never in
+the middle of a turn.
+
 ## Switching at a usage limit
 
 With **Switch account at a usage limit** on (Settings → Accounts), a chat

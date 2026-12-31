@@ -15,6 +15,7 @@
     accounts?: { id: string; name: string; agent?: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number; short?: string; long?: string; has_short?: boolean }[]
     accounts_since?: string | null
     agents?: {
+      unpriced_note?: string | null
       agents: { agent: string; name: string; plans: { name: string; window: string; holds_usd: number; month_usd: number }[] }[]
       table: { label: string; cells: string[]; best: number | null }[]
       comparable: boolean
@@ -199,6 +200,7 @@
           {/each}
           {#if !r.agents.comparable}<p class="muted small">Too early to name a better one: that needs {r.agents.enough_jobs} finished jobs on at least two agents.</p>{/if}
           {#if r.agents.mixed_jobs}<p class="muted small">{r.agents.mixed_jobs} jobs that changed agent are left out.</p>{/if}
+          {#if r.agents.unpriced_note}<p class="muted small">{r.agents.unpriced_note}</p>{/if}
         </section>
       {/if}
 

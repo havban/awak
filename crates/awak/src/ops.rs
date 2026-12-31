@@ -243,17 +243,14 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     // with the most room before it works again (the move then takes this
     // message along).
     let from_acct = w.account.clone().unwrap_or_else(|| crate::app::DEFAULT_ACCOUNT.into());
-    if w.kind == Kind::Chat
-        && !w.oneshot
-        && w.moving_to.is_none()
-        && !matches!(w.status, Status::Working | Status::Waiting)
-        && app.settings().auto_switch_account
-        && app.at_cap(&from_acct)
-    {
-        // Moves first (the move then takes this message along), or says why not.
-        crate::chat::cap_move(app, &w.id, &from_acct);
-    } else {
-        go_back(app, &w);
+    if between_turns(app, &w) {
+        if app.settings().auto_switch_account && app.at_cap(&from_acct) {
+            // Moves first (the move then takes this message along), or says why not.
+            may_move(app, &w);
+            crate::chat::cap_move(app, &w.id, &from_acct);
+        } else {
+            go_back(app, &w);
+        }
     }
     let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
@@ -449,19 +446,34 @@ pub fn roams(app: &Shared, id: &str, from: &str) {
     });
 }
 
+/// A chat awak may move to another account before its next message: no turn,
+/// sub-agent or background command under way (a move would stop it), nothing
+/// waiting for the user. A crew job too, also while it waits for something
+/// (`awak wait`: shown as working, but no turn runs); a quick prompt never.
+fn between_turns(app: &Shared, w: &Workspace) -> bool {
+    let at_rest = !matches!(w.status, Status::Working | Status::Waiting) || (w.status == Status::Working && w.waiting_for.is_some());
+    w.kind == Kind::Chat && (!w.oneshot || w.job.is_some()) && w.moving_to.is_none() && w.pending.is_empty() && at_rest && !chat::is_busy(app, &w.id)
+}
+
+/// Right before such a move: a waiting job is not at work (switch_account
+/// moves no busy chat). The message that follows sets it working again.
+fn may_move(app: &Shared, w: &Workspace) {
+    if w.status == Status::Working {
+        app.update(&w.id, |x| x.status = Status::Idle);
+    }
+}
+
 /// Before an idle chat's next message: back to an account earlier in the
 /// order, if it has plan again. Not while sub-agents, background commands or
 /// its own timers run: moving stops them.
 fn go_back(app: &Shared, w: &Workspace) {
-    if w.kind != Kind::Chat || w.oneshot || w.moving_to.is_some() || !w.pending.is_empty() || matches!(w.status, Status::Working | Status::Waiting) {
-        return;
-    }
-    if chat::is_busy(app, &w.id) || chat::has_timers(app, &w.id) {
+    if !between_turns(app, w) || chat::has_timers(app, &w.id) {
         return;
     }
     let Some(to) = app.back_to(w) else { return };
     let name = app.account(Some(&to)).map(|a| a.name).unwrap_or_else(|| "Default".into());
     app.record(&w.id, json!({"type": "awak_note", "text": format!("{name} has plan left again: switching this chat back to it, as it comes first in your order.")}));
+    may_move(app, w);
     if let Err(e) = switch_account(app, &w.id, &to) {
         app.record(&w.id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
     }

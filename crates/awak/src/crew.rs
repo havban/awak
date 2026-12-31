@@ -2132,6 +2132,78 @@ done
         assert!(get(&app).archived);
     }
 
+    /// A crew job moves at an account's cap too, with its next message, also
+    /// while it waits for something: once, compacted first, and the message
+    /// is answered on the new account. A finished one does not move or start
+    /// by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_moves_at_the_cap_and_back() {
+        let dir = crate::test_dir().join(format!("awak-jobcap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let log = dir.join("inputs.log");
+        let claude = std::fs::read_to_string(compacting_claude(&dir)).unwrap().replace("$LOG", &log.display().to_string()).replace("      echo '{\"type\":\"assistant\"", "      sleep 1\n      echo '{\"type\":\"assistant\"");
+        let bin = dir.join("job-claude");
+        std::fs::write(&bin, claude).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.clone(), bin.display().to_string(), std::env::var("PATH").unwrap()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(format!("cfg-{id}")).display().to_string(), agent: Default::default() };
+        app.save_settings(crate::app::Settings {
+            accounts: vec![acct("work"), acct("home")], account_order: ["work", "home", "default"].map(String::from).to_vec(),
+            accounts_in_order: true, account: "auto".into(), account_caps: std::collections::HashMap::from([("work".into(), 90)]),
+            auto_switch_account: true, compact_on_switch: true, ..Default::default()
+        });
+        let used = |x: f64| app.set_usage(Some("work"), crate::app::Usage { five_hour: Some((x, Utc::now().timestamp() + 3600)), ..Default::default() });
+        let w = ops::create(&app, NewWs { cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), ..NewWs::default() }).await.unwrap();
+        app.update(&w.id, |x| {
+            x.oneshot = true;
+            x.job = Some("j1".into());
+        });
+        let get = || app.get(&w.id).unwrap();
+        let on = || get().account.unwrap_or_default();
+        let sent = |what: &str| std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains(what)).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(on(), "work");
+        ops::deliver(&app, &w.id, "first step", None).await.unwrap();
+        // Its Claude closes when it is done.
+        wait_for("the first turn", || get().status == Status::Stopped).await;
+        // Past the cap: finished, it stays and does nothing.
+        used(0.93);
+        crate::chat::cap_check(&app, "work");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!((on().as_str(), sent("/compact").len(), crate::chat::running_pub(&app, &w.id)), ("work", 0, false));
+        // Sent on below its cap, it waits for a build (`awak wait`, its
+        // Claude stays open); then the cap: the build's message moves it.
+        used(0.5);
+        ops::deliver(&app, &w.id, "start the build", None).await.unwrap();
+        app.update(&w.id, |x| x.waiting_for = Some("the build".into()));
+        wait_for("it waits", || get().activity == "Waiting for the build").await;
+        assert!(crate::chat::running_pub(&app, &w.id));
+        used(0.93);
+        ops::deliver(&app, &w.id, "build passed", Some("awak")).await.unwrap();
+        wait_for("the build's turn", || on() == "home" && !sent("build passed").is_empty() && get().status == Status::Stopped).await;
+        assert!(sent("/compact").iter().all(|l| l.contains("cfg-work")) && sent("/compact").len() == 1, "{:?}", sent("/compact"));
+        let got = sent("build passed");
+        // (Its text has line breaks: the account is on the line it starts on.)
+        let all = std::fs::read_to_string(&log).unwrap();
+        let before = &all[..all.find("build passed").unwrap()];
+        assert!(got.len() == 1 && before.rfind("cfg-home") > before.rfind("cfg-work"), "once, on the new account: {all}");
+        // Mid-turn it never moves.
+        used(0.1);
+        ops::deliver(&app, &w.id, "one more", None).await.unwrap();
+        assert_eq!(app.back_to(&get()).as_deref(), Some("work"));
+        ops::deliver(&app, &w.id, "a word while it works", None).await.unwrap();
+        assert_eq!(on(), "home");
+        wait_for("that turn", || !sent("a word while").is_empty() && get().status == Status::Stopped).await;
+        // Its next message takes it back.
+        ops::deliver(&app, &w.id, "last step", None).await.unwrap();
+        wait_for("back on work", || on() == "work" && !sent("last step").is_empty() && get().status == Status::Stopped).await;
+        let got = sent("last step");
+        assert!(got.len() == 1 && got[0].contains("cfg-work"), "{got:?}");
+        crate::chat::stop(&app, &w.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A finished job moved to the phone (Remote Control) is still a job:
     /// writing there puts it in progress, finishing there makes it done
     /// again with the new result, with one notification.

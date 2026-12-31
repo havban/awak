@@ -168,7 +168,8 @@ Antigravity side by side, for the days picked:
 
 - **A finished job**: its cost at API prices, its tokens, how long the agent
   worked on it, how often you sent it back and how often it failed. Medians, so
-  one huge job does not decide it. A job that changed agent counts for none.
+  one huge job does not decide it. A job that changed agent counts for none,
+  and jobs and turns without a recorded price are left out of the costs.
 - **A plan**: what a full window of it does, at API prices, and per month. It is
   the cost of the work awak ran, divided by the share of the window that used.
   Compare it with what the plan costs. It needs a tenth of a window, and use of

@@ -158,6 +158,8 @@
     if (at(u?.five_hour, st?.account_caps?.[id])) return resets(u?.five_hour) || 'no plan left'
     return ''
   }
+  /** Runs out before it resets, at the current pace. */
+  const planShort = (id: string) => !planOut(id) && !!s.forecasts?.accounts.find((f) => f.id === id)?.windows.some(shortOfReset)
   const openPlans = $state<Record<string, boolean>>({})
   let foldedPlans = $state<string[]>((() => { try { return JSON.parse(localStorage.getItem('awak.plansFolded') || '[]') } catch { return [] } })())
   function foldPlans(agent: string) {
@@ -487,10 +489,11 @@
             <div class="planrow"><span class="who"></span><span class="mini one">5 h</span><span class="mini one">week</span></div>
             {#each planGroups as g (g.agent)}
               {@const left = g.list.filter((a) => !planOut(a.id)).length}
+              {@const warn = foldedPlans.includes(g.agent) && g.list.some((a) => planShort(a.id))}
               {#if planGroups.length > 1}
                 <button class="planhead" aria-expanded={!foldedPlans.includes(g.agent)} onclick={() => foldPlans(g.agent)}>
                   <b>{foldedPlans.includes(g.agent) ? '▸' : '▾'} {AGENTS[g.agent]}</b>
-                  <span class:none={!left}>{left === g.list.length ? left : left ? `${left} of ${g.list.length} have plan left` : 'none has plan left'}</span>
+                  <span class:none={!left} class:short={warn}>{warn ? '⚠ ' : ''}{left === g.list.length ? left : left ? `${left} of ${g.list.length} have plan left` : 'none has plan left'}</span>
                 </button>
               {/if}
               {#if planGroups.length < 2 || !foldedPlans.includes(g.agent)}
@@ -499,7 +502,7 @@
                   <button class="planrow" data-plan={a.id} aria-expanded={!!openPlans[a.id]} title="{a.name}: show when it resets" onclick={() => (openPlans[a.id] = !openPlans[a.id])}>
                     {#if openPlans[a.id]}{@render bars(a)}
                     {:else}
-                      {@const short = !out && s.forecasts?.accounts.find((f) => f.id === a.id)?.windows.some(shortOfReset)}
+                      {@const short = planShort(a.id)}
                       <span class="who" class:short>{short ? '⚠ ' : ''}{a.name}</span>
                       {#if out}<span class="none">{out.replace('resets', 'back')}</span>
                       {:else}{@render mini(s.usages[a.id]?.five_hour)}{@render mini(s.usages[a.id]?.seven_day)}{/if}
@@ -1003,6 +1006,7 @@
     white-space: nowrap;
     color: var(--fg);
   }
+  .planhead > .short,
   .planrow > .who.short {
     color: var(--orange);
   }

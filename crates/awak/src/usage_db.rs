@@ -83,6 +83,9 @@ pub struct Row {
     pub account: String,
     pub kind: String,
     pub add: Add,
+    /// Of `n`, on days that have tokens but no price: their dollars are not
+    /// known (not $0).
+    pub unpriced: u64,
 }
 
 /// The rows for local days `from` to `to` (both included), summed over the days.
@@ -90,7 +93,8 @@ pub fn sums(app: &Shared, from: &str, to: &str) -> Vec<Row> {
     let _g = LOCK.lock().unwrap();
     let r = open(app).and_then(|c| {
         let mut q = c.prepare(
-            "SELECT workspace, account, kind, SUM(n), SUM(tin), SUM(tout), SUM(cached), SUM(tokens), SUM(usd)
+            "SELECT workspace, account, kind, SUM(n), SUM(tin), SUM(tout), SUM(cached), SUM(tokens), SUM(usd),
+                    SUM(CASE WHEN usd <= 0 AND tokens > 0 THEN n ELSE 0 END)
              FROM usage WHERE day BETWEEN ?1 AND ?2 GROUP BY workspace, account, kind",
         )?;
         let rows = q.query_map(params![from, to], |r| {
@@ -106,6 +110,7 @@ pub fn sums(app: &Shared, from: &str, to: &str) -> Vec<Row> {
                     tokens: r.get::<_, i64>(7)? as u64,
                     usd: r.get(8)?,
                 },
+                unpriced: r.get::<_, i64>(9)? as u64,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<Row>>>()

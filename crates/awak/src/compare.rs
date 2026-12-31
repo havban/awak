@@ -68,8 +68,15 @@ fn plan(app: &Shared, account: &str, from: &str, to: &str) -> Option<Value> {
         return None;
     }
     let start = readings.get(1).map(|s| day_of(s.0))?;
-    let usd: f64 = crate::usage_db::sums(app, start.as_str(), to).iter().filter(|r| r.account == account && r.kind == "turn").map(|r| r.add.usd).sum();
-    if usd <= 0.0 {
+    let (mut usd, mut turns, mut unpriced) = (0.0, 0, 0);
+    for r in crate::usage_db::sums(app, start.as_str(), to).iter().filter(|r| r.account == account && r.kind == "turn") {
+        usd += r.add.usd;
+        turns += r.add.n;
+        unpriced += r.unpriced;
+    }
+    // Turns whose price is not known used the window too: with more than a
+    // few of them the dollars say too little.
+    if usd <= 0.0 || unpriced * 20 > turns {
         return None;
     }
     let u = app.usages.lock().unwrap().get(account).cloned().unwrap_or_default();
@@ -107,6 +114,7 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
     }
     let mut jobs: BTreeMap<u8, Jobs> = BTreeMap::new();
     let mut mixed = 0;
+    let mut unpriced_jobs = 0;
     for j in app.jobs.lock().unwrap().iter() {
         let Some(day) = j.finished_at.map(|t| day_of(t.timestamp())) else { continue };
         if day.as_str() < from || day.as_str() > to || matches!(j.column, crate::crew::Column::Backlog | crate::crew::Column::Doing) && !j.failed {
@@ -125,7 +133,12 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
         e.n += 1;
         e.failed += j.failed as usize;
         e.sent_back += (!j.feedback.is_empty()) as usize;
-        e.usd.push(turns.iter().map(|r| r.add.usd).sum());
+        // A job with turns that have no price did not cost less: no price.
+        if turns.iter().any(|r| r.unpriced > 0) {
+            unpriced_jobs += 1;
+        } else {
+            e.usd.push(turns.iter().map(|r| r.add.usd).sum());
+        }
         e.tokens.push(turns.iter().map(|r| r.add.tokens as f64).sum());
         let ms: u64 = rows.iter().filter(|r| r.kind == "time").map(|r| r.add.tokens).sum();
         if ms > 0 {
@@ -148,6 +161,8 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
                     s
                 })
             };
+            let unpriced: u64 = rows.iter().filter(|r| r.kind == "turn" && agent_of(app, &r.account) == Some(g)).map(|r| r.unpriced).sum();
+            let priced = sum("turn").n.saturating_sub(unpriced);
             let (turn, time, failed, limit) = (sum("turn"), sum("time"), sum("failed"), sum("limit"));
             let j = jobs.remove(&(g as u8)).unwrap_or_default();
             let share = |n: usize, of: usize| (of > 0).then_some(n as f64 / of as f64);
@@ -163,12 +178,13 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
             json!({
                 "agent": g, "name": g.to_string(),
                 "turns": turn.n, "tokens": turn.tokens, "tokens_in": turn.tin, "tokens_out": turn.tout, "tokens_cached": turn.cached, "usd": turn.usd,
-                "usd_per_turn": (turn.n > 0).then_some(turn.usd / turn.n as f64),
+                "usd_per_turn": (priced > 0).then_some(turn.usd / priced as f64),
                 "cached_share": (turn.tin + turn.cached > 0).then_some(turn.cached as f64 / (turn.tin + turn.cached) as f64),
                 "seconds_per_turn": (time.n > 0).then_some(time.tokens as f64 / 1000.0 / time.n as f64),
                 "failed_turns": (time.n > 0).then_some(failed.n as f64 / time.n as f64),
-                "limits": limit.n,
-                "jobs": j.n, "enough": j.n >= ENOUGH,
+                // Counted since the same version as the working time: before, nothing.
+                "limits": (time.n + limit.n > 0).then_some(limit.n), "unpriced_turns": unpriced,
+                "jobs": j.n, "enough": j.n >= ENOUGH, "enough_priced": j.usd.len() >= ENOUGH,
                 "job_usd": median(j.usd), "job_tokens": median(j.tokens), "job_minutes": median(j.minutes),
                 "jobs_failed": share(j.failed, j.n), "jobs_sent_back": share(j.sent_back, j.n),
                 "plans": plans,
@@ -176,7 +192,14 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
         })
         .collect();
     let comparable = agents.iter().filter(|a| a["enough"] == true).count() >= 2;
-    json!({"agents": agents, "comparable": comparable, "mixed_jobs": mixed, "enough_jobs": ENOUGH})
+    let unpriced_turns: u64 = agents.iter().filter_map(|a| a["unpriced_turns"].as_u64()).sum();
+    json!({"agents": agents, "comparable": comparable, "mixed_jobs": mixed, "enough_jobs": ENOUGH, "unpriced_note": unpriced_note(unpriced_jobs, unpriced_turns)})
+}
+
+fn unpriced_note(jobs: u64, turns: u64) -> Option<String> {
+    let count = |n: u64, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+    let left: Vec<String> = [count(jobs, "job"), count(turns, "turn")].into_iter().flatten().collect();
+    (!left.is_empty()).then(|| format!("Left out of the costs, as no price was recorded for them: {}.", left.join(" and ")))
 }
 
 /// The table both apps show: a row's label, then one text per agent, and
@@ -191,7 +214,8 @@ pub fn table(r: &Value) -> Vec<Value> {
     let mut row = |label: &str, key: &str, show: &dyn Fn(f64) -> String, judged: bool| {
         let vals: Vec<Option<f64>> = agents.iter().map(|a| a[key].as_f64()).collect();
         // Lower is better in every judged row; a tie names nobody.
-        let judge = |i: usize| (judged && agents[i]["enough"] == true).then(|| vals[i]).flatten();
+        let enough = if key == "job_usd" { "enough_priced" } else { "enough" };
+        let judge = |i: usize| (judged && agents[i][enough] == true).then(|| vals[i]).flatten();
         let low = (0..vals.len()).filter_map(judge).min_by(f64::total_cmp);
         let of: Vec<usize> = (0..vals.len()).filter(|i| judge(*i).is_some()).collect();
         let at: Vec<usize> = of.iter().copied().filter(|i| judge(*i) == low).collect();
@@ -206,7 +230,7 @@ pub fn table(r: &Value) -> Vec<Value> {
     row("Jobs that failed", "jobs_failed", &pct, true);
     row("Cost of a turn, at API prices", "usd_per_turn", &usd, false);
     row("Input read from cache", "cached_share", &pct, false);
-    row("Times a plan ran out", "limits", &|x| format!("{x:.0}"), false);
+    row("Times a plan ran out, since awak 0.6", "limits", &|x| format!("{x:.0}"), false);
     out
 }
 
@@ -265,6 +289,17 @@ mod tests {
         let r = report(&app, None);
         assert_eq!((r["comparable"].clone(), cost(&r)["best"].clone()), (json!(true), json!(1)));
         assert_eq!(cost(&r)["cells"], json!(["$2.00", "$1.00"]));
+        // Turns without a price are left out of the costs, not counted as $0.
+        for n in 30..40 {
+            job(n, &[("default", 0.0)], false);
+        }
+        let r = report(&app, None);
+        let claude = &r["agents"][0];
+        assert_eq!((claude["jobs"].as_u64(), claude["job_usd"].as_f64(), claude["usd_per_turn"].as_f64()), (Some(15), Some(2.0), Some(10.0)));
+        assert_eq!(r["unpriced_note"], "Left out of the costs, as no price was recorded for them: 10 jobs and 10 turns.");
+        assert_eq!((unpriced_note(1, 0).unwrap().ends_with(": 1 job."), unpriced_note(0, 0)), (true, None));
+        // Nothing was counted in those days: not "0 times".
+        assert_eq!(report(&app, Some(&("2020-01-01".into(), "2020-01-02".into())))["agents"][0]["limits"], Value::Null);
         // Days without any of it.
         assert_eq!(report(&app, Some(&("2020-01-01".into(), "2020-01-02".into())))["agents"][0]["turns"], 0);
         // A plan: $30 over two whole days that used 0.6 of a week (with a
@@ -281,6 +316,8 @@ mod tests {
         let p = plan(&app, "p", FROM, TO).unwrap();
         assert!((p["used"].as_f64().unwrap() - 0.6).abs() < 1e-9 && (p["holds_usd"].as_f64().unwrap() - 50.0).abs() < 1e-6, "{p}");
         assert!(plan(&app, "default", FROM, TO).is_none());
+        crate::usage_db::add_on(&app, &day(3), "w1", "p", "turn", Add { n: 3, tokens: 1000, ..Default::default() });
+        assert!(plan(&app, "p", FROM, TO).is_none(), "most of its turns have no price");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

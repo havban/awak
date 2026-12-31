@@ -1195,6 +1195,8 @@ impl Gui {
             .align_y(Alignment::Center)
             .into()
         };
+        let out = |id: &str| self.app.room(id) <= 0.0 || self.app.is_limited(id);
+        let short = |id: &str| !out(id) && crate::budget::account_forecast(&self.app, id, chrono::Utc::now().timestamp()).iter().any(|f| f.short_of_reset());
         let mut groups: Vec<(crate::agent::Agent, Vec<crate::app::Account>)> = vec![];
         for a in accounts {
             match groups.iter_mut().find(|g| g.0 == a.agent) {
@@ -1209,7 +1211,9 @@ impl Gui {
             let key = agent.to_string();
             let folded = many && closed.contains(&key);
             if many {
-                let out = list.iter().filter(|a| self.app.room(&a.id) <= 0.0 || self.app.is_limited(&a.id)).count();
+                let out = list.iter().filter(|a| out(&a.id)).count();
+                // A folded group still warns.
+                let warn = folded && list.iter().any(|a| short(&a.id));
                 let said = match (out, list.len()) {
                     (0, n) => format!("{n}"),
                     (o, n) if o == n => "none has plan left".into(),
@@ -1219,7 +1223,7 @@ impl Gui {
                     button(row![
                         text(format!("{} {key}", if folded { "▸" } else { "▾" })).size(FS_XS).font(BOLD).color(MUTED),
                         space().width(Length::Fill),
-                        text(said).size(FS_XS).color(if out == list.len() { RED } else { MUTED }),
+                        text(if warn { format!("⚠ {said}") } else { said }).size(FS_XS).color(if out == list.len() { RED } else if warn { ORANGE } else { MUTED }),
                     ])
                     .padding([3, 0])
                     .width(Length::Fill)
@@ -1237,8 +1241,7 @@ impl Gui {
                     continue;
                 }
                 let u = self.usages.get(&a.id);
-                let out = self.app.room(&a.id) <= 0.0 || self.app.is_limited(&a.id);
-                let short = !out && crate::budget::account_forecast(&self.app, &a.id, chrono::Utc::now().timestamp()).iter().any(|f| f.short_of_reset());
+                let (out, short) = (out(&a.id), short(&a.id));
                 let name = text(if short { format!("⚠ {}", a.name) } else { a.name.clone() }).size(12).wrapping(text::Wrapping::None).color(if short { ORANGE } else if out { MUTED } else { FG });
                 let right: Element<'_, Msg> = if out {
                     text(self.app.free_at(&a.id).map_or("no plan left".into(), |t| format!("back {}", crate::budget::when(t)))).size(FS_XS).color(RED).into()
@@ -3628,9 +3631,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 let used = if known { format!("{:.0}% used", x * 100.0) } else { "no use yet".into() };
                 let id2 = id.clone();
                 let hint = if week {
-                    "Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets."
+                    "Use up to this much of its week. Past it, chats move to another account, and nothing new starts on it until the week resets. It is not a hard stop: a long turn, background work or Claude run outside awak can still go over it."
                 } else {
-                    "Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it."
+                    "Use up to this much of its 5-hour window. Past it, chats move to another account (compacting here first), and nothing new starts on it. It is not a hard stop: a long turn, background work or Claude run outside awak can still go over it."
                 };
                 let input = text_input("100", &cap.map(|p| p.to_string()).unwrap_or_default())
                     .on_input(move |x| if week { Msg::AccountWeekCap(id2.clone(), x) } else { Msg::AccountCap(id2.clone(), x) })
@@ -4388,6 +4391,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             }
             if let Some(n) = cmp["mixed_jobs"].as_u64().filter(|n| *n > 0) {
                 col = col.push(muted(format!("{n} jobs that changed agent are left out.")).size(FS_SM));
+            }
+            if let Some(n) = cmp["unpriced_note"].as_str() {
+                col = col.push(muted(n.to_string()).size(FS_SM));
             }
         }
         // The project map: input per turn in each repository, before and since.
