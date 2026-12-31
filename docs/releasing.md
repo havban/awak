@@ -104,3 +104,16 @@ Versions are ordered as semver, in `build.sh` and in the app
 (`update::compare`): 0.4.0-beta.1 < 0.4.0-beta.2 < 0.4.0 < 0.4.1. Apps from
 before the beta channel compare only the numbers, which is why betas are
 never in `latest.json`.
+
+## The website's pictures
+
+`deploy/site/img/` holds pictures of the app with made-up data. After a visible
+change, make them again:
+
+- Desktop: `AWAK_SNAPSHOTS=<dir> AWAK_CODEX_SNAPSHOTS=<dir>/codex cargo test
+  --profile deploy -p awak -- gui::tests::snapshots`, then the same with
+  `panel_snapshots codex_snapshots` (the first one empties `<dir>`).
+- Phone: `bun deploy/site/phone-shots.ts <awak binary> <dir>`.
+
+Save them with 256 colours (Pillow's `quantize`) and the sizes in `index.html`.
+Leave out the "Agents compared" sample: its numbers are made up.

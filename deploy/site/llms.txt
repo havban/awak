@@ -9,6 +9,8 @@
 - The sidebar shows each account's 5-hour and weekly usage and when each resets; the Usage page shows tokens and their API-price estimate per account.
 - Each account can have a 5-hour cap and a week cap (percent). Past either, it gets no new work and its chats move to the account with the most room.
 - At a usage limit, a chat moves to the account with the most plan left and carries on (Settings: Switch account at a usage limit).
+- Order: with "Use them in this order", Auto uses the first account (Claude, Codex or Antigravity) that is signed in and has plan left; at a limit or cap chats and crew jobs move to the next one, and go back with a later message once an earlier account has plan again. A chat whose account the user picked stays on it.
+- Forecasts say whether each plan window lasts until its reset. Settings shows on which Claude accounts Slack is connected; awak notices changes by itself.
 - Details: https://awak.sh/docs/accounts/
 
 ## Claude Code, OpenAI Codex and Google Antigravity
@@ -21,9 +23,10 @@
 - Settings → Accounts → "When an account runs out": per account, chats wait for the reset (default), move to the account with the most plan left, or move to a chosen account of another agent, told the conversation so far.
 - Details: https://awak.sh/docs/codex/
 
-## Beside the chat: pull requests, Jira tickets, GitHub issues
+## Beside the chat: pull requests, Jira tickets, GitHub issues, Jenkins builds
 
 - A click on a pull request link, a Jira ticket key (PROJ-5761, also "PROJ-5761 and 5774") or a GitHub issue link in a chat opens it in a side panel next to the conversation: a PR's state, CI checks, files and diff; a ticket's status, people, parent, sub-tasks, linked tickets, pull requests, description and comments; an issue's labels, assignees, comments and linked PRs.
+- A Jenkins build link opens the same way: result, stages, failed tests, parameters and the end of the log. Code reviews can also run as a job on the user's Jenkins.
 - Each chat keeps its own side panel; its width is dragged; right-click opens a link in the browser instead.
 - Jira is read with the user's own token from environment variables (JIRA_TOKEN, JIRA_USER, JIRA_URL, or other JIRA_* names, also from the login shell); awak stores no token.
 
@@ -33,6 +36,8 @@
 
 ## Other features
 
+- Status: `awak status`, or "status" typed to the Concierge (the inbox chat, also from a phone), says what needs the user, what runs and what waits, across chats, jobs, reviews and replies. awak gathers it without AI (`--json` for scripts).
+- The Usage page compares Claude, Codex and Antigravity on the user's own work: cost and time of a finished job, jobs sent back, and how much a full plan does.
 - Crew of agents with jobs on boards; the model and effort set for all new work, for jobs, or per chat; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
 - Install: curl -fsSL https://awak.sh/install.sh | sh
 - Updates: the app's Update button, or `awak update`. Beta versions (e.g. 0.4.0-beta.1, early, may have bugs) reach only those who opt in: Settings → General → Updates → Release channel: Beta, or `awak update --channel beta`; one beta once: `awak update --beta` or `curl -fsSL https://awak.sh/install.sh | sh -s -- --beta`. Back to Stable never downgrades.
