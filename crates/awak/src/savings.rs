@@ -393,6 +393,8 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
                 "short": u.short_tag(), "long": u.long_tag(), "has_short": u.five_hour.is_some()})
         })
         .collect();
+    let mut agents = crate::compare::report(app, range.as_ref());
+    agents["table"] = json!(crate::compare::table(&agents));
     // Where the numbers start: all time, or the range (day-by-day counts
     // begin on their first day).
     let since = match &range {
@@ -407,6 +409,7 @@ pub fn report_in(app: &Shared, range: Option<(String, String)>) -> Value {
         "estimated_until": crate::usage_db::estimated_until(app),
         "used": used.json(),
         "accounts": accounts,
+        "agents": agents,
         "accounts_since": if range.is_none() { json!(s.accounts_since) } else { since.clone() },
         "crew": crew,
         "jobs": jobs,

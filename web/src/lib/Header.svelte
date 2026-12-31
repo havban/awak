@@ -20,9 +20,12 @@
   }
   /** A switch to the other agent waiting for the user's OK (an account id). */
   let switchTo = $state<string | null>(null)
+  // Another chat: not asked there. (Not on every update of this one: that
+  // closed the question while it was being answered.)
+  let askedIn = ''
   $effect(() => {
-    void ws.id
-    switchTo = null
+    if (ws.id !== askedIn) switchTo = null
+    askedIn = ws.id
   })
   async function confirmSwitch() {
     const account = switchTo

@@ -14,6 +14,13 @@
     estimated_until?: string | null
     accounts?: { id: string; name: string; agent?: string; turns: number; tokens: number; usd: number; five_hour: number; week: number; cap: number; short?: string; long?: string; has_short?: boolean }[]
     accounts_since?: string | null
+    agents?: {
+      agents: { agent: string; name: string; plans: { name: string; window: string; holds_usd: number; month_usd: number }[] }[]
+      table: { label: string; cells: string[]; best: number | null }[]
+      comparable: boolean
+      mixed_jobs: number
+      enough_jobs: number
+    }
     compare: { since: string | null; cli_usd: number; awak_usd: number }
     maps?: { root: string; name: string; built: string; change_pct: number | null; before: MapSide; after: MapSide }[]
     forecasts?: Forecasts
@@ -177,6 +184,24 @@
         </section>
       {/if}
 
+      {#if r.agents && r.agents.agents.length > 1}
+        <section class="card compare">
+          <h3>Agents compared</h3>
+          <p class="muted small">Half of the jobs cost less, half more (the median). Dollars are the tokens at each maker's API prices, as each agent counts tokens its own way. Green: the lowest. What a plan does counts only work in awak, so use the account elsewhere and it shows too low.</p>
+          <div class="scroll"><table>
+            <thead><tr><th></th>{#each r.agents.agents as a (a.agent)}<th>{a.name}</th>{/each}</tr></thead>
+            <tbody>{#each r.agents.table as t (t.label)}<tr><td class="muted small">{t.label}</td>{#each t.cells as c, i}<td class:best={t.best === i}>{c}</td>{/each}</tr>{/each}</tbody>
+          </table></div>
+          {#each r.agents.agents as a (a.agent)}
+            {#each a.plans as p}
+              <div class="line row"><span class="grow">{a.name} · {p.name} <span class="muted small">· a full {p.window} of this plan does about</span></span><span class="num">{usd(p.holds_usd)}</span><span class="num wide">{usd(p.month_usd)} a month</span></div>
+            {/each}
+          {/each}
+          {#if !r.agents.comparable}<p class="muted small">Too early to name a better one: that needs {r.agents.enough_jobs} finished jobs on at least two agents.</p>{/if}
+          {#if r.agents.mixed_jobs}<p class="muted small">{r.agents.mixed_jobs} jobs that changed agent are left out.</p>{/if}
+        </section>
+      {/if}
+
       {#if r.maps?.length}
         <section class="card">
           <h3>Project map</h3>
@@ -201,6 +226,25 @@
 </div>
 
 <style>
+  .scroll {
+    overflow-x: auto;
+  }
+  .compare table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .compare th,
+  .compare td {
+    text-align: left;
+    padding: 4px 8px 4px 0;
+  }
+  .best {
+    color: var(--green);
+    font-weight: 600;
+  }
+  .wide {
+    min-width: 110px;
+  }
   .outlook .who {
     min-width: 140px;
   }

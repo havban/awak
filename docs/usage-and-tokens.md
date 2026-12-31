@@ -161,6 +161,26 @@ another agent), and `task notification` (a turn Claude started itself, such
 as a background task reporting back). The share is of weighted tokens: input
 1, cache read 0.1, cache write 1.25, output 5.
 
+## Agents compared
+
+With accounts of more than one agent, the Usage page puts Claude, Codex and
+Antigravity side by side, for the days picked:
+
+- **A finished job**: its cost at API prices, its tokens, how long the agent
+  worked on it, how often you sent it back and how often it failed. Medians, so
+  one huge job does not decide it. A job that changed agent counts for none.
+- **A plan**: what a full window of it does, at API prices, and per month. It is
+  the cost of the work awak ran, divided by the share of the window that used.
+  Compare it with what the plan costs. It needs a tenth of a window, and use of
+  the account outside awak makes it look smaller than it is.
+- **Turns and limits**: a turn's cost, input read from cache, how often a plan
+  ran out.
+
+Tokens alone say little between agents: each counts them its own way. The lowest
+is marked once two agents have five finished jobs each. Jobs differ, so for a
+real decision give each agent the same jobs. Working time, failed turns and
+plans that ran out are counted from awak 0.6.0 on.
+
 ## Budgets
 
 A budget caps what work may use, so it pauses instead of going over:

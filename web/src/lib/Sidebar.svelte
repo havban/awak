@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { pluginColor, pluginsInOrder, api, confirmAsk, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, windowTags, statusLabel, wsById, shortOfReset, whenAt, type Job, type Review, type View, sidebarOrder } from './store.svelte'
+  import { AGENTS, type Account, type Agent, pluginColor, pluginsInOrder, api, confirmAsk, toast, watchStatus, crewStatus, go, isConcierge, jobsOf, run, s, shortPath, windowTags, statusLabel, wsById, shortOfReset, whenAt, type Job, type Review, type View, sidebarOrder } from './store.svelte'
   import Avatar from './Avatar.svelte'
   import Update from './Update.svelte'
 
@@ -138,6 +138,32 @@
     return `resets ${d.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
   }
   const level = (p: number | null) => ((p ?? 0) >= 90 ? 'red' : (p ?? 0) >= 70 ? 'orange' : '')
+  /** The plans under the sidebar by agent, in the accounts' order. */
+  const planGroups = $derived.by(() => {
+    const out: { agent: Agent; list: Account[] }[] = []
+    for (const a of measured) {
+      const agent = a.agent ?? 'claude'
+      const g = out.find((x) => x.agent === agent)
+      if (g) g.list.push(a)
+      else out.push({ agent, list: [a] })
+    }
+    return out
+  })
+  /** An account with no plan left (used up, or at its cap): when it resets; '' if it has some. */
+  function planOut(id: string): string {
+    const u = s.usages[id]
+    const st = s.settings
+    const at = (w: [number, number] | null | undefined, cap: number | undefined) => !!w && (pct(w) ?? 0) >= (cap ?? 100)
+    if (at(u?.seven_day, (st?.account_week_caps ?? st?.account_caps)?.[id])) return resets(u?.seven_day) || 'no plan left'
+    if (at(u?.five_hour, st?.account_caps?.[id])) return resets(u?.five_hour) || 'no plan left'
+    return ''
+  }
+  const openPlans = $state<Record<string, boolean>>({})
+  let foldedPlans = $state<string[]>((() => { try { return JSON.parse(localStorage.getItem('awak.plansFolded') || '[]') } catch { return [] } })())
+  function foldPlans(agent: string) {
+    foldedPlans = foldedPlans.includes(agent) ? foldedPlans.filter((x) => x !== agent) : [...foldedPlans, agent]
+    try { localStorage.setItem('awak.plansFolded', JSON.stringify(foldedPlans)) } catch { /* private mode */ }
+  }
   /** Why a chat could not go on, unless it is at work again. */
   const problemOf = (w: { status: string; problem?: string | null } | undefined | null) =>
     w && w.status !== 'working' && w.status !== 'waiting' ? (w.problem ?? '') : ''
@@ -453,24 +479,37 @@
     {/if}
     {#if s.accounts.length > 1 && (measured.length || s.forecasts?.day)}
       <div class="usage" title="Plan used per account: the 5-hour window and the week">
-        {#each measured as a}
-          {@const u = s.usages[a.id]?.five_hour}
-          {@const wk = s.usages[a.id]?.seven_day}
-          {@const tags = windowTags(a.id)}
-          <div class="acct-usage">
-            {#if !u && wk && (a.agent ?? 'claude') !== 'claude'}
-              <!-- One long window only (Codex's Free plan). -->
-              <div class="line"><span class="who">{a.name} · {tags[1]}</span><span>{`${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}`}</span></div>
-              <div class="bar"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
-            {:else}
-              <div class="line"><span class="who">{a.name} · {tags[0]}</span><span>{u ? `${pct(u)}%${resets(u) ? ' · ' + resets(u) : ''}` : '–'}</span></div>
-              <div class="bar"><i class={level(pct(u))} style="width: {pct(u) ?? 0}%"></i></div>
-              <div class="line small"><span>{tags[1]}</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
-              <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
-            {/if}
-            {@render forecast(a.id)}
+        {#if measured.length <= 2}
+          {#each measured as a (a.id)}{@render bars(a)}{/each}
+        {:else}
+          <!-- One line each, by agent; a click opens the full bars. -->
+          <div class="plans">
+            <div class="planrow"><span class="who"></span><span class="mini one">5 h</span><span class="mini one">week</span></div>
+            {#each planGroups as g (g.agent)}
+              {@const left = g.list.filter((a) => !planOut(a.id)).length}
+              {#if planGroups.length > 1}
+                <button class="planhead" aria-expanded={!foldedPlans.includes(g.agent)} onclick={() => foldPlans(g.agent)}>
+                  <b>{foldedPlans.includes(g.agent) ? '▸' : '▾'} {AGENTS[g.agent]}</b>
+                  <span class:none={!left}>{left === g.list.length ? left : left ? `${left} of ${g.list.length} have plan left` : 'none has plan left'}</span>
+                </button>
+              {/if}
+              {#if planGroups.length < 2 || !foldedPlans.includes(g.agent)}
+                {#each g.list as a (a.id)}
+                  {@const out = planOut(a.id)}
+                  <button class="planrow" data-plan={a.id} aria-expanded={!!openPlans[a.id]} title="{a.name}: show when it resets" onclick={() => (openPlans[a.id] = !openPlans[a.id])}>
+                    {#if openPlans[a.id]}{@render bars(a)}
+                    {:else}
+                      {@const short = !out && s.forecasts?.accounts.find((f) => f.id === a.id)?.windows.some(shortOfReset)}
+                      <span class="who" class:short>{short ? '⚠ ' : ''}{a.name}</span>
+                      {#if out}<span class="none">{out.replace('resets', 'back')}</span>
+                      {:else}{@render mini(s.usages[a.id]?.five_hour)}{@render mini(s.usages[a.id]?.seven_day)}{/if}
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            {/each}
           </div>
-        {/each}
+        {/if}
         {@render dayBudget()}
       </div>
     {:else if s.usage?.five_hour || s.usage?.seven_day}
@@ -489,6 +528,27 @@
         {@render dayBudget()}
       </div>
     {/if}
+    {#snippet mini(w: [number, number] | null | undefined)}
+      <span class="mini">{#if w}<i class="bar"><i class={level(pct(w))} style="width: {pct(w)}%"></i></i>{pct(w)}%{/if}</span>
+    {/snippet}
+    {#snippet bars(a: Account)}
+          {@const u = s.usages[a.id]?.five_hour}
+          {@const wk = s.usages[a.id]?.seven_day}
+          {@const tags = windowTags(a.id)}
+          <div class="acct-usage">
+            {#if !u && wk && (a.agent ?? 'claude') !== 'claude'}
+              <!-- One long window only (Codex's Free plan). -->
+              <div class="line"><span class="who">{a.name} · {tags[1]}</span><span>{`${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}`}</span></div>
+              <div class="bar"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
+            {:else}
+              <div class="line"><span class="who">{a.name} · {tags[0]}</span><span>{u ? `${pct(u)}%${resets(u) ? ' · ' + resets(u) : ''}` : '–'}</span></div>
+              <div class="bar"><i class={level(pct(u))} style="width: {pct(u) ?? 0}%"></i></div>
+              <div class="line small"><span>{tags[1]}</span><span>{wk ? `${pct(wk)}%${resets(wk) ? ' · ' + resets(wk) : ''}` : '–'}</span></div>
+              <div class="bar thin"><i class={level(pct(wk))} style="width: {pct(wk) ?? 0}%"></i></div>
+            {/if}
+            {@render forecast(a.id)}
+          </div>
+    {/snippet}
     {#snippet forecast(id: string)}
       <!-- A window that runs out before it resets, at the current pace. -->
       {@const f = s.forecasts?.accounts.find((a) => a.id === id)?.windows.find(shortOfReset)}
@@ -910,6 +970,60 @@
     gap: 6px;
     font-size: var(--fs-xs);
     color: var(--muted);
+  }
+  .plans {
+    display: flex;
+    flex-direction: column;
+    max-height: 260px;
+    overflow-y: auto;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .planhead,
+  .planrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 3px 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-size: inherit;
+    text-align: left;
+  }
+  .planhead {
+    justify-content: space-between;
+  }
+  .planrow > .who {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
+  }
+  .planrow > .who.short {
+    color: var(--orange);
+  }
+  .planrow > :global(.acct-usage) {
+    flex: 1;
+  }
+  .plans .none {
+    color: var(--red);
+  }
+  .mini {
+    display: grid;
+    grid-template-columns: 34px 30px;
+    align-items: center;
+    gap: 4px;
+    width: 68px;
+  }
+  .mini.one {
+    display: block;
+  }
+  .mini i {
+    display: block;
   }
   .acct-usage {
     display: flex;

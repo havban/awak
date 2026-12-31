@@ -850,8 +850,10 @@ mod tests {
         let path = dir.join("term/w1.sh");
         write_private(&path, &script).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
-        let st = std::process::Command::new(&path).env("ANTHROPIC_API_KEY", "sk-test").status().unwrap();
-        assert!(st.success());
+        // Again if "Text file busy": another test's fork can still hold the
+        // script just written open for a moment.
+        let run = || std::process::Command::new(&path).env("ANTHROPIC_API_KEY", "sk-test").status().is_ok_and(|s| s.success());
+        assert!((0..20).any(|_| run() || { std::thread::sleep(std::time::Duration::from_millis(100)); false }));
         let got = std::fs::read_to_string(&out).unwrap();
         let lines: Vec<&str> = got.lines().collect();
         assert_eq!(lines[0], "--append-system-prompt");

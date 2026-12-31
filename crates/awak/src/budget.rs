@@ -650,7 +650,7 @@ pub fn note_usage(app: &Shared, account: &str, u: &crate::app::Usage, now: i64) 
     }
 }
 
-fn samples_of(app: &Shared, account: &str) -> Vec<Sample> {
+pub fn samples_of(app: &Shared, account: &str) -> Vec<Sample> {
     let mut map = app.budget.samples.lock().unwrap();
     if map.is_empty() {
         *map = std::fs::read_to_string(app.data.join("usage_samples.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

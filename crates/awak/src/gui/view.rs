@@ -135,6 +135,8 @@ pub(super) fn btn(kind: &'static str) -> impl Fn(&Theme, button::Status) -> butt
             "danger" => (pick(PANEL2, color!(0x3a1d1d), color!(0x2c1616)), RED, color!(0x6b2b2b)),
             // Quiet, but still a button: a faint edge at rest.
             "ghost" => (pick(Color::TRANSPARENT, PANEL2, color!(0x20232b)), FG, Color { a: 0.8, ..BORDER }),
+            // A line that can be clicked: no edge.
+            "bare" => (pick(Color::TRANSPARENT, PANEL2, color!(0x20232b)), FG, Color::TRANSPARENT),
             _ => (pick(PANEL2, color!(0x2e3340), color!(0x22262f)), FG, BORDER),
         };
         if matches!(status, button::Status::Disabled) {
@@ -1045,44 +1047,15 @@ impl Gui {
     /// Plan usage, as Claude last reported it (5-hour and weekly limits).
     fn usage_view(&self) -> Element<'_, Msg> {
         let accounts = self.app.accounts();
+        if accounts.len() > 2 {
+            return self.plan_list(accounts);
+        }
         if accounts.len() > 1 {
             // Per account: the 5-hour window, then the week, each with when it
             // resets, so "Auto" choices (and switches) make sense.
             let mut col = column![].spacing(8);
             for a in accounts {
-                let u = self.usages.get(&a.id);
-                let five = window(u.and_then(|u| u.five_hour));
-                let week = window(u.and_then(|u| u.seven_day));
-                let line = |label: String, w: &Option<(f64, String)>, big: bool| -> Element<'_, Msg> {
-                    let pct = w.as_ref().map(|(p, _)| *p).unwrap_or(0.0);
-                    let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
-                    let right = match w {
-                        Some((p, r)) if r.is_empty() => format!("{p:.0}%"),
-                        Some((p, r)) => format!("{p:.0}% · resets {r}"),
-                        None => "–".into(),
-                    };
-                    let size = if big { 11.5 } else { 10.5 };
-                    column![
-                        row![muted(label).size(size), space().width(Length::Fill), muted(right).size(size)],
-                        progress_bar(0.0..=100.0, pct as f32).girth(if big { 4 } else { 3 }).style(move |_| progress_bar::Style {
-                            background: PANEL2.into(),
-                            bar: color.into(),
-                            border: Border { radius: Radius::new(2), ..Border::default() },
-                        }),
-                    ]
-                    .spacing(2)
-                    .into()
-                };
-                let (short, long) = u.map(|u| (u.short_tag(), u.long_tag())).unwrap_or_else(|| ("5 h".into(), "week".into()));
-                // A plan with one long window (Codex's Free plan): only that.
-                if u.is_some_and(|u| u.five_hour.is_none() && u.seven_day.is_some()) {
-                    col = col.push(line(format!("{} · {long}", a.name), &week, true));
-                } else {
-                    col = col.push(column![line(format!("{} · {short}", a.name), &five, true), line(long, &week, false)].spacing(3));
-                }
-                if let Some(f) = self.forecast_line(&a.id) {
-                    col = col.push(f);
-                }
+                col = col.push(self.plan_bars(&a));
             }
             if let Some(d) = self.day_budget_line() {
                 col = col.push(d);
@@ -1120,6 +1093,133 @@ impl Gui {
             col = col.push(d);
         }
         container(col).padding([6, 12]).into()
+    }
+
+    /// An account's windows in full: each with its bar and when it resets.
+    fn plan_bars(&self, a: &crate::app::Account) -> Element<'_, Msg> {
+        let mut col = column![].spacing(8);
+        let u = self.usages.get(&a.id);
+        let five = window(u.and_then(|u| u.five_hour));
+        let week = window(u.and_then(|u| u.seven_day));
+        let line = |label: String, w: &Option<(f64, String)>, big: bool| -> Element<'_, Msg> {
+            let pct = w.as_ref().map(|(p, _)| *p).unwrap_or(0.0);
+            let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
+            let right = match w {
+                Some((p, r)) if r.is_empty() => format!("{p:.0}%"),
+                Some((p, r)) => format!("{p:.0}% · resets {r}"),
+                None => "–".into(),
+            };
+            let size = if big { 11.5 } else { 10.5 };
+            column![
+                row![muted(label).size(size), space().width(Length::Fill), muted(right).size(size)],
+                progress_bar(0.0..=100.0, pct as f32).girth(if big { 4 } else { 3 }).style(move |_| progress_bar::Style {
+                    background: PANEL2.into(),
+                    bar: color.into(),
+                    border: Border { radius: Radius::new(2), ..Border::default() },
+                }),
+            ]
+            .spacing(2)
+            .into()
+        };
+        let (short, long) = u.map(|u| (u.short_tag(), u.long_tag())).unwrap_or_else(|| ("5 h".into(), "week".into()));
+        // A plan with one long window (Codex's Free plan): only that.
+        if u.is_some_and(|u| u.five_hour.is_none() && u.seven_day.is_some()) {
+            col = col.push(line(format!("{} · {long}", a.name), &week, true));
+        } else {
+            col = col.push(column![line(format!("{} · {short}", a.name), &five, true), line(long, &week, false)].spacing(3));
+        }
+        if let Some(f) = self.forecast_line(&a.id) {
+            col = col.push(f);
+        }
+        col.into()
+    }
+
+    /// More than two accounts under the sidebar: one line each, by agent,
+    /// with a click for the full bars. An account that ran out says when it
+    /// is back instead. A long list scrolls.
+    fn plan_list(&self, accounts: Vec<crate::app::Account>) -> Element<'_, Msg> {
+        const BAR: f32 = 34.0;
+        const PCT: f32 = 32.0;
+        let closed = self.app.settings().plan_groups_closed;
+        let meter = |w: Option<(f64, i64)>| -> Element<'_, Msg> {
+            let Some((pct, _)) = window(w) else { return space().width(BAR + PCT + 4.0).into() };
+            let color = if pct >= 90.0 { RED } else if pct >= 70.0 { ORANGE } else { GREEN };
+            row![
+                container(progress_bar(0.0..=100.0, pct as f32).girth(4).style(move |_| progress_bar::Style {
+                    background: PANEL2.into(),
+                    bar: color.into(),
+                    border: Border { radius: Radius::new(2), ..Border::default() },
+                }))
+                .width(BAR),
+                text(format!("{pct:.0}%")).size(FS_XS).color(if pct >= 70.0 { color } else { MUTED }).width(PCT),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let mut groups: Vec<(crate::agent::Agent, Vec<crate::app::Account>)> = vec![];
+        for a in accounts {
+            match groups.iter_mut().find(|g| g.0 == a.agent) {
+                Some(g) => g.1.push(a),
+                None => groups.push((a.agent, vec![a])),
+            }
+        }
+        let many = groups.len() > 1;
+        let head = |t: &'static str| muted(t).size(FS_XS).width(BAR + PCT + 4.0);
+        let mut col = column![row![space().width(Length::Fill), head("5 h"), head("week")].spacing(6)].spacing(1);
+        for (agent, list) in groups {
+            let key = agent.to_string();
+            let folded = many && closed.contains(&key);
+            if many {
+                let out = list.iter().filter(|a| self.app.room(&a.id) <= 0.0 || self.app.is_limited(&a.id)).count();
+                let said = match (out, list.len()) {
+                    (0, n) => format!("{n}"),
+                    (o, n) if o == n => "none has plan left".into(),
+                    (o, n) => format!("{} of {n} have plan left", n - o),
+                };
+                col = col.push(
+                    button(row![
+                        text(format!("{} {key}", if folded { "▸" } else { "▾" })).size(FS_XS).font(BOLD).color(MUTED),
+                        space().width(Length::Fill),
+                        text(said).size(FS_XS).color(if out == list.len() { RED } else { MUTED }),
+                    ])
+                    .padding([3, 0])
+                    .width(Length::Fill)
+                    .style(btn("bare"))
+                    .on_press(Msg::PlanGroup(key)),
+                );
+            }
+            if folded {
+                continue;
+            }
+            for a in list {
+                let open = self.plan_open.contains(&a.id);
+                if open {
+                    col = col.push(button(self.plan_bars(&a)).padding([4, 0]).width(Length::Fill).style(btn("bare")).on_press(Msg::PlanRow(a.id.clone())));
+                    continue;
+                }
+                let u = self.usages.get(&a.id);
+                let out = self.app.room(&a.id) <= 0.0 || self.app.is_limited(&a.id);
+                let short = !out && crate::budget::account_forecast(&self.app, &a.id, chrono::Utc::now().timestamp()).iter().any(|f| f.short_of_reset());
+                let name = text(if short { format!("⚠ {}", a.name) } else { a.name.clone() }).size(12).wrapping(text::Wrapping::None).color(if short { ORANGE } else if out { MUTED } else { FG });
+                let right: Element<'_, Msg> = if out {
+                    text(self.app.free_at(&a.id).map_or("no plan left".into(), |t| format!("back {}", crate::budget::when(t)))).size(FS_XS).color(RED).into()
+                } else {
+                    row![meter(u.and_then(|u| u.five_hour)), meter(u.and_then(|u| u.seven_day))].spacing(6).into()
+                };
+                col = col.push(
+                    button(row![container(name).width(Length::Fill).clip(true), right].spacing(6).align_y(Alignment::Center))
+                        .padding([3, 0])
+                        .width(Length::Fill)
+                        .style(btn("bare"))
+                        .on_press(Msg::PlanRow(a.id.clone())),
+                );
+            }
+        }
+        if let Some(d) = self.day_budget_line() {
+            col = col.push(d);
+        }
+        container(scrollable(container(col).padding(iced::Padding::ZERO.right(8)))).max_height(260).padding([6, 12]).into()
     }
 
     /// Under an account's bars: a window that runs out before it resets,
@@ -3621,7 +3721,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 c = c.push(r);
             }
             c = c.push(check_box(s.accounts_in_order).label("Use them in this order").on_toggle(|v| Msg::SetField(SettingsField::AccountsInOrder(v))).text_size(14));
-            c = c.push(muted("Auto, and chats that move at a limit or cap, use the first account here that has plan left, then the next one. Once an earlier one has plan again, they go back to it with their next message; a chat whose account you picked stays. Off: the one with the most plan left.").size(12));
+            c = c.push(muted("Auto, and chats that move at a limit or cap, use the first account here that is signed in and has plan left, then the next one, across Claude, Codex and Antigravity. A chat that changes agent takes its conversation along. Once an earlier one has plan again, they go back to it with their next message; a chat whose account you picked stays. Off: the one with the most plan left.").size(12));
             // Only Auto follows it: a fixed account is used as it is.
             if s.accounts_in_order && s.account != crate::app::AUTO_ACCOUNT {
                 c = c.push(text("New work and crew is set to one account (below): set it to Auto for new work to follow this order.").size(12).color(ORANGE));
@@ -3630,7 +3730,9 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
         }
         // Where an account's chats go when its agent has no plan left.
         let name = |a: &crate::app::Account| format!("{} · {}", a.agent, a.name);
-        if all.iter().any(|a| a.agent != all[0].agent) {
+        if s.accounts_in_order {
+            // The order says it, across agents.
+        } else if all.iter().any(|a| a.agent != all[0].agent) {
             col = col.push(
                 column![
                     text("When an account runs out").font(BOLD).size(FS_LG),
@@ -4252,6 +4354,37 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 col = col.push(line(a["name"].as_str().unwrap_or("").into(), windows, k(&a["tokens"]), usd(&a["usd"])));
             }
         }
+        // Claude, Codex and Antigravity side by side (compare.rs).
+        let cmp = &r["agents"];
+        if let Some(agents) = cmp["agents"].as_array().filter(|a| a.len() > 1) {
+            col = col.push(hr()).push(text("Agents compared").font(BOLD).size(FS_LG)).push(muted(COMPARE_NOTE).size(FS_SM));
+            let cell = |t: String, best: bool| text(t).size(FS_MD).font(if best { BOLD } else { Font::DEFAULT }).color(if best { GREEN } else { FG }).width(Length::FillPortion(2));
+            let head = agents.iter().fold(row![text("").width(Length::FillPortion(3))].spacing(8), |h, a| h.push(text(a["name"].as_str().unwrap_or("").to_string()).font(BOLD).size(FS_MD).width(Length::FillPortion(2))));
+            col = col.push(head);
+            for t in cmp["table"].as_array().into_iter().flatten() {
+                let mut line = row![muted(t["label"].as_str().unwrap_or("").to_string()).size(FS_SM).width(Length::FillPortion(3))].spacing(8);
+                for (i, c) in t["cells"].as_array().into_iter().flatten().enumerate() {
+                    line = line.push(cell(c.as_str().unwrap_or("").into(), t["best"].as_u64() == Some(i as u64)));
+                }
+                col = col.push(line);
+            }
+            for a in agents {
+                for p in a["plans"].as_array().into_iter().flatten() {
+                    col = col.push(line(
+                        format!("{} · {}", a["name"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or("")),
+                        format!("a full {} of this plan does about {}; a month", p["window"].as_str().unwrap_or("week"), usd(&p["holds_usd"])),
+                        String::new(),
+                        usd(&p["month_usd"]),
+                    ));
+                }
+            }
+            if cmp["comparable"] != true {
+                col = col.push(muted(format!("Too early to name a better one: that needs {} finished jobs on at least two agents.", cmp["enough_jobs"])).size(FS_SM));
+            }
+            if let Some(n) = cmp["mixed_jobs"].as_u64().filter(|n| *n > 0) {
+                col = col.push(muted(format!("{n} jobs that changed agent are left out.")).size(FS_SM));
+            }
+        }
         // The project map: input per turn in each repository, before and since.
         if let Some(maps) = r["maps"].as_array().filter(|m| !m.is_empty()) {
             col = col.push(hr()).push(text("Project map").font(BOLD).size(FS_LG)).push(
@@ -4631,6 +4764,9 @@ fn window(w: Option<(f64, i64)>) -> Option<(f64, String)> {
     });
     Some(((used * 100.0).round().clamp(0.0, 100.0), when.unwrap_or_default()))
 }
+
+/// Under "Agents compared" on the Usage page.
+const COMPARE_NOTE: &str = "Half of the jobs cost less, half more (the median). Dollars are the tokens at each maker's API prices, as each agent counts tokens its own way. Green: the lowest. What a plan does counts only work in awak, so use the account elsewhere and it shows too low.";
 
 /// The tabs on a chat's right edge (Outputs, Prompts, Routine).
 pub(super) const RAIL_W: f32 = 64.0;

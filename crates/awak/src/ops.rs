@@ -92,11 +92,21 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         .filter(|a| !a.trim().is_empty())
         .unwrap_or_else(|| if b.oneshot { s.quick_account.clone() } else { s.account.clone() });
     // At its cap: new work starts where there is room.
-    let account = app.account_for_new(&wanted, &[]);
+    let mut account = app.account_for_new(&wanted, &[]);
+    // A terminal is Claude's own interface: Auto picks a Claude account.
+    if b.kind == Some(Kind::Terminal) && !b.oneshot && wanted.trim() == crate::app::AUTO_ACCOUNT && app.agent_of(Some(&account)) != Agent::Claude {
+        account = app.pick_auto(app.accounts_of(Agent::Claude), &[]);
+    }
     let placed = (wanted.trim() == crate::app::AUTO_ACCOUNT || account != wanted.trim()).then(|| wanted.trim().to_string());
     let agent = app.agent_of(Some(&account));
     // The account's own model, else the setting (never a Claude name for
     // another agent), unless the caller named one.
+    // A model named for Claude (a crew member's, the reviews') means nothing
+    // to another agent awak picked: kept for when the chat is on Claude.
+    let mut models_left = std::collections::HashMap::new();
+    if placed.is_some() && agent != Agent::Claude && !blank(&b.model) && !crate::models::choices(app, agent).iter().any(|m| Some(m.as_str()) == b.model.as_deref().map(str::trim)) {
+        models_left.insert(Agent::Claude.to_string(), b.model.take());
+    }
     let ours = if b.oneshot { &s.quick_model } else { &s.model };
     if blank(&b.model) || (agent != Agent::Claude && b.model.as_deref().map(str::trim) == Some(ours.trim())) {
         b.model = crate::models::default_for(&s, agent, &account, b.oneshot);
@@ -155,7 +165,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: placed, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: placed, models_left, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -567,7 +577,10 @@ pub fn move_account(app: &Shared, id: &str, to: &str) -> anyhow::Result<()> {
         // One agent's model names mean nothing to the other; a chat on its
         // account's default model takes the new account's.
         if from_agent != to_agent || x.model == default(from_agent, &from) {
-            x.model = default(to_agent, &to);
+            if from_agent != to_agent {
+                x.models_left.insert(from_agent.to_string(), x.model.clone().filter(|_| x.model != default(from_agent, &from)));
+            }
+            x.model = x.models_left.remove(&to_agent.to_string()).flatten().or_else(|| default(to_agent, &to));
         }
         // The old account's limit or sign-in is not this one's.
         x.problem = None;
@@ -1852,9 +1865,44 @@ pub struct AccountStatus {
 }
 
 pub async fn account_status(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
-    let mut st = signed_in(app, id).await?;
+    let st = signed_in(app, id).await;
+    note_signin(app, id, &st);
+    let mut st = st?;
     (st.model, st.effort) = crate::models::own(app, id);
     Ok(st)
+}
+
+/// Keeps what a check said (App::in_use). A Claude account that has
+/// reported its usage works, whatever the check says; another agent that
+/// cannot be asked (not installed) is not used.
+fn note_signin(app: &Shared, id: &str, st: &anyhow::Result<AccountStatus>) {
+    let claude = app.agent_of(Some(id)) == Agent::Claude;
+    let yes = match st {
+        Ok(s) => s.logged_in || (claude && app.usages.lock().unwrap().contains_key(id)),
+        Err(_) if claude => return,
+        Err(_) => false,
+    };
+    app.signins.lock().unwrap().insert(id.to_string(), yes);
+}
+
+/// With accounts_in_order: which accounts are signed in, asked when the
+/// accounts change and every ten minutes, so no chat is put on one that is
+/// not.
+pub async fn check_signins(app: Shared) {
+    let mut last: Option<(Vec<String>, std::time::Instant)> = None;
+    loop {
+        if app.settings().accounts_in_order {
+            let ids: Vec<String> = app.accounts().into_iter().map(|a| a.id).collect();
+            if last.as_ref().is_none_or(|(l, at)| *l != ids || at.elapsed() > Duration::from_secs(600)) {
+                for id in &ids {
+                    let st = signed_in(&app, id).await;
+                    note_signin(&app, id, &st);
+                }
+                last = Some((ids, std::time::Instant::now()));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
 }
 
 async fn signed_in(app: &Shared, id: &str) -> anyhow::Result<AccountStatus> {
@@ -2549,6 +2597,57 @@ esac
         for id in [&a, &b, &mine] {
             chat::stop(&app, id);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The order covers every agent: new work on Codex when it comes first,
+    /// down to Claude at its limit and back, with each agent's own model.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_order_goes_across_agents() {
+        use crate::app::Account;
+        let dir = crate::test_dir().join(format!("awak-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "/bin/cat".into(), String::new()).unwrap());
+        let acct = |id: &str, agent| Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(id).display().to_string(), agent };
+        app.save_settings(crate::app::Settings {
+            accounts: vec![acct("cx", Agent::Codex), acct("agy", Agent::Antigravity), acct("work", Agent::Claude)],
+            account_order: ["cx", "work", "agy", "default"].map(String::from).to_vec(),
+            accounts_in_order: true, auto_switch_account: true, account: "auto".into(), ..Default::default()
+        });
+        let new = async |name: &str, kind: Kind, model: Option<&str>| {
+            create(&app, NewWs { name: Some(name.into()), cwd: dir.join("work").display().to_string(), kind: Some(kind), model: model.map(str::to_string), ..Default::default() }).await.unwrap().id
+        };
+        let at = |id: &str| app.get(id).map(|w| (w.account.unwrap_or_else(|| "default".into()), w.model)).unwrap();
+        // Codex is not known to be signed in: passed over.
+        assert_eq!(app.resolve_account("auto"), "work");
+        note_signin(&app, "cx", &Ok(AccountStatus { logged_in: true, ..Default::default() }));
+        note_signin(&app, "agy", &Err(anyhow::anyhow!("not installed")));
+        let a = new("a", Kind::Chat, Some("opus")).await;
+        assert_eq!(at(&a), ("cx".into(), None), "first in the order; Claude's model name is not for Codex");
+        // Codex runs out: Claude is next, with the model asked for.
+        app.mark_limited("cx");
+        chat::switch_after_limit(&app, &a);
+        assert_eq!(at(&a), ("work".into(), Some("opus".into())));
+        // Claude too: not Antigravity, which cannot run here.
+        app.mark_limited("work");
+        assert_eq!(app.fresh_account_for("work", &[]).as_deref(), Some("default"));
+        note_signin(&app, "agy", &Ok(AccountStatus { logged_in: true, ..Default::default() }));
+        assert_eq!(app.fresh_account_for("work", &[]).as_deref(), Some("agy"));
+        // Reset: a chat started on Auto goes back across agents.
+        app.limited.lock().unwrap().clear();
+        app.update(&a, |w| w.status = Status::Idle);
+        assert_eq!(app.back_to(&app.get(&a).unwrap()).as_deref(), Some("cx"));
+        go_back(&app, &app.get(&a).unwrap());
+        assert_eq!(at(&a), ("cx".into(), None));
+        // Signed out since: new work is on Claude.
+        note_signin(&app, "cx", &Ok(AccountStatus::default()));
+        assert_eq!(app.resolve_account("auto"), "work");
+        // Off: Auto is Claude's again.
+        note_signin(&app, "cx", &Ok(AccountStatus { logged_in: true, ..Default::default() }));
+        app.save_settings(crate::app::Settings { accounts_in_order: false, ..app.settings() });
+        assert_ne!(app.resolve_account("auto"), "cx");
+        chat::stop(&app, &a);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

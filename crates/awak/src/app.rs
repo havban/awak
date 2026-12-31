@@ -138,6 +138,10 @@ pub struct Workspace {
     /// chose, it stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roams: Option<String>,
+    /// The model it had on each agent it left ("Claude", "Codex"…): taken
+    /// up again when it goes back to that agent.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub models_left: HashMap<String, Option<String>>,
     /// Paused at a budget (budget.rs): it starts no new turn until the user
     /// raises it, lets it go on once, or stops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -400,6 +404,8 @@ pub struct Settings {
     pub idle_stop_minutes: u32,
     /// The sidebar's sections, top to bottom (sidebar_order() fills gaps).
     pub sidebar_order: Vec<String>,
+    /// Agents whose accounts are folded away under the sidebar ("Codex"…).
+    pub plan_groups_closed: Vec<String>,
     /// Plugins in the sidebar and Settings, top to bottom, by name (the
     /// rest after them, by name).
     pub plugin_order: Vec<String>,
@@ -673,6 +679,7 @@ impl Default for Settings {
             job_worktrees: true,
             idle_stop_minutes: 30,
             sidebar_order: vec![],
+            plan_groups_closed: vec![],
             plugin_order: vec![],
             serve_web: false,
             serve_bind: "127.0.0.1:3200".into(),
@@ -818,6 +825,8 @@ pub struct App {
     pub usages: Mutex<HashMap<String, Usage>>,
     /// Accounts that hit their usage limit, until when (Unix seconds).
     pub limited: Mutex<HashMap<String, i64>>,
+    /// Whether each account is signed in, as last checked (ops::check_signins).
+    pub signins: Mutex<HashMap<String, bool>>,
     /// The MCP servers (connectors) each account had when a chat last
     /// started on it: account id → server name → status ("connected",
     /// "needs-auth", "failed"…).
@@ -929,6 +938,7 @@ impl App {
             usage: Mutex::new(None),
             usages: Mutex::new(usages),
             limited: Mutex::new(HashMap::new()),
+            signins: Mutex::new(HashMap::new()),
             connectors: Mutex::new(connectors),
             rag: crate::rag::Rag::default(),
             settings: Mutex::new(settings),
@@ -1276,12 +1286,40 @@ impl App {
     }
 
     /// resolve_account_for among one agent's accounts ("auto" picks from
-    /// those; a named account is kept, whichever agent it is of).
+    /// those, or with accounts_in_order from every agent's; a named account
+    /// is kept, whichever agent it is of).
     pub fn resolve_account_of(&self, agent: Agent, wanted: &str, needs: &[&str]) -> String {
         if wanted != AUTO_ACCOUNT {
             return if self.accounts().iter().any(|a| a.id == wanted) { wanted.to_string() } else { DEFAULT_ACCOUNT.into() };
         }
-        let mut all = self.accounts_of(agent);
+        let mut all = self.in_use();
+        if all.is_empty() {
+            all = self.accounts_of(agent);
+        }
+        self.pick_auto(all, needs)
+    }
+
+    /// With accounts_in_order: the accounts awak may put chats on, in that
+    /// order, whichever agent they are of. Not one that is signed out; one
+    /// of another agent than Claude only once it is known to be signed in.
+    /// Off: none.
+    fn in_use(&self) -> Vec<Account> {
+        if !self.settings.lock().unwrap().accounts_in_order {
+            return vec![];
+        }
+        let signins = self.signins.lock().unwrap().clone();
+        let used = self.usages.lock().unwrap().clone();
+        self.accounts()
+            .into_iter()
+            .filter(|a| match signins.get(&a.id) {
+                Some(yes) => *yes,
+                None => a.agent == Agent::Claude || used.contains_key(&a.id),
+            })
+            .collect()
+    }
+
+    /// "auto" among these accounts.
+    pub fn pick_auto(&self, mut all: Vec<Account>, needs: &[&str]) -> String {
         if all.is_empty() {
             return DEFAULT_ACCOUNT.into();
         }
@@ -1457,37 +1495,41 @@ impl App {
             .max_by(|x, y| (x.0, x.1, -x.2).partial_cmp(&(y.0, y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|x| x.3)
         };
+        if in_order {
+            return pick(self.in_use());
+        }
         let agent = self.agent_of(Some(from));
         pick(self.accounts_of(agent)).or_else(|| pick(self.fallbacks(from)))
     }
 
     /// With accounts_in_order: the account before this chat's own in the
     /// order that can take it again. Only a chat whose account awak chose
-    /// (roams), among its agent's accounts (and those of the agent it came
-    /// from), and only with a tenth of its plan left: no moving to and fro
-    /// at the edge of a limit.
+    /// (roams), and only with a tenth of its plan left: no moving to and
+    /// fro at the edge of a limit.
     pub fn back_to(&self, w: &Workspace) -> Option<String> {
         let s = self.settings();
-        let origin = w.roams.as_deref()?;
+        w.roams.as_ref()?;
         if !s.accounts_in_order || !s.auto_switch_account {
             return None;
         }
         let now = w.account.as_deref().unwrap_or(DEFAULT_ACCOUNT);
-        let mut agents = vec![self.agent_of(Some(now))];
-        if origin != AUTO_ACCOUNT {
-            agents.push(self.agent_of(Some(origin)));
-        }
         let needs = self.needs(&w.id);
-        self.accounts()
+        // Those before its own in the order (its own may be signed out).
+        let before: Vec<String> = self.accounts().into_iter().map(|a| a.id).take_while(|a| a != now).collect();
+        self.in_use()
             .into_iter()
-            .take_while(|a| a.id != now)
-            .find(|a| agents.contains(&a.agent) && !self.is_limited(&a.id) && self.has_plan(&a.id) && self.room(&a.id) >= 0.1 && self.fit(&a.id, &needs) >= self.fit(now, &needs))
+            .filter(|a| before.contains(&a.id))
+            .find(|a| !self.is_limited(&a.id) && self.has_plan(&a.id) && self.room(&a.id) >= 0.1 && self.fit(&a.id, &needs) >= self.fit(now, &needs))
             .map(|a| a.id)
     }
 
     /// The accounts of other agents `from`'s chats may move to when it runs
-    /// out (Settings: account_fallback).
+    /// out (Settings: account_fallback; with accounts_in_order, all in use).
     fn fallbacks(&self, from: &str) -> Vec<Account> {
+        if self.settings.lock().unwrap().accounts_in_order {
+            let agent = self.agent_of(Some(from));
+            return self.in_use().into_iter().filter(|a| a.agent != agent).collect();
+        }
         let to = self.settings.lock().unwrap().account_fallback.get(from).cloned().unwrap_or_default();
         let agent = self.agent_of(Some(from));
         self.accounts().into_iter().filter(|a| a.id != from && a.agent != agent && (to == AUTO_ACCOUNT || a.id == to)).collect()
@@ -1506,6 +1548,7 @@ impl App {
         let why: Vec<String> = self
             .accounts_of(self.agent_of(Some(from)))
             .into_iter()
+            .chain(self.fallbacks(from))
             .filter(|a| a.id != from)
             .map(|a| {
                 let (five, week) = self.used(&a.id);

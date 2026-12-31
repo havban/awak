@@ -14,6 +14,7 @@ mod app;
 mod avatar;
 mod backup;
 mod browser;
+mod compare;
 mod budget;
 mod chat;
 mod agy_store;
@@ -923,6 +924,7 @@ fn main() -> anyhow::Result<()> {
             rt.spawn(sched::run(app.clone()));
             rt.spawn(crew::run(app.clone()));
             rt.spawn(learn::run(app.clone()));
+            rt.spawn(ops::check_signins(app.clone()));
             rt.spawn(chat::redeliver_all(app.clone()));
             rt.spawn(update::whats_new(app.clone()));
             rt.spawn(plugin_sync::run(app.clone()));
@@ -1101,6 +1103,7 @@ async fn serve(bind: Vec<String>, ntfy: Option<String>) -> anyhow::Result<()> {
     tokio::spawn(sched::run(app.clone()));
     tokio::spawn(crew::run(app.clone()));
     tokio::spawn(learn::run(app.clone()));
+    tokio::spawn(ops::check_signins(app.clone()));
     tokio::spawn(chat::redeliver_all(app.clone()));
     tokio::spawn(update::whats_new(app.clone()));
     tokio::spawn(plugin_sync::run(app.clone()));

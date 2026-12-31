@@ -109,6 +109,12 @@ or more), new work starts there, and those chats go back to it with their next
 message, never in the middle of a turn. A chat whose account you picked
 yourself stays on it. A chat that needs a connector
 (Slack, Teams) still prefers the accounts where it is connected.</p>
+<p>The order covers Claude, Codex and Antigravity together: put a Codex account
+first and new work starts on Codex. Accounts that are not signed in are passed
+over. A chat that changes agent takes its conversation along as described
+under <a href="#codex-accounts">Codex accounts</a>, and gets its own model back when it
+returns. Terminals stay on Claude. <strong>When an account runs out</strong> is not shown
+while the order is on: the order decides.</p>
 <h2 id="usage-per-account">Usage per account</h2>
 <ul>
 <li><strong>The sidebar</strong> shows each account's 5-hour window and its week, with when
@@ -150,7 +156,7 @@ agent, after a warning: the conversation goes over, with its messages and the
 commands and tools that ran and their output. What does not: the agent's own
 reasoning, images, and in a very long chat the oldest part, which goes over as
 a short summary. Caps and switching at a limit work on Codex plans too, whatever
-their window (the Free plan's is 30 days). Auto picks among Claude accounts. More in
+their window (the Free plan's is 30 days). Auto picks among Claude accounts, unless accounts are used in order. More in
 <a href="https://awak.sh/docs/codex/">Claude Code, Codex and Antigravity</a>.</p>
 <h2 id="a-model-and-effort-for-each-account">A model and effort for each account</h2>
 <p><strong>Settings → Accounts</strong> has a <strong>Model for new chats</strong> on each account, and an

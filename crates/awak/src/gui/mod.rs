@@ -287,6 +287,10 @@ pub enum Msg {
     ToggleWeb,
     RetryWeb,
     UsageRefresh,
+    /// An account's line under the sidebar: its full bars, or one line again.
+    PlanRow(String),
+    /// An agent's accounts there: folded away or shown.
+    PlanGroup(String),
     /// The Usage page's dates: a preset (all, today, 7, 30, month, custom),
     /// or the custom range's ends ("2026-12-01"), then Apply.
     UsagePreset(&'static str),
@@ -961,6 +965,8 @@ pub struct Gui {
     pub knowledge: KnowledgeForm,
     /// The Usage page's numbers (savings::report), read when it opens.
     pub usage_report: Option<serde_json::Value>,
+    /// Accounts whose full bars are open under the sidebar.
+    pub plan_open: std::collections::HashSet<String>,
     /// The Usage page's dates: preset, and a custom range's ends.
     pub usage_preset: &'static str,
     pub usage_from: String,
@@ -1260,6 +1266,7 @@ impl Gui {
             codex_login: HashMap::new(),
             knowledge: KnowledgeForm::default(),
             usage_report: None,
+            plan_open: Default::default(),
             usage_preset: "all",
             usage_from: String::new(),
             usage_to: String::new(),
@@ -2127,6 +2134,23 @@ impl Gui {
                 self.menu = false;
                 self.page = Page::Usage;
                 self.usage_report = Some(self.full_usage_report());
+            }
+            Msg::PlanRow(id) => {
+                if !self.plan_open.remove(&id) {
+                    self.plan_open.insert(id);
+                }
+            }
+            Msg::PlanGroup(agent) => {
+                // Takes effect now, without the settings page's Save.
+                let mut s = self.app.settings();
+                let had = s.plan_groups_closed.len();
+                s.plan_groups_closed.retain(|a| *a != agent);
+                if s.plan_groups_closed.len() == had {
+                    s.plan_groups_closed.push(agent);
+                }
+                self.settings.plan_groups_closed = s.plan_groups_closed.clone();
+                self.settings_base.plan_groups_closed = s.plan_groups_closed.clone();
+                self.app.save_settings(s);
             }
             Msg::UsageRefresh => self.usage_report = Some(self.full_usage_report()),
             Msg::UsagePreset(p) => {
@@ -4363,7 +4387,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: None, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: None, models_left: Default::default(), budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -5628,6 +5652,43 @@ mod tests {
         gui.app.save_settings(gui.settings.clone());
         assert_eq!(gui.account_choices(false)[0].1, "Auto: the first in your order");
         shot_sized(&gui, &out, "accounts-in-order", 1700.0);
+        // Many accounts under the sidebar: a line each, by agent.
+        {
+            let later = chrono::Utc::now().timestamp() + 7200;
+            let mut use_ = |id: &str, five: f64, week: f64| {
+                let u = crate::app::Usage { five_hour: Some((five, later)), seven_day: Some((week, later + 200_000)), ..Default::default() };
+                gui.app.set_usage(Some(id), u.clone());
+                gui.usages.insert(id.into(), u);
+            };
+            use_("default", 0.02, 0.56);
+            use_("work", 1.0, 0.11);
+            use_("agy", 0.0, 0.01);
+            use_("team", 0.74, 0.31);
+        }
+        shot(&gui, &out, "plans");
+        let _ = gui.update(Msg::PlanRow("work".into()));
+        let _ = gui.update(Msg::PlanGroup("Codex".into()));
+        assert_eq!(gui.app.settings().plan_groups_closed, ["Codex"]);
+        shot(&gui, &out, "plans-open");
+        let _ = gui.update(Msg::PlanRow("work".into()));
+        let _ = gui.update(Msg::PlanGroup("Codex".into()));
+        assert!(gui.plan_open.is_empty() && gui.app.settings().plan_groups_closed.is_empty());
+        // Usage: the agents side by side, with jobs each one finished.
+        let now = chrono::Utc::now();
+        for (i, (account, usd, minutes)) in [("work", 2.4, 14), ("free", 1.3, 19), ("agy", 1.9, 11)].into_iter().flat_map(|x| std::iter::repeat_n(x, 6)).enumerate() {
+            let (w, j) = (format!("cmp{i}"), format!("cmpjob{i}"));
+            gui.app.insert(serde_json::from_value(serde_json::json!({"id": w, "name": w, "cwd": "/tmp", "kind": "chat", "permission_mode": "default", "status": "idle", "created_at": now, "updated_at": now, "job": j})).unwrap());
+            gui.app.jobs.lock().unwrap().push(serde_json::from_value(serde_json::json!({"id": j, "crew": "c1", "title": j, "prompt": "", "column": "done", "created_at": now, "finished_at": now, "feedback": if i % 4 == 0 { vec!["again"] } else { vec![] }})).unwrap());
+            crate::usage_db::add(&gui.app, &w, account, "turn", crate::usage_db::Add { n: 8, tin: 90_000, tout: 14_000, cached: 1_400_000, tokens: 1_504_000, usd });
+            crate::compare::turn_ended(&gui.app, &w, account, minutes * 60_000, false);
+        }
+        for (d, x) in [(3, 0.10), (2, 0.25), (1, 0.50)] {
+            crate::budget::note_usage(&gui.app, "work", &crate::app::Usage { seven_day: Some((x, 0)), ..Default::default() }, now.timestamp() - d * 86_400);
+            crate::usage_db::add_on(&gui.app, &(chrono::Local::now() - chrono::Duration::days(d)).format("%Y-%m-%d").to_string(), "cmp0", "work", "turn", crate::usage_db::Add { n: 1, usd: 31.0, ..Default::default() });
+        }
+        let _ = gui.update(Msg::ShowUsage);
+        let _ = gui.update(Msg::LeaveSettings(false));
+        shot_sized(&gui, &out, "agents-compared", 1900.0);
         shot_sized(&gui, &out, "account-order", 1500.0);
     }
 
