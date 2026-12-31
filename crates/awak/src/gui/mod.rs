@@ -1674,10 +1674,13 @@ impl Gui {
         if urgent {
             self.toasts.retain(|t| !(t.sticky && t.ws == id));
         }
+        // Said again while it shows: once is enough.
+        let short = crate::app::shorten(&body, 180);
+        self.toasts.retain(|t| !(t.ws == id && t.title == title && t.body == short));
         self.toasts.push(Toast {
             ws: id,
             title: title.clone(),
-            body: crate::app::shorten(&body, 180),
+            body: short,
             until: Instant::now() + Duration::from_secs(7),
             sticky: urgent,
         });
@@ -5246,6 +5249,28 @@ mod tests {
         // Saved to disk and read back on the next start.
         let again = crate::app::App::load(dir.clone(), "claude".into(), String::new()).unwrap();
         assert_eq!(again.settings().model, "haiku");
+    }
+
+    /// ⋯ → Archive, by clicks: the chat is archived, and stays so on disk.
+    #[test]
+    fn archive_from_the_menu() {
+        let app = sample_app(&crate::test_dir().join("awak-archive-test"));
+        let (mut gui, _) = Gui::new(app.clone());
+        let _ = gui.select("b2".into());
+        let _ = gui.update(Msg::ToggleMenu);
+        let mut sim = iced_test::simulator::Simulator::with_size(iced::Settings::default(), (1280.0, 800.0), gui.view());
+        sim.click("Archive").unwrap();
+        for m in sim.into_messages().collect::<Vec<_>>() {
+            let _ = gui.update(m);
+        }
+        assert!(!gui.menu && app.get("b2").unwrap().archived);
+        let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(app.data.join("workspaces.json")).unwrap()).unwrap();
+        assert!(disk.as_array().unwrap().iter().any(|w| w["id"] == "b2" && w["archived"] == true));
+        // The same notice twice shows once.
+        for _ in 0..2 {
+            let _ = gui.update(Msg::Toast("Checking now".into()));
+        }
+        assert_eq!(gui.toasts.iter().filter(|t| t.body == "Checking now").count(), 1);
     }
 
     /// Enter sends only from a focused message box.

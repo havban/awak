@@ -146,6 +146,8 @@ pub fn status_of(list: &[PageWatch], workspace: &str) -> Option<(String, Looking
     Some((
         match (last, next) {
             (Some(l), Some(n)) => format!("Watching {what} · next check {} (last {})", hm(n), hm(l)),
+            // Asked for (Check now).
+            (Some(_), None) => format!("Watching {what} · checking soon"),
             _ => format!("Watching {what} · first check within a minute"),
         },
         Looking::Waiting,
