@@ -38,12 +38,25 @@ The Default account is your usual `~/.claude` login.
   much of its 5-hour window is used ("Work · 62% of 5 h"). Pick another to
   move the chat; its conversation moves with it, so Claude carries on where
   it was.
-- **Auto** picks the account with the most plan left when work starts.
+- **Auto** picks the account with the most plan left when work starts, or the
+  first in your order (below).
 - **New work and crew** (Settings → Accounts) is the account new chats and
   crew members start on: one account, or Auto.
 - **Reviews** can have their own account, e.g. the one where your Slack or
   Teams connector is set up.
 - Each **crew member** can have an account of their own (their About tab).
+
+## Spend one account first
+
+To use up one plan before another (your work plan before your own), put the
+accounts in that order in **Settings → Accounts → Order**, turn on **Use them
+in this order**, and set **New work and crew** to Auto. New work then starts on
+the first account that has plan left. At its limit or cap, chats move to the
+next one in the order. Once an earlier account has plan again (a tenth of it
+or more), new work starts there, and those chats go back to it with their next
+message, never in the middle of a turn. A chat whose account you picked
+yourself stays on it. A chat that needs a connector
+(Slack, Teams) still prefers the accounts where it is connected.
 
 ## Usage per account
 

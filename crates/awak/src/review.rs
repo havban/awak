@@ -293,9 +293,14 @@ pub async fn open(app: &Shared, url: &str, reply_to: Option<String>) -> anyhow::
             })
             .await?;
             // Claude in Chrome: to post where no Slack/Teams tool is.
+            let s = app.settings();
+            let auto = if s.review_account.trim().is_empty() { &s.account } else { &s.review_account }.trim() == crate::app::AUTO_ACCOUNT;
             app.update(&w.id, |x| {
                 x.review = true;
                 x.chrome = true;
+                if auto {
+                    x.roams = Some(crate::app::AUTO_ACCOUNT.into());
+                }
             })
             .unwrap_or(w)
         }

@@ -3620,6 +3620,12 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 }
                 c = c.push(r);
             }
+            c = c.push(check_box(s.accounts_in_order).label("Use them in this order").on_toggle(|v| Msg::SetField(SettingsField::AccountsInOrder(v))).text_size(14));
+            c = c.push(muted("Auto, and chats that move at a limit or cap, use the first account here that has plan left, then the next one. Once an earlier one has plan again, they go back to it with their next message; a chat whose account you picked stays. Off: the one with the most plan left.").size(12));
+            // Only Auto follows it: a fixed account is used as it is.
+            if s.accounts_in_order && s.account != crate::app::AUTO_ACCOUNT {
+                c = c.push(text("New work and crew is set to one account (below): set it to Auto for new work to follow this order.").size(12).color(ORANGE));
+            }
             col = col.push(c);
         }
         // Where an account's chats go when its agent has no plan left.
@@ -3675,7 +3681,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
             ]
             .spacing(12),
         )
-        .push(muted("Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.").size(12))
+        .push(muted("Auto starts new work on the account with the most plan left, or the first in your order (above). For reviews, pick the account where Slack or Teams is connected.").size(12))
         .push(
             column![
                 muted("Review model").size(13),
@@ -3854,7 +3860,7 @@ chat the oldest part, which {to} gets as a short summary. Switching may take a m
                 .spacing(8)
                 .align_y(Alignment::Center),
             check(s.auto_switch_account, "Switch account at a usage limit", SettingsField::AutoSwitch),
-            note("The chat moves to the account with the most plan left and carries on."),
+            note("The chat moves to the account with the most plan left (or the next in your order, Accounts) and carries on."),
             check(s.compact_on_switch, "Compact before a chat moves to another account", SettingsField::CompactOnSwitch),
             note("The new account starts from the summary."),
             check(s.keep_free, "Keep agents free", SettingsField::KeepFree),

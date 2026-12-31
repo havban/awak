@@ -258,6 +258,7 @@ export interface Settings {
   accounts: Account[]
   /** The accounts' ids in the order they are listed. */
   account_order: string[]
+  accounts_in_order: boolean
   account: string
   quick_account: string
   crew_worker_model: string

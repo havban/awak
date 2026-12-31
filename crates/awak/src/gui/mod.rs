@@ -861,6 +861,7 @@ pub enum SettingsField {
     CompactOnSwitch(bool),
     KeepFree(bool),
     AutoSwitch(bool),
+    AccountsInOrder(bool),
     /// Antigravity's conversations in memory (agy_store.rs).
     AgyInMemory(bool),
     /// Where an account's chats go when it runs out ("": they wait).
@@ -1444,7 +1445,7 @@ impl Gui {
         if inherit {
             v.push(Choice(String::new(), "From Settings".into()));
         }
-        v.push(Choice(crate::app::AUTO_ACCOUNT.into(), "Auto: the most plan left".into()));
+        v.push(Choice(crate::app::AUTO_ACCOUNT.into(), if self.app.settings().accounts_in_order { "Auto: the first in your order".into() } else { "Auto: the most plan left".into() }));
         // Claude's accounts, then Codex's, then Antigravity's.
         let mut all: Vec<crate::app::Account> = self.app.accounts().into_iter().filter(|a| agent.is_none_or(|g| a.agent == g)).collect();
         all.sort_by_key(|a| a.agent as u8);
@@ -2457,6 +2458,7 @@ impl Gui {
                     }
                     SettingsField::AgyInMemory(on) => s.agy_in_memory = on,
                     SettingsField::AutoSwitch(on) => s.auto_switch_account = on,
+                    SettingsField::AccountsInOrder(on) => s.accounts_in_order = on,
                     SettingsField::JiraProject(v) => s.jira_project = v.trim().to_uppercase(),
                     SettingsField::JiraSite(v) => s.jira_site = v,
                     SettingsField::JiraUser(v) => s.jira_user = v,
@@ -4361,7 +4363,7 @@ mod tests {
             crew: None,
             job: None,
             account: None,
-            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
+            context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: None, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
             tokens_in: 0,
             tokens_out: 0,
             tokens_cached: 0,
@@ -5621,6 +5623,11 @@ mod tests {
             gui.app.save_settings(gui.settings.clone());
         }
         assert_eq!(gui.app.accounts().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["agy", "default", "work", "free", "team"]);
+        // Used in that order: the menus say so.
+        let _ = gui.update(Msg::SetField(SettingsField::AccountsInOrder(true)));
+        gui.app.save_settings(gui.settings.clone());
+        assert_eq!(gui.account_choices(false)[0].1, "Auto: the first in your order");
+        shot_sized(&gui, &out, "accounts-in-order", 1700.0);
         shot_sized(&gui, &out, "account-order", 1500.0);
     }
 

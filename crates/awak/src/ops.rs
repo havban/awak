@@ -93,6 +93,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         .unwrap_or_else(|| if b.oneshot { s.quick_account.clone() } else { s.account.clone() });
     // At its cap: new work starts where there is room.
     let account = app.account_for_new(&wanted, &[]);
+    let placed = (wanted.trim() == crate::app::AUTO_ACCOUNT || account != wanted.trim()).then(|| wanted.trim().to_string());
     let agent = app.agent_of(Some(&account));
     // The account's own model, else the setting (never a Claude name for
     // another agent), unless the caller named one.
@@ -154,7 +155,7 @@ pub async fn create(app: &Shared, mut b: NewWs) -> anyhow::Result<Workspace> {
         crew: None,
         job: None,
         account: (account != crate::app::DEFAULT_ACCOUNT).then_some(account),
-        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
+        context_tokens: 0, archived: false, review: false, ask_trust: false, moving_to: None, brief: None, chrome: false, chat_view: false, team_stale: false, waiting_for: None, watching: None, limit_paused: false, roams: placed, budget_pause: None, mcp_issues: vec![], mcp_dismissed: vec![], problem: None, remote_control: false, remote_url: None, remote_name: None, remote_old: vec![], trusted: false, allow: vec![],
         tokens_in: 0,
         tokens_out: 0,
         tokens_cached: 0,
@@ -241,6 +242,8 @@ pub async fn deliver(app: &Shared, key: &str, text: &str, from: Option<&str>) ->
     {
         // Moves first (the move then takes this message along), or says why not.
         crate::chat::cap_move(app, &w.id, &from_acct);
+    } else {
+        go_back(app, &w);
     }
     let w = app.get(&w.id).unwrap_or(w);
     // Talking to a finished job's sub-agent: the job is in progress again.
@@ -422,6 +425,40 @@ pub fn set_model(app: &Shared, id: &str, model: &str) {
 /// starts a new conversation. A running Claude is stopped (it resumes with
 /// the next message), unless it is busy.
 pub fn set_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
+    switch_account(app, id, wanted)?;
+    // The user's own choice stays; "auto" leaves it to awak.
+    let auto = wanted.trim() == crate::app::AUTO_ACCOUNT;
+    app.update(id, |w| w.roams = auto.then(|| crate::app::AUTO_ACCOUNT.into()));
+    Ok(())
+}
+
+/// awak moved this chat off `from`: it may go back (App::back_to).
+pub fn roams(app: &Shared, id: &str, from: &str) {
+    app.update(id, |w| {
+        w.roams.get_or_insert_with(|| from.to_string());
+    });
+}
+
+/// Before an idle chat's next message: back to an account earlier in the
+/// order, if it has plan again. Not while sub-agents, background commands or
+/// its own timers run: moving stops them.
+fn go_back(app: &Shared, w: &Workspace) {
+    if w.kind != Kind::Chat || w.oneshot || w.moving_to.is_some() || !w.pending.is_empty() || matches!(w.status, Status::Working | Status::Waiting) {
+        return;
+    }
+    if chat::is_busy(app, &w.id) || chat::has_timers(app, &w.id) {
+        return;
+    }
+    let Some(to) = app.back_to(w) else { return };
+    let name = app.account(Some(&to)).map(|a| a.name).unwrap_or_else(|| "Default".into());
+    app.record(&w.id, json!({"type": "awak_note", "text": format!("{name} has plan left again: switching this chat back to it, as it comes first in your order.")}));
+    if let Err(e) = switch_account(app, &w.id, &to) {
+        app.record(&w.id, json!({"type": "awak_note", "text": format!("Not moved: {e}")}));
+    }
+}
+
+/// The move, whoever asked for it (set_account: the user).
+pub fn switch_account(app: &Shared, id: &str, wanted: &str) -> anyhow::Result<()> {
     let mut w = app.get(id).ok_or_else(|| anyhow::anyhow!("That chat no longer exists."))?;
     // On Remote Control (a chat shown over a terminal): that ends, and the
     // chat moves as a chat. The phone starts again with 📱 Phone.
@@ -1677,10 +1714,11 @@ pub(crate) async fn resume_after_limit(app: &Shared) {
                 x.status = Status::Idle;
             }
         });
-        if let Some(to) = &to
-            && let Err(e) = set_account(app, &w.id, to)
-        {
-            tracing::warn!("{}: not moved after the limit: {e:#}", w.name);
+        if let Some(to) = &to {
+            match switch_account(app, &w.id, to) {
+                Ok(()) => roams(app, &w.id, &from),
+                Err(e) => tracing::warn!("{}: not moved after the limit: {e:#}", w.name),
+            }
         }
         let note = if free { "The usage limit has reset. Continue where you left off." } else { "This chat moved to an account with room after the usage limit. Continue where you left off." };
         if let Err(e) = deliver(app, &w.id, note, Some("awak")).await {
@@ -2447,6 +2485,65 @@ esac
         assert_eq!(app.get("c").unwrap().effort.as_deref(), Some("low"));
         set_effort(&app, "c", "").unwrap();
         assert_eq!(app.get("c").unwrap().effort, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Accounts used in order: a chat awak moved goes back up the order with
+    /// its next message once there is plan again; one the user placed stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moved_chat_goes_back_to_the_first_account() {
+        let dir = crate::test_dir().join(format!("awak-back-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let app = std::sync::Arc::new(crate::app::App::load(dir.join("data"), "/bin/cat".into(), String::new()).unwrap());
+        let acct = |id: &str| crate::app::Account { id: id.into(), name: id.to_uppercase(), config_dir: dir.join(id).display().to_string(), agent: Default::default() };
+        app.save_settings(crate::app::Settings {
+            accounts: vec![acct("office"), acct("own")], account_order: vec!["office".into(), "own".into(), "default".into()],
+            accounts_in_order: true, auto_switch_account: true, account: "auto".into(), ..Default::default()
+        });
+        let later = Utc::now().timestamp() + 3600;
+        let use_ = |a: &str, p: f64| app.set_usage(Some(a), crate::app::Usage { five_hour: Some((p, later)), ..Default::default() });
+        let new = async |name: &str, account: Option<&str>| {
+            create(&app, NewWs { name: Some(name.into()), cwd: dir.join("work").display().to_string(), kind: Some(Kind::Chat), account: account.map(str::to_string), ..Default::default() }).await.unwrap().id
+        };
+        let on = |id: &str| app.get(id).unwrap().account.unwrap_or_else(|| "default".into());
+        let a = new("a", None).await;
+        assert_eq!(on(&a), "office", "first in the order");
+        let mine = new("mine", Some("own")).await;
+        // The office plan runs out: the next in the order, new chats too.
+        app.mark_limited("office");
+        chat::switch_after_limit(&app, &a);
+        assert_eq!(on(&a), "own");
+        let b = new("b", None).await;
+        assert_eq!(on(&b), "own");
+        let w = |id: &str| app.get(id).unwrap();
+        assert_eq!((app.back_to(&w(&a)), app.back_to(&w(&b))), (None, None), "still at its limit");
+        // Reset: not for a last few percent, then both go back; not the one
+        // the user put on their own account.
+        app.limited.lock().unwrap().clear();
+        use_("office", 0.95);
+        assert_eq!(app.back_to(&w(&b)), None);
+        use_("office", 0.0);
+        app.update(&b, |w| w.status = Status::Working);
+        go_back(&app, &w(&b));
+        assert_eq!(on(&b), "own", "not in the middle of a turn");
+        app.update(&b, |w| w.status = Status::Idle);
+        deliver(&app, &b, "go on", None).await.unwrap();
+        assert_eq!(on(&b), "office");
+        assert!(app.events(&b, 20).iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("OFFICE has plan left again"))));
+        go_back(&app, &w(&mine));
+        assert_eq!(on(&mine), "own");
+        // Moved by hand: it stays where the user put it.
+        app.update(&b, |w| w.status = Status::Idle);
+        set_account(&app, &b, "own").unwrap();
+        assert_eq!(app.back_to(&w(&b)), None);
+        // Off: chats stay.
+        set_account(&app, &mine, "auto").unwrap();
+        app.save_settings(crate::app::Settings { accounts_in_order: false, ..app.settings() });
+        assert_eq!(app.back_to(&w(&a)), None);
+        for id in [&a, &b, &mine] {
+            chat::stop(&app, id);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

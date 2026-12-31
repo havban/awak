@@ -21,7 +21,7 @@
   <label class="field">{label}
     <select bind:value>
       {#if inherit}<option value="">{inheritLabel}</option>{/if}
-      <option value="auto">Auto: the one with the most plan left</option>
+      <option value="auto">{s.settings?.accounts_in_order ? 'Auto: the first in your order' : 'Auto: the one with the most plan left'}</option>
       {#each menu as a}<option value={a.id}>{AGENTS[a.agent ?? 'claude'] + ' · ' + a.name + used(a.id)}</option>{/each}
     </select>
   </label>

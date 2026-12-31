@@ -267,6 +267,7 @@ try {
       // The accounts' order: work above Default (saved with the rest, below).
       await page.locator('button[aria-label="Move work up"]').click()
       check((await page.locator('.order li').allInnerTexts()).map((t) => t.split('\n')[0].trim()).join() === 'work,Default,Codex', 'Settings: an account moved up')
+      await page.getByLabel('Use them in this order').check()
       if (process.env.SHOT) await page.locator('.order').screenshot({ path: process.env.SHOT.replace('.png', '-order.png') })
       await page.locator('label.field', { hasText: 'Jenkins job' }).locator('input').fill(`http://127.0.0.1:${jenkins.port}/job/review`)
       const user = page.locator('label.field', { hasText: 'Jenkins user' }).locator('input')
@@ -276,6 +277,7 @@ try {
       await Bun.sleep(800)
       await page.getByRole('button', { name: 'Test connection', exact: true }).click()
       const own = (await api(token, 'POST', '/api/state', {})).settings
+      check(own.accounts_in_order === true, 'Settings: accounts used in order, saved')
       check(own.account_models?.work === 'opus' && own.account_efforts?.work === 'high', "Settings: an account's model and effort saved")
       const tested = page.locator('.row', { hasText: 'Test connection' }).locator('span')
       await tested.waitFor({ timeout: 30000 }).catch(() => {})

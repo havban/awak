@@ -441,6 +441,8 @@
               <button type="button" class="small ghost" disabled={i === ordered.length - 1} aria-label={`Move ${a.name} down`} onclick={() => move(i, 1)}>↓</button></li>
           {/each}
         </ol>
+        <label class="check"><input type="checkbox" bind:checked={f.accounts_in_order} />{@render opt('Use them in this order', 'Auto, and chats that move at a limit or cap, use the first account here that has plan left, then the next one. Once an earlier one has plan again, they go back to it with their next message; a chat whose account you picked stays. Off: the one with the most plan left.')}</label>
+        {#if f.accounts_in_order && f.account !== 'auto'}<p class="small warn">New work and crew is set to one account (below): set it to Auto for new work to follow this order.</p>{/if}
       {/if}
       {#if new Set(s.accounts.map((a) => a.agent ?? 'claude')).size > 1}
         <h3 class="sub">When an account runs out</h3>
@@ -468,7 +470,7 @@
           </select>
         </label>
       </div>
-      <p class="muted small">Auto starts new work on the account with the most plan left. For reviews, pick the account where Slack or Teams is connected.</p>
+      <p class="muted small">Auto starts new work on the account with the most plan left, or the first in your order (above). For reviews, pick the account where Slack or Teams is connected.</p>
       <label class="field">Review model
         <input bind:value={f.review_model} placeholder="same as new work, e.g. opus or sonnet" list="models" />
       </label>
@@ -757,7 +759,8 @@
     font-weight: 600;
     letter-spacing: 0.05em;
   }
-  .forecast.warn {
+  .forecast.warn,
+  p.warn {
     color: var(--orange);
   }
   .daybudget .row input {

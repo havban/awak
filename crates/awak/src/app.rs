@@ -132,6 +132,12 @@ pub struct Workspace {
     /// shows is rewritten by other things (a watch's next check).
     #[serde(default)]
     pub limit_paused: bool,
+    /// awak chose its account ("auto", or a move at a limit or cap): the
+    /// one it was on first, or "auto". With accounts_in_order it goes back
+    /// up the order once there is plan again (App::back_to). None: the user
+    /// chose, it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roams: Option<String>,
     /// Paused at a budget (budget.rs): it starts no new turn until the user
     /// raises it, lets it go on once, or stops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,6 +440,10 @@ pub struct Settings {
     /// The accounts' ids in the order they are listed (the sidebar's plan
     /// bars, menus); ones not named come after, as they were added.
     pub account_order: Vec<String>,
+    /// "auto", and a chat moving off an account, take the first account in
+    /// that order with plan left, not the one with the most: to spend one
+    /// plan (work's) before another.
+    pub accounts_in_order: bool,
     /// Antigravity's conversations in memory instead of on disk (Linux; agy_store.rs).
     pub agy_in_memory: bool,
     /// Where an account's chats go when it runs out and no other account of
@@ -677,6 +687,7 @@ impl Default for Settings {
             auto_switch_account: true,
             account_caps: Default::default(),
             account_order: vec![],
+            accounts_in_order: false,
             account_fallback: Default::default(),
             agy_in_memory: false,
             account_week_caps: None,
@@ -1281,6 +1292,13 @@ impl App {
         if let Some(best) = all.iter().map(|a| self.fit(&a.id, needs)).max() {
             all.retain(|a| self.fit(&a.id, needs) == best);
         }
+        // In the order set (accounts() is in it): the first with plan left,
+        // as fresh_account_for counts it.
+        if self.settings.lock().unwrap().accounts_in_order
+            && let Some(a) = all.iter().find(|a| self.has_plan(&a.id))
+        {
+            return a.id.clone();
+        }
         // The most room left under its cap (then the week); all past their
         // caps: the least used.
         let room: Vec<(String, f64, f64)> = all.iter().map(|a| (a.id.clone(), self.room(&a.id), self.used(&a.id).1)).collect();
@@ -1332,6 +1350,12 @@ impl App {
     pub fn room(&self, account: &str) -> f64 {
         let (five, week) = self.used(account);
         (self.cap(account) - five).min(self.week_cap(account) - week)
+    }
+
+    /// Room under its caps, and not nearly used up.
+    fn has_plan(&self, account: &str) -> bool {
+        let (five, week) = self.used(account);
+        self.room(account) > 0.0 && five < 0.97 && week < 0.99
     }
 
     /// The window nearest its cap, how full it is and its cap, e.g. "its
@@ -1417,23 +1441,48 @@ impl App {
     /// most of its 5-hour window left (then its week), leaving out `from`,
     /// accounts at their limit and ones nearly used up. None: no other.
     /// For a chat that needs connectors (needs): first the accounts known
-    /// to have them all, then those not seen yet, then the rest.
+    /// to have them all, then those not seen yet, then the rest. With
+    /// accounts_in_order: the first in the order, not the most left.
     pub fn fresh_account_for(&self, from: &str, needs: &[&str]) -> Option<String> {
         let now = Utc::now().timestamp();
         let limited = self.limited.lock().unwrap().clone();
         // Another login of the same agent first; to another agent only as
         // the user set for this account (account_fallback).
+        let in_order = self.settings.lock().unwrap().accounts_in_order;
         let pick = |all: Vec<Account>| {
             all.into_iter()
-            .filter(|a| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now))
-            .map(|a| (self.fit(&a.id, needs), self.room(&a.id), self.used(&a.id).1, a.id))
-            // Room under its cap (and under the limit), and week left.
-            .filter(|(_, room, week, id)| *room > 0.0 && self.used(id).0 < 0.97 && *week < 0.99)
+            .enumerate()
+            .filter(|(_, a)| a.id != from && limited.get(&a.id).is_none_or(|until| *until <= now) && self.has_plan(&a.id))
+            .map(|(i, a)| (self.fit(&a.id, needs), if in_order { -(i as f64) } else { self.room(&a.id) }, self.used(&a.id).1, a.id))
             .max_by(|x, y| (x.0, x.1, -x.2).partial_cmp(&(y.0, y.1, -y.2)).unwrap_or(std::cmp::Ordering::Equal))
             .map(|x| x.3)
         };
         let agent = self.agent_of(Some(from));
         pick(self.accounts_of(agent)).or_else(|| pick(self.fallbacks(from)))
+    }
+
+    /// With accounts_in_order: the account before this chat's own in the
+    /// order that can take it again. Only a chat whose account awak chose
+    /// (roams), among its agent's accounts (and those of the agent it came
+    /// from), and only with a tenth of its plan left: no moving to and fro
+    /// at the edge of a limit.
+    pub fn back_to(&self, w: &Workspace) -> Option<String> {
+        let s = self.settings();
+        let origin = w.roams.as_deref()?;
+        if !s.accounts_in_order || !s.auto_switch_account {
+            return None;
+        }
+        let now = w.account.as_deref().unwrap_or(DEFAULT_ACCOUNT);
+        let mut agents = vec![self.agent_of(Some(now))];
+        if origin != AUTO_ACCOUNT {
+            agents.push(self.agent_of(Some(origin)));
+        }
+        let needs = self.needs(&w.id);
+        self.accounts()
+            .into_iter()
+            .take_while(|a| a.id != now)
+            .find(|a| agents.contains(&a.agent) && !self.is_limited(&a.id) && self.has_plan(&a.id) && self.room(&a.id) >= 0.1 && self.fit(&a.id, &needs) >= self.fit(now, &needs))
+            .map(|a| a.id)
     }
 
     /// The accounts of other agents `from`'s chats may move to when it runs
