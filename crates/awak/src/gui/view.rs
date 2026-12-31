@@ -1223,7 +1223,7 @@ impl Gui {
                     button(row![
                         text(format!("{} {key}", if folded { "▸" } else { "▾" })).size(FS_XS).font(BOLD).color(MUTED),
                         space().width(Length::Fill),
-                        text(if warn { format!("⚠ {said}") } else { said }).size(FS_XS).color(if out == list.len() { RED } else if warn { ORANGE } else { MUTED }),
+                        text(if warn { format!("⚠ {said}") } else { said }).size(FS_XS).color(if out == list.len() { RED } else { MUTED }),
                     ])
                     .padding([3, 0])
                     .width(Length::Fill)
@@ -1242,7 +1242,8 @@ impl Gui {
                 }
                 let u = self.usages.get(&a.id);
                 let (out, short) = (out(&a.id), short(&a.id));
-                let name = text(if short { format!("⚠ {}", a.name) } else { a.name.clone() }).size(12).wrapping(text::Wrapping::None).color(if short { ORANGE } else if out { MUTED } else { FG });
+                // Quiet: a small grey sign; the opened bars say when it runs out.
+                let name = row![].push(short.then(|| muted("⚠").size(FS_XS))).push(text(a.name.clone()).size(12).wrapping(text::Wrapping::None).color(if out { MUTED } else { FG })).spacing(4).align_y(Alignment::Center);
                 let right: Element<'_, Msg> = if out {
                     text(self.app.free_at(&a.id).map_or("no plan left".into(), |t| format!("back {}", crate::budget::when(t)))).size(FS_XS).color(RED).into()
                 } else {

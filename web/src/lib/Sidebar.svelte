@@ -493,7 +493,7 @@
               {#if planGroups.length > 1}
                 <button class="planhead" aria-expanded={!foldedPlans.includes(g.agent)} onclick={() => foldPlans(g.agent)}>
                   <b>{foldedPlans.includes(g.agent) ? '▸' : '▾'} {AGENTS[g.agent]}</b>
-                  <span class:none={!left} class:short={warn}>{warn ? '⚠ ' : ''}{left === g.list.length ? left : left ? `${left} of ${g.list.length} have plan left` : 'none has plan left'}</span>
+                  <span class:none={!left}>{warn ? '⚠ ' : ''}{left === g.list.length ? left : left ? `${left} of ${g.list.length} have plan left` : 'none has plan left'}</span>
                 </button>
               {/if}
               {#if planGroups.length < 2 || !foldedPlans.includes(g.agent)}
@@ -503,7 +503,7 @@
                     {#if openPlans[a.id]}{@render bars(a)}
                     {:else}
                       {@const short = planShort(a.id)}
-                      <span class="who" class:short>{short ? '⚠ ' : ''}{a.name}</span>
+                      <span class="who">{#if short}<small class="short" title="Runs out before it resets, at this pace">⚠ </small>{/if}{a.name}</span>
                       {#if out}<span class="none">{out.replace('resets', 'back')}</span>
                       {:else}{@render mini(s.usages[a.id]?.five_hour)}{@render mini(s.usages[a.id]?.seven_day)}{/if}
                     {/if}
@@ -1006,9 +1006,9 @@
     white-space: nowrap;
     color: var(--fg);
   }
-  .planhead > .short,
-  .planrow > .who.short {
-    color: var(--orange);
+  .planrow .short {
+    font-size: var(--fs-xs);
+    color: var(--muted);
   }
   .planrow > :global(.acct-usage) {
     flex: 1;

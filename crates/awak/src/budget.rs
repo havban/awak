@@ -108,6 +108,12 @@ pub struct Sample {
     pub short: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long: Option<f64>,
+    /// When each window resets, as reported with it: a reading of another
+    /// window (or another account's) is not this one's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_reset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_reset: Option<i64>,
 }
 
 /// The local day as usage.db keeps it ("2026-12-15").
@@ -563,26 +569,66 @@ fn fell(samples: &[(i64, f64)]) -> Option<(i64, f64)> {
     samples.windows(2).rev().find(|p| p[0].1 - p[1].1 > 0.05).map(|p| p[1])
 }
 
+/// Without the readings that dropped and then jumped straight back: for a
+/// while the account's folder was signed in to another account. Neither the
+/// drop nor the jump is use.
+pub fn without_dips(samples: &[(i64, f64)]) -> Vec<(i64, f64)> {
+    let mut out: Vec<(i64, f64)> = vec![];
+    let mut i = 0;
+    while i < samples.len() {
+        if let Some(before) = out.last().map(|s| s.1).filter(|b| b - samples[i].1 > 0.05) {
+            let drop = before - samples[i].1;
+            let back = (i + 1..samples.len()).find(|j| samples[*j].1 >= before - 0.02);
+            if let Some(j) = back.filter(|j| samples[*j].1 - samples[j - 1].1 > drop / 2.0) {
+                i = j;
+                continue;
+            }
+        }
+        out.push(samples[i]);
+        i += 1;
+    }
+    out
+}
+
+/// What was used at a time, between the readings around it.
+fn used_at(seen: &[(i64, f64)], t: i64) -> Option<f64> {
+    let after = seen.iter().position(|s| s.0 >= t)?;
+    let b = seen[after];
+    if b.0 == t {
+        return Some(b.1);
+    }
+    let a = *seen.get(after.checked_sub(1)?)?;
+    Some(a.1 + (b.1 - a.1) * (t - a.0) as f64 / (b.0 - a.0) as f64)
+}
+
 /// The pace a window fills at, per second, from its samples (time, share
 /// used) and now: in a window under a day, the last hour's pace (bursts of
 /// work average out over it; the day's own budget too); in longer ones,
 /// the mean of the last day's pace and the window's so far (a week has
-/// nights and weekends a busy hour does not show). Too little to tell: the
+/// nights and weekends a busy hour does not show), and in its first day,
+/// what it used so far as that day's use. Too little to tell: the
 /// window's own average. After a fall in use, only what came since counts.
 fn pace(samples: &[(i64, f64)], w: &Window, now: i64) -> f64 {
     let start = w.reset - w.mins as i64 * 60;
-    let mut seen: Vec<(i64, f64)> = samples.iter().copied().filter(|(t, _)| *t >= start && *t <= now).collect();
+    let mut seen: Vec<(i64, f64)> = samples.iter().copied().filter(|(t, _)| *t >= start && *t < now).collect();
     seen.sort_by_key(|s| s.0);
     seen.push((now, w.used));
-    let (start, base) = fell(&seen).unwrap_or((start, 0.0));
+    let long = w.mins > 1440;
+    let fall = fell(&seen);
+    let (start, base) = fall.unwrap_or((start, 0.0));
     let elapsed = (now - start).max(1);
-    let average = (w.used - base).max(0.0) / elapsed as f64;
-    let look = if w.mins <= 1440 { 3600 } else { 86_400 };
-    let since = (now - look).max(start);
-    let first = samples.iter().filter(|(t, _)| *t >= since && *t <= now).min_by_key(|(t, _)| *t);
-    let recent = first.filter(|(t, _)| now - t >= 600).map(|(t, u)| ((w.used - u) / (now - t) as f64).max(0.0));
+    let over = if long && fall.is_none() { elapsed.max(86_400) } else { elapsed };
+    let average = (w.used - base).max(0.0) / over as f64;
+    // From the edge of the hour (day), quiet time included; with no reading
+    // before it, from the first one after.
+    let edge = now - if long { 86_400 } else { 3600 };
+    let recent = if edge < start {
+        None
+    } else {
+        used_at(&seen, edge).map(|u| (edge, u)).or(seen.first().copied()).filter(|(t, _)| now - t >= 600).map(|(t, u)| ((w.used - u) / (now - t) as f64).max(0.0))
+    };
     match recent {
-        Some(r) if w.mins <= 1440 => r,
+        Some(r) if !long => r,
         Some(r) => (r + average) / 2.0,
         None if elapsed >= 600 => average,
         None => 0.0,
@@ -627,7 +673,7 @@ pub fn describe(name: &str, o: Outlook) -> Option<String> {
 /// Notes an account's usage report, for forecasts: at most one sample in
 /// five minutes, a month kept (usage_samples.json).
 pub fn note_usage(app: &Shared, account: &str, u: &crate::app::Usage, now: i64) {
-    let s = Sample { t: now, short: u.five_hour.map(|x| x.0), long: u.seven_day.map(|x| x.0) };
+    let s = Sample { t: now, short: u.five_hour.map(|x| x.0), long: u.seven_day.map(|x| x.0), short_reset: u.five_hour.map(|x| x.1).filter(|r| *r > 0), long_reset: u.seven_day.map(|x| x.1).filter(|r| *r > 0) };
     let all = {
         let mut map = app.budget.samples.lock().unwrap();
         if map.is_empty() {
@@ -707,7 +753,10 @@ pub fn account_forecast(app: &Shared, account: &str, now: i64) -> Vec<WindowFore
         let cap = if long { app.week_cap(account) } else { app.cap(account) };
         let used = if reset > 0 && reset <= now { 0.0 } else { used };
         let w = Window { used, reset, mins, target: if long { cap.min(0.99) } else { cap } };
-        let pts: Vec<(i64, f64)> = samples.iter().filter_map(|s| Some((s.t, if long { s.long? } else { s.short? }))).collect();
+        // The reported reset may differ a little from one report to the next.
+        let same = |r: Option<i64>| reset <= 0 || r.is_none_or(|r| (r - reset).abs() < 1800);
+        let pts: Vec<(i64, f64)> = samples.iter().filter(|s| same(if long { s.long_reset } else { s.short_reset })).filter_map(|s| Some((s.t, if long { s.long? } else { s.short? }))).collect();
+        let pts = without_dips(&pts);
         let o = outlook(&pts, &w, now);
         let name = if long { u.long_name() } else { u.short_name() };
         let (tag, at) = outlook_tag(o);
@@ -959,6 +1008,52 @@ mod tests {
         // A small correction changes nothing.
         let flat = |b: f64| outlook(&[(now - 24 * H, 0.2), (now - 20 * H, b)], &win(0.6, 7 * 24 * 60, 96 * H, now), now);
         assert_eq!(flat(0.19), flat(0.2));
+    }
+
+    /// The account's folder was signed in to another account for a while:
+    /// its reading is no reset, and the way back is no use.
+    #[test]
+    fn a_reading_of_another_account_is_no_reset() {
+        let now = 10_000_000;
+        let min = |m: i64| now - m * 60;
+        // 0.40 a day ago; 08:26 0.50, 08:34 0.00, 11:11 0.53; 16:00 now 0.59.
+        let pts = vec![(min(1440), 0.40), (min(454), 0.50), (min(446), 0.0), (min(289), 0.53)];
+        let w = win(0.59, 7 * 24 * 60, 48 * H, now);
+        assert!(matches!(outlook(&pts, &w, now), Outlook::RunsOut(_)), "as it was");
+        assert_eq!(without_dips(&pts), vec![pts[0], pts[1], pts[3]]);
+        assert_eq!(outlook(&without_dips(&pts), &w, now), Outlook::UntilReset);
+        // Two readings of the other one.
+        assert_eq!(without_dips(&[(1, 0.5), (2, 0.1), (3, 0.12), (4, 0.5)]), vec![(1, 0.5), (4, 0.5)]);
+        // A real reset fills up again step by step.
+        let real: Vec<(i64, f64)> = [0.5, 0.0, 0.1, 0.25, 0.4, 0.55].iter().enumerate().map(|(i, x)| (i as i64, *x)).collect();
+        assert_eq!(without_dips(&real), real);
+        // Told apart by the reset too, before the account is back.
+        let (app, dir, _) = setup("dip");
+        let now = Utc::now().timestamp();
+        let u = |x: f64, reset: i64| crate::app::Usage { seven_day: Some((x, reset)), ..Default::default() };
+        let mine = now + 48 * H;
+        note_usage(&app, "default", &u(0.40, mine), now - 24 * H);
+        note_usage(&app, "default", &u(0.0, now + 100 * H), now - 7 * H);
+        app.set_usage(None, u(0.50, mine + 60));
+        let f = &account_forecast(&app, "default", now)[0];
+        assert_eq!((f.outlook, f.fell), ("until_reset", 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The last day includes its quiet hours, and a week's first hours do
+    /// not stand for the whole week.
+    #[test]
+    fn quiet_hours_and_a_new_week() {
+        let now = 10_000_000;
+        let week = 7 * 24 * 60;
+        // 13:55 yesterday 0.21, 11:40 today 0.24, 16:00 now 0.32: 0.11 in the day, not 0.44.
+        let pts = vec![(now - 26 * H - 300, 0.21), (now - 4 * H - 1200, 0.24)];
+        assert!((used_at(&pts, now - 24 * H).unwrap() - 0.2129).abs() < 0.001);
+        assert_eq!(outlook(&pts, &win(0.32, week, 5 * 24 * H, now), now), Outlook::UntilReset);
+        // 12% in the first 8 hours: a day's use, not a third of one.
+        let start = |used: f64| outlook(&[(now - 7 * H, 0.01)], &win(used, week, 160 * H, now), now);
+        assert_eq!(start(0.12), Outlook::UntilReset);
+        assert!(matches!(start(0.5), Outlook::RunsOut(_)), "half of it on the first day still warns");
     }
 
     /// A week and a 30-day window: the day's pace and the window's average,

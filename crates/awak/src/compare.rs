@@ -59,6 +59,7 @@ fn day_of(t: i64) -> String {
 /// None: too little of it was used to say.
 fn plan(app: &Shared, account: &str, from: &str, to: &str) -> Option<Value> {
     let all: Vec<(i64, f64)> = crate::budget::samples_of(app, account).iter().filter_map(|s| s.long.map(|l| (s.t, l))).collect();
+    let all = crate::budget::without_dips(&all);
     // Whole days only: the first day's readings start in its middle.
     let first = all.first().map(|s| day_of(s.0))?;
     let last_before = all.iter().rposition(|s| { let d = day_of(s.0); d == first || d.as_str() < from });
@@ -138,8 +139,9 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
             unpriced_jobs += 1;
         } else {
             e.usd.push(turns.iter().map(|r| r.add.usd).sum());
+            // The same jobs as the costs, so the two rows go together.
+            e.tokens.push(turns.iter().map(|r| r.add.tokens as f64).sum());
         }
-        e.tokens.push(turns.iter().map(|r| r.add.tokens as f64).sum());
         let ms: u64 = rows.iter().filter(|r| r.kind == "time").map(|r| r.add.tokens).sum();
         if ms > 0 {
             e.minutes.push(ms as f64 / 60_000.0);
@@ -199,7 +201,7 @@ pub fn report(app: &Shared, range: Option<&(String, String)>) -> Value {
 fn unpriced_note(jobs: u64, turns: u64) -> Option<String> {
     let count = |n: u64, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
     let left: Vec<String> = [count(jobs, "job"), count(turns, "turn")].into_iter().flatten().collect();
-    (!left.is_empty()).then(|| format!("Left out of the costs, as no price was recorded for them: {}.", left.join(" and ")))
+    (!left.is_empty()).then(|| format!("Left out of the costs and the tokens of a job, as no price was recorded for them: {}.", left.join(" and ")))
 }
 
 /// The table both apps show: a row's label, then one text per agent, and
@@ -296,7 +298,7 @@ mod tests {
         let r = report(&app, None);
         let claude = &r["agents"][0];
         assert_eq!((claude["jobs"].as_u64(), claude["job_usd"].as_f64(), claude["usd_per_turn"].as_f64()), (Some(15), Some(2.0), Some(10.0)));
-        assert_eq!(r["unpriced_note"], "Left out of the costs, as no price was recorded for them: 10 jobs and 10 turns.");
+        assert_eq!(r["unpriced_note"], "Left out of the costs and the tokens of a job, as no price was recorded for them: 10 jobs and 10 turns.");
         assert_eq!((unpriced_note(1, 0).unwrap().ends_with(": 1 job."), unpriced_note(0, 0)), (true, None));
         // Nothing was counted in those days: not "0 times".
         assert_eq!(report(&app, Some(&("2020-01-01".into(), "2020-01-02".into())))["agents"][0]["limits"], Value::Null);
