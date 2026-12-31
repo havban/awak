@@ -36,6 +36,7 @@
 
 ## Other features
 
+- The Concierge (the inbox chat) is always there: the user asks it about any chat or job, or has it pass a message on, and it reaches the right one.
 - Status: `awak status`, or "status" typed to the Concierge (the inbox chat, also from a phone), says what needs the user, what runs and what waits, across chats, jobs, reviews and replies. awak gathers it without AI (`--json` for scripts).
 - The Usage page compares Claude, Codex and Antigravity on the user's own work: cost and time of a finished job, jobs sent back, and how much a full plan does.
 - Crew of agents with jobs on boards; the model and effort set for all new work, for jobs, or per chat; code reviews that approve once findings are fixed; Slack and Teams replies through a Chrome extension; skills made from chats; plugins; watches and goals checked without AI tokens; Remote Control from the Claude app on a phone; self-updating.
